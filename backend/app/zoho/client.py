@@ -11,6 +11,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
+import logging
+
 import httpx
 
 from app.core.crypto import decrypt, encrypt
@@ -51,6 +53,8 @@ def http() -> httpx.Client:
 
 
 TRANSPORT: httpx.BaseTransport | None = None
+# httpx logs every request URL at INFO; keep Zoho addresses out of the server log.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def auth_url(app, state: str) -> str:
@@ -71,7 +75,7 @@ def exchange_code(app, code: str, accounts_server: str | None) -> dict:
     """-> {"refresh_token", "access_token", "expires_in", "api_domain", "accounts_domain"}"""
     accounts = accounts_server if accounts_server in ACCOUNTS else DCS[app.data_center][0]
     with http() as h:
-        r = h.post(f"{accounts}/oauth/v2/token", params={
+        r = h.post(f"{accounts}/oauth/v2/token", data={  # in the body, never the URL, so no log shows the secret
             "code": code, "client_id": app.client_id, "client_secret": decrypt(app.client_secret_enc),
             "redirect_uri": app.redirect_uri, "grant_type": "authorization_code"})
     d = _json(r)
@@ -85,7 +89,7 @@ def exchange_code(app, code: str, accounts_server: str | None) -> dict:
 
 def revoke(login) -> None:
     with http() as h:
-        h.post(f"{login.accounts_domain}/oauth/v2/token/revoke", params={"token": decrypt(login.refresh_token_enc)})
+        h.post(f"{login.accounts_domain}/oauth/v2/token/revoke", data={"token": decrypt(login.refresh_token_enc)})
 
 
 class ZohoClient:
@@ -104,7 +108,7 @@ class ZohoClient:
         if not force and c.access_token_enc and c.access_expires_at and c.access_expires_at > now + timedelta(seconds=60):
             return decrypt(c.access_token_enc)
         with http() as h:
-            r = h.post(f"{c.accounts_domain}/oauth/v2/token", params={
+            r = h.post(f"{c.accounts_domain}/oauth/v2/token", data={
                 "refresh_token": decrypt(c.refresh_token_enc), "client_id": self.app.client_id,
                 "client_secret": decrypt(self.app.client_secret_enc), "grant_type": "refresh_token"})
         d = _json(r)

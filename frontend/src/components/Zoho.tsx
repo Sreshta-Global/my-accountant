@@ -83,6 +83,10 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
             </span>
           </div>
           {login?.last_error && <p className="flex items-center gap-1 text-xs text-danger"><AlertTriangle className="h-3.5 w-3.5" /> {login.last_error}</p>}
+          {login?.status === 'connected' && ov && ov.organizations.length === 0 && (
+            <p className="flex items-start gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              This Zoho sign-in ({DC_LABEL[app?.data_center ?? ''] ?? app?.data_center}) has no Zoho Books organizations. Sign in with the Zoho login you use to open Books, on the data center your Books address shows (books.zoho.in is India, books.zoho.com is US). The API client must work on that data center too.</p>
+          )}
           {login && <p className="text-xs text-muted-foreground">Signed in {fmtDateTime(login.connected_at)}{login.organizations_at ? ` · list read ${fmtDateTime(login.organizations_at)}` : ''}</p>}
         </div>
 

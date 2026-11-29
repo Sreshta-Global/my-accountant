@@ -48,6 +48,9 @@ class FakeZoho:
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
         q = {k: v for k, v in url.params.items()}
+        if url.host == "accounts.zoho.in":
+            assert not ({"client_secret", "refresh_token", "code", "token"} & set(q)), "secrets must not go in the URL"
+            q.update(parse_qs(req.content.decode()) and {k: v[0] for k, v in parse_qs(req.content.decode()).items()})
         path = url.path
         body = None
         if req.method == "POST" and req.headers.get("content-type", "").startswith("application/json"):
