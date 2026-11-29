@@ -236,9 +236,10 @@ def callback(request: Request):
             ids = {o["organization_id"] for o in found}
             existing = logins_for(db, st["firm"])
             login = next((lg for lg in existing if st.get("login") and lg.id == st["login"]), None)
+            same = None
             if login is None:  # the same Zoho account signing in again is recognised by what it sees
-                login = next((lg for lg in existing if lg.accounts_domain == tok["accounts_domain"] and ids
-                              and {o["organization_id"] for o in lg.organizations or []} == ids), None)
+                same = login = next((lg for lg in existing if lg.accounts_domain == tok["accounts_domain"] and ids
+                                     and {o["organization_id"] for o in lg.organizations or []} == ids), None)
             if login is None:
                 login = ZohoLogin(firm_id=st["firm"], connected_by=user.id, api_domain="", accounts_domain="", refresh_token_enc="")
                 db.add(login)
@@ -247,7 +248,7 @@ def callback(request: Request):
             login.refresh_token_enc, login.access_token_enc, login.access_expires_at = probe.refresh_token_enc, probe.access_token_enc, probe.access_expires_at
             login.status, login.connected_by, login.connected_at, login.last_error = "connected", user.id, datetime.now(timezone.utc), None
             login.scopes = zc.SCOPES
-            if st.get("label"):
+            if st.get("label") and not same:  # adding another account but Zoho signed in the one already here: keep its name
                 login.label = st["label"]
             login.organizations, login.organizations_at = found, datetime.now(timezone.utc)
             db.flush()
@@ -256,11 +257,14 @@ def callback(request: Request):
                 if c.zoho_org_id in ids:
                     c.login_id = login.id
             audit(db, user, "zoho.connect", "zoho_login", login.id,
-                  after={"organizations": len(found), "api_domain": login.api_domain, "label": login.label})
+                  after={"organizations": len(found), "api_domain": login.api_domain, "label": login.label, "same_account": bool(same)})
+            same_label = _label(login) if same else None
         except (zc.ZohoError, httpx.HTTPError) as e:
             db.rollback()  # keep no half-made sign-in
             return _back(zoho="error", msg=str(_zerr(e).detail))
         n = len(found)
+    if same_label:
+        return _back(zoho="same", account=same_label, n=str(n))
     return _back(zoho="connected", n=str(n))
 
 

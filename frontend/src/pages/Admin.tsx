@@ -28,7 +28,9 @@ export function AdminPage() {
   useEffect(() => {
     const z = params.get('zoho')
     if (!z) return
-    setMsg(z === 'error' ? `Zoho: ${params.get('msg') ?? 'sign-in failed'}` : ZOHO_BACK[z] ?? '')
+    setMsg(z === 'error' ? `Zoho: ${params.get('msg') ?? 'sign-in failed'}`
+      : z === 'same' ? `Zoho signed in the account already connected here (${params.get('account') ?? ''}), not a new one: your browser was still signed in to it. To add another Zoho ID, sign out at accounts.zoho.com (or use a private window), then Add another Zoho account again.`
+      : ZOHO_BACK[z] ?? '')
     setParams({}, { replace: true })
   }, [params, setParams])
 

@@ -745,11 +745,13 @@ def test_second_zoho_account(c, admin, staff, org, zoho):
     assert st["status"] == "connected" and st["login_label"] == "mshco (US)"
     assert c.post(f"/api/orgs/{other['org_id']}/zoho/sync", headers=admin).status_code == 200
     assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "connected"
-    # signing in again to the US account doesn't add a third
-    url = c.post("/api/admin/zoho/connect", headers=admin, json={"data_center": "com"}).json()["url"]
-    c.get("/api/zoho/callback", params={"code": "us-code", "state": parse_qs(urlparse(url).query)["state"][0],
-                                        "accounts-server": "https://accounts.zoho.com"}, follow_redirects=False)
-    assert len(c.get("/api/admin/zoho", headers=admin).json()["logins"]) == 2
+    # "add another" that Zoho answers with the US account already here: no third, its name kept, and the user is told
+    url = c.post("/api/admin/zoho/connect", headers=admin, json={"data_center": "in", "label": "someone else"}).json()["url"]
+    r = c.get("/api/zoho/callback", params={"code": "us-code", "state": parse_qs(urlparse(url).query)["state"][0],
+                                            "accounts-server": "https://accounts.zoho.com"}, follow_redirects=False)
+    assert "zoho=same" in r.headers["location"] and "mshco" in r.headers["location"]
+    ov = c.get("/api/admin/zoho", headers=admin).json()
+    assert [lg["label"] for lg in ov["logins"]] == [india["label"], "mshco (US)"]
     # signing out of one leaves the other
     ov = c.delete(f"/api/admin/zoho/logins/{us['id']}", headers=admin).json()
     assert [lg["id"] for lg in ov["logins"]] == [india["id"]]

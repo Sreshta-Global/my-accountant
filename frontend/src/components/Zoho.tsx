@@ -89,7 +89,7 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
                 <Input className="h-8 text-xs" value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })} placeholder="sreshtaglobal (India)" /></div>
               <Button size="sm" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
               <Button size="sm" disabled={connect.isPending} onClick={() => connect.mutate({ data_center: add.data_center, label: add.label || undefined })}>Sign in at Zoho</Button>
-              <p className="basis-full text-muted-foreground">Sign in on Zoho's page with the Zoho ID you want to add. Accounts already connected stay connected.</p>
+              <p className="basis-full text-muted-foreground">Sign in on Zoho's page with the Zoho ID you want to add. Accounts already connected stay connected. If this browser is still signed in to Zoho with another ID, Zoho uses that one without asking: sign out at accounts.zoho.com first, or use a private window.</p>
             </div>
           )}
           {logins.map((lg) => <ZohoLoginRow key={lg.id} lg={lg} ov={ov!} canSignIn={canSignIn} onConnect={(b) => connect.mutate(b)} onOv={setOv} onMsg={onMsg} />)}
