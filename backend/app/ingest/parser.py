@@ -74,7 +74,10 @@ def read_table(path: Path, sheet: str | int | None = None) -> list[list[Any]]:
         return rows
     if suffix in (".csv", ".txt"):
         text = path.read_bytes().decode("utf-8-sig", errors="replace")
-        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|") if text.strip() else csv.excel
+        try:
+            dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
+        except csv.Error:
+            dialect = csv.excel
         return [row for row in csv.reader(io.StringIO(text), dialect)]
     raise ProfileError(f"Unsupported file type {suffix}. Use .xlsx or .csv")
 

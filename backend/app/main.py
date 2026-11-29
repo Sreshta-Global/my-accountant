@@ -1,0 +1,27 @@
+import logging
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+import app.jobs.tasks  # noqa: F401  (registers background tasks)
+from app.api import admin, audit_log, auth, files, reco
+from app.core.config import get_settings
+
+logging.basicConfig(level=logging.INFO)
+
+settings = get_settings()
+app = FastAPI(title="My Accountant API", version="0.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+for r in (auth.router, admin.router, files.router, reco.router, audit_log.router):
+    app.include_router(r)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}

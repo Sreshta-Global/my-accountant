@@ -6,7 +6,8 @@ table carries firm_id, and client-level tables also carry client_id, so row-leve
 security and permission checks can be enforced on every row.
 """
 
-from datetime import date, datetime, timezone
+import datetime as dt
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (
@@ -212,7 +213,7 @@ class Record(Base):
     session_id: Mapped[int] = mapped_column(ForeignKey("reco_sessions.id", ondelete="CASCADE"))
     side: Mapped[str] = mapped_column(String(1))  # L | R
     row_no: Mapped[int] = mapped_column(Integer)
-    date: Mapped[date | None] = mapped_column(Date)
+    date: Mapped[dt.date | None] = mapped_column(Date)
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
     reference: Mapped[str | None] = mapped_column(String(120))
     description: Mapped[str | None] = mapped_column(Text)

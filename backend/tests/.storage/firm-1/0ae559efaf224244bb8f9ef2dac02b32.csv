@@ -1,0 +1,7 @@
+Date,Invoice No,Customer Name,Invoice Amt,UPI TBDS,Card,Cash
+01-10-2026,INV-D-1,Mr. Ravi Kumar,1000,1000,,
+01-10-2026,INV-D-2,Ms. Anita Rao,2500,,2500,
+01-10-2026,INV-D-3,Mr. Paid Already,700,700,,
+02-10-2026,INV-D-4,Mr. Chethan Kumar,174800,,174800,
+02-10-2026,INV-D-5,Mr. Renumbered Person,3300,3300,,
+02-10-2026,INV-D-6,Mr. Cash Only,900,,,900

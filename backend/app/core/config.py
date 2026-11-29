@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # Owner role, used only by migrations and the seed script.
     database_admin_url: str = "postgresql+psycopg://myacc_owner:myacc_owner@localhost:5432/my_accountant"
 
-    jwt_secret: str = "dev-only-change-me"
+    jwt_secret: str = "dev-only-change-me-in-every-real-environment"
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 60 * 10
 
