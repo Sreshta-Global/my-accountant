@@ -140,6 +140,16 @@ def _open_docs(z: ZohoClient, path: str, key: str, filters: list[str]) -> list[d
     return [r for r in seen.values() if _amt(r.get("balance")) > 0]
 
 
+def is_deposit(t: dict) -> bool:
+    """Money into the bank. Zoho books from the bank account's side: a deposit is a debit to the bank, a withdrawal a credit."""
+    tt = str(t.get("transaction_type") or "").lower()
+    if "deposit" in tt:
+        return True
+    if "withdraw" in tt:
+        return False
+    return str(t.get("debit_or_credit") or "").lower() == "debit"
+
+
 def load_bank_session(db: Session, s: BankSession, z: ZohoClient, progress=lambda p, m: None) -> dict:
     bank = db.get(DepositAccount, s.bank_account_id)
     if not bank or not bank.external_account_id:
@@ -151,7 +161,7 @@ def load_bank_session(db: Session, s: BankSession, z: ZohoClient, progress=lambd
     lines = []
     for k, t in enumerate(txs, start=1):
         amt = _amt(t.get("amount"))
-        credit = (t.get("debit_or_credit") or "").lower() == "credit"
+        credit = is_deposit(t)
         text = " ".join(filter(None, [t.get("description"), t.get("payee")]))
         n = read_narration(text)
         lines.append(BankLine(firm_id=s.firm_id, client_id=s.client_id, session_id=s.id, row_no=k, date=_d(t.get("date")),
@@ -171,4 +181,5 @@ def load_bank_session(db: Session, s: BankSession, z: ZohoClient, progress=lambd
     db.add_all(lines + items)
     db.flush()
     return {"lines": len(lines), "credits": sum(1 for l in lines if l.direction == "CR"), "debits": sum(1 for l in lines if l.direction == "DR"),
-            "open_invoices": sum(1 for i in items if i.kind == "INV"), "open_bills": sum(1 for i in items if i.kind == "BILL"), "source": "zoho"}
+            "open_invoices": sum(1 for i in items if i.kind == "INV"), "open_bills": sum(1 for i in items if i.kind == "BILL"), "source": "zoho",
+            "directions": 2}  # 2: deposits read as Zoho debits (sessions without it had deposits and withdrawals swapped)

@@ -110,11 +110,12 @@ class FakeZoho:
         if p == "/banktransactions":
             assert q.get("account_id") == "B1" and q.get("filter_by") == "Status.Uncategorized"
             return ok(banktransactions=[
-                {"transaction_id": "T1", "date": "2026-10-05", "amount": 11800, "debit_or_credit": "credit",
+                # Zoho books from the bank's side: a deposit is a debit, a withdrawal a credit
+                {"transaction_id": "T1", "date": "2026-10-05", "amount": 11800, "debit_or_credit": "debit",
                  "description": "NEFT CR-HDFC0000123-ACME TRADING PVT LTD-HORIZON-N1234567890 INV-101"},
-                {"transaction_id": "T2", "date": "2026-10-08", "amount": 17.70, "debit_or_credit": "debit",
+                {"transaction_id": "T2", "date": "2026-10-08", "amount": 17.70, "debit_or_credit": "credit", "transaction_type": "withdrawal",
                  "description": "SMS CHARGES FOR SEP 2026"},
-                {"transaction_id": "T3", "date": "2026-10-10", "amount": 412, "debit_or_credit": "credit",
+                {"transaction_id": "T3", "date": "2026-10-10", "amount": 412, "debit_or_credit": "debit", "transaction_type": "deposit",
                  "description": "CREDIT INTEREST CAPITALISED"}], page_context={"has_more_page": False})
         if p == "/invoices":
             inv = {"invoice_id": "I1", "invoice_number": "INV-101", "customer_name": "Acme Trading Pvt Ltd", "customer_id": "C1",
@@ -335,7 +336,7 @@ def test_banking_from_zoho_and_post(c, admin, staff, org, zoho):
     s = wait(c, admin, f"/api/bank-sessions/{r.json()['id']}")
     assert s["status"] == "ready", s
     sid = s["id"]
-    assert s["stats"]["load"] == {"lines": 3, "credits": 2, "debits": 1, "open_invoices": 1, "open_bills": 0, "source": "zoho"}
+    assert s["stats"]["load"] == {"lines": 3, "credits": 2, "debits": 1, "open_invoices": 1, "open_bills": 0, "source": "zoho", "directions": 2}
     rv = c.get(f"/api/bank-sessions/{sid}/review", headers=admin).json()
     assert [m["items"][0]["number"] for m in rv["matches"]] == ["INV-101"]
     lines = {l["narration"][:6]: l for l in rv["lines"]}
@@ -727,3 +728,11 @@ def test_hsn_codes_and_map():
     assert suggest(["998719"], accs)[0].id == 1
     assert suggest(["998221"], accs)[0].id == 2  # by the stem when the exact name isn't in the chart
     assert suggest(["997212"], accs) is None  # rent: no such account, so no guess
+
+
+def test_zoho_bank_direction():
+    from app.zoho.sync import is_deposit
+
+    assert is_deposit({"debit_or_credit": "debit"}) and not is_deposit({"debit_or_credit": "credit"})
+    assert is_deposit({"transaction_type": "deposit", "debit_or_credit": "credit"})  # the type wins when Zoho gives one
+    assert not is_deposit({"transaction_type": "withdrawal", "debit_or_credit": "debit"})

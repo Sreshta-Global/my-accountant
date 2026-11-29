@@ -501,6 +501,8 @@ def export(sid: int, body: ExportIn, ctx: Ctx = Depends(current_ctx)):
     s = _session(ctx, sid, "post")
     if body.kind not in KINDS or body.format not in ("xlsx", "csv"):
         raise HTTPException(400, "Unknown sheet or format")
+    if s.source == "zoho" and ((s.stats or {}).get("load") or {}).get("directions") != 2:
+        raise HTTPException(409, "This session was loaded before a fix and has deposits and withdrawals swapped; start a new session from Zoho")
     _check_bank(ctx, s)
     rows, problems, matches, lines = _build(ctx, s, body.kind)
     if not rows:

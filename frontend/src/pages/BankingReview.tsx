@@ -71,6 +71,11 @@ export function BankingReviewPage() {
           {s.files.invoices ? ` · invoices: ${s.files.invoices}` : ''}{s.files.bills ? ` · bills: ${s.files.bills}` : ''}
         </p>
       </div>
+      {s.source === 'zoho' && s.status === 'ready' && s.stats?.load?.directions !== 2 && (
+        <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">
+          This session was loaded from Zoho before a fix, so its deposits and withdrawals are swapped. Don't use it: start a new session from Zoho (Banking › New › From Zoho). Posting and sheets are blocked here.
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
         <Stat label="Bank lines" value={st.lines ?? 0} sub={`in ${money(st.credits)} · out ${money(st.debits)}`} />
         <Stat label="Matched to invoices / bills" value={(st.matches_proposed ?? 0) + (st.matches_accepted ?? 0)} sub={`${st.matches_accepted ?? 0} accepted`} tone="high" />

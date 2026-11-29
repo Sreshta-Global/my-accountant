@@ -94,6 +94,8 @@ def bank_plan(db: Session, s: BankSession) -> list[Item]:
     out: list[Item] = []
     no_bank = None if bank and bank.external_account_id else "The bank account has no Zoho id; run Sync from Zoho in Admin"
     from_file = None if s.source == "zoho" else "This session was read from a file; start it from Zoho to post directly, or use the sheets"
+    if s.source == "zoho" and ((s.stats or {}).get("load") or {}).get("directions") != 2:
+        from_file = "This session was loaded before a fix and has deposits and withdrawals swapped; start a new session from Zoho"
     matches = db.scalars(select(BankMatch).where(BankMatch.session_id == s.id, BankMatch.status.in_(("accepted", "posted")),
                                                  BankMatch.export_id.is_(None)).order_by(BankMatch.id)).all()
     in_match = set()
