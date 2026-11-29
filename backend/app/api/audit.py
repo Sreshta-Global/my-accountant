@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import delete, select
@@ -291,3 +291,250 @@ def put_rules(body: RulesIn, ctx: Ctx = Depends(current_ctx)):
     audit(ctx.db, ctx.user, "audit.itc_rules", "firm", fid, before={"off": [r["code"] for r in before if not r["is_active"]]},
           after={"off": sorted(body.off), "own": [r for r in after if not r["builtin"]]})
     return after
+
+
+# ---- GST returns vs books ----------------------------------------------------------------------
+RETURN_EXT = {".json", ".xlsx", ".xlsm", ".pdf"}
+MAX_RETURNS = 120
+
+
+def _file_out(f) -> dict:
+    t = (f.data or {}).get("tables") or {}
+    return {"id": f.id, "kind": f.kind, "period": f.period, "fy": f.fy, "gstin": f.gstin, "source": f.source, "filename": f.filename,
+            "warnings": f.warnings or [], "tables": sorted(t), "docs": len((f.data or {}).get("docs") or []),
+            "created_at": f.created_at.isoformat()}
+
+
+def _expand_returns(name: str, data: bytes) -> list[tuple[str, bytes]]:
+    import io
+    import zipfile
+    from pathlib import Path
+
+    if Path(name).suffix.lower() != ".zip":
+        return [(name, data)]
+    out = []
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for info in z.infolist():
+            n = Path(info.filename).name
+            if not info.is_dir() and not n.startswith(".") and "__MACOSX" not in info.filename and Path(n).suffix.lower() in RETURN_EXT:
+                out.append((n, z.read(info)))
+    return out
+
+
+@router.post("/clients/{client_id}/gst-returns")
+async def upload_returns(client_id: int, org_id: int = Form(...), files: list[UploadFile] = File(...), ctx: Ctx = Depends(current_ctx)):
+    """A folder (or files, or a zip) of GSTR-1, GSTR-3B, GSTR-2A and GSTR-2B returns, any months: each is read and kept."""
+    from pathlib import Path
+
+    from app.audit.recon import fy_of_period
+    from app.audit.returns import read_return
+    from app.core.config import get_settings as app_settings
+    from app.core.storage import scan_for_viruses, storage
+    from app.ingest.parser import ProfileError
+    from app.models import ReturnFile, Upload
+
+    require(ctx, client_id, MOD, "prepare")
+    org = ctx.db.get(Org, org_id)
+    if not org or org.client_id != client_id:
+        raise HTTPException(400, "Org does not belong to this client")
+    client = ctx.db.get(Client, client_id)
+    limit = app_settings().max_upload_mb * 1024 * 1024
+    items: list[tuple[str, bytes]] = []
+    skipped: list[dict] = []
+    for f in files:
+        data = await f.read()
+        name = Path(f.filename or "file").name
+        if len(data) > limit:
+            skipped.append({"filename": name, "reason": f"larger than {app_settings().max_upload_mb} MB"})
+            continue
+        if Path(name).suffix.lower() not in RETURN_EXT | {".zip"} or name.startswith("."):
+            skipped.append({"filename": name, "reason": "not a JSON, Excel or PDF"})
+            continue
+        items.extend(_expand_returns(name, data))
+    if len(items) > MAX_RETURNS:
+        raise HTTPException(400, f"At most {MAX_RETURNS} returns at a time")
+    added = []
+    for name, data in items:
+        key, sha = storage.save(ctx.user.firm_id or 0, name, data)
+        try:
+            r = read_return(storage.path(key))
+        except ProfileError as e:
+            skipped.append({"filename": name, "reason": str(e)})
+            continue
+        except Exception:  # noqa: BLE001 - a damaged or renamed file
+            skipped.append({"filename": name, "reason": "couldn't be read; download it again from the GST portal"})
+            continue
+        warn = list(r["warnings"])
+        if client and client.gstin and r["gstin"] and r["gstin"] != client.gstin:
+            warn.append(f"GSTIN {r['gstin']} is not {client.name}'s ({client.gstin})")
+        u = Upload(firm_id=ctx.user.firm_id, client_id=client_id, filename=name, storage_key=key, sha256=sha, size=len(data),
+                   scan_status=scan_for_viruses(data), uploaded_by=ctx.user.id)
+        ctx.db.add(u)
+        ctx.db.flush()
+        rf = ReturnFile(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, kind=r["kind"], period=r["period"],
+                        fy=fy_of_period(r["period"]) if r["period"] else None, gstin=r["gstin"], source=r["source"], filename=name[:255],
+                        upload_id=u.id, data={"tables": r["tables"], "docs": r["docs"]}, warnings=warn, uploaded_by=ctx.user.id)
+        ctx.db.add(rf)
+        ctx.db.flush()
+        added.append(rf)
+    audit(ctx.db, ctx.user, "audit.returns_upload", "org", org.id, client_id=client_id, org_id=org.id,
+          after={"added": [{"file": f.filename, "kind": f.kind, "period": f.period} for f in added], "skipped": skipped})
+    return {"added": [_file_out(f) for f in added], "skipped": skipped}
+
+
+@router.get("/orgs/{org_id}/gst-returns")
+def list_returns(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    from app.models import ReturnFile
+
+    o = _org(ctx, org_id, "view")
+    fs = list(ctx.db.scalars(select(ReturnFile).where(ReturnFile.org_id == o.id).order_by(ReturnFile.period, ReturnFile.kind, ReturnFile.id)))
+    latest = {}
+    for f in fs:
+        latest[(f.kind, f.period)] = f.id
+    return [{**_file_out(f), "replaced": latest.get((f.kind, f.period)) != f.id} for f in fs]
+
+
+@router.delete("/gst-returns/{fid}")
+def delete_return(fid: int, ctx: Ctx = Depends(current_ctx)):
+    from app.models import ReturnFile
+
+    f = ctx.db.get(ReturnFile, fid)
+    if not f:
+        raise HTTPException(404, "Return not found")
+    require(ctx, f.client_id, MOD, "prepare")
+    audit(ctx.db, ctx.user, "audit.returns_delete", "return_file", f.id, client_id=f.client_id, org_id=f.org_id,
+          before={"file": f.filename, "kind": f.kind, "period": f.period})
+    ctx.db.delete(f)
+    return {"deleted": fid}
+
+
+class RecoIn(BaseModel):
+    org_id: int
+    fy: str
+
+
+def _reco(ctx: Ctx, rid: int, action: str = "view"):
+    from app.models import ReturnReco
+
+    r = ctx.db.get(ReturnReco, rid)
+    if not r:
+        raise HTTPException(404, "Reconciliation not found")
+    require(ctx, r.client_id, MOD, action)
+    return r
+
+
+def _reco_out(ctx: Ctx, r, full: bool = False) -> dict:
+    from app.audit.recon import annual_rows
+
+    job = ctx.db.get(Job, r.job_id) if r.job_id else None
+    org = ctx.db.get(Org, r.org_id)
+    out = {"id": r.id, "client_id": r.client_id, "org_id": r.org_id, "org_name": org.name if org else None, "fy": r.fy, "status": r.status,
+           "stats": r.stats or {}, "created_at": r.created_at.isoformat(),
+           "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None}
+    if full and r.result:
+        out["result"] = {**r.result, "annual_rows": annual_rows(r.result.get("annual") or {}, r.overrides)}
+    return out
+
+
+@router.get("/clients/{client_id}/gst-recos")
+def list_recos(client_id: int, ctx: Ctx = Depends(current_ctx)):
+    from app.models import ReturnReco
+
+    require(ctx, client_id, MOD, "view")
+    return [_reco_out(ctx, r) for r in ctx.db.scalars(select(ReturnReco).where(ReturnReco.client_id == client_id).order_by(ReturnReco.id.desc()))]
+
+
+@router.post("/clients/{client_id}/gst-recos")
+def start_reco(client_id: int, body: RecoIn, ctx: Ctx = Depends(current_ctx)):
+    from app.models import ReturnReco
+
+    require(ctx, client_id, MOD, "prepare")
+    org = ctx.db.get(Org, body.org_id)
+    if not org or org.client_id != client_id:
+        raise HTTPException(400, "Org does not belong to this client")
+    if not re.fullmatch(r"\d{4}-\d{2}", body.fy) or int(body.fy[5:]) != (int(body.fy[:4]) + 1) % 100:
+        raise HTTPException(400, "Financial year should look like 2025-26")
+    if not conn_for(ctx.db, org.id):
+        raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books); the books are read from Zoho")
+    if ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.status == "running")) or \
+            ctx.db.scalar(select(AuditRun).where(AuditRun.org_id == org.id, AuditRun.status == "running")):
+        raise HTTPException(409, "Something is already reading this org's books; wait for it to finish")
+    prev = ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.fy == body.fy).order_by(ReturnReco.id.desc()))
+    job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="returns_reco", created_by=ctx.user.id, message="Queued")
+    ctx.db.add(job)
+    ctx.db.flush()
+    r = ReturnReco(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, fy=body.fy, status="running", job_id=job.id,
+                   created_by=ctx.user.id, overrides=(prev.overrides if prev else None), stats={})
+    ctx.db.add(r)
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "audit.returns_reco", "return_reco", r.id, client_id=client_id, org_id=org.id, after={"fy": body.fy})
+    ctx.db.commit()
+    set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
+    enqueue(job.id, ctx.user.firm_id)
+    ctx.db.refresh(r)
+    return _reco_out(ctx, r)
+
+
+@router.get("/gst-recos/{rid}")
+def get_reco(rid: int, ctx: Ctx = Depends(current_ctx)):
+    return _reco_out(ctx, _reco(ctx, rid), full=True)
+
+
+class LineIn(BaseModel):
+    cgst: float | None = None
+    sgst: float | None = None
+    igst: float | None = None
+    note: str = ""
+
+
+class OverridesIn(BaseModel):
+    lines: dict[str, LineIn | None]  # line number -> values, or null to go back to the worked-out figure
+
+
+@router.put("/gst-recos/{rid}/annual")
+def put_annual(rid: int, body: OverridesIn, ctx: Ctx = Depends(current_ctx)):
+    from app.audit.recon import LINES
+
+    r = _reco(ctx, rid, "prepare")
+    editable = {no for no, _, op in LINES if op != "="}
+    ov = dict(r.overrides or {})
+    for no, v in body.lines.items():
+        if no not in editable:
+            raise HTTPException(400, f"Line {no} can't be changed")
+        if v is None:
+            ov.pop(no, None)
+        else:
+            if not v.note.strip():
+                raise HTTPException(400, f"Say why line {no} is changed")
+            ov[no] = {"cgst": v.cgst, "sgst": v.sgst, "igst": v.igst, "note": v.note.strip()[:500],
+                      "by": ctx.user.name, "at": datetime.now(timezone.utc).isoformat()}
+    audit(ctx.db, ctx.user, "audit.itc_statement", "return_reco", r.id, client_id=r.client_id, org_id=r.org_id,
+          before=r.overrides, after=ov)
+    r.overrides = ov
+    ctx.db.flush()
+    return _reco_out(ctx, r, full=True)
+
+
+@router.get("/gst-recos/{rid}/excel")
+def reco_excel(rid: int, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import recon_excel
+
+    r = _reco(ctx, rid)
+    if r.status not in ("ready", "partial") or not r.result:
+        raise HTTPException(409, f"The reconciliation is {r.status}")
+    client, org = ctx.db.get(Client, r.client_id), ctx.db.get(Org, r.org_id)
+    data = recon_excel.workbook(r, client.name if client else "", org.name if org else "", client.gstin if client else "")
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"GST_returns_vs_books_{client.name if client else ''}_FY{r.fy}").strip("_")
+    audit(ctx.db, ctx.user, "audit.returns_excel", "return_reco", r.id, client_id=r.client_id, org_id=r.org_id)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})
+
+
+@router.delete("/gst-recos/{rid}")
+def delete_reco(rid: int, ctx: Ctx = Depends(current_ctx)):
+    r = _reco(ctx, rid, "prepare")
+    if r.status == "running":
+        raise HTTPException(409, "It is still running")
+    audit(ctx.db, ctx.user, "audit.returns_reco_delete", "return_reco", r.id, client_id=r.client_id, org_id=r.org_id, before={"fy": r.fy})
+    ctx.db.delete(r)
+    return {"deleted": rid}

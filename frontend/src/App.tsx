@@ -4,6 +4,7 @@ import { getToken } from './lib/api'
 import { AdminPage } from './pages/Admin'
 import { AuditPage } from './pages/Audit'
 import { AuditChecksPage, AuditRunPage } from './pages/AuditChecks'
+import { GstRecoPage } from './pages/GstReturns'
 import { BankingListPage } from './pages/BankingList'
 import { BankingReviewPage } from './pages/BankingReview'
 import { BillsListPage } from './pages/BillsList'
@@ -44,6 +45,7 @@ export default function App() {
         <Route path="/compliance" element={<Navigate to="/audit" replace />} />
         <Route path="/audit" element={<AuditChecksPage />} />
         <Route path="/audit/runs/:id" element={<AuditRunPage />} />
+        <Route path="/audit/returns/:id" element={<GstRecoPage />} />
         <Route path="/statements" element={<ComingSoon title="Financial statements" phase="Phase 5" text="Schedule III statements from the Trial Balance, and the Tally connector." />} />
         <Route path="/audit-log" element={<AuditPage />} />
         <Route path="/admin" element={<AdminPage />} />

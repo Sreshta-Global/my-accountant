@@ -25,7 +25,10 @@ MAX_CALLS = 1500  # per run; Zoho's smallest paid plans allow 2,000 calls a day
 PER_MINUTE = 80  # Zoho allows 100 a minute per org
 SKIP_STATUS = {"void", "draft"}
 LIST = {"bill": ("/bills", "bills", "bill_id"), "invoice": ("/invoices", "invoices", "invoice_id"),
-        "expense": ("/expenses", "expenses", "expense_id")}
+        "expense": ("/expenses", "expenses", "expense_id"), "creditnote": ("/creditnotes", "creditnotes", "creditnote_id"),
+        "vendorcredit": ("/vendorcredits", "vendor_credits", "vendor_credit_id")}
+DETAIL = {"vendorcredit": "vendor_credit"}  # the key Zoho answers a single document under, where it isn't the kind
+PURCHASE = ("bill", "expense", "vendorcredit")
 
 
 class OutOfCalls(Exception):
@@ -96,8 +99,8 @@ def normalise(kind: str, d: dict) -> dict:
         for ln in lines:
             if ln["itc"] is None and "is_itc_eligible" in d:
                 ln["itc"] = "eligible" if d.get("is_itc_eligible") else "ineligible_others"
-    party = d.get("vendor_name") if kind in ("bill", "expense") else d.get("customer_name")
-    party_id = d.get("vendor_id") if kind in ("bill", "expense") else d.get("customer_id")
+    party = d.get("vendor_name") if kind in PURCHASE else d.get("customer_name")
+    party_id = d.get("vendor_id") if kind in PURCHASE else d.get("customer_id")
     total = num(d.get("total"))
     pays = [{"date": p["date"], "amount": r2(p["amount"] * fx)} for p in _money_rows(d.get("payments"))]
     credits = [{"date": p["date"], "amount": r2(p["amount"] * fx)} for p in _money_rows(d.get("credits") or d.get("vendor_credits"))]
@@ -105,7 +108,8 @@ def normalise(kind: str, d: dict) -> dict:
     tax_total = num(d.get("tax_total")) * fx if d.get("tax_total") not in (None, "") else sum(ln["tax"] for ln in lines)
     return {
         "kind": kind, "id": str(d.get(LIST[kind][2]) or ""),
-        "number": str(d.get("bill_number") or d.get("invoice_number") or d.get("reference_number") or ""),
+        "number": str(d.get("bill_number") or d.get("invoice_number") or d.get("creditnote_number") or d.get("vendor_credit_number")
+                      or d.get("reference_number") or ""),
         "date": day(d.get("date")), "due_date": day(d.get("due_date")), "status": str(d.get("status") or "").lower(),
         "party": party or "", "party_id": str(party_id or ""), "gstin": d.get("gst_no") or "",
         "treatment": str(d.get("gst_treatment") or "").lower(), "pos": d.get("place_of_supply") or d.get("destination_of_supply") or "",
@@ -114,7 +118,21 @@ def normalise(kind: str, d: dict) -> dict:
         "lines": lines, "payments": pays, "credits": credits,
         "text": " ".join(str(d.get(k) or "") for k in ("notes", "terms", "reference_number")) + " " + _custom_text(d),
         "created": day(d.get("created_time")), "modified": str(d.get("last_modified_time") or ""),
+        "heads": _heads(d.get("taxes"), fx),
     }
+
+
+def _heads(taxes, fx: float) -> dict | None:
+    """The document's tax split as Zoho states it (taxes: [{tax_name, tax_amount}]), or None when it doesn't."""
+    if not taxes:
+        return None
+    out = {"igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0}
+    for t in taxes:
+        n, a = str(t.get("tax_name") or "").lower(), num(t.get("tax_amount")) * fx
+        head = "cess" if "cess" in n else "igst" if "igst" in n else "cgst" if "cgst" in n else "sgst" if ("sgst" in n or "utgst" in n) else None
+        if head:
+            out[head] = r2(out[head] + a)
+    return out if any(out.values()) else None
 
 
 # ---- reading from Zoho ----------------------------------------------------------------------
@@ -168,7 +186,7 @@ class Reader:
             self.pending += 1
             return have.data if have else None
         try:
-            d = (self._call(self.z.get, f"{LIST[kind][0]}/{zid}") or {}).get(kind) or {}
+            d = (self._call(self.z.get, f"{LIST[kind][0]}/{zid}") or {}).get(DETAIL.get(kind, kind)) or {}
             n = normalise(kind, d or row)
             paid = n["total"] - n["balance"]
             if kind in ("bill", "invoice") and "payments" not in d and paid > 0.5:

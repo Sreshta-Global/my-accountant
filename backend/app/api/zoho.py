@@ -103,13 +103,15 @@ def _orgs_of(o: list[dict]) -> list[dict]:
              "is_default": bool(x.get("is_default_org"))} for x in o]
 
 
-SCOPE_LABELS = {"ZohoBooks.contacts.CREATE": "create vendors and customers", "ZohoBooks.invoices.CREATE": "create sales invoices"}
+SCOPE_LABELS = {"ZohoBooks.contacts.CREATE": "create vendors and customers", "ZohoBooks.invoices.CREATE": "create sales invoices",
+                "ZohoBooks.creditnotes.READ": "read credit notes", "ZohoBooks.debitnotes.READ": "read vendor credits"}
+LATER = {"ZohoBooks.contacts.CREATE", "ZohoBooks.invoices.CREATE", "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ"}
 
 
 def missing_scopes(login: ZohoLogin) -> list[str]:
     """Permissions the app now asks for that this sign-in wasn't granted (it predates them)."""
     # sign-ins from before this was recorded had the list as it was then: everything except creating vendors and invoices
-    have = set(login.scopes.split(",")) if login.scopes else set(zc.SCOPES.split(",")) - {"ZohoBooks.contacts.CREATE", "ZohoBooks.invoices.CREATE"}
+    have = set(login.scopes.split(",")) if login.scopes else set(zc.SCOPES.split(",")) - LATER
     return [SCOPE_LABELS.get(s, s) for s in zc.SCOPES.split(",") if s not in have]
 
 

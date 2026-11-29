@@ -736,6 +736,45 @@ class AuditFinding(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ReturnFile(Base):
+    """A GST return uploaded for the returns-vs-books reconciliation (GSTR-1, GSTR-3B, GSTR-2A or GSTR-2B), as read."""
+
+    __tablename__ = "return_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))  # GSTR1 | GSTR3B | GSTR2A | GSTR2B
+    period: Mapped[str | None] = mapped_column(String(7))  # YYYY-MM, the return period
+    fy: Mapped[str | None] = mapped_column(String(7))  # 2025-26
+    gstin: Mapped[str | None] = mapped_column(String(15))
+    source: Mapped[str] = mapped_column(String(10))  # json | excel | pdf
+    filename: Mapped[str] = mapped_column(String(255))
+    upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
+    data: Mapped[dict] = mapped_column(JSON)  # {"tables": {...}, "docs": [...]}
+    warnings: Mapped[list | None] = mapped_column(JSON)
+    uploaded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ReturnReco(Base):
+    """A financial year's returns-vs-books reconciliation: month-wise tables and the annual ITC statement."""
+
+    __tablename__ = "return_recos"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    fy: Mapped[str] = mapped_column(String(7))
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | ready | partial | failed
+    result: Mapped[dict | None] = mapped_column(JSON)
+    overrides: Mapped[dict | None] = mapped_column(JSON)  # annual ITC lines changed by hand: {"2": {"cgst":..,"sgst":..,"igst":..,"note":..}}
+    stats: Mapped[dict | None] = mapped_column(JSON)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class AuditSetting(Base):
     """Per org: the LUT numbers filed for each financial year, and whether the invoice template prints the LUT."""
 

@@ -139,16 +139,17 @@ class FakeZoho:
                  "description": "SMS CHARGES FOR SEP 2026"},
                 {"transaction_id": "T3", "date": "2026-10-10", "amount": 412, "debit_or_credit": "debit", "transaction_type": "deposit",
                  "description": "CREDIT INTEREST CAPITALISED"}], page_context={"has_more_page": False})
-        kinds = {"/bills": "bill", "/invoices": "invoice", "/expenses": "expense"}
+        kinds = {"/bills": "bill", "/invoices": "invoice", "/expenses": "expense", "/creditnotes": "creditnote", "/vendorcredits": "vendorcredit"}
+        keys = {"vendorcredit": ("vendor_credits", "vendor_credit")}
         if self.books is not None and p in kinds and q.get("date_start"):
             k = kinds[p]
-            rows = [{kk: v for kk, v in d.items() if kk not in ("line_items", "payments", "notes")} for d in self.books[k].values()
+            rows = [{kk: v for kk, v in d.items() if kk not in ("line_items", "payments", "notes")} for d in self.books.get(k, {}).values()
                     if q["date_start"] <= d["date"] <= q["date_end"]]
-            return ok(**{p[1:]: rows}, page_context={"has_more_page": False})
+            return ok(**{keys.get(k, (p[1:],))[0]: rows}, page_context={"has_more_page": False})
         if self.books is not None and p.count("/") == 2 and "/" + p.split("/")[1] in kinds:
             k, i = kinds["/" + p.split("/")[1]], p.split("/")[2]
-            if i in self.books[k]:
-                return ok(**{k: self.books[k][i]})
+            if i in self.books.get(k, {}):
+                return ok(**{keys.get(k, (None, k))[1]: self.books[k][i]})
         if p == "/invoices":
             inv = {"invoice_id": "I1", "invoice_number": "INV-101", "customer_name": "Acme Trading Pvt Ltd", "customer_id": "C1",
                    "date": "2026-09-28", "total": 11800, "balance": 11800}
@@ -648,7 +649,7 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
         lg = db.scalars(select(ZohoLogin)).one()
         keep, lg.scopes = lg.scopes, None
         db.commit()
-    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors and customers", "create sales invoices"]
+    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors and customers", "create sales invoices", "read credit notes", "read vendor credits"]
     r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin, json=ask)
     assert r.status_code == 409 and "Sign in again" in r.json()["detail"]
     with session_factory()() as db:
@@ -867,7 +868,7 @@ def audit_books():
         _bk("invoice", "AI6", "EXP-6", "2024-06-01", 300, 300, zero(300), party="C8", **usd, notes="LUT ARN AD290324012345X"),
         _bk("invoice", "AI7", "INV-201", "2025-09-01", 13800, 13800,
             [_li(10000, 18, "8471"), _li(1000, 0, "0401", name="Milk", tax_exemption_code="exempt"), _li(1000, 0, "4901", name="Books")],
-            party="C1", tax_total=1800),
+            party="C1", tax_total=1800, place_of_supply="MH"),
     ]
     return {"bill": {b["bill_id"]: b for b in bills}, "expense": {e["expense_id"]: e for e in expenses},
             "invoice": {i["invoice_id"]: i for i in invoices}}
@@ -965,6 +966,161 @@ def test_gst_audit_from_zoho(c, admin, staff, org, zoho):
     c.put("/api/audit/itc-rules", headers=admin, json={"off": [], "own": []})
     assert c.delete(f"/api/audit-runs/{run2['id']}", headers=admin).status_code == 200
     zoho.books = None
+
+
+def _pdf(lines: list[str]) -> bytes:
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    cv = canvas.Canvas(buf, pagesize=A4)
+    y = 800
+    for ln in lines:
+        cv.drawString(30, y, ln)
+        y -= 16
+    cv.save()
+    return buf.getvalue()
+
+
+def returns_folder() -> list[tuple[str, bytes]]:
+    itm = lambda tx, **kw: {"num": 1, "itm_det": {"txval": tx, **kw}}  # noqa: E731
+    r1_sep = {"gstin": BUYER, "fp": "092025",
+              "b2b": [{"ctin": "27AABCA4321K1ZW", "inv": [{"inum": "INV-201", "idt": "01-09-2025", "val": 13800, "pos": "27", "rchrg": "N",
+                                                         "inv_typ": "R", "itms": [itm(10000, rt=18, iamt=1800)]},
+                                                        {"inum": "INV-999", "idt": "20-09-2025", "val": 1180, "pos": "27", "rchrg": "N",
+                                                         "inv_typ": "R", "itms": [itm(1000, rt=18, iamt=180)]}]}],
+              "nil": {"inv": [{"sply_ty": "INTRB2B", "nil_amt": 1000, "expt_amt": 1000, "ngsup_amt": 0}]}}
+    b3_sep = {"gstin": BUYER, "ret_period": "092025",
+              "sup_details": {"osup_det": {"txval": 11000, "iamt": 1980, "camt": 0, "samt": 0, "csamt": 0},
+                              "osup_zero": {"txval": 0, "iamt": 0, "csamt": 0}, "osup_nil_exmp": {"txval": 2000},
+                              "isup_rev": {"txval": 0, "iamt": 0, "camt": 0, "samt": 0, "csamt": 0}, "osup_nongst": {"txval": 0}},
+              "itc_elg": {"itc_avl": [{"ty": "IMPG", "iamt": 0, "csamt": 0}, {"ty": "IMPS", "iamt": 0, "csamt": 0},
+                                      {"ty": "ISRC", "iamt": 0, "camt": 0, "samt": 0, "csamt": 0}, {"ty": "ISD", "iamt": 0, "camt": 0, "samt": 0, "csamt": 0},
+                                      {"ty": "OTH", "iamt": 0, "camt": 90, "samt": 90, "csamt": 0}],
+                          "itc_rev": [{"ty": "RUL", "iamt": 0, "camt": 0, "samt": 0, "csamt": 0}, {"ty": "OTH", "iamt": 0, "camt": 0, "samt": 0, "csamt": 0}],
+                          "itc_net": {"iamt": 0, "camt": 90, "samt": 90, "csamt": 0}}}
+    b3_oct = _pdf(["Form GSTR-3B", f"GSTIN {BUYER}", "Year 2025-26", "Period October",
+                   "3.1 Details of Outward supplies and inward supplies liable to reverse charge",
+                   "(a) Outward taxable supplies (other than zero rated, nil rated and exempted) 1,000.00 180.00 0.00 0.00 0.00",
+                   "(b) Outward taxable supplies (zero rated) 0.00 0.00 0.00 0.00 0.00",
+                   "(c) Other outward supplies (nil rated, exempted) 0.00 0.00 0.00 0.00 0.00",
+                   "(d) Inward supplies (liable to reverse charge) 0.00 0.00 0.00 0.00 0.00",
+                   "(e) Non-GST outward supplies 0.00 0.00 0.00 0.00 0.00",
+                   "4. Eligible ITC", "A. ITC Available (whether in full or part)", "(1) Import of goods 0.00 0.00 0.00 0.00",
+                   "(2) Import of services 0.00 0.00 0.00 0.00", "(3) Inward supplies liable to reverse charge (other than 1 & 2 above)",
+                   "0.00 0.00 0.00 0.00", "(4) Inward supplies from ISD 0.00 0.00 0.00 0.00", "(5) All other ITC 500.00 1,12,000.00 1,12,000.00 0.00",
+                   "B. ITC Reversed", "(1) As per rules 38,42 & 43 of CGST Rules and section 17(5) 0.00 1,12,000.00 1,12,000.00 0.00",
+                   "(2) Others 0.00 0.00 0.00 0.00", "C. Net ITC available (A-B) 500.00 0.00 0.00 0.00",
+                   "5 Values of exempt, nil-rated and non-GST inward supplies"])
+    r1_oct = _pdf(["GSTR-1", f"GSTIN {BUYER}", "Tax Period: October 2025", "4A, 4B, 6B, 6C - B2B, SEZ, DE Invoices",
+                   "Total 1 1,180.00 1,000.00 180.00 0.00 0.00 0.00", "7 - B2C (Others)", "Total 0.00 0.00 0.00 0.00 0.00"])
+    b2b = lambda prd, rows: {"data": {"gstin": BUYER, "rtnprd": prd, "docdata": {"b2b": [  # noqa: E731
+        {"ctin": "27AAJCA1234B1Z9", "trdnm": "Cloud Hosting Co", "inv": rows}], "cdnr": [
+        {"ctin": "27AAJCA1234B1Z9", "trdnm": "Cloud Hosting Co", "nt": [{"ntnum": "VC-1", "typ": "C", "dt": "05-10-2025", "val": 118,
+                                                                       "items": [{"txval": 100, "igst": 18, "cgst": 0, "sgst": 0, "cess": 0}]}]}]
+        if prd == "102025" else []}}}
+    b2b_oct = b2b("102025", [{"inum": "CAR-9", "dt": "01-10-2025", "val": 1024000, "rev": "N", "itcavl": "Y",
+                              "items": [{"txval": 800000, "igst": 0, "cgst": 112000, "sgst": 112000, "cess": 0}]},
+                             {"inum": "OLD-7", "dt": "15-03-2025", "val": 3277.8, "rev": "N", "itcavl": "Y",
+                              "items": [{"txval": 2777.8, "igst": 500, "cgst": 0, "sgst": 0, "cess": 0}]}])
+    b2b_apr = b2b("042026", [{"inum": "LATE-1", "dt": "20-03-2026", "val": 1100, "rev": "N", "itcavl": "Y",
+                              "items": [{"txval": 1000, "igst": 0, "cgst": 50, "sgst": 50, "cess": 0}]}])
+    two_a_sep = {"gstin": BUYER, "fp": "092025", "b2b": [{"ctin": "27AAJCA1234B1Z9", "cfs": "Y", "inv": [
+        {"inum": "MEAL-1", "idt": "10-09-2025", "val": 1180, "pos": "29", "rchrg": "N", "itms": [itm(1000, rt=18, camt=90, samt=90)]}]}]}
+    return [("GSTR1_092025.json", json.dumps(r1_sep).encode()), ("GSTR3B_092025.json", json.dumps(b3_sep).encode()),
+            ("GSTR3B October.pdf", b3_oct), ("GSTR1 Oct 2025.pdf", r1_oct), ("GSTR2B_102025.json", json.dumps(b2b_oct).encode()),
+            ("GSTR2B_042026.json", json.dumps(b2b_apr).encode()), ("GSTR2A_092025.json", json.dumps(two_a_sep).encode()),
+            ("notes.txt", b"hello")]
+
+
+def test_gst_returns_vs_books(c, admin, staff, org, zoho):
+    import io
+    import zipfile
+
+    from openpyxl import load_workbook
+
+    o, cid = org["org"], org["client"]
+    zoho.books = audit_books()
+    zoho.books["creditnote"] = {"CN1": _bk("invoice", "CN1", "CN-1", "2025-09-15", 1180, 0, [_li(1000, 18, "8471")], party="C1",
+                                           tax_total=180, place_of_supply="MH") | {"creditnote_id": "CN1", "creditnote_number": "CN-1"}}
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as z:
+        for name, data in returns_folder():
+            z.writestr(f"returns/{name}", data)
+    assert c.post(f"/api/clients/{cid}/gst-returns", headers=staff, data={"org_id": o},
+                  files=[("files", ("r.zip", zip_buf.getvalue()))]).status_code == 403
+    r = c.post(f"/api/clients/{cid}/gst-returns", headers=admin, data={"org_id": o}, files=[("files", ("returns.zip", zip_buf.getvalue()))])
+    assert r.status_code == 200, r.text
+    got = {(f["kind"], f["period"], f["source"]) for f in r.json()["added"]}
+    assert got == {("GSTR1", "2025-09", "json"), ("GSTR3B", "2025-09", "json"), ("GSTR3B", "2025-10", "pdf"), ("GSTR1", "2025-10", "pdf"),
+                   ("GSTR2B", "2025-10", "json"), ("GSTR2B", "2026-04", "json"), ("GSTR2A", "2025-09", "json")}, got
+    assert not any(f["warnings"] for f in r.json()["added"]), r.json()["added"]
+    assert len(c.get(f"/api/orgs/{o}/gst-returns", headers=admin).json()) == 7
+
+    assert c.post(f"/api/clients/{cid}/gst-recos", headers=admin, json={"org_id": o, "fy": "2025-2026"}).status_code == 400
+    rec = c.post(f"/api/clients/{cid}/gst-recos", headers=admin, json={"org_id": o, "fy": "2025-26"})
+    assert rec.status_code == 200, rec.text
+    res = wait(c, admin, f"/api/gst-recos/{rec.json()['id']}")
+    assert res["status"] == "ready", res["stats"]
+    t = {x["code"]: x for x in res["result"]["tables"]}
+    sep = lambda code: next(r for r in t[code]["rows"] if r["period"] == "2025-09")  # noqa: E731
+    octo = lambda code: next(r for r in t[code]["rows"] if r["period"] == "2025-10")  # noqa: E731
+    # GSTR-1 Sep: 11,000 taxable against books 10,000 less the 1,000 credit note; IGST from the place of supply
+    assert sep("r1_books")["cells"][0] == [11000, 9000, 2000]
+    assert sep("r1_books")["cells"][1] == [1980, 1620, 360]
+    assert sep("r1_3b")["cells"][0] == [11000, 11000, 0]
+    assert octo("r1_books")["cells"][0][0] == 1000  # from the PDF
+    assert next(r for r in t["r1_books"]["rows"] if r["period"] == "2025-11")["note"] == "GSTR-1 not uploaded"
+    # nil / exempt
+    secs = [m["key"] for m in t["r1_sections"]["measures"]]
+    assert sep("r1_sections")["cells"][secs.index("nil")] == [2000, 2000, 0]
+    # ITC: Sep 3B 90/90 against the meal bill; Oct from the 3B PDF against the car bill
+    assert sep("itc_books")["cells"][1] == [90, 90, 0]
+    assert octo("itc_books")["cells"][1] == [112000, 112000, 0] and octo("itc_books")["cells"][0][0] == 500
+    assert octo("itc_3b_only")["cells"][1] == [224000]  # 4B(1)
+    # 3B vs 2A/2B: Sep from 2A, Oct from 2B (less its credit note)
+    assert sep("itc_2a")["cells"][1] == [90, 90, 0] and "from GSTR-2A" in sep("itc_2a")["note"]
+    assert octo("itc_2a")["cells"][0] == [500, 482, 18]
+    # detail: the invoice only in GSTR-1
+    inv = {r["no"]: r for r in res["result"]["details"][0]["rows"]}
+    assert inv["INV-999"]["status"] == "Only in GSTR-1" and "INV-201" not in inv
+    sup = {r["gstin"]: r for r in res["result"]["details"][1]["rows"]}
+    assert sup["27AAJCA1234B1Z9"]["status"] in ("Differs", "Matches")
+    # the annual ITC statement
+    rows = {r["key"]: r for r in res["result"]["annual_rows"]}
+    assert rows["1"]["value"] == {"cgst": 112050, "sgst": 112050, "igst": 0}
+    assert rows["2"]["value"]["igst"] == 500 and rows["6"]["value"]["cgst"] == 50 and rows["7"]["value"]["igst"] == 18
+    assert rows["8"]["value"]["cgst"] == 112540  # meal 90 + car 1,12,000 + gifts 450
+    assert rows["9"]["value"]["cgst"] == 1800  # CH-1 and CH-3
+    assert rows["12"]["value"] == {"cgst": 90, "sgst": 90, "igst": 500}
+    a = rows["A"]["value"]["cgst"]
+    assert a == 112050 and rows["C"]["value"]["cgst"] == r2_(90 - rows["B"]["value"]["cgst"])
+    # a line changed by hand needs a reason, and keeps the worked-out figure
+    rid = res["id"]
+    assert c.put(f"/api/gst-recos/{rid}/annual", headers=admin, json={"lines": {"5": {"cgst": 10, "sgst": 10, "igst": 0}}}).status_code == 400
+    assert c.put(f"/api/gst-recos/{rid}/annual", headers=admin, json={"lines": {"A": {"cgst": 1, "note": "x"}}}).status_code == 400
+    up = c.put(f"/api/gst-recos/{rid}/annual", headers=admin, json={"lines": {"5": {"cgst": 10, "sgst": 10, "igst": 0, "note": "ISD invoice"}}}).json()
+    r5 = next(r for r in up["result"]["annual_rows"] if r["key"] == "5")
+    assert r5["changed"] and r5["value"]["cgst"] == 10 and r5["computed"]["cgst"] == 0
+    assert next(r for r in up["result"]["annual_rows"] if r["key"] == "A")["value"]["cgst"] == 112060
+    x = c.get(f"/api/gst-recos/{rid}/excel", headers=admin)
+    assert x.status_code == 200
+    wb = load_workbook(io.BytesIO(x.content))
+    assert wb.sheetnames[:3] == ["Summary", "Annual ITC reconciliation", "GSTR-1 vs Books"]
+    sh = wb["Annual ITC reconciliation"]
+    assert sh["A1"].value == "GST – ITC Reconciliation for FY 2025-26"
+    assert [sh.cell(4, i).value for i in range(1, 6)] == ["Sl. No.", "Particulars", "CGST (₹)", "SGST (₹)", "IGST (₹)"]
+    assert "GSTR-1 invoice differences" in wb.sheetnames and "Supplier-wise 2A-2B vs books" in wb.sheetnames
+    # a re-run keeps the hand-changed line
+    rec2 = wait(c, admin, f"/api/gst-recos/{c.post(f'/api/clients/{cid}/gst-recos', headers=admin, json={'org_id': o, 'fy': '2025-26'}).json()['id']}")
+    assert next(r for r in rec2["result"]["annual_rows"] if r["key"] == "5")["changed"]
+    zoho.books = None
+
+
+def r2_(v):
+    return round(v + 0.0, 2)
 
 
 def test_second_zoho_account(c, admin, staff, org, zoho):

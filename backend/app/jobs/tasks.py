@@ -128,3 +128,27 @@ def audit_run_failed(db, job_id: int, message: str) -> None:
     if r:
         r.status = "failed"
         r.stats = {**(r.stats or {}), "error": message}
+
+
+@task("returns_reco")
+def returns_reco(db, job_id: int, progress) -> dict:
+    from app.audit import recon
+    from app.models import ReturnReco
+
+    job = db.get(Job, job_id)
+    r = db.scalar(select(ReturnReco).where(ReturnReco.job_id == job_id))
+    stats = recon.run(db, r, progress)
+    actor = db.get(User, job.created_by) if job.created_by else None
+    audit(db, actor, "audit.returns_reco_done", "return_reco", r.id, client_id=r.client_id, org_id=r.org_id,
+          after={"status": r.status, "fy": r.fy, "files": stats.get("files"), "read": stats.get("read")})
+    return {"reco_id": r.id, "status": r.status}
+
+
+@task("returns_reco:failed")
+def returns_reco_failed(db, job_id: int, message: str) -> None:
+    from app.models import ReturnReco
+
+    r = db.scalar(select(ReturnReco).where(ReturnReco.job_id == job_id))
+    if r:
+        r.status = "failed"
+        r.stats = {**(r.stats or {}), "error": message}

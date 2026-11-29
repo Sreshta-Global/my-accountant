@@ -10,6 +10,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
+import { GstReturnsHome } from './GstReturns'
 
 type CheckStat = { count: number; amount: number; tax: number }
 type RunT = {
@@ -75,7 +76,7 @@ export function AuditChecksPage() {
         <p className="text-sm text-muted-foreground">Checks run on {client.name}'s books in Zoho. Nothing in Zoho is changed.</p>
       </div>
       <Tabs value={area} onChange={setArea} items={AREAS.map((a) => ({ value: a.value, label: a.value === 'gst' ? a.label : `${a.label} · soon` }))} />
-      {area === 'gst' ? <GstHome /> : (
+      {area === 'gst' ? <GstArea /> : (
         <Card><CardContent className="p-6 text-sm text-muted-foreground">
           <div className="mb-1 font-medium text-foreground">{AREAS.find((a) => a.value === area)?.label} checks are coming next.</div>
           {SOON[area]}
@@ -84,6 +85,25 @@ export function AuditChecksPage() {
     </div>
   )
 }
+
+function GstArea() {
+  const [sub, setSub] = useState<'checks' | 'returns'>(() => (localGet('audit-gst-sub') === 'returns' ? 'returns' : 'checks'))
+  const pick = (v: 'checks' | 'returns') => { setSub(v); localSet('audit-gst-sub', v) }
+  return (
+    <div className="space-y-4">
+      <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
+        {([['checks', 'Checks'], ['returns', 'Returns vs books']] as const).map(([v, l]) => (
+          <button key={v} role="tab" aria-selected={sub === v} onClick={() => pick(v)}
+            className={cn('cursor-pointer rounded px-3 py-1', sub === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
+        ))}
+      </div>
+      {sub === 'checks' ? <GstHome /> : <GstReturnsHome />}
+    </div>
+  )
+}
+
+function localGet(k: string) { try { return localStorage.getItem(k) } catch { return null } }
+function localSet(k: string, v: string) { try { localStorage.setItem(k, v) } catch { /* storage unavailable */ } }
 
 function GstHome() {
   const { client, org, can } = useAuth()
