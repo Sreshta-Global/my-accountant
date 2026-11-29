@@ -305,6 +305,160 @@ class ExportBatch(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class LedgerAccount(Base):
+    """An org's chart of accounts, from Zoho's Chart of Accounts export (later the API).
+
+    Bills pick their expense account from here, never from free text."""
+
+    __tablename__ = "ledger_accounts"
+    __table_args__ = (UniqueConstraint("org_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    account_type: Mapped[str | None] = mapped_column(String(60))
+    code: Mapped[str | None] = mapped_column(String(60))
+    external_account_id: Mapped[str | None] = mapped_column(String(60))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+
+# ---- GST: GSTR-2B vs purchase register ------------------------------------------
+class GstSession(Base):
+    __tablename__ = "gst_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    period: Mapped[str | None] = mapped_column(String(7))  # YYYY-MM of the GSTR-2B
+    twob_upload_id: Mapped[int] = mapped_column(ForeignKey("uploads.id"))
+    # [{"upload_id": .., "profile_id": ..}] - bills export, vendor credits, or any purchase register
+    books: Mapped[list] = mapped_column(JSON)
+    rules: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | ready | failed
+    stats: Mapped[dict | None] = mapped_column(JSON)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    locked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GstDoc(Base):
+    """One invoice or credit/debit note, from the GSTR-2B ("2B") or the books ("PR"), with rate lines folded in."""
+
+    __tablename__ = "gst_docs"
+    __table_args__ = (Index("ix_gst_docs_session_side", "session_id", "side"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("gst_sessions.id", ondelete="CASCADE"))
+    side: Mapped[str] = mapped_column(String(2))  # 2B | PR
+    doc_type: Mapped[str] = mapped_column(String(3))  # INV | CN | DN
+    gstin: Mapped[str | None] = mapped_column(String(15))
+    party: Mapped[str | None] = mapped_column(String(200))
+    doc_no: Mapped[str] = mapped_column(String(60))
+    date: Mapped[dt.date | None] = mapped_column(Date)
+    taxable: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    igst: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    cgst: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    sgst: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    cess: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    pos: Mapped[str | None] = mapped_column(String(60))
+    reverse_charge: Mapped[bool] = mapped_column(Boolean, default=False)
+    itc_available: Mapped[str | None] = mapped_column(String(20))
+    filing_period: Mapped[str | None] = mapped_column(String(20))
+    source: Mapped[str | None] = mapped_column(String(60))  # sheet or file it came from
+    lines: Mapped[list | None] = mapped_column(JSON)  # rate-wise lines; for books also account / HSN
+    bill_id: Mapped[int | None] = mapped_column(ForeignKey("bills.id"))
+
+
+class GstMatch(Base):
+    __tablename__ = "gst_matches"
+    __table_args__ = (Index("ix_gst_matches_session", "session_id", "status"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("gst_sessions.id", ondelete="CASCADE"))
+    twob_id: Mapped[int] = mapped_column(ForeignKey("gst_docs.id", ondelete="CASCADE"), index=True)
+    pr_id: Mapped[int] = mapped_column(ForeignKey("gst_docs.id", ondelete="CASCADE"), index=True)
+    pass_name: Mapped[str] = mapped_column(String(30))
+    confidence: Mapped[str] = mapped_column(String(10))  # high | medium
+    bucket: Mapped[str] = mapped_column(String(20))  # matched | differences
+    reason: Mapped[str] = mapped_column(Text)
+    differences: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="proposed")  # proposed | accepted | rejected
+    note: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# ---- Bills -------------------------------------------------------------------------
+class Bill(Base):
+    """A purchase bill to be accounted in Zoho. Comes from GSTR-2B today; uploads and OCR later."""
+
+    __tablename__ = "bills"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    source: Mapped[str] = mapped_column(String(20))  # gstr2b | upload | ocr
+    source_ref: Mapped[str | None] = mapped_column(String(120))
+    doc_type: Mapped[str] = mapped_column(String(3), default="INV")  # INV -> bill, CN -> vendor credit
+    vendor_gstin: Mapped[str | None] = mapped_column(String(15))
+    vendor_name: Mapped[str | None] = mapped_column(String(200))
+    supplier_name: Mapped[str | None] = mapped_column(String(200))  # as on the GST return / bill
+    new_vendor: Mapped[bool] = mapped_column(Boolean, default=False)
+    bill_no: Mapped[str] = mapped_column(String(60))
+    bill_date: Mapped[dt.date | None] = mapped_column(Date)
+    due_date: Mapped[dt.date | None] = mapped_column(Date)
+    place_of_supply: Mapped[str | None] = mapped_column(String(60))
+    reverse_charge: Mapped[bool] = mapped_column(Boolean, default=False)
+    itc_eligibility: Mapped[str] = mapped_column(String(30), default="eligible")
+    lines: Mapped[list] = mapped_column(JSON)  # [{rate, taxable, igst, cgst, sgst, cess, hsn, description}]
+    taxable: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    tax: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    total: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
+    account_hint: Mapped[str | None] = mapped_column(Text)  # why this account was proposed
+    notes: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | approved | exported | discarded
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    export_id: Mapped[int | None] = mapped_column(ForeignKey("bill_exports.id"))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BillExport(Base):
+    __tablename__ = "bill_exports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    format: Mapped[str] = mapped_column(String(20))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    rows: Mapped[int] = mapped_column(Integer)
+    total: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class VendorMap(Base):
+    """What was learned about a supplier: its Zoho vendor name and usual expense account."""
+
+    __tablename__ = "vendor_maps"
+    __table_args__ = (UniqueConstraint("org_id", "gstin"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    gstin: Mapped[str] = mapped_column(String(15))
+    vendor_name: Mapped[str] = mapped_column(String(200))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 # Tables protected by row-level security on firm_id (see the initial migration).
 RLS_TABLES = (
     "clients",
@@ -319,6 +473,13 @@ RLS_TABLES = (
     "match_items",
     "export_batches",
     "deposit_accounts",
+    "ledger_accounts",
+    "gst_sessions",
+    "gst_docs",
+    "gst_matches",
+    "bills",
+    "bill_exports",
+    "vendor_maps",
 )
 # Built-in rows (firm_id null) are readable by every firm.
 RLS_SHARED_TABLES = ("source_profiles", "rule_sets")
