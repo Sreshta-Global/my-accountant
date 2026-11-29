@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, RefreshCw, Send, Unplug } from 'lucide-react'
+import { AlertTriangle, Check, Plus, RefreshCw, Send, Unplug } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
-import type { ZohoAppT, ZohoConnT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
+import type { ZohoAppT, ZohoOrgT, ZohoOverviewT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
 import { fmtDateTime, money } from '@/lib/utils'
 
 const DC_LABEL: Record<string, string> = {
@@ -14,26 +14,36 @@ const DC_LABEL: Record<string, string> = {
 }
 
 // ---- Admin › Zoho Books ----------------------------------------------------------------
-export function ZohoAdmin({ clients, onMsg }: { clients: any[]; onMsg: (m: string) => void }) {
+export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
   const qc = useQueryClient()
   const { data: app } = useQuery<ZohoAppT>({ queryKey: ['zoho-app'], queryFn: () => api('/api/admin/zoho-app') })
+  const { data: ov } = useQuery<ZohoOverviewT>({ queryKey: ['zoho-overview'], queryFn: () => api('/api/admin/zoho') })
   const [f, setF] = useState({ data_center: 'in', client_id: '', client_secret: '' })
   useEffect(() => { if (app) setF((x) => ({ ...x, data_center: app.data_center, client_id: app.client_id })) }, [app])
+  const setOv = (o: ZohoOverviewT) => { qc.setQueryData(['zoho-overview'], o); qc.invalidateQueries({ queryKey: ['zoho'] }); qc.invalidateQueries({ queryKey: ['clients'] }); qc.invalidateQueries({ queryKey: ['me'] }) }
   const save = useMutation({
     mutationFn: () => api('/api/admin/zoho-app', { method: 'PUT', body: { ...f, client_secret: f.client_secret || null, redirect_uri: app?.redirect_uri } }),
     onSuccess: () => { setF({ ...f, client_secret: '' }); onMsg('Zoho API client saved.'); qc.invalidateQueries({ queryKey: ['zoho-app'] }) },
     onError: (e: Error) => onMsg(e.message),
   })
+  const connect = useMutation({
+    mutationFn: () => api<{ url: string }>('/api/admin/zoho/connect', { method: 'POST' }),
+    onSuccess: (r) => { window.location.href = r.url },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const refresh = useMutation({ mutationFn: () => api<ZohoOverviewT>('/api/admin/zoho/organizations/refresh', { method: 'POST' }), onSuccess: setOv, onError: (e: Error) => onMsg(e.message) })
+  const signOut = useMutation({ mutationFn: () => api<ZohoOverviewT>('/api/admin/zoho', { method: 'DELETE' }), onSuccess: (o) => { setOv(o); onMsg('Signed out of Zoho. Links are kept for when you sign in again.') }, onError: (e: Error) => onMsg(e.message) })
   const console_ = f.data_center === 'com' ? 'https://api-console.zoho.com' : `https://api-console.zoho.${f.data_center === 'au' ? 'com.au' : f.data_center}`
+  const login = ov?.login
   return (
     <Card id="zoho">
       <CardHeader>
         <CardTitle>Zoho Books</CardTitle>
-        <span className="text-xs text-muted-foreground">Connect each org once. The app then reads the chart of accounts, bank accounts, vendors, uncategorized bank lines and open invoices and bills from Zoho, and posts what you approve.</span>
+        <span className="text-xs text-muted-foreground">Sign in once with your Zoho ID. Every Zoho Books organization it can open is listed; you link each to a company in the app. Nothing is linked until you click Link.</span>
       </CardHeader>
       <CardContent className="space-y-5">
         <div className="space-y-3 rounded-lg border border-border p-3">
-          <div className="text-sm font-medium">1. Your firm's Zoho API client <span className="font-normal text-muted-foreground">(once for the firm)</span></div>
+          <div className="text-sm font-medium">1. Your firm's Zoho API client <span className="font-normal text-muted-foreground">(once for the firm)</span>{app?.has_secret && <Badge tone="high" className="ml-2">Saved</Badge>}</div>
           <ol className="list-decimal space-y-0.5 pl-5 text-xs text-muted-foreground">
             <li>Open the <a className="text-primary underline" href={console_} target="_blank" rel="noreferrer">Zoho API Console</a>, signed in as a Zoho Books admin, and choose Add Client › Server-based Applications.</li>
             <li>Client Name: your firm's name. Homepage URL: <code className="text-foreground">{app?.homepage}</code></li>
@@ -48,83 +58,108 @@ export function ZohoAdmin({ clients, onMsg }: { clients: any[]; onMsg: (m: strin
             <div><Label>Client ID</Label><Input value={f.client_id} onChange={(e) => setF({ ...f, client_id: e.target.value })} placeholder="1000.XXXX" /></div>
             <div><Label hint={app?.has_secret ? 'saved; type only to change' : 'required'}>Client Secret</Label>
               <Input type="password" autoComplete="off" value={f.client_secret} onChange={(e) => setF({ ...f, client_secret: e.target.value })} placeholder={app?.has_secret ? '••••••••' : ''} /></div>
-            <div className="flex items-end"><Button className="w-full" disabled={!f.client_id.trim() || (!app?.has_secret && !f.client_secret) || save.isPending} onClick={() => save.mutate()}>Save</Button></div>
+            <div className="flex items-end"><Button className="w-full" variant={app?.has_secret ? 'outline' : 'default'} disabled={!f.client_id.trim() || (!app?.has_secret && !f.client_secret) || save.isPending} onClick={() => save.mutate()}>Save</Button></div>
           </div>
         </div>
-        <div className="space-y-3">
-          <div className="text-sm font-medium">2. Connect each org</div>
-          {clients.flatMap((c) => c.orgs.map((o: any) => <OrgZoho key={o.id} clientName={c.name} org={o} ready={!!app?.has_secret} onMsg={onMsg} />))}
+
+        <div className="space-y-2 rounded-lg border border-border p-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-medium">2. Sign in to Zoho</span>
+            {login?.status === 'connected' && <Badge tone="high">Signed in · {ov!.organizations.filter((z) => !z.missing).length} organizations</Badge>}
+            {login?.status === 'error' && <Badge tone="low">Sign in again</Badge>}
+            {!login && <Badge>Not signed in</Badge>}
+            <span className="ml-auto flex gap-2">
+              {login && <Button size="sm" variant="outline" disabled={refresh.isPending} onClick={() => refresh.mutate()}><RefreshCw className={refresh.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> Refresh list</Button>}
+              <Button size="sm" variant={login?.status === 'connected' ? 'outline' : 'default'} disabled={!app?.has_secret || connect.isPending} title={app?.has_secret ? '' : 'Save the API client first'} onClick={() => connect.mutate()}>
+                {login ? 'Sign in again' : 'Connect to Zoho'}
+              </Button>
+              {login && <Button size="sm" variant="danger" onClick={() => signOut.mutate()} title="Sign out of Zoho"><Unplug className="h-3.5 w-3.5" /></Button>}
+            </span>
+          </div>
+          {login?.last_error && <p className="flex items-center gap-1 text-xs text-danger"><AlertTriangle className="h-3.5 w-3.5" /> {login.last_error}</p>}
+          {login && <p className="text-xs text-muted-foreground">Signed in {fmtDateTime(login.connected_at)}{login.organizations_at ? ` · list read ${fmtDateTime(login.organizations_at)}` : ''}</p>}
         </div>
+
+        {ov && ov.organizations.length > 0 && (
+          <div className="space-y-2">
+            <div className="text-sm font-medium">3. Link each Zoho organization to a company in the app</div>
+            <div className="divide-y divide-border rounded-lg border border-border">
+              {ov.organizations.map((z) => <ZohoOrgRow key={z.organization_id} z={z} ov={ov} onOv={setOv} onMsg={onMsg} />)}
+            </div>
+          </div>
+        )}
       </CardContent>
     </Card>
   )
 }
 
-function OrgZoho({ clientName, org, ready, onMsg }: { clientName: string; org: any; ready: boolean; onMsg: (m: string) => void }) {
+function ZohoOrgRow({ z, ov, onOv, onMsg }: { z: ZohoOrgT; ov: ZohoOverviewT; onOv: (o: ZohoOverviewT) => void; onMsg: (m: string) => void }) {
   const qc = useQueryClient()
-  const { data: conn } = useQuery<ZohoConnT>({ queryKey: ['zoho', org.id], queryFn: () => api(`/api/orgs/${org.id}/zoho`) })
-  const [pick, setPick] = useState('')
+  const free = ov.app_orgs.filter((o) => !o.zoho_org_id || o.zoho_org_id === z.organization_id)
+    .filter((o) => !ov.organizations.some((x) => x.linked?.org_id === o.org_id))
+  const [pick, setPick] = useState<string>(z.suggested_org_id ? String(z.suggested_org_id) : '')
+  const [confirmNew, setConfirmNew] = useState(false)
   const [sync, setSync] = useState<any>(null)
   const [showLog, setShowLog] = useState(false)
-  const refresh = () => { qc.invalidateQueries({ queryKey: ['zoho', org.id] }); qc.invalidateQueries({ queryKey: ['clients'] }) }
-  const connect = useMutation({
-    mutationFn: () => api<{ url: string }>(`/api/orgs/${org.id}/zoho/connect`, { method: 'POST' }),
-    onSuccess: (r) => { window.location.href = r.url },
+  const link = useMutation({
+    mutationFn: (body: any) => api<ZohoOverviewT>('/api/admin/zoho/links', { body: { zoho_org_id: z.organization_id, ...body } }),
+    onSuccess: (o, body) => { setConfirmNew(false); onOv(o); onMsg(body.new_client ? `${z.name} added as a new client and linked. Run Sync from Zoho next.` : `${z.name} linked. Run Sync from Zoho next.`) },
     onError: (e: Error) => onMsg(e.message),
   })
-  const choose = useMutation({
-    mutationFn: () => api(`/api/orgs/${org.id}/zoho/organization`, { body: { zoho_org_id: pick } }),
-    onSuccess: () => { onMsg('Zoho organization linked. Now run Sync from Zoho.'); refresh() },
+  const unlink = useMutation({
+    mutationFn: () => api<ZohoOverviewT>(`/api/admin/zoho/links/${z.linked!.org_id}`, { method: 'DELETE' }),
+    onSuccess: (o) => { onOv(o); onMsg(`${z.name} unlinked.`) },
     onError: (e: Error) => onMsg(e.message),
   })
   const doSync = useMutation({
-    mutationFn: () => api(`/api/orgs/${org.id}/zoho/sync`, { method: 'POST' }),
-    onSuccess: (r) => { setSync(r); onMsg(''); refresh(); qc.invalidateQueries({ queryKey: ['deposit', org.id] }) },
+    mutationFn: () => api(`/api/orgs/${z.linked!.org_id}/zoho/sync`, { method: 'POST' }),
+    onSuccess: (r) => { setSync(r); onMsg(''); qc.invalidateQueries({ queryKey: ['zoho-overview'] }); qc.invalidateQueries({ queryKey: ['deposit', z.linked!.org_id] }) },
     onError: (e: Error) => onMsg(e.message),
   })
-  const disconnect = useMutation({
-    mutationFn: () => api(`/api/orgs/${org.id}/zoho`, { method: 'DELETE' }),
-    onSuccess: () => { onMsg('Disconnected from Zoho.'); refresh() },
-    onError: (e: Error) => onMsg(e.message),
-  })
-  const st = conn?.status ?? 'not_connected'
-  const last = conn?.last_sync
+  const last = z.linked?.last_sync
   return (
-    <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
+    <div className="space-y-2 px-3 py-2.5 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium">{clientName}</span><span className="text-muted-foreground">· {org.name}</span>
-        {st === 'connected' && <Badge tone="high">Connected to {conn?.zoho_org_name} ({conn?.zoho_org_id})</Badge>}
-        {st === 'pick_org' && <Badge tone="medium">Pick the Zoho organization</Badge>}
-        {st === 'error' && <Badge tone="low">Needs reconnecting</Badge>}
-        {st === 'not_connected' && <Badge>Not connected</Badge>}
-        <span className="ml-auto flex gap-2">
-          {st === 'connected' && <Button size="sm" disabled={doSync.isPending} onClick={() => doSync.mutate()}><RefreshCw className={doSync.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> {doSync.isPending ? 'Syncing…' : 'Sync from Zoho'}</Button>}
-          <Button size="sm" variant={st === 'connected' ? 'outline' : 'default'} disabled={!ready || connect.isPending} title={ready ? '' : 'Save the API client first'} onClick={() => connect.mutate()}>
-            {st === 'not_connected' ? 'Connect to Zoho' : 'Reconnect'}
-          </Button>
-          {st !== 'not_connected' && <Button size="sm" variant="danger" onClick={() => disconnect.mutate()} title="Disconnect"><Unplug className="h-3.5 w-3.5" /></Button>}
+        <div className="min-w-60">
+          <div className="font-medium">{z.name}</div>
+          <div className="text-xs text-muted-foreground">Zoho org {z.organization_id}{z.gst_no ? ` · GSTIN ${z.gst_no}` : ''}{z.missing ? ' · no longer visible to this sign-in' : ''}</div>
+        </div>
+        <span className="ml-auto flex flex-wrap items-center gap-2">
+          {z.linked ? (
+            <>
+              <Badge tone="high">Linked to {z.linked.client_name}{z.linked.org_name !== z.linked.client_name ? ` · ${z.linked.org_name}` : ''}</Badge>
+              <Button size="sm" disabled={doSync.isPending || !!z.missing || ov.login?.status !== 'connected'} onClick={() => doSync.mutate()}><RefreshCw className={doSync.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> {doSync.isPending ? 'Syncing…' : 'Sync from Zoho'}</Button>
+              <Button size="sm" variant="ghost" disabled={unlink.isPending} onClick={() => unlink.mutate()}>Unlink</Button>
+            </>
+          ) : confirmNew ? (
+            <>
+              <span className="text-xs">Add <span className="font-medium">{z.name}</span> as a new client{z.gst_no ? ` (GSTIN ${z.gst_no})` : ''} and link it?</span>
+              <Button size="sm" variant="outline" onClick={() => setConfirmNew(false)}>Cancel</Button>
+              <Button size="sm" disabled={link.isPending} onClick={() => link.mutate({ new_client: true })}><Plus className="h-3.5 w-3.5" /> Yes, add</Button>
+            </>
+          ) : (
+            <>
+              <Select className="h-8 w-72 text-xs" value={pick} onChange={(e) => setPick(e.target.value)} aria-label={`App company for ${z.name}`}>
+                <option value="">Which company in the app is this?</option>
+                {free.map((o) => <option key={o.org_id} value={o.org_id}>{o.client_name}{o.org_name !== o.client_name ? ` · ${o.org_name}` : ''}{o.org_id === z.suggested_org_id ? ' (looks like a match)' : ''}</option>)}
+              </Select>
+              <Button size="sm" disabled={!pick || link.isPending} onClick={() => link.mutate({ org_id: Number(pick) })}>Link</Button>
+              <span className="text-xs text-muted-foreground">or</span>
+              <Button size="sm" variant="outline" onClick={() => setConfirmNew(true)}><Plus className="h-3.5 w-3.5" /> Add as new client</Button>
+            </>
+          )}
         </span>
       </div>
-      {conn?.last_error && <p className="flex items-center gap-1 text-xs text-danger"><AlertTriangle className="h-3.5 w-3.5" /> {conn.last_error}</p>}
-      {st === 'pick_org' && (
-        <div className="flex gap-2">
-          <Select className="h-8 w-96 text-xs" value={pick} onChange={(e) => setPick(e.target.value)}>
-            <option value="">Which Zoho organization is {org.name}?</option>
-            {(conn?.choices ?? []).map((c) => <option key={c.organization_id} value={c.organization_id}>{c.name} · {c.organization_id}{c.gst_no ? ` · GSTIN ${c.gst_no}` : ''}</option>)}
-          </Select>
-          <Button size="sm" disabled={!pick || choose.isPending} onClick={() => choose.mutate()}>Link</Button>
-        </div>
-      )}
       {sync && (
         <p className="text-xs"><Check className="mr-1 inline h-3.5 w-3.5 text-success" />
           {sync.accounts.accounts} accounts ({sync.accounts.added} new{sync.accounts.deactivated ? `, ${sync.accounts.deactivated} no longer in Zoho` : ''}) ·
-          {' '}{sync.bank_accounts.bank_accounts} bank accounts ({sync.bank_accounts.added} new) ·
+          {' '}{sync.bank_accounts.bank_accounts} bank account{sync.bank_accounts.bank_accounts === 1 ? '' : 's'} ({sync.bank_accounts.added} new) ·
           {' '}{sync.vendors.vendors} vendors ({sync.vendors.added} new, {sync.vendors.with_gstin} with GSTIN)
         </p>
       )}
       {!sync && last?.at && <p className="text-xs text-muted-foreground">Last synced {fmtDateTime(last.at)}: {last.accounts?.accounts} accounts, {last.bank_accounts?.bank_accounts} bank accounts, {last.vendors?.vendors} vendors.</p>}
-      {st === 'connected' && <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setShowLog(!showLog)}>{showLog ? 'Hide' : 'Show'} what was sent to Zoho</button>}
-      {showLog && <PostLog orgId={org.id} />}
+      {z.linked && <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setShowLog(!showLog)}>{showLog ? 'Hide' : 'Show'} what was sent to Zoho</button>}
+      {showLog && z.linked && <PostLog orgId={z.linked.org_id} />}
     </div>
   )
 }

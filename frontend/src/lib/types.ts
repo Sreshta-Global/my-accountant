@@ -110,9 +110,16 @@ export type BillReviewT = {
 }
 
 export type ZohoConnT = {
-  status: 'not_connected' | 'pick_org' | 'connected' | 'error'; zoho_org_id?: string | null; zoho_org_name?: string | null
-  choices?: { organization_id: string; name: string; gst_no: string | null }[]; api_domain?: string; last_sync?: any; last_error?: string | null
-  connected_at?: string
+  status: 'not_linked' | 'connected' | 'signin_needed'; zoho_org_id?: string; zoho_org_name?: string | null; last_sync?: any; last_error?: string | null
+}
+export type ZohoAppOrgT = { org_id: number; org_name: string; client_id: number; client_name: string | null; zoho_org_id?: string | null }
+export type ZohoOrgT = {
+  organization_id: string; name: string; gst_no: string | null; is_default: boolean; missing?: boolean
+  linked: (ZohoAppOrgT & { last_sync: any }) | null; suggested_org_id?: number | null
+}
+export type ZohoOverviewT = {
+  login: { status: string; connected_at: string; last_error: string | null; organizations_at: string | null } | null
+  organizations: ZohoOrgT[]; app_orgs: ZohoAppOrgT[]
 }
 export type ZohoAppT = { data_center: string; client_id: string; has_secret: boolean; redirect_uri: string; data_centers: string[]; homepage: string }
 export type ZohoBankT = { zoho_account_id: string; name: string; account_type: string; uncategorized: number | null; balance: number | null; bank_account_id: number | null }

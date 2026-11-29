@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -19,12 +20,12 @@ from app.core.crypto import encrypt
 from app.core.db import db_session, set_tenant
 from app.core.deps import Ctx, current_ctx, require, require_any, require_firm_admin
 from app.jobs.runner import enqueue
-from app.models import (BankLine, BankMatch, BankSession, Bill, BillBatch, DepositAccount, Job, Org, RuleSet, User, ZohoApp,
-                        ZohoConnection, ZohoPost)
+from app.models import (BankLine, BankMatch, BankSession, Bill, BillBatch, Client, DepositAccount, Job, Org, RuleSet, User, ZohoApp,
+                        ZohoConnection, ZohoLogin, ZohoPost)
 from app.zoho import client as zc
 from app.zoho import post as zp
 from app.zoho import sync
-from app.zoho.connection import app_for, client_for, conn_for
+from app.zoho.connection import app_for, client_for, conn_for, login_for
 
 router = APIRouter(prefix="/api", tags=["zoho"])
 
@@ -42,12 +43,13 @@ def _zerr(e: Exception) -> HTTPException:
     return HTTPException(502, f"Zoho: {e}")
 
 
-def _conn_out(conn: ZohoConnection | None) -> dict:
+def _conn_out(db, org: Org) -> dict:
+    conn, login = conn_for(db, org.id), login_for(db, org.firm_id)
     if not conn:
-        return {"status": "not_connected"}
-    return {"status": conn.status, "zoho_org_id": conn.zoho_org_id, "zoho_org_name": conn.zoho_org_name,
-            "choices": conn.choices or [], "api_domain": conn.api_domain, "last_sync": conn.last_sync, "last_error": conn.last_error,
-            "connected_at": conn.connected_at.isoformat()}
+        return {"status": "not_linked"}
+    status = "connected" if login and login.status == "connected" else "signin_needed"
+    return {"status": status, "zoho_org_id": conn.zoho_org_id, "zoho_org_name": conn.zoho_org_name, "last_sync": conn.last_sync,
+            "last_error": None if status == "connected" else (login.last_error if login else "Sign in to Zoho in Admin › Zoho Books")}
 
 
 # ---- firm API client ---------------------------------------------------------------
@@ -92,22 +94,63 @@ def put_app(body: AppIn, ctx: Ctx = Depends(require_firm_admin)):
     return {"ok": True}
 
 
-# ---- connecting an org -----------------------------------------------------------------
-@router.get("/orgs/{org_id}/zoho")
-def status(org_id: int, ctx: Ctx = Depends(current_ctx)):
-    o = _org(ctx, org_id)
-    require_any(ctx, o.client_id, "view", ("reco", "banking", "bills"))
-    return _conn_out(conn_for(ctx.db, o.id))
+# ---- the firm's sign-in and its list of Zoho organizations -----------------------------
+def _orgs_of(o: list[dict]) -> list[dict]:
+    return [{"organization_id": str(x.get("organization_id")), "name": x.get("name"), "gst_no": x.get("gst_no") or None,
+             "is_default": bool(x.get("is_default_org"))} for x in o]
 
 
-@router.post("/orgs/{org_id}/zoho/connect")
-def connect(org_id: int, ctx: Ctx = Depends(require_firm_admin)):
-    o = _org(ctx, org_id)
-    a = app_for(ctx.db, o.firm_id)
+def _overview(ctx: Ctx) -> dict:
+    fid = ctx.user.firm_id
+    login = login_for(ctx.db, fid)
+    links = {c.zoho_org_id: c for c in ctx.db.scalars(select(ZohoConnection).where(ZohoConnection.firm_id == fid))}
+    orgs = ctx.db.scalars(select(Org).where(Org.firm_id == fid).order_by(Org.name)).all()
+    clients = {c.id: c for c in ctx.db.scalars(select(Client).where(Client.firm_id == fid))}
+    by_id = {o.id: o for o in orgs}
+    linked_org = {c.org_id: c.zoho_org_id for c in links.values()}
+
+    def app_org(o: Org) -> dict:
+        return {"org_id": o.id, "org_name": o.name, "client_id": o.client_id, "client_name": clients[o.client_id].name if o.client_id in clients else None}
+
+    def norm(t: str | None) -> str:
+        return re.sub(r"[^a-z0-9]", "", (t or "").lower().replace("zoho books", ""))
+
+    free = [o for o in orgs if o.id not in linked_org]
+    zoho = []
+    for z in (login.organizations if login else None) or []:
+        c = links.get(z["organization_id"])
+        sug = None
+        if not c:  # only a suggestion for the dropdown; nothing is linked until an admin clicks Link
+            gst = z.get("gst_no")
+            sug = next((o for o in free if o.external_org_id == z["organization_id"]), None) \
+                or next((o for o in free if gst and clients.get(o.client_id) and clients[o.client_id].gstin == gst), None) \
+                or next((o for o in free if norm(z["name"]) and norm(z["name"]) in (norm(o.name), norm(clients[o.client_id].name if o.client_id in clients else ""))), None)
+        zoho.append({**z, "linked": {**app_org(by_id[c.org_id]), "last_sync": c.last_sync} if c and c.org_id in by_id else None,
+                     "suggested_org_id": sug.id if sug else None})
+    # links to organizations this sign-in no longer sees
+    seen = {z["organization_id"] for z in zoho}
+    for zid, c in links.items():
+        if zid not in seen and c.org_id in by_id:
+            zoho.append({"organization_id": zid, "name": c.zoho_org_name, "gst_no": None, "is_default": False, "missing": True,
+                         "linked": {**app_org(by_id[c.org_id]), "last_sync": c.last_sync}})
+    return {"login": {"status": login.status, "connected_at": login.connected_at.isoformat(), "last_error": login.last_error,
+                      "organizations_at": login.organizations_at.isoformat() if login.organizations_at else None} if login else None,
+            "organizations": zoho,
+            "app_orgs": [{**app_org(o), "zoho_org_id": linked_org.get(o.id)} for o in orgs]}
+
+
+@router.get("/admin/zoho")
+def overview(ctx: Ctx = Depends(require_firm_admin)):
+    return _overview(ctx)
+
+
+@router.post("/admin/zoho/connect")
+def connect(ctx: Ctx = Depends(require_firm_admin)):
+    a = app_for(ctx.db, ctx.user.firm_id)
     if not a:
         raise HTTPException(400, "Save the firm's Zoho API client first (Client ID and Secret)")
     s = get_settings()
-    state = jwt.encode({"purpose": "zoho_state", "org": o.id, "firm": o.firm_id, "sub": str(ctx.user.id), "n": secrets.token_hex(8),
+    state = jwt.encode({"purpose": "zoho_state", "firm": ctx.user.firm_id, "sub": str(ctx.user.id), "n": secrets.token_hex(8),
                         "exp": datetime.now(timezone.utc) + timedelta(minutes=15)}, s.jwt_secret, s.jwt_algorithm)
     return {"url": zc.auth_url(a, state)}
 
@@ -118,7 +161,7 @@ def _back(**q) -> RedirectResponse:
 
 @router.get("/zoho/callback")
 def callback(request: Request):
-    """Zoho sends the browser here after sign-in. The signed state says which org and user started it."""
+    """Zoho sends the browser here after sign-in. The signed state says which firm and user started it."""
     qp = request.query_params
     s = get_settings()
     try:
@@ -129,72 +172,117 @@ def callback(request: Request):
     if qp.get("error"):
         return _back(zoho="error", msg=f"Zoho sign-in was not completed ({qp.get('error')})")
     with db_session(st["firm"]) as db:
-        user, org = db.get(User, int(st["sub"])), db.get(Org, st["org"])
+        user = db.get(User, int(st["sub"]))
         a = app_for(db, st["firm"])
-        if not user or not org or not a or user.firm_id != org.firm_id or user.role not in ("firm_admin", "platform_admin"):
+        if not user or not a or user.firm_id != st["firm"] or user.role not in ("firm_admin", "platform_admin"):
             return _back(zoho="error", msg="Not allowed")
         try:
             tok = zc.exchange_code(a, qp.get("code", ""), qp.get("accounts-server"))
-            conn = conn_for(db, org.id) or ZohoConnection(firm_id=org.firm_id, org_id=org.id, connected_by=user.id,
-                                                           api_domain="", accounts_domain="", refresh_token_enc="")
-            conn.api_domain, conn.accounts_domain = tok["api_domain"], tok["accounts_domain"]
-            conn.refresh_token_enc, conn.access_token_enc = encrypt(tok["refresh_token"]), encrypt(tok["access_token"])
-            conn.access_expires_at = datetime.now(timezone.utc) + timedelta(seconds=int(tok.get("expires_in", 3600)))
-            conn.connected_by, conn.connected_at, conn.last_error = user.id, datetime.now(timezone.utc), None
-            if conn.id is None:
-                db.add(conn)
-            orgs = zc.ZohoClient(conn, a).organizations()
-            conn.choices = [{"organization_id": str(x.get("organization_id")), "name": x.get("name"), "gst_no": x.get("gst_no")} for x in orgs]
-            pick = next((c for c in conn.choices if c["organization_id"] == (org.external_org_id or "")), None)
-            if not pick and len(conn.choices) == 1:
-                pick = conn.choices[0]
-            if pick:
-                conn.zoho_org_id, conn.zoho_org_name, conn.status = pick["organization_id"], pick["name"], "connected"
-                org.external_org_id = pick["organization_id"]
-            else:
-                conn.zoho_org_id, conn.status = None, "pick_org"
-            audit(db, user, "zoho.connect", "org", org.id, client_id=org.client_id, org_id=org.id,
-                  after={"zoho_org_id": conn.zoho_org_id, "choices": len(conn.choices), "api_domain": conn.api_domain})
+            login = login_for(db, st["firm"]) or ZohoLogin(firm_id=st["firm"], connected_by=user.id, api_domain="", accounts_domain="",
+                                                          refresh_token_enc="")
+            login.api_domain, login.accounts_domain = tok["api_domain"], tok["accounts_domain"]
+            login.refresh_token_enc, login.access_token_enc = encrypt(tok["refresh_token"]), encrypt(tok["access_token"])
+            login.access_expires_at = datetime.now(timezone.utc) + timedelta(seconds=int(tok.get("expires_in", 3600)))
+            login.status, login.connected_by, login.connected_at, login.last_error = "connected", user.id, datetime.now(timezone.utc), None
+            if login.id is None:
+                db.add(login)
+            login.organizations = _orgs_of(zc.ZohoClient(login, a).organizations())
+            login.organizations_at = datetime.now(timezone.utc)
+            db.flush()
+            audit(db, user, "zoho.connect", "zoho_login", login.id,
+                  after={"organizations": len(login.organizations), "api_domain": login.api_domain})
         except (zc.ZohoError, httpx.HTTPError) as e:
-            db.rollback()  # keep no half-made connection
+            db.rollback()  # keep no half-made sign-in
             return _back(zoho="error", msg=str(_zerr(e).detail))
-    return _back(zoho="connected" if pick else "pick", org=str(st["org"]))
+        n = len(login.organizations)
+    return _back(zoho="connected", n=str(n))
 
 
-class PickIn(BaseModel):
+@router.post("/admin/zoho/organizations/refresh")
+def refresh_orgs(ctx: Ctx = Depends(require_firm_admin)):
+    login, a = login_for(ctx.db, ctx.user.firm_id), app_for(ctx.db, ctx.user.firm_id)
+    if not login or not a:
+        raise HTTPException(400, "Sign in to Zoho first")
+    try:
+        login.organizations = _orgs_of(zc.ZohoClient(login, a).organizations())
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    login.organizations_at = datetime.now(timezone.utc)
+    ctx.db.flush()
+    return _overview(ctx)
+
+
+class LinkIn(BaseModel):
     zoho_org_id: str
+    org_id: int | None = None  # a company already in the app
+    new_client: bool = False  # or: the admin chose to add this Zoho company as a new client (only ever on their click)
 
 
-@router.post("/orgs/{org_id}/zoho/organization")
-def pick_org(org_id: int, body: PickIn, ctx: Ctx = Depends(require_firm_admin)):
-    o = _org(ctx, org_id)
-    conn = conn_for(ctx.db, o.id)
-    if not conn:
-        raise HTTPException(400, "Connect first")
-    c = next((c for c in conn.choices or [] if c["organization_id"] == body.zoho_org_id), None)
-    if not c:
-        raise HTTPException(400, "That organization is not available to this Zoho sign-in")
-    other = ctx.db.scalar(select(ZohoConnection).where(ZohoConnection.zoho_org_id == c["organization_id"], ZohoConnection.org_id != o.id))
-    if other:
-        raise HTTPException(409, "That Zoho organization is already linked to another org in this firm")
-    conn.zoho_org_id, conn.zoho_org_name, conn.status, conn.last_error = c["organization_id"], c["name"], "connected", None
-    o.external_org_id = c["organization_id"]
-    audit(ctx.db, ctx.user, "zoho.pick_org", "org", o.id, client_id=o.client_id, org_id=o.id, after=c)
-    return _conn_out(conn)
+@router.post("/admin/zoho/links")
+def link(body: LinkIn, ctx: Ctx = Depends(require_firm_admin)):
+    fid = ctx.user.firm_id
+    login = login_for(ctx.db, fid)
+    z = next((x for x in (login.organizations if login else None) or [] if x["organization_id"] == body.zoho_org_id), None)
+    if not z:
+        raise HTTPException(400, "That Zoho organization is not visible to the firm's Zoho sign-in")
+    if ctx.db.scalar(select(ZohoConnection).where(ZohoConnection.firm_id == fid, ZohoConnection.zoho_org_id == z["organization_id"])):
+        raise HTTPException(409, f"{z['name']} is already linked to a company in the app; unlink it first")
+    if body.new_client:
+        gst = z.get("gst_no")
+        c = Client(firm_id=fid, name=(z["name"] or "").strip()[:200] or z["organization_id"], gstin=gst,
+                   pan=gst[2:12] if gst and len(gst) == 15 else None)
+        ctx.db.add(c)
+        ctx.db.flush()
+        o = Org(firm_id=fid, client_id=c.id, name=f"{c.name} (Zoho Books)", provider="zoho", external_org_id=z["organization_id"], fy_start_month=4)
+        ctx.db.add(o)
+        ctx.db.flush()
+        audit(ctx.db, ctx.user, "client.create", "client", c.id, client_id=c.id, after={"name": c.name, "gstin": c.gstin, "from_zoho": z["organization_id"]})
+    else:
+        o = ctx.db.get(Org, body.org_id) if body.org_id else None
+        if not o or o.firm_id != fid:
+            raise HTTPException(400, "Pick the company in the app")
+        if conn_for(ctx.db, o.id):
+            raise HTTPException(409, f"{o.name} is already linked to a Zoho organization; unlink it first")
+        o.external_org_id = z["organization_id"]
+    ctx.db.add(ZohoConnection(firm_id=fid, org_id=o.id, zoho_org_id=z["organization_id"], zoho_org_name=z["name"], linked_by=ctx.user.id))
+    audit(ctx.db, ctx.user, "zoho.link", "org", o.id, client_id=o.client_id, org_id=o.id,
+          after={"zoho_org_id": z["organization_id"], "zoho_org_name": z["name"], "new_client": body.new_client})
+    ctx.db.flush()
+    return _overview(ctx)
 
 
-@router.delete("/orgs/{org_id}/zoho")
-def disconnect(org_id: int, ctx: Ctx = Depends(require_firm_admin)):
+@router.delete("/admin/zoho/links/{org_id}")
+def unlink(org_id: int, ctx: Ctx = Depends(require_firm_admin)):
     o = _org(ctx, org_id)
     conn = conn_for(ctx.db, o.id)
     if conn:
+        audit(ctx.db, ctx.user, "zoho.unlink", "org", o.id, client_id=o.client_id, org_id=o.id, before={"zoho_org_id": conn.zoho_org_id})
+        ctx.db.delete(conn)
+        ctx.db.flush()
+    return _overview(ctx)
+
+
+@router.delete("/admin/zoho")
+def disconnect(ctx: Ctx = Depends(require_firm_admin)):
+    """Sign out of Zoho: the token is revoked and dropped. Links stay, so signing in again restores them."""
+    login = login_for(ctx.db, ctx.user.firm_id)
+    if login:
         try:
-            zc.revoke(conn)
+            zc.revoke(login)
         except (zc.ZohoError, httpx.HTTPError, ValueError):
             pass  # the token is dropped here either way
-        audit(ctx.db, ctx.user, "zoho.disconnect", "org", o.id, client_id=o.client_id, org_id=o.id, before={"zoho_org_id": conn.zoho_org_id})
-        ctx.db.delete(conn)
-    return {"ok": True}
+        audit(ctx.db, ctx.user, "zoho.disconnect", "zoho_login", login.id)
+        ctx.db.delete(login)
+        ctx.db.flush()
+    return _overview(ctx)
+
+
+# ---- per org --------------------------------------------------------------------------
+@router.get("/orgs/{org_id}/zoho")
+def status(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    o = _org(ctx, org_id)
+    require_any(ctx, o.client_id, "view", ("reco", "banking", "bills"))
+    return _conn_out(ctx.db, o)
 
 
 @router.post("/orgs/{org_id}/zoho/sync")

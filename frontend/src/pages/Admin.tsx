@@ -13,8 +13,7 @@ import type { CoaPreviewT, DepositAccountT, ProfileT } from '@/lib/types'
 const ACTIONS = ['view', 'prepare', 'approve', 'post']
 const MODS = [['reco', 'Reco'], ['banking', 'Banking'], ['bills', 'Bills']] as const
 const ZOHO_BACK: Record<string, string> = {
-  connected: 'Connected to Zoho Books. Run Sync from Zoho to bring in accounts, bank accounts and vendors.',
-  pick: 'Signed in to Zoho. Pick which Zoho organization this org is.',
+  connected: 'Signed in to Zoho. Link each Zoho organization below to a company in the app; nothing is linked until you click Link.',
 }
 
 export function AdminPage() {
@@ -70,7 +69,7 @@ export function AdminPage() {
         </CardContent>
       </Card>
 
-      <ZohoAdmin clients={clients} onMsg={setMsg} />
+      <ZohoAdmin onMsg={setMsg} />
 
       <Card>
         <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Firm admins have every permission. For members, tick what they may do per client.</span></CardHeader>

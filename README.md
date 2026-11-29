@@ -95,7 +95,9 @@ connection in Phase 3. GSTR-2B vs purchase register is drafted on the
     Client ID and Secret in Admin (the secret and every token are stored encrypted).
     Redirect URI: `<public_api_url>/api/zoho/callback`. Scopes are least privilege: read
     masters and open documents; create payments, expenses and bills; categorize bank lines.
-  - Each org connects once (Connect to Zoho, sign in, pick the Zoho organization if several).
+  - The firm signs in to Zoho once. Every Zoho Books organization that sign-in can open is
+    listed; an admin links each one to a company in the app, or adds it as a new client.
+    Nothing is linked or created until the admin clicks (a likely match is only pre-selected).
   - Sync from Zoho reads the chart of accounts, bank and credit card accounts (Deposit To /
     Paid Through) and vendors. Nothing is written to Zoho by a sync.
   - Banking › New session from Zoho reads a bank account's uncategorized lines and all open
@@ -141,7 +143,7 @@ cd backend
 pip install -r requirements.txt
 scripts/create_db.sh                # creates my_accountant + the two roles (uses sudo -u postgres)
 alembic upgrade head
-python scripts/seed.py              # firm, users, Horizon client and org, built-in profiles
+python scripts/seed.py              # firm, users, built-in profiles; no clients (--demo adds the Horizon demo client)
 uvicorn app.main:app --reload       # http://127.0.0.1:8000/docs
 
 # frontend (second terminal)

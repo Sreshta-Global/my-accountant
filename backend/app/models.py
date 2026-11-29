@@ -586,26 +586,38 @@ class ZohoApp(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
-class ZohoConnection(Base):
-    """An org's link to one Zoho Books organization. Tokens are stored encrypted."""
+class ZohoLogin(Base):
+    """The firm's one Zoho sign-in. It can see many Zoho Books organizations; tokens are stored encrypted."""
 
-    __tablename__ = "zoho_connections"
+    __tablename__ = "zoho_logins"
     id: Mapped[int] = mapped_column(primary_key=True)
-    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
-    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), unique=True)
-    status: Mapped[str] = mapped_column(String(20), default="pick_org")  # pick_org | connected | error
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), unique=True)
+    status: Mapped[str] = mapped_column(String(20), default="connected")  # connected | error
     api_domain: Mapped[str] = mapped_column(String(120))  # e.g. https://www.zohoapis.in
     accounts_domain: Mapped[str] = mapped_column(String(120))  # e.g. https://accounts.zoho.in
     refresh_token_enc: Mapped[str] = mapped_column(Text)
     access_token_enc: Mapped[str | None] = mapped_column(Text)
     access_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    zoho_org_id: Mapped[str | None] = mapped_column(String(40))
-    zoho_org_name: Mapped[str | None] = mapped_column(String(200))
-    choices: Mapped[list | None] = mapped_column(JSON)  # organizations this sign-in can see
-    last_sync: Mapped[dict | None] = mapped_column(JSON)
+    organizations: Mapped[list | None] = mapped_column(JSON)  # every Zoho Books organization this sign-in can see
+    organizations_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(Text)
     connected_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ZohoConnection(Base):
+    """Which Zoho Books organization an app org is. One Zoho organization links to one app org."""
+
+    __tablename__ = "zoho_connections"
+    __table_args__ = (UniqueConstraint("firm_id", "zoho_org_id", name="uq_zoho_connections_zoho_org"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), unique=True)
+    zoho_org_id: Mapped[str] = mapped_column(String(40))
+    zoho_org_name: Mapped[str | None] = mapped_column(String(200))
+    last_sync: Mapped[dict | None] = mapped_column(JSON)
+    linked_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ZohoPost(Base):
@@ -658,6 +670,7 @@ RLS_TABLES = (
     "bills",
     "bill_memory",
     "zoho_apps",
+    "zoho_logins",
     "zoho_connections",
     "zoho_posts",
 )

@@ -1,7 +1,7 @@
 """Zoho Books API v3 client: OAuth (server-based application), token refresh, paging, errors.
 
-Each firm registers its own client in Zoho's API console; each org holds a refresh token
-for one Zoho Books organization. Tokens are encrypted at rest. Only Zoho's own domains are
+Each firm registers its own client in Zoho's API console and signs in once; that sign-in sees
+every Zoho Books organization the user can open, and each app org is linked to one of them. Tokens are encrypted at rest. Only Zoho's own domains are
 ever called, so a redirect parameter can't send credentials elsewhere.
 """
 
@@ -83,16 +83,18 @@ def exchange_code(app, code: str, accounts_server: str | None) -> dict:
     return {**d, "api_domain": api, "accounts_domain": accounts}
 
 
-def revoke(conn) -> None:
+def revoke(login) -> None:
     with http() as h:
-        h.post(f"{conn.accounts_domain}/oauth/v2/token/revoke", params={"token": decrypt(conn.refresh_token_enc)})
+        h.post(f"{login.accounts_domain}/oauth/v2/token/revoke", params={"token": decrypt(login.refresh_token_enc)})
 
 
 class ZohoClient:
-    def __init__(self, conn, app):
-        if conn.accounts_domain not in ACCOUNTS or conn.api_domain not in APIS:
+    """login: the firm's ZohoLogin (tokens). zoho_org_id: the Zoho organization calls are made for."""
+
+    def __init__(self, login, app, zoho_org_id: str | None = None):
+        if login.accounts_domain not in ACCOUNTS or login.api_domain not in APIS:
             raise ZohoError("Stored Zoho domains are not Zoho's; connect again")
-        self.conn, self.app = conn, app
+        self.conn, self.app, self.zoho_org_id = login, app, zoho_org_id
         self.calls = 0
 
     # ---- tokens -------------------------------------------------------------------
@@ -107,7 +109,7 @@ class ZohoClient:
                 "client_secret": decrypt(self.app.client_secret_enc), "grant_type": "refresh_token"})
         d = _json(r)
         if "access_token" not in d:
-            c.status, c.last_error = "error", f"Zoho refused the saved sign-in ({d.get('error', r.status_code)}); connect again"
+            c.status, c.last_error = "error", f"Zoho refused the saved sign-in ({d.get('error', r.status_code)}); sign in again in Admin › Zoho Books"
             raise ZohoError(c.last_error, r.status_code)
         c.access_token_enc = encrypt(d["access_token"])
         c.access_expires_at = now + timedelta(seconds=int(d.get("expires_in", 3600)))
@@ -118,9 +120,9 @@ class ZohoClient:
                 files: dict | None = None, org: bool = True) -> dict:
         p = dict(params or {})
         if org:
-            if not self.conn.zoho_org_id:
-                raise ZohoError("Pick the Zoho organization first")
-            p["organization_id"] = self.conn.zoho_org_id
+            if not self.zoho_org_id:
+                raise ZohoError("Link this org to a Zoho organization first (Admin › Zoho Books)")
+            p["organization_id"] = self.zoho_org_id
         url = f"{self.conn.api_domain}/books/v3{path}"
         refreshed = False
         for attempt in range(4):

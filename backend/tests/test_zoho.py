@@ -76,7 +76,9 @@ class FakeZoho:
             self.fail_once_401.discard(p)
             return httpx.Response(401, json={"code": 57, "message": "You are not authorized to perform this operation"})
         if p == "/organizations":
-            return ok(organizations=[{"organization_id": ZORG, "name": "Zoho Test Co", "gst_no": BUYER}])
+            return ok(organizations=[{"organization_id": ZORG, "name": "Zoho Test Co", "gst_no": BUYER},
+                                     {"organization_id": "60011079555", "name": "Horizon Tech Trading LLP"},
+                                     {"organization_id": "900002", "name": "Another Client Pvt Ltd", "gst_no": "27AAJCA1234B1Z9"}])
         assert q.get("organization_id") == ZORG, (p, q)
         if req.method == "GET":
             return self.get(p, q)
@@ -183,8 +185,9 @@ def staff(c):
 
 @pytest.fixture(scope="module")
 def org(c, admin):
-    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Zoho Test Co", "gstin": BUYER, "state": "Karnataka"}).json()["id"]
-    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "Zoho Test Co (Zoho Books)"}).json()["id"]
+    # a company created in the app by hand, with no Zoho id yet
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Test Co (app)", "gstin": BUYER, "state": "Karnataka"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "Test Co books"}).json()["id"]
     sid = next(u["id"] for u in c.get("/api/admin/users", headers=admin).json() if u["email"] == "staff@sreshta.local")
     perms = [f"{m}:{a}" for m in ("banking", "bills") for a in ("view", "prepare")]
     assert c.put(f"/api/admin/users/{sid}/grants", headers=admin, json={"client_id": cid, "permissions": perms}).status_code == 200
@@ -193,35 +196,73 @@ def org(c, admin):
 
 def test_app_settings_and_connect(c, admin, staff, org, zoho):
     o = org["org"]
-    assert c.post(f"/api/orgs/{o}/zoho/connect", headers=admin).status_code == 400  # no API client yet
+    assert c.post("/api/admin/zoho/connect", headers=admin).status_code == 400  # no API client yet
     assert c.put("/api/admin/zoho-app", headers=staff, json={"client_id": "x", "client_secret": "y"}).status_code == 403
     assert c.put("/api/admin/zoho-app", headers=admin, json={"client_id": "1000.TEST"}).status_code == 400  # secret needed first time
     assert c.put("/api/admin/zoho-app", headers=admin, json={"data_center": "in", "client_id": "1000.TEST", "client_secret": "s3cret"}).status_code == 200
     a = c.get("/api/admin/zoho-app", headers=admin).json()
     assert a["has_secret"] and "client_secret" not in a and a["redirect_uri"].endswith("/api/zoho/callback")
-    # only a firm admin connects
-    assert c.post(f"/api/orgs/{o}/zoho/connect", headers=staff).status_code == 403
-    url = c.post(f"/api/orgs/{o}/zoho/connect", headers=admin).json()["url"]
+    # only a firm admin signs in
+    assert c.post("/api/admin/zoho/connect", headers=staff).status_code == 403
+    url = c.post("/api/admin/zoho/connect", headers=admin).json()["url"]
     u = urlparse(url)
     qs = {k: v[0] for k, v in parse_qs(u.query).items()}
     assert u.netloc == "accounts.zoho.in" and qs["client_id"] == "1000.TEST" and qs["access_type"] == "offline"
     assert "ZohoBooks.bills.CREATE" in qs["scope"] and "ZohoBooks.fullaccess.all" not in qs["scope"]
 
-    # a forged state is refused; a bad code leaves no connection behind
+    # a forged state is refused; a bad code leaves no sign-in behind
     r = c.get("/api/zoho/callback", params={"code": "good-code", "state": "forged"}, follow_redirects=False)
     assert r.status_code == 303 and "zoho=error" in r.headers["location"]
     r = c.get("/api/zoho/callback", params={"code": "bad", "state": qs["state"], "accounts-server": "https://accounts.zoho.in"},
               follow_redirects=False)
     assert "zoho=error" in r.headers["location"] and "expired" in r.headers["location"]
-    assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "not_connected"
+    assert c.get("/api/admin/zoho", headers=admin).json()["login"] is None
     # an accounts server that isn't Zoho's is never called
     r = c.get("/api/zoho/callback", params={"code": "good-code", "state": qs["state"], "accounts-server": "https://evil.example"},
               follow_redirects=False)
-    assert "zoho=connected" in r.headers["location"]
+    assert "zoho=connected" in r.headers["location"] and "n=3" in r.headers["location"]
     assert not any("evil" in str(x) for x in zoho.calls)
+
+    # one sign-in lists every Zoho organization; nothing is linked or created on its own, matches are only suggested
+    ov = c.get("/api/admin/zoho", headers=admin).json()
+    assert "refresh_token" not in json.dumps(ov)
+    zs = {z["organization_id"]: z for z in ov["organizations"]}
+    assert set(zs) == {ZORG, "60011079555", "900002"}
+    assert all(z["linked"] is None for z in zs.values())
+    horizon = next(x for x in ov["app_orgs"] if x["client_name"] == "Horizon Tech Trading LLP")
+    assert zs["60011079555"]["suggested_org_id"] == horizon["org_id"]  # same Zoho org id
+    assert zs[ZORG]["suggested_org_id"] == o  # same GSTIN
+    assert zs["900002"]["suggested_org_id"] is None
+    n_clients = len(c.get("/api/admin/clients", headers=admin).json())
+    assert c.get(f"/api/orgs/{o}/zoho", headers=staff).json()["status"] == "not_linked"
+    # staff can't link
+    assert c.post("/api/admin/zoho/links", headers=staff, json={"zoho_org_id": ZORG, "org_id": o}).status_code == 403
+    # link a Zoho company to a company made in the app
+    r = c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": ZORG, "org_id": o})
+    assert r.status_code == 200, r.text
+    assert {z["organization_id"]: z for z in r.json()["organizations"]}[ZORG]["linked"]["org_id"] == o
+    # one Zoho company per app company, both ways; a company is never created from Zoho
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": ZORG, "org_id": horizon["org_id"]}).status_code == 409
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "900002", "org_id": o}).status_code == 409
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "999", "org_id": o}).status_code == 400
+    assert len(c.get("/api/admin/clients", headers=admin).json()) == n_clients
+    # the admin may choose to add a Zoho company as a new client
+    r = c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "900002", "new_client": True})
+    assert r.status_code == 200, r.text
+    new = {z["organization_id"]: z for z in r.json()["organizations"]}["900002"]["linked"]
+    cl = next(x for x in c.get("/api/admin/clients", headers=admin).json() if x["id"] == new["client_id"])
+    assert (cl["name"], cl["gstin"], cl["pan"], cl["orgs"][0]["external_org_id"]) == ("Another Client Pvt Ltd", "27AAJCA1234B1Z9", "AAJCA1234B", "900002")
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "900002", "new_client": True}).status_code == 409
+    # unlinking and re-linking
+    ov = c.delete(f"/api/admin/zoho/links/{o}", headers=admin).json()
+    assert {z["organization_id"]: z for z in ov["organizations"]}[ZORG]["linked"] is None
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": ZORG, "org_id": o}).status_code == 200
+    # the list can be read again from Zoho
+    assert len(c.post("/api/admin/zoho/organizations/refresh", headers=admin).json()["organizations"]) == 3
     st = c.get(f"/api/orgs/{o}/zoho", headers=staff).json()
-    assert (st["status"], st["zoho_org_id"], st["zoho_org_name"]) == ("connected", ZORG, "Zoho Test Co")  # single org picked
-    assert "refresh_token" not in json.dumps(st)
+    assert (st["status"], st["zoho_org_id"], st["zoho_org_name"]) == ("connected", ZORG, "Zoho Test Co")
+    acts = {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
+    assert {"zoho.connect", "zoho.link", "zoho.unlink", "client.create"} <= acts
 
 
 def test_sync_masters(c, admin, staff, org, zoho):
@@ -385,7 +426,8 @@ def test_bills_post_with_attachment(c, admin, staff, org, zoho):
 
 def test_disconnect(c, admin, org, zoho):
     o = org["org"]
-    assert c.delete(f"/api/orgs/{o}/zoho", headers=admin).status_code == 200
-    assert zoho.posts("/oauth/v2/token/revoke")
-    assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "not_connected"
+    ov = c.delete("/api/admin/zoho", headers=admin).json()
+    assert ov["login"] is None and zoho.posts("/oauth/v2/token/revoke")
+    # links stay, but nothing can be read until someone signs in again
+    assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "signin_needed"
     assert c.post(f"/api/orgs/{o}/zoho/sync", headers=admin).status_code == 502

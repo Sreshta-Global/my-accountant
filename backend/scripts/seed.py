@@ -1,6 +1,8 @@
-"""Seed a local database: built-in profiles and rule sets, the first firm, users and the Horizon pilot client.
+"""Seed a local database: built-in profiles and rule sets, the first firm and its users. No clients:
+companies are added in Admin, or from the firm's Zoho Books organizations.
 
     python scripts/seed.py            # idempotent; prints the sign-ins it created
+    python scripts/seed.py --demo     # also the Horizon demo client (used by the tests)
 """
 
 import os
@@ -24,7 +26,7 @@ RETIRED_TO_PRESET = {"horizon_daily_billing": "horizon_daily_billing", "paytm_se
 DEV_PASSWORD = os.environ.get("MA_SEED_PASSWORD", "ChangeMe-2026!")
 
 
-def seed(db: Session) -> list[tuple[str, str]]:
+def seed(db: Session, demo: bool = False) -> list[tuple[str, str]]:
     db.execute(text("select set_config('app.platform_admin', 'on', true)"))
     created = []
 
@@ -48,21 +50,22 @@ def seed(db: Session) -> list[tuple[str, str]]:
     staff = user("staff@sreshta.local", "Reco Staff", "member", firm.id)
 
     client = db.scalar(select(Client).where(Client.firm_id == firm.id, Client.name == "Horizon Tech Trading LLP"))
-    if client is None:
+    if client is None and demo:
         client = Client(firm_id=firm.id, name="Horizon Tech Trading LLP", state="Karnataka")
         db.add(client)
         db.flush()
         db.add(Org(firm_id=firm.id, client_id=client.id, name="Horizon Tech Trading LLP (Zoho Books)",
                    provider="zoho", external_org_id="60011079555", fy_start_month=4))
     db.flush()
-    org = client.orgs[0] if client.orgs else db.scalar(select(Org).where(Org.client_id == client.id))
+    org = (client.orgs[0] if client.orgs else db.scalar(select(Org).where(Org.client_id == client.id))) if client else None
     _upsert_settings(db, firm, client, org)
 
-    # Staff can prepare and view reco, banking and bills for Horizon, but not approve or export.
-    for module in ("reco", "banking", "bills"):
-        for action in ("view", "prepare"):
-            if not db.scalar(select(Grant).where(Grant.user_id == staff.id, Grant.client_id == client.id, Grant.module == module, Grant.action == action)):
-                db.add(Grant(firm_id=firm.id, user_id=staff.id, client_id=client.id, module=module, action=action))
+    if client and demo:
+        # Staff can prepare and view reco, banking and bills for the demo client, but not approve or export.
+        for module in ("reco", "banking", "bills"):
+            for action in ("view", "prepare"):
+                if not db.scalar(select(Grant).where(Grant.user_id == staff.id, Grant.client_id == client.id, Grant.module == module, Grant.action == action)):
+                    db.add(Grant(firm_id=firm.id, user_id=staff.id, client_id=client.id, module=module, action=action))
     return created
 
 
@@ -71,11 +74,11 @@ def _referenced(db, model, row_id: int) -> bool:
     return any(db.scalar(select(RecoSession.id).where(c == row_id).limit(1)) for c in cols)
 
 
-def _upsert_settings(db: Session, firm: Firm, client: Client, org: Org) -> None:
+def _upsert_settings(db: Session, firm: Firm, client: Client | None, org: Org | None) -> None:
     # Retired Horizon-flavoured built-ins: hand them to the Horizon client if a session uses them, else drop them.
     for model, keys in ((SourceProfile, RETIRED_KEYS["profiles"]), (RuleSet, RETIRED_KEYS["rule_sets"])):
         for row in db.scalars(select(model).where(model.firm_id.is_(None), model.key.in_(keys))):
-            if _referenced(db, model, row.id) and row.key in RETIRED_TO_PRESET:
+            if client and _referenced(db, model, row.id) and row.key in RETIRED_TO_PRESET:
                 row.firm_id, row.client_id, row.key = firm.id, client.id, RETIRED_TO_PRESET[row.key]
             else:
                 if model is SourceProfile:
@@ -97,6 +100,8 @@ def _upsert_settings(db: Session, firm: Firm, client: Client, org: Org) -> None:
 
     upsert(SourceProfile, PROFILES, None, None)
     upsert(RuleSet, RULE_SETS, None, None)
+    if client is None:  # Horizon's own layouts only exist for a Horizon client
+        return
     upsert(SourceProfile, PROFILES_HORIZON, firm.id, client.id)
     upsert(RuleSet, RULE_SETS_HORIZON, firm.id, client.id)
     for name, default_key in DEPOSIT_ACCOUNTS_HORIZON:
@@ -111,7 +116,7 @@ def _upsert_settings(db: Session, firm: Firm, client: Client, org: Org) -> None:
 if __name__ == "__main__":
     eng = create_engine(get_settings().database_admin_url)
     with Session(eng) as db:
-        made = seed(db)
+        made = seed(db, demo="--demo" in sys.argv)
         db.commit()
     for email, role in made:
         print(f"created {role:15} {email}  password: {DEV_PASSWORD}")
