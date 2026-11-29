@@ -72,6 +72,7 @@ class Extracted:
     total: str | None = None
     rate: str | None = None
     inter_state: bool | None = None
+    hsn: list[str] = field(default_factory=list)  # HSN / SAC codes on the bill
     checks: list[str] = field(default_factory=list)  # problems found while reading
     found: list[str] = field(default_factory=list)  # fields that were read, not derived
 
@@ -419,6 +420,9 @@ def extract(text: str, buyer_names: list[str] | None = None) -> Extracted:
     ex.gstins = find_gstins(text)
     text = fix_ocr_digits(text or "")
     lines = [l.rstrip() for l in text.splitlines() if l.strip()]
+    from app.bills.hsn import find_codes
+
+    ex.hsn = find_codes(lines)
 
     ex.bill_no = _bill_no(lines)
     d = _labelled_date(lines, DATE_LABEL, skip=DUE_LABEL)

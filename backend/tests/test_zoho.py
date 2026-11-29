@@ -125,7 +125,15 @@ class FakeZoho:
             rows = [inv, paid] if q.get("filter_by") in ("Status.Unpaid", "Status.OverDue") else []
             return ok(invoices=rows, page_context={"has_more_page": False})
         if p == "/bills":
-            return ok(bills=list(self.zbills), page_context={"has_more_page": False})
+            rows = [b for b in self.zbills if not q.get("vendor_id") or b["vendor_id"] == q["vendor_id"]]
+            if q.get("sort_order") == "D":
+                rows = sorted(rows, key=lambda b: b["date"], reverse=True)
+            return ok(bills=rows, page_context={"has_more_page": False})
+        if p.startswith("/bills/"):
+            bl = next((b for b in self.zbills if b["bill_id"] == p.split("/")[2]), None)
+            return ok(bill=bl) if bl else httpx.Response(404, json={"code": 1002, "message": "Bill does not exist"})
+        if p == "/expenses":
+            return ok(expenses=[], page_context={"has_more_page": False})
         if p == "/settings/taxes":
             return ok(taxes=[{"tax_id": "TG18", "tax_name": "GST18", "tax_percentage": 18, "tax_type": "tax_group"},
                              {"tax_id": "TG5", "tax_name": "GST5", "tax_percentage": 5, "tax_type": "tax_group"},
@@ -147,7 +155,7 @@ class FakeZoho:
             bid = f"BL{len(self.zbills) + 1}"
             self.zbills.append({"bill_id": bid, "bill_number": body["bill_number"], "vendor_id": body["vendor_id"],
                                 "vendor_name": {"V1": "Cloud Hosting Co", "V2": "Shree Rentals"}.get(body["vendor_id"]), "date": body["date"],
-                                "status": "open", "total": 0})
+                                "status": "open", "total": 0, "line_items": body.get("line_items")})
             return ok(message="The bill has been created", bill={"bill_id": bid})
         if p == "/expenses":
             return ok(message="The expense has been recorded", expense={"expense_id": "EX1"})
@@ -620,6 +628,53 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
     assert [x["result"] for x in r["results"]] == ["found", "skipped"] and len(zoho.posts("/contacts")) == 1, r
 
 
+def test_suggestions_catch_up_with_zoho(c, admin, staff, org, zoho):
+    """A bill read before its vendor was in the list gets the vendor once it arrives, and the head its Zoho bills used."""
+    o, cid = org["org"], org["client"]
+    gst = "29AAGCS5555Q1ZF"
+    bill = (f"Sunrise Facility Services Pvt Ltd,,\nGSTIN,{gst},\nInvoice No,SF-101,\nInvoice Date,2026-10-30,\n"
+            "Description,HSN/SAC,Amount\nOffice rent October,997212,5000.00\nSub Total,5000.00,\nCGST 9%,450.00,\nSGST 9%,450.00,\nTotal,5900.00,\n")
+    other = bill.replace("SF-101", "SF-102")
+    r = c.post(f"/api/clients/{cid}/bill-batches", headers=staff, data={"org_id": str(o), "name": "Late vendor"},
+               files=[("files", ("sf.csv", bill.encode(), "text/csv")), ("files", ("sf2.csv", other.encode(), "text/csv"))])
+    b = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")
+    rv = c.get(f"/api/bill-batches/{b['id']}/review", headers=staff).json()
+    first, second = sorted(rv["bills"], key=lambda x: x["filename"])
+    assert first["extracted"]["hsn"] == ["997212"] and first["vendor_id"] is None
+    # the HSN/SAC map already proposes the head
+    assert first["suggestion"]["account"]["score"] == 75 and "997212" in first["suggestion"]["account"]["reason"]
+    # a person saves the second one without a vendor: later suggestions don't overwrite their choice
+    keys = ("vendor_id", "account_id", "paid_through_id", "bill_no", "bill_date", "due_date", "inter_state", "lines", "cess", "adjustment",
+            "total", "notes", "duplicate_ok")
+    assert c.put(f"/api/bills/{second['id']}", headers=staff, json={**{k: second[k] for k in keys}, "account_id": None}).status_code == 200
+
+    # the vendor is added in Zoho, with an earlier bill booked to Staff Welfare
+    zoho.contacts.append({"contact_id": "VS1", "contact_name": "Sunrise Facility Services", "gst_no": gst, "status": "active",
+                          "gst_treatment": "business_gst"})
+    zoho.zbills.append({"bill_id": "BLS0", "bill_number": "SF-77", "vendor_id": "VS1", "vendor_name": "Sunrise Facility Services",
+                        "date": "2026-09-30", "status": "paid", "total": 1, "line_items": [{"account_id": "A4"}]})
+    assert c.post(f"/api/orgs/{o}/zoho/sync", headers=staff).status_code == 200
+    rv = c.get(f"/api/bill-batches/{b['id']}/review", headers=staff).json()
+    first, second = sorted(rv["bills"], key=lambda x: x["filename"])
+    ledgers = {a["name"]: a["id"] for a in c.get(f"/api/admin/orgs/{o}/ledger-accounts", headers=admin).json()}
+    assert first["vendor_id"] and first["account_id"] == ledgers["Staff Welfare"], first["suggestion"]
+    sa = first["suggestion"]["account"]
+    assert sa["score"] == 85 and "SF-77" in sa["reason"] and "in Zoho" in sa["reason"]
+    assert second["vendor_id"] is None and second["account_id"] is None  # saved by a person: left alone
+    assert second["suggestion"]["vendor"]["score"] == 95  # but the suggestion is there to use
+
+    # approving teaches the HSN/SAC: the next bill with it gets that head first
+    body = {**{k: first[k] for k in keys}, "account_id": ledgers["Rent Expense"]}
+    assert c.put(f"/api/bills/{first['id']}", headers=staff, json=body).json()["problems"] == []
+    assert c.post(f"/api/bills/{first['id']}/approve", headers=admin).status_code == 200
+    third = bill.replace("SF-101", "SF-103").replace(f"GSTIN,{gst}", "GSTIN,29AAHCT7777R1ZZ").replace("Sunrise Facility Services Pvt Ltd", "Tower Estates")
+    r = c.post(f"/api/clients/{cid}/bill-batches", headers=staff, data={"org_id": str(o), "name": "Rent"},
+               files=[("files", ("tw.csv", third.encode(), "text/csv"))])
+    b3 = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")
+    (t,) = c.get(f"/api/bill-batches/{b3['id']}/review", headers=staff).json()["bills"]
+    assert t["account_id"] == ledgers["Rent Expense"] and t["suggestion"]["account"]["score"] == 88, t["suggestion"]
+
+
 def test_gstr2b_excel(tmp_path):
     import openpyxl
 
@@ -656,3 +711,19 @@ def test_disconnect(c, admin, org, zoho):
     # links stay, but nothing can be read until someone signs in again
     assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "signin_needed"
     assert c.post(f"/api/orgs/{o}/zoho/sync", headers=admin).status_code == 502
+
+
+def test_hsn_codes_and_map():
+    from types import SimpleNamespace as NS
+
+    from app.bills.hsn import find_codes, suggest
+
+    lines = ["Shop 4, MG Road, Bengaluru 560001", "Sl Description          HSN/SAC   Qty  Amount",
+             "1  Laptop repair          998719    1    1500.00", "2  Toner                 84439959  2    2400.00",
+             "Total 3900.00", "Bank: HDFC 560002"]
+    assert find_codes(lines) == ["998719", "84439959"]
+    assert find_codes(["Professional fees for October", "SAC: 998221", "Amount 5000"]) == ["998221"]
+    accs = [NS(id=1, name="Repairs and Maintenance", is_active=True), NS(id=2, name="Legal & Professional Charges", is_active=True)]
+    assert suggest(["998719"], accs)[0].id == 1
+    assert suggest(["998221"], accs)[0].id == 2  # by the stem when the exact name isn't in the chart
+    assert suggest(["997212"], accs) is None  # rent: no such account, so no guess

@@ -487,6 +487,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
           <fieldset disabled={!editable || busy} className="space-y-3">
             <div className="rounded-md bg-muted/50 px-3 py-2 text-xs">
               <div>{bill.source === 'gstr2b' ? 'In the 2B' : 'On the bill'}: <span className="font-medium">{bill.supplier_name ?? 'name not read'}</span>{bill.vendor_gstin && <> · GSTIN <span className="font-mono">{bill.vendor_gstin}</span></>}</div>
+              {(ex.hsn?.length ?? 0) > 0 && <div className="mt-0.5 text-muted-foreground">HSN/SAC: <span className="font-mono">{ex.hsn.join(', ')}</span></div>}
               {bill.warnings.map((w, i) => <div key={i} className="mt-0.5 flex items-start gap-1 text-[oklch(0.45_0.1_70)]"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</div>)}
             </div>
             <div>

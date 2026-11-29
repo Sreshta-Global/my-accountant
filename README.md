@@ -83,8 +83,11 @@ connection in Phase 3. GSTR-2B vs purchase register is drafted on the
   - Fields: seller GSTIN (check digit verified, common OCR slips repaired), bill number, date,
     taxable value, CGST/SGST/IGST, cess, round off, total (also from the amount in words and the
     Tally-style HSN tax summary), GST rate. Figures are cross-checked; differences are shown.
-  - Vendor: remembered supplier, then GSTIN, then PAN, then name. Account: remembered supplier,
-    then words on the bill, only accounts in the org's Chart of Accounts.
+  - Vendor: remembered supplier, then GSTIN, then PAN, then name. Account: remembered supplier (90),
+    remembered HSN/SAC (88), the account on the vendor's latest Zoho bills/expenses (85, read
+    weekly), the built-in HSN/SAC map (75), words on the bill (70); only accounts in the org's
+    Chart of Accounts. Until a person saves a bill, its vendor and account follow the best
+    suggestion and are worked out again after Sync from Zoho, a vendor upload, and on review.
   - With a vendor the bill goes to Zoho as a Bill; without one as an Expense, which needs Paid
     Through. Duplicates (same file, or same supplier and bill number) are flagged.
   - Outputs: Zoho Bills and Expenses import sheets, and a zip of the files renamed by entry with

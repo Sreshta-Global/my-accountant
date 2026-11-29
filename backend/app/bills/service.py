@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.banking.narration import party_key
 from app.banking.suggest import KEYWORDS
 from app.bills.extract import GST_RATES, Extracted, extract, money, quality, to_dec
-from app.bills import gstr2b
+from app.bills import gstr2b, hsn
 from app.bills.reader import read_file, tesseract_cmd
 from app.core.storage import storage
 from app.models import Bill, BillBatch, BillMemory, Client, DepositAccount, LedgerAccount, Org, Upload, Vendor
@@ -74,6 +74,7 @@ def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
     progress(90, "Proposing vendors and accounts")
     db.flush()
     suggest_all(db, b)
+    _with_history(db, b)
     mark_duplicates(db, b)
     return stats(db, b)
 
@@ -169,6 +170,7 @@ def read_2b(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
     in_zoho_check(db, b, made)
     progress(85, "Proposing vendors and accounts")
     suggest_all(db, b)
+    _with_history(db, b)
     mark_duplicates(db, b)
     return stats(db, b)
 
@@ -221,6 +223,15 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
 
 def reverse_charge(bill: Bill) -> bool:
     return bool((bill.extracted or {}).get("reverse_charge")) and bill.source == "gstr2b"
+
+
+def _with_history(db: Session, b: BillBatch) -> None:
+    """Vendors whose bills got no account: read what Zoho booked their earlier bills to, then suggest again."""
+    from app.zoho import history
+
+    drafts = db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft")).all()
+    if history.fill_for_bills(db, b.org_id, list(drafts)):
+        suggest_all(db, b, only=[x for x in drafts if not x.edited or x.account_id is None])
 
 
 def buyer_gstins(db: Session, b: BillBatch, exs: list[Extracted]) -> set[str]:
@@ -310,10 +321,33 @@ def suggest_vendor(bill: Bill, vendors: list[Vendor], mem: BillMemory | None) ->
     return None
 
 
-def suggest_account(bill: Bill, accounts: list[LedgerAccount], mem: BillMemory | None) -> dict | None:
+def hsn_codes(bill: Bill) -> list[str]:
+    return [c for c in (bill.extracted or {}).get("hsn") or [] if isinstance(c, str)]
+
+
+def suggest_account(bill: Bill, accounts: list[LedgerAccount], mem: BillMemory | None, hsn_mem: dict | None = None,
+                    vendor: Vendor | None = None) -> dict | None:
+    """Strongest first: approved before for this supplier 90, approved before for this HSN/SAC 88,
+    the vendor's recent bills in Zoho 85, the HSN/SAC map 75, words on the bill 70."""
     live = {a.id: a for a in accounts if a.is_active}
     if mem and mem.account_id in live:
         return {"id": mem.account_id, "score": 90, "reason": f"Used for this supplier {mem.hits} time{'s' if mem.hits != 1 else ''} before"}
+    codes = hsn_codes(bill)
+    for code in codes:
+        for k in (code, code[:4]):
+            m = (hsn_mem or {}).get(f"hsn:{k}")
+            if m and m.account_id in live:
+                return {"id": m.account_id, "score": 88, "reason": f"You used {live[m.account_id].name} for HSN/SAC {k} before"}
+    h = (vendor.history or {}) if vendor else {}
+    if h.get("account_ext"):
+        acc = next((a for a in live.values() if a.external_account_id == h["account_ext"]), None)
+        if acc:
+            return {"id": acc.id, "score": 85, "reason": f"{vendor.name}'s {h.get('label') or 'last bill'} in Zoho was booked to {acc.name}"}
+    hit = hsn.suggest(codes, accounts)
+    if hit:
+        acc, code = hit
+        what = hsn.describe(code)
+        return {"id": acc.id, "score": 75, "reason": f"HSN/SAC {code}{f' ({what})' if what else ''} on the bill usually means {acc.name}"}
     text = " ".join(filter(None, [bill.supplier_name, (bill.raw_text or "")[:4000]])).upper()
     by_name = _accounts_by_name(accounts)
     for rx, names in BILL_KEYWORDS:
@@ -327,21 +361,46 @@ def suggest_account(bill: Bill, accounts: list[LedgerAccount], mem: BillMemory |
 
 def suggest_all(db: Session, b: BillBatch, only: list[Bill] | None = None) -> int:
     vendors = db.scalars(select(Vendor).where(Vendor.org_id == b.org_id)).all()
+    by_id = {v.id: v for v in vendors}
     accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == b.org_id)).all()
     mems = {m.key: m for m in db.scalars(select(BillMemory).where(BillMemory.org_id == b.org_id))}
     bills = only if only is not None else db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft")).all()
     for bill in bills:
         mem = next((mems[k] for k in memory_keys(bill) if k in mems), None)
-        sv, sa = suggest_vendor(bill, vendors, mem), suggest_account(bill, accounts, mem)
-        bill.suggestion = {"vendor": sv, "account": sa}
-        if sv and bill.vendor_id is None and sv["score"] >= 80:
+        # until a person saves the bill, its vendor and account are the suggestions' and follow the best one
+        sv = suggest_vendor(bill, vendors, mem)
+        if sv and sv["score"] >= 80 and not bill.edited:
             bill.vendor_id = sv["id"]
-        if sa and bill.account_id is None:
+        sa = suggest_account(bill, accounts, mem, mems, by_id.get(bill.vendor_id) if bill.vendor_id else None)
+        bill.suggestion = {"vendor": sv, "account": sa}
+        if sa and not bill.edited:
             bill.account_id = sa["id"]
-        if mem and mem.paid_through_id and bill.paid_through_id is None and bill.vendor_id is None:
+        if mem and mem.paid_through_id and bill.paid_through_id is None and bill.vendor_id is None and not bill.edited:
             bill.paid_through_id = mem.paid_through_id
     db.flush()
     return len(bills)
+
+
+def refresh(db: Session, b: BillBatch) -> int:
+    """Suggest again for drafts still missing a vendor or an account (the vendor list or Zoho history may be newer)."""
+    if b.status != "ready":
+        return 0
+    todo = [x for x in db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft"))
+            if not x.edited or x.vendor_id is None or x.account_id is None]
+    return suggest_all(db, b, only=todo) if todo else 0
+
+
+def refresh_org(db: Session, org_id: int, with_zoho: bool = False) -> int:
+    n = 0
+    for b in db.scalars(select(BillBatch).where(BillBatch.org_id == org_id, BillBatch.status == "ready")):
+        n += refresh(db, b)
+        if with_zoho:
+            from app.zoho import history
+
+            drafts = db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft")).all()
+            if history.fill_for_bills(db, org_id, list(drafts)):
+                refresh(db, b)
+    return n
 
 
 # ---- duplicates -------------------------------------------------------------------
@@ -464,6 +523,14 @@ def target(bill: Bill) -> str:
 
 
 def learn(db: Session, bill: Bill) -> None:
+    for code in hsn_codes(bill)[:5] if bill.account_id else []:  # HSN/SAC -> account only
+        key = f"hsn:{code}"
+        m = db.scalar(select(BillMemory).where(BillMemory.org_id == bill.org_id, BillMemory.key == key))
+        if m is None:
+            m = BillMemory(firm_id=bill.firm_id, org_id=bill.org_id, key=key, hits=0)
+            db.add(m)
+        m.hits = (m.hits or 0) + 1 if m.account_id == bill.account_id else 1
+        m.account_id = bill.account_id
     for key in memory_keys(bill):
         m = db.scalar(select(BillMemory).where(BillMemory.org_id == bill.org_id, BillMemory.key == key))
         if m is None:

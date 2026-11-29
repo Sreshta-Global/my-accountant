@@ -475,6 +475,7 @@ class Vendor(Base):
     place: Mapped[str | None] = mapped_column(String(60))
     external_contact_id: Mapped[str | None] = mapped_column(String(60))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    history: Mapped[dict | None] = mapped_column(JSON)  # the account on this vendor's recent Zoho bills/expenses, and when read
 
 
 class BillBatch(Base):
@@ -548,6 +549,7 @@ class Bill(Base):
     suggestion: Mapped[dict | None] = mapped_column(JSON)
     duplicate_of: Mapped[int | None] = mapped_column(Integer)  # another bill's id
     duplicate_ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # saved by a person: suggestions no longer fill it
     status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | approved | skipped | exported
     approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

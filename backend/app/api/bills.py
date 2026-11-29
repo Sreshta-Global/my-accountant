@@ -125,6 +125,7 @@ async def import_vendors(org_id: int, file: UploadFile = File(...), ctx: Ctx = D
     for v in gone:
         v.is_active = False
     ctx.db.flush()
+    service.refresh_org(ctx.db, o.id)
     audit(ctx.db, ctx.user, "vendors.import", "org", o.id, client_id=o.client_id, org_id=o.id,
           after={"file": name, "sha256": sha, "added": added, "updated": updated, "deactivated": len(gone)})
     return {"added": added, "updated": updated, "deactivated": len(gone), "with_gstin": sum(1 for r in rows if r.gstin)}
@@ -254,6 +255,7 @@ def get_batch(bid: int, ctx: Ctx = Depends(current_ctx)):
 @router.get("/bill-batches/{bid}/review")
 def review(bid: int, ctx: Ctx = Depends(current_ctx)):
     b = _batch(ctx, bid)
+    service.refresh(ctx.db, b)  # the vendor list or history may have arrived after the bills were read
     bills = ctx.db.scalars(select(Bill).where(Bill.batch_id == b.id).order_by(Bill.id)).all()
     accounts = ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == b.org_id).order_by(LedgerAccount.account_type, LedgerAccount.name))
     paid = ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == b.org_id).order_by(DepositAccount.name))
@@ -337,6 +339,12 @@ def update_bill(bill_id: int, body: BillIn, ctx: Ctx = Depends(current_ctx)):
     bill.adjustment = _amount(body.adjustment, "Round off") or Decimal(0)
     bill.total = _amount(body.total, "Total")
     bill.notes, bill.duplicate_ok = body.notes, body.duplicate_ok
+    bill.edited = True
+    if bill.vendor_id and bill.account_id is None:  # suggest the head from the vendor's earlier Zoho bills
+        from app.zoho import history
+
+        history.fill_for_bills(ctx.db, b.org_id, [bill])
+        service.suggest_all(ctx.db, b, only=[bill])
     service.mark_duplicates(ctx.db, b)
     out = _bill_out(ctx, bill)
     audit(ctx.db, ctx.user, "bill.update", "bill", bill.id, client_id=b.client_id, org_id=b.org_id,

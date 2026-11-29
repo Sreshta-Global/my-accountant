@@ -307,6 +307,9 @@ def sync_org(org_id: int, ctx: Ctx = Depends(current_ctx)):
         out = sync.sync_all(ctx.db, o, z, conn_for(ctx.db, o.id))
     except (zc.ZohoError, httpx.HTTPError) as e:
         raise _zerr(e) from e
+    from app.bills import service as bills_service
+
+    out["bills_refreshed"] = {"bills": bills_service.refresh_org(ctx.db, o.id, with_zoho=True)}
     audit(ctx.db, ctx.user, "zoho.sync", "org", o.id, client_id=o.client_id, org_id=o.id,
           after={k: {kk: vv for kk, vv in v.items() if kk != "list"} for k, v in out.items()})
     return out
@@ -510,6 +513,7 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
         results = zv.create(ctx.db, z, b, [v.model_dump() for v in body.vendors], user=ctx.user, platform=ctx.is_platform_admin)
     except (zc.ZohoError, httpx.HTTPError) as e:
         raise _zerr(e) from e
+    service.refresh(ctx.db, b)
     service.mark_duplicates(ctx.db, b)
     service.stats(ctx.db, b)
     return {"results": results, "created": sum(1 for r in results if r["result"] == "created"),
