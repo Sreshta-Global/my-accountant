@@ -103,6 +103,10 @@ connection in Phase 3. GSTR-2B vs purchase register is drafted on the
     re-reading Zoho's list so an existing vendor is linked instead; then picked on their bills.
   - Permissions: `bills` view / prepare / approve / post.
 - **Zoho Books API** (Admin › Zoho Books):
+  - Several Zoho accounts per firm (e.g. one Zoho ID on the US data center, another on India): each is
+    signed in separately ("Add another Zoho account"), named, signed in again or out on its own. Each
+    link remembers the account that reaches its organization. One API client serves all data
+    centers when Multi-DC is turned on for it in Zoho's API Console.
   - Each firm registers its own Server-based client in the Zoho API Console and saves the
     Client ID and Secret in Admin (the secret and every token are stored encrypted).
     Redirect URI: `<public_api_url>/api/zoho/callback`. Scopes are least privilege: read

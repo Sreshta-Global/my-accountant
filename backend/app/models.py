@@ -591,11 +591,14 @@ class ZohoApp(Base):
 
 
 class ZohoLogin(Base):
-    """The firm's one Zoho sign-in. It can see many Zoho Books organizations; tokens are stored encrypted."""
+    """One Zoho account the firm signed in with (a firm can have several, e.g. one on the US and one on the India data
+    center). Each sees many Zoho Books organizations; tokens are stored encrypted."""
 
     __tablename__ = "zoho_logins"
     id: Mapped[int] = mapped_column(primary_key=True)
-    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), unique=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    label: Mapped[str | None] = mapped_column(String(120))  # the admin's name for it, e.g. the Zoho email
+    data_center: Mapped[str | None] = mapped_column(String(10))  # in | com | eu ...
     status: Mapped[str] = mapped_column(String(20), default="connected")  # connected | error
     api_domain: Mapped[str] = mapped_column(String(120))  # e.g. https://www.zohoapis.in
     accounts_domain: Mapped[str] = mapped_column(String(120))  # e.g. https://accounts.zoho.in
@@ -620,6 +623,7 @@ class ZohoConnection(Base):
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), unique=True)
     zoho_org_id: Mapped[str] = mapped_column(String(40))
     zoho_org_name: Mapped[str | None] = mapped_column(String(200))
+    login_id: Mapped[int | None] = mapped_column(ForeignKey("zoho_logins.id", ondelete="SET NULL"))  # the sign-in that reaches it
     last_sync: Mapped[dict | None] = mapped_column(JSON)
     linked_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

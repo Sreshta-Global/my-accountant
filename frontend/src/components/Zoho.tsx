@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
-import type { ZohoAppT, ZohoItemT, ZohoOrgT, ZohoOverviewT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
+import type { ZohoAppT, ZohoItemT, ZohoLoginT, ZohoOrgT, ZohoOverviewT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
 import { fmtDateTime, money } from '@/lib/utils'
 
 const DC_LABEL: Record<string, string> = {
@@ -29,19 +29,21 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
     onError: (e: Error) => setNote(e.message),
   })
   const connect = useMutation({
-    mutationFn: () => api<{ url: string }>('/api/admin/zoho/connect', { method: 'POST' }),
+    mutationFn: (body: { data_center?: string; login_id?: number; label?: string }) => api<{ url: string }>('/api/admin/zoho/connect', { body }),
     onSuccess: (r) => { window.location.href = r.url },
     onError: (e: Error) => onMsg(e.message),
   })
   const refresh = useMutation({ mutationFn: () => api<ZohoOverviewT>('/api/admin/zoho/organizations/refresh', { method: 'POST' }), onSuccess: setOv, onError: (e: Error) => onMsg(e.message) })
-  const signOut = useMutation({ mutationFn: () => api<ZohoOverviewT>('/api/admin/zoho', { method: 'DELETE' }), onSuccess: (o) => { setOv(o); onMsg('Signed out of Zoho. Links are kept for when you sign in again.') }, onError: (e: Error) => onMsg(e.message) })
+  const [adding, setAdding] = useState(false)
+  const [add, setAdd] = useState({ data_center: '', label: '' })
   const console_ = f.data_center === 'com' ? 'https://api-console.zoho.com' : `https://api-console.zoho.${f.data_center === 'au' ? 'com.au' : f.data_center}`
-  const login = ov?.login
+  const logins = ov?.logins ?? []
+  const canSignIn = !!app?.has_secret && !dirty
   return (
     <Card id="zoho">
       <CardHeader>
         <CardTitle>Zoho Books</CardTitle>
-        <span className="text-xs text-muted-foreground">Sign in once with your Zoho ID. Every Zoho Books organization it can open is listed; you link each to a company in the app. Nothing is linked until you click Link.</span>
+        <span className="text-xs text-muted-foreground">Sign in with each Zoho ID you use (they can be on different data centers). Every Zoho Books organization they can open is listed; you link each to a company in the app. Nothing is linked until you click Link.</span>
       </CardHeader>
       <CardContent className="space-y-5">
         <div className="space-y-3 rounded-lg border border-border p-3">
@@ -53,7 +55,7 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
             <li>Create, then copy the Client ID and Client Secret into the boxes below. The secret is stored encrypted and is never shown again.</li>
           </ol>
           <div className="grid gap-3 md:grid-cols-4">
-            <div><Label>Data center</Label>
+            <div><Label hint="where the client was created">Data center</Label>
               <Select value={f.data_center} onChange={(e) => setF({ ...f, data_center: e.target.value })}>
                 {(app?.data_centers ?? ['in']).map((d) => <option key={d} value={d}>{DC_LABEL[d] ?? d}</option>)}
               </Select></div>
@@ -62,33 +64,35 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
               <Input type="password" autoComplete="off" value={f.client_secret} onChange={(e) => setF({ ...f, client_secret: e.target.value })} placeholder={app?.has_secret ? '••••••••' : ''} /></div>
             <div className="flex items-end"><Button className="w-full" variant={app?.has_secret && !dirty ? 'outline' : 'default'} disabled={!f.client_id.trim() || (!app?.has_secret && !f.client_secret) || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save'}</Button></div>
           </div>
-          {dirty && <p className="text-xs text-warning">Not saved yet: click Save before connecting.</p>}
+          {dirty && <p className="text-xs text-warning">Not saved yet: click Save before signing in.</p>}
           {note && !dirty && <p className="text-xs text-success">{note}</p>}
-          <p className="text-xs text-muted-foreground">The Client ID only works in the data center where it was created (the console's address shows it: api-console.zoho.com is US, .in is India). To use one client everywhere, open it in the console › Settings and turn on multi data center support.</p>
+          <p className="text-xs text-muted-foreground">To sign in with Zoho IDs on other data centers (say one on the US and one on India), open the client in the console › Settings and turn on those data centers under Multi-DC, using the same credentials.</p>
         </div>
 
         <div className="space-y-2 rounded-lg border border-border p-3">
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="font-medium">2. Sign in to Zoho</span>
-            {login?.status === 'connected' && <Badge tone="high">Signed in · {ov!.organizations.filter((z) => !z.missing).length} organizations</Badge>}
-            {login?.status === 'error' && <Badge tone="low">Sign in again</Badge>}
-            {!login && <Badge>Not signed in</Badge>}
+            <span className="font-medium">2. Zoho accounts</span>
+            {logins.length === 0 && <Badge>Not signed in</Badge>}
             <span className="ml-auto flex gap-2">
-              {login && <Button size="sm" variant="outline" disabled={refresh.isPending} onClick={() => refresh.mutate()}><RefreshCw className={refresh.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> Refresh list</Button>}
-              {app?.has_secret && <span className="self-center text-xs text-muted-foreground">signs in at {DC_LABEL[app.data_center] ?? app.data_center}</span>}
-              <Button size="sm" variant={login?.status === 'connected' ? 'outline' : 'default'} disabled={!app?.has_secret || dirty || connect.isPending} title={dirty ? 'Save the changes first' : app?.has_secret ? '' : 'Save the API client first'} onClick={() => connect.mutate()}>
-                {login ? 'Sign in again' : 'Connect to Zoho'}
-              </Button>
-              {login && <Button size="sm" variant="danger" onClick={() => signOut.mutate()} title="Sign out of Zoho"><Unplug className="h-3.5 w-3.5" /></Button>}
+              {logins.length > 0 && <Button size="sm" variant="outline" disabled={refresh.isPending} onClick={() => refresh.mutate()}><RefreshCw className={refresh.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> Refresh lists</Button>}
+              <Button size="sm" variant={logins.length ? 'outline' : 'default'} disabled={!canSignIn} title={dirty ? 'Save the changes first' : app?.has_secret ? '' : 'Save the API client first'}
+                onClick={() => { setAdd({ data_center: app?.data_center ?? 'in', label: '' }); setAdding(true) }}><Plus className="h-3.5 w-3.5" /> {logins.length ? 'Add another Zoho account' : 'Connect to Zoho'}</Button>
             </span>
           </div>
-          {login && login.missing_scopes?.length > 0 && <p className="flex items-center gap-1 text-xs text-[oklch(0.45_0.1_70)]"><AlertTriangle className="h-3.5 w-3.5" /> The app now also needs permission to {login.missing_scopes.join(', ')}. Click Sign in again and Accept once; the links below stay as they are.</p>}
-          {login?.last_error && <p className="flex items-center gap-1 text-xs text-danger"><AlertTriangle className="h-3.5 w-3.5" /> {login.last_error}</p>}
-          {login?.status === 'connected' && ov && ov.organizations.length === 0 && (
-            <p className="flex items-start gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              This Zoho sign-in ({DC_LABEL[app?.data_center ?? ''] ?? app?.data_center}) has no Zoho Books organizations. Sign in with the Zoho login you use to open Books, on the data center your Books address shows (books.zoho.in is India, books.zoho.com is US). The API client must work on that data center too.</p>
+          {adding && (
+            <div className="flex flex-wrap items-end gap-2 rounded-md bg-muted/50 p-2 text-xs">
+              <div><Label hint="where this Zoho ID's Books opens: books.zoho.in is India, .com is US">Data center</Label>
+                <Select className="h-8 text-xs" value={add.data_center} onChange={(e) => setAdd({ ...add, data_center: e.target.value })}>
+                  {(ov?.data_centers ?? []).map((d) => <option key={d.code} value={d.code}>{DC_LABEL[d.code] ?? d.name}</option>)}
+                </Select></div>
+              <div className="min-w-56 flex-1"><Label hint="your name for it, e.g. the Zoho email">Name</Label>
+                <Input className="h-8 text-xs" value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })} placeholder="sreshtaglobal (India)" /></div>
+              <Button size="sm" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
+              <Button size="sm" disabled={connect.isPending} onClick={() => connect.mutate({ data_center: add.data_center, label: add.label || undefined })}>Sign in at Zoho</Button>
+              <p className="basis-full text-muted-foreground">Sign in on Zoho's page with the Zoho ID you want to add. Accounts already connected stay connected.</p>
+            </div>
           )}
-          {login && <p className="text-xs text-muted-foreground">Signed in {fmtDateTime(login.connected_at)}{login.organizations_at ? ` · list read ${fmtDateTime(login.organizations_at)}` : ''}</p>}
+          {logins.map((lg) => <ZohoLoginRow key={lg.id} lg={lg} ov={ov!} canSignIn={canSignIn} onConnect={(b) => connect.mutate(b)} onOv={setOv} onMsg={onMsg} />)}
         </div>
 
         {ov && ov.organizations.length > 0 && (
@@ -101,6 +105,44 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
         )}
       </CardContent>
     </Card>
+  )
+}
+
+function ZohoLoginRow({ lg, ov, canSignIn, onConnect, onOv, onMsg }: {
+  lg: ZohoLoginT; ov: ZohoOverviewT; canSignIn: boolean; onConnect: (b: { login_id: number }) => void; onOv: (o: ZohoOverviewT) => void; onMsg: (m: string) => void
+}) {
+  const [name, setName] = useState<string | null>(null)
+  const [confirmOut, setConfirmOut] = useState(false)
+  const rename = useMutation({ mutationFn: () => api<ZohoOverviewT>(`/api/admin/zoho/logins/${lg.id}`, { method: 'PUT', body: { label: name ?? '' } }),
+    onSuccess: (o) => { setName(null); onOv(o) }, onError: (e: Error) => onMsg(e.message) })
+  const signOut = useMutation({ mutationFn: () => api<ZohoOverviewT>(`/api/admin/zoho/logins/${lg.id}`, { method: 'DELETE' }),
+    onSuccess: (o) => { onOv(o); onMsg(`Signed out of ${lg.label}. Its links are kept for when you sign in again; other accounts are untouched.`) }, onError: (e: Error) => onMsg(e.message) })
+  const linked = ov.organizations.filter((z) => z.login_id === lg.id && z.linked).length
+  return (
+    <div className="space-y-1 rounded-md border border-border px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        {name === null ? <span className="font-medium">{lg.label}</span>
+          : <Input className="h-7 w-64 text-xs" value={name} autoFocus aria-label="Account name" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') rename.mutate() }} />}
+        {name === null ? <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setName(lg.label)}>rename</button>
+          : <><Button size="sm" variant="outline" onClick={() => setName(null)}>Cancel</Button><Button size="sm" onClick={() => rename.mutate()}>Save</Button></>}
+        {lg.data_center && <Badge>{DC_LABEL[lg.data_center] ?? lg.data_center}</Badge>}
+        {lg.status === 'connected' ? <Badge tone="high">Signed in · {lg.organizations} organization{lg.organizations === 1 ? '' : 's'} · {linked} linked</Badge> : <Badge tone="low">Sign in again</Badge>}
+        <span className="ml-auto flex items-center gap-2">
+          <Button size="sm" variant="outline" disabled={!canSignIn} onClick={() => onConnect({ login_id: lg.id })}>Sign in again</Button>
+          {confirmOut ? <span className="flex items-center gap-1 text-xs">Sign out of this account?
+            <Button size="sm" variant="outline" onClick={() => setConfirmOut(false)}>Cancel</Button>
+            <Button size="sm" variant="danger" disabled={signOut.isPending} onClick={() => signOut.mutate()}>Sign out</Button></span>
+            : <Button size="sm" variant="danger" onClick={() => setConfirmOut(true)} title={`Sign out of ${lg.label}`}><Unplug className="h-3.5 w-3.5" /></Button>}
+        </span>
+      </div>
+      {lg.missing_scopes?.length > 0 && <p className="flex items-center gap-1 text-xs text-[oklch(0.45_0.1_70)]"><AlertTriangle className="h-3.5 w-3.5" /> The app now also needs permission to {lg.missing_scopes.join(', ')}. Click Sign in again and Accept once; the links stay as they are.</p>}
+      {lg.last_error && <p className="flex items-center gap-1 text-xs text-danger"><AlertTriangle className="h-3.5 w-3.5" /> {lg.last_error}</p>}
+      {lg.status === 'connected' && lg.organizations === 0 && (
+        <p className="flex items-start gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          This Zoho sign-in has no Zoho Books organizations. Sign in with the Zoho ID you use to open Books, on the data center your Books address shows (books.zoho.in is India, books.zoho.com is US).</p>
+      )}
+      <p className="text-xs text-muted-foreground">Signed in {fmtDateTime(lg.connected_at)}{lg.organizations_at ? ` · list read ${fmtDateTime(lg.organizations_at)}` : ''}</p>
+    </div>
   )
 }
 
@@ -133,13 +175,13 @@ function ZohoOrgRow({ z, ov, onOv, onMsg }: { z: ZohoOrgT; ov: ZohoOverviewT; on
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-60">
           <div className="font-medium">{z.name}</div>
-          <div className="text-xs text-muted-foreground">Zoho org {z.organization_id}{z.gst_no ? ` · GSTIN ${z.gst_no}` : ''}{z.missing ? ' · no longer visible to this sign-in' : ''}</div>
+          <div className="text-xs text-muted-foreground">Zoho org {z.organization_id}{z.gst_no ? ` · GSTIN ${z.gst_no}` : ''}{z.missing ? ' · no Zoho account signed in here sees it now' : ''}{ov.logins.length > 1 && z.login_id ? ` · via ${ov.logins.find((l) => l.id === z.login_id)?.label ?? 'a removed sign-in'}` : ''}</div>
         </div>
         <span className="ml-auto flex flex-wrap items-center gap-2">
           {z.linked ? (
             <>
               <Badge tone="high">Linked to {z.linked.client_name}{z.linked.org_name !== z.linked.client_name ? ` · ${z.linked.org_name}` : ''}</Badge>
-              <Button size="sm" disabled={doSync.isPending || !!z.missing || ov.login?.status !== 'connected'} onClick={() => doSync.mutate()}><RefreshCw className={doSync.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> {doSync.isPending ? 'Syncing…' : 'Sync from Zoho'}</Button>
+              <Button size="sm" disabled={doSync.isPending || !!z.missing || ov.logins.find((l) => l.id === z.login_id)?.status !== 'connected'} onClick={() => doSync.mutate()}><RefreshCw className={doSync.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> {doSync.isPending ? 'Syncing…' : 'Sync from Zoho'}</Button>
               <Button size="sm" variant="ghost" disabled={unlink.isPending} onClick={() => unlink.mutate()}>Unlink</Button>
             </>
           ) : confirmNew ? (

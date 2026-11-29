@@ -58,8 +58,8 @@ TRANSPORT: httpx.BaseTransport | None = None
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
-def auth_url(app, state: str) -> str:
-    accounts, _ = DCS[app.data_center]
+def auth_url(app, state: str, dc: str | None = None) -> str:
+    accounts, _ = DCS[dc or app.data_center]
     q = {"scope": SCOPES, "client_id": app.client_id, "response_type": "code", "access_type": "offline", "prompt": "consent",
          "redirect_uri": app.redirect_uri, "state": state}
     return f"{accounts}/oauth/v2/auth?{urlencode(q)}"
@@ -72,9 +72,10 @@ def _json(r: httpx.Response) -> dict:
         raise ZohoError(f"Zoho answered {r.status_code} without JSON", r.status_code) from None
 
 
-def exchange_code(app, code: str, accounts_server: str | None) -> dict:
+def exchange_code(app, code: str, accounts_server: str | None, dc: str | None = None) -> dict:
     """-> {"refresh_token", "access_token", "expires_in", "api_domain", "accounts_domain"}"""
-    accounts = accounts_server if accounts_server in ACCOUNTS else DCS[app.data_center][0]
+    dc = dc if dc in DCS else app.data_center
+    accounts = accounts_server if accounts_server in ACCOUNTS else DCS[dc][0]
     with http() as h:
         r = h.post(f"{accounts}/oauth/v2/token", data={  # in the body, never the URL, so no log shows the secret
             "code": code, "client_id": app.client_id, "client_secret": decrypt(app.client_secret_enc),
@@ -84,7 +85,7 @@ def exchange_code(app, code: str, accounts_server: str | None) -> dict:
         msg = d.get("error", "no refresh token returned")
         raise ZohoError({"invalid_client": "Zoho doesn't recognise the Client ID / Secret for this data center",
                          "invalid_code": "The sign-in code expired; connect again"}.get(msg, f"Zoho sign-in failed: {msg}"))
-    api = d.get("api_domain") if d.get("api_domain") in APIS else DCS[app.data_center][1]
+    api = d.get("api_domain") if d.get("api_domain") in APIS else next((b for a_, b in DCS.values() if a_ == accounts), DCS[dc][1])
     return {**d, "api_domain": api, "accounts_domain": accounts}
 
 
@@ -94,7 +95,7 @@ def revoke(login) -> None:
 
 
 class ZohoClient:
-    """login: the firm's ZohoLogin (tokens). zoho_org_id: the Zoho organization calls are made for."""
+    """login: one of the firm's ZohoLogins (tokens). zoho_org_id: the Zoho organization calls are made for."""
 
     def __init__(self, login, app, zoho_org_id: str | None = None):
         if login.accounts_domain not in ACCOUNTS or login.api_domain not in APIS:

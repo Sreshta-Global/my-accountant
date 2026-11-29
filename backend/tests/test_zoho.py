@@ -51,7 +51,7 @@ class FakeZoho:
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
         q = {k: v for k, v in url.params.items()}
-        if url.host == "accounts.zoho.in":
+        if url.host in ("accounts.zoho.in", "accounts.zoho.com"):
             assert not ({"client_secret", "refresh_token", "code", "token"} & set(q)), "secrets must not go in the URL"
             q.update(parse_qs(req.content.decode()) and {k: v[0] for k, v in parse_qs(req.content.decode()).items()})
         path = url.path
@@ -63,6 +63,21 @@ class FakeZoho:
         if self.down and url.host == "www.zohoapis.in":
             raise httpx.ConnectError("down")  # no answer at all
         self.calls.append((req.method, path, q, body))
+        if url.host == "accounts.zoho.com":  # a second Zoho account, on the US data center
+            if path == "/oauth/v2/token" and q.get("grant_type") == "authorization_code":
+                if q.get("code") != "us-code":
+                    return httpx.Response(200, json={"error": "invalid_code"})
+                return httpx.Response(200, json={"access_token": "at-us", "refresh_token": "rt-us", "expires_in": 3600,
+                                                 "api_domain": "https://www.zohoapis.com"})
+            if path == "/oauth/v2/token" and q.get("grant_type") == "refresh_token":
+                return httpx.Response(200, json={"access_token": "at-us2", "expires_in": 3600})
+            return httpx.Response(200, json={"status": "success"})
+        if url.host == "www.zohoapis.com":
+            assert req.headers["authorization"].startswith("Zoho-oauthtoken at-us")
+            if path.endswith("/organizations"):
+                return ok(organizations=[{"organization_id": "800001", "name": "US Books Co"}])
+            assert q.get("organization_id") == "800001"
+            return ok(chartofaccounts=[], bankaccounts=[], contacts=[], page_context={"has_more_page": False})
         if url.host == "accounts.zoho.in":
             if path == "/oauth/v2/token" and q.get("grant_type") == "authorization_code":
                 if q.get("code") != "good-code" or q.get("client_secret") != "s3cret":
@@ -705,10 +720,56 @@ def test_gstr2b_excel(tmp_path):
     assert own_gstin(p) == BUYER
 
 
+def test_second_zoho_account(c, admin, staff, org, zoho):
+    """A second Zoho account on another data center is added beside the first; each link uses the account that sees it."""
+    o = org["org"]
+    ov = c.get("/api/admin/zoho", headers=admin).json()
+    (india,) = ov["logins"]
+    url = c.post("/api/admin/zoho/connect", headers=admin, json={"data_center": "com", "label": "mshco (US)"}).json()["url"]
+    u = urlparse(url)
+    state = parse_qs(u.query)["state"][0]
+    assert u.netloc == "accounts.zoho.com"
+    r = c.get("/api/zoho/callback", params={"code": "us-code", "state": state, "accounts-server": "https://accounts.zoho.com"},
+              follow_redirects=False)
+    assert "zoho=connected" in r.headers["location"] and "n=1" in r.headers["location"], r.headers["location"]
+    ov = c.get("/api/admin/zoho", headers=admin).json()
+    assert [lg["label"] for lg in ov["logins"]] == [india["label"], "mshco (US)"] and all(lg["status"] == "connected" for lg in ov["logins"])
+    us = ov["logins"][1]
+    assert us["data_center"] == "com" and "refresh_token" not in json.dumps(ov)
+    zs = {z["organization_id"]: z for z in ov["organizations"]}
+    assert zs["800001"]["login_id"] == us["id"] and zs[ZORG]["login_id"] == india["id"]
+    # link the US organization to a company in the app; the India links keep working
+    other = next(x for x in ov["app_orgs"] if x["zoho_org_id"] is None)
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "800001", "org_id": other["org_id"]}).status_code == 200
+    st = c.get(f"/api/orgs/{other['org_id']}/zoho", headers=admin).json()
+    assert st["status"] == "connected" and st["login_label"] == "mshco (US)"
+    assert c.post(f"/api/orgs/{other['org_id']}/zoho/sync", headers=admin).status_code == 200
+    assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "connected"
+    # signing in again to the US account doesn't add a third
+    url = c.post("/api/admin/zoho/connect", headers=admin, json={"data_center": "com"}).json()["url"]
+    c.get("/api/zoho/callback", params={"code": "us-code", "state": parse_qs(urlparse(url).query)["state"][0],
+                                        "accounts-server": "https://accounts.zoho.com"}, follow_redirects=False)
+    assert len(c.get("/api/admin/zoho", headers=admin).json()["logins"]) == 2
+    # signing out of one leaves the other
+    ov = c.delete(f"/api/admin/zoho/logins/{us['id']}", headers=admin).json()
+    assert [lg["id"] for lg in ov["logins"]] == [india["id"]]
+    assert c.get(f"/api/orgs/{other['org_id']}/zoho", headers=admin).json()["status"] == "signin_needed"
+    assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "connected"
+    # adding it back restores its link
+    url = c.post("/api/admin/zoho/connect", headers=admin, json={"data_center": "com", "label": "mshco (US)"}).json()["url"]
+    c.get("/api/zoho/callback", params={"code": "us-code", "state": parse_qs(urlparse(url).query)["state"][0],
+                                        "accounts-server": "https://accounts.zoho.com"}, follow_redirects=False)
+    assert c.get(f"/api/orgs/{other['org_id']}/zoho", headers=admin).json()["status"] == "connected"
+    assert c.put(f"/api/admin/zoho/logins/{india['id']}", headers=staff, json={"label": "x"}).status_code == 403
+    ov = c.put(f"/api/admin/zoho/logins/{india['id']}", headers=admin, json={"label": "sreshtaglobal (India)"}).json()
+    assert ov["logins"][0]["label"] == "sreshtaglobal (India)"
+    c.delete(f"/api/admin/zoho/links/{other['org_id']}", headers=admin)
+
+
 def test_disconnect(c, admin, org, zoho):
     o = org["org"]
     ov = c.delete("/api/admin/zoho", headers=admin).json()
-    assert ov["login"] is None and zoho.posts("/oauth/v2/token/revoke")
+    assert ov["login"] is None and ov["logins"] == [] and zoho.posts("/oauth/v2/token/revoke")
     # links stay, but nothing can be read until someone signs in again
     assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "signin_needed"
     assert c.post(f"/api/orgs/{o}/zoho/sync", headers=admin).status_code == 502
