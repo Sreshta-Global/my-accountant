@@ -17,19 +17,19 @@ export function NewRecoPage() {
   const { data: profiles = [] } = useQuery<Profile[]>({ queryKey: ['profiles'], queryFn: () => api('/api/profiles') })
   const { data: rulesets = [] } = useQuery<RuleSetT[]>({ queryKey: ['rulesets'], queryFn: () => api('/api/rulesets') })
   const month = new Date().toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
-  const [name, setName] = useState(`${month} Paytm TBDS`)
+  const [name, setName] = useState(`${month} reconciliation`)
   const [files, setFiles] = useState<{ left: File | null; right: File | null; zoho: File | null }>({ left: null, right: null, zoho: null })
   const [prof, setProf] = useState<{ left?: number; right?: number; zoho?: number; rules?: number }>({})
-  const [depositTo, setDepositTo] = useState('Paytm - TBDS')
+  const [depositTo, setDepositTo] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
   const byKind = (k: string) => profiles.filter((p) => p.kind === k)
   const pick = (k: string, preferred: string) => byKind(k).find((p) => p.key === preferred)?.id ?? byKind(k)[0]?.id
-  const left = prof.left ?? pick('ledger', 'horizon_daily_billing')
-  const right = prof.right ?? pick('statement', 'paytm_settlement')
+  const left = prof.left ?? pick('ledger', '')
+  const right = prof.right ?? pick('statement', '')
   const zoho = prof.zoho ?? pick('zoho_invoices', 'zoho_invoice_export')
-  const rules = prof.rules ?? (rulesets.find((r) => r.key === 'horizon_paytm') ?? rulesets[0])?.id
+  const rules = prof.rules ?? rulesets[0]?.id
 
   async function submit() {
     if (!client || !org || !files.left || !files.right || !left || !right || !rules) return
@@ -68,7 +68,7 @@ export function NewRecoPage() {
         <CardHeader><CardTitle>1. Files</CardTitle></CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-3">
           {([
-            ['left', 'What should be paid', 'Daily Billing sheet', 'ledger'],
+            ['left', 'What should be paid', 'Invoice list or billing sheet', 'ledger'],
             ['right', 'What arrived', 'Paytm or bank statement', 'statement'],
             ['zoho', 'Zoho invoice export', 'Optional: skips paid invoices', 'zoho_invoices'],
           ] as const).map(([k, label, hint, kind]) => (

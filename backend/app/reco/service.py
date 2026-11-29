@@ -40,7 +40,8 @@ def load_records(db: Session, s: RecoSession, progress=lambda p, m: None) -> dic
         return Record(
             firm_id=s.firm_id, client_id=s.client_id, session_id=s.id, side=side, row_no=r.row_no,
             date=r.date, amount=r.amount, reference=r.reference, description=r.description,
-            counterparty=r.counterparty, mode=r.mode, raw=r.raw,
+            counterparty=r.counterparty, mode=r.mode,
+            raw={**r.raw, **({"_invoice_total": str(r.invoice_total)} if r.invoice_total is not None else {})},
         )
 
     lrecs = [mk("L", r) for r in left]
@@ -84,7 +85,8 @@ def enrich_from_zoho(lrecs: list[Record], zoho: list[ParsedRow], rules: dict) ->
             r.target_customer = z.counterparty
             r.target_balance = z.balance
             continue
-        inv_total = parse_amount((r.raw or {}).get("Invoice Amt")) or r.amount
+        # Whole-invoice total, when the profile maps one (a leg may be only part of the invoice).
+        inv_total = parse_amount((r.raw or {}).get("_invoice_total")) or r.amount
         best, best_score = None, 0
         for c in open_inv:
             if c.reference in used_renumber or c.amount != inv_total or not (c.date and r.date):

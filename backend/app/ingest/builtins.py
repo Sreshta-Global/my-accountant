@@ -16,6 +16,7 @@ PROFILES: list[dict] = [
                 "reference": ["Invoice No", "Invoice Number", "Bill No", "Invoice No."],
                 "counterparty": ["Customer Name", "Customer", "Name"],
                 "description": ["Remarks", "Comment", "Comments"],
+                "invoice_total": ["Invoice Amt", "Invoice Amount", "Bill Amount"],
             },
             "amount_columns": {"UPI TBDS": "UPI TBDS", "Card": "Card"},
             "dayfirst": True,

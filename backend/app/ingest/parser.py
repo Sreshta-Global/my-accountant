@@ -34,7 +34,7 @@ from typing import Any
 
 import openpyxl
 
-FIELDS = ("date", "amount", "reference", "description", "counterparty", "mode", "balance", "status")
+FIELDS = ("date", "amount", "reference", "description", "counterparty", "mode", "balance", "status", "invoice_total")
 
 
 @dataclass
@@ -48,6 +48,7 @@ class ParsedRow:
     mode: str | None = None
     balance: Decimal | None = None
     status: str | None = None
+    invoice_total: Decimal | None = None
     raw: dict = field(default_factory=dict)
 
 
@@ -218,6 +219,7 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
             mode=_clean_str(cell(pos.get("mode"))) or const.get("mode"),
             balance=parse_amount(cell(pos.get("balance"))),
             status=_clean_str(cell(pos.get("status"))),
+            invoice_total=parse_amount(cell(pos.get("invoice_total"))),
             raw=raw,
         )
         if base["date"] is None and pos.get("date") is not None:
