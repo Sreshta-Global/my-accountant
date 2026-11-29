@@ -94,6 +94,66 @@ PROFILES: list[dict] = [
         },
     },
     {
+        "key": "zoho_bank_transactions",
+        "name": "Zoho Banking: uncategorized transactions (export from the bank account in Zoho)",
+        "kind": "bank",
+        "config": {
+            "columns": {
+                "date": ["Date", "Transaction Date", "Bank date", "Statement date"],
+                "description": ["Description", "Narration", "Payee", "Particulars"],
+                "reference": ["Reference Number", "Reference#", "Reference No", "Reference", "Cheque Number"],
+                "debit": ["Withdrawals", "Withdrawal", "Debit", "Debits", "Money Out"],
+                "credit": ["Deposits", "Deposit", "Credit", "Credits", "Money In"],
+                "status": ["Status", "Transaction Status"],
+                "payment_ref": ["Transaction ID", "Bank Transaction ID", "Statement ID"],
+            },
+            # Zoho's export puts each transaction over several rows inside "Statement Details".
+            "multiline": {"column": ["Statement Details", "Details"], "strip_regex": r"\s*Ref Num:.*$"},
+            # Only what still needs categorising.
+            "exclude_if": [{"column": "Status", "regex": "^(categori[sz]ed|matched|manually added|excluded|reconciled)$"}],
+            "dayfirst": True,
+            "skip_zero": True,
+        },
+    },
+    {
+        "key": "bank_statement",
+        "name": "Bank statement: debit and credit columns (HDFC, ICICI, SBI, Axis, Kotak and similar)",
+        "kind": "bank",
+        "config": {
+            "columns": {
+                "date": ["Date", "Txn Date", "Transaction Date", "Tran Date", "Value Date", "Value Dt", "Posting Date"],
+                "description": ["Narration", "Description", "Transaction Remarks", "Particulars", "Remarks",
+                                "Transaction Details", "Details", "Transaction Description"],
+                "reference": ["Chq./Ref.No.", "Chq / Ref No.", "Chq/Ref No", "Ref No./Cheque No.", "Cheque Number",
+                              "Cheque No.", "Cheque No", "CHQNO", "Reference No", "Ref No", "Ref No.", "UTR"],
+                "debit": ["Withdrawal Amt.", "Withdrawal Amount (INR )", "Withdrawal Amount (INR)", "Withdrawal Amount",
+                          "Withdrawal (Dr)", "Withdrawals", "Debit", "Debit Amount", "DR", "Dr Amount", "Debit (INR)"],
+                "credit": ["Deposit Amt.", "Deposit Amount (INR )", "Deposit Amount (INR)", "Deposit Amount",
+                           "Deposit (Cr)", "Deposits", "Credit", "Credit Amount", "CR", "Cr Amount", "Credit (INR)"],
+                "balance": ["Closing Balance", "Balance", "Balance (INR )", "Balance (INR)", "BAL", "Available Balance"],
+            },
+            "dayfirst": True,
+            "skip_zero": True,
+        },
+    },
+    {
+        "key": "zoho_open_bills",
+        "name": "Zoho open bills (Purchases > Bills > Export)",
+        "kind": "zoho_bills",
+        "config": {
+            "columns": {
+                "date": ["Bill Date", "Date"],
+                "reference": ["Bill Number", "Bill#", "Bill No"],
+                "counterparty": ["Vendor Name", "Vendor"],
+                "amount": ["Balance", "Balance Due", "Amount Due"],
+                "invoice_total": ["Total", "Bill Total"],
+                "status": ["Bill Status", "Status"],
+            },
+            "exclude_if": [{"column": "Bill Status", "regex": "^(paid|void|draft)$"}],
+            "dayfirst": True,
+        },
+    },
+    {
         "key": "zoho_invoice_export",
         "name": "Zoho Books invoice export (to skip paid invoices in type A)",
         "kind": "zoho_invoices",
@@ -144,6 +204,21 @@ RULE_SETS: list[dict] = [
             "splits": {"enabled": True, "max_parts": 3, "max_spread_days": 2},
             "combined": {"enabled": True, "max_parts": 2},
             "mode_hints": {"Card": CARD_MASK},
+        },
+    },
+    {
+        "key": "bank_vs_open_items",
+        "name": "Bank statement vs open invoices and bills (paid up to 60 days after the invoice)",
+        "config": {
+            "left_label": "Open item",
+            "right_label": "Bank line",
+            "left_modes": None,
+            "date_offset": {"preferred": 0, "min": -3, "max": 60, "extended_min": -10, "extended_max": 180},
+            "reference_match": {"enabled": True, "min_length": 4, "card_digits": 4},
+            "amount_tolerance": {"abs": 1, "pct": 0},
+            "splits": {"enabled": True, "max_parts": 3, "max_spread_days": 5},
+            "combined": {"enabled": True, "max_parts": 3},
+            "name_match": {"enabled": True, "strong": 80, "weak": 35},
         },
     },
     {

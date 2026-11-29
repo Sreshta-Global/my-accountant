@@ -138,7 +138,7 @@ function DepositTo({ s, run }: { s: SessionT; run: (p: string, b?: unknown) => v
   )
 }
 
-function Stat({ label, value, sub, tone }: { label: string; value: number; sub?: string; tone?: 'high' | 'medium' | 'low' }) {
+export function Stat({ label, value, sub, tone }: { label: string; value: number; sub?: string; tone?: 'high' | 'medium' | 'low' }) {
   const bar = tone === 'high' ? 'bg-success' : tone === 'medium' ? 'bg-warning' : tone === 'low' ? 'bg-danger' : 'bg-primary/40'
   return (
     <Card className="relative overflow-hidden px-3 py-2.5">

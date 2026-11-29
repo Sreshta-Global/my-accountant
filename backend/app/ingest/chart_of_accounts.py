@@ -4,7 +4,8 @@ Zoho only lets a customer payment be deposited to certain account types. Bank,
 cash and payment clearing accounts are proposed ticked; credit card and other
 current asset accounts are listed but left unticked, because most of them
 (advance tax, TDS receivable, deposits...) are not places money is received.
-Nothing is saved here: the admin reviews the list and confirms.
+Nothing is saved here: the admin reviews the list and confirms. On confirming,
+every account in the file is also kept as the org's ledger list.
 """
 
 from dataclasses import dataclass
@@ -47,6 +48,14 @@ def type_key(t: str) -> str:
 
 
 def parse_chart_of_accounts(path: Path) -> list[CoaAccount]:
+    """Accounts Zoho accepts as Deposit To / Paid Through, suggested ones first."""
+    accounts = [a for a in parse_all_accounts(path) if type_key(a.account_type) in ALLOWED]
+    order = {"bank": 0, "cash": 1, "payment clearing": 2, "credit card": 3, "other current asset": 4}
+    return sorted(accounts, key=lambda a: (not a.suggested, order[type_key(a.account_type)], a.name.lower()))
+
+
+def parse_all_accounts(path: Path) -> list[CoaAccount]:
+    """Every account in the export (the ledger list that Banking and Bills pick from)."""
     header_idx, header, _ = list_columns(path)
     norm = [_norm(h) for h in header]
     col = {}
@@ -65,7 +74,7 @@ def parse_chart_of_accounts(path: Path) -> list[CoaAccount]:
     out, seen = [], set()
     for r in read_table(path)[header_idx + 1 :]:
         name, typ = cell(r, "name"), cell(r, "type")
-        if not name or not typ or type_key(typ) not in ALLOWED or name in seen:
+        if not name or not typ or name in seen:
             continue
         seen.add(name)
         status = (cell(r, "status") or "active").lower()
@@ -73,5 +82,4 @@ def parse_chart_of_accounts(path: Path) -> list[CoaAccount]:
         if ext and ext.endswith(".0"):  # Excel turned the ID into a number
             ext = ext[:-2]
         out.append(CoaAccount(name, typ, cell(r, "code"), ext, status != "inactive", cell(r, "parent"), cell(r, "currency")))
-    order = {"bank": 0, "cash": 1, "payment clearing": 2, "credit card": 3, "other current asset": 4}
-    return sorted(out, key=lambda a: (not a.suggested, order[type_key(a.account_type)], a.name.lower()))
+    return out

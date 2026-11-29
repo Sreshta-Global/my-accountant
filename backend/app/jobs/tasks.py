@@ -26,3 +26,33 @@ def reco_run_failed(db, job_id: int, message: str) -> None:
     if s:
         s.status = "failed"
         s.stats = {**(s.stats or {}), "error": message}
+
+
+@task("bank_run")
+def bank_run(db, job_id: int, progress) -> dict:
+    from app.banking import service as bank
+    from app.models import BankSession
+
+    job = db.get(Job, job_id)
+    s = db.scalar(select(BankSession).where(BankSession.job_id == job_id))
+    s.status = "running"
+    loaded = bank.load(db, s, progress)
+    matched = bank.match(db, s, progress)
+    progress(80, "Suggesting ledgers for the rest")
+    suggested = bank.suggest_all(db, s)
+    s.stats = {"load": loaded, "matched": matched, "suggested": suggested}
+    bank.refresh_stats(db, s)
+    s.status = "ready"
+    actor = db.get(User, job.created_by) if job.created_by else None
+    audit(db, actor, "bank.run", "bank_session", s.id, client_id=s.client_id, org_id=s.org_id, after=s.stats)
+    return {"session_id": s.id, **loaded}
+
+
+@task("bank_run:failed")
+def bank_run_failed(db, job_id: int, message: str) -> None:
+    from app.models import BankSession
+
+    s = db.scalar(select(BankSession).where(BankSession.job_id == job_id))
+    if s:
+        s.status = "failed"
+        s.stats = {**(s.stats or {}), "error": message}

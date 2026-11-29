@@ -34,7 +34,8 @@ from typing import Any
 
 import openpyxl
 
-FIELDS = ("date", "amount", "reference", "description", "counterparty", "mode", "balance", "status", "invoice_total", "payment_ref")
+FIELDS = ("date", "amount", "reference", "description", "counterparty", "mode", "balance", "status", "invoice_total",
+          "payment_ref", "debit", "credit")
 
 
 @dataclass
@@ -158,12 +159,17 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
     rows = read_table(path, config.get("sheet"))
     colmap: dict = config.get("columns", {})
     amount_columns: dict = config.get("amount_columns") or {}
-    required = [c for c in (colmap.get("date"), colmap.get("amount")) if c]
-    if amount_columns:  # wide layout: at least one of the mode columns must be there
-        required.append(list(amount_columns))
 
     def wanted(spec) -> list[str]:
         return [spec] if isinstance(spec, str) else list(spec or [])
+
+    required = [c for c in (colmap.get("date"), colmap.get("amount")) if c]
+    if amount_columns:  # wide layout: at least one of the mode columns must be there
+        required.append(list(amount_columns))
+    # Bank layout: separate debit and credit columns; amount = credit - debit.
+    debit_credit = not colmap.get("amount") and (colmap.get("debit") or colmap.get("credit"))
+    if debit_credit:
+        required.append(wanted(colmap.get("debit")) + wanted(colmap.get("credit")))
 
     all_names = {_norm(n) for spec in list(colmap.values()) + list(amount_columns) for n in wanted(spec)}
     for r in (config.get("include_if") or []) + (config.get("exclude_if") or []):
@@ -182,6 +188,8 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
             "Could not find the header row. Expected columns: "
             + ", ".join(" / ".join(wanted(s)) for s in required)
         )
+    if config.get("multiline"):
+        rows, header_idx = _fold_multiline(rows, header_idx, config["multiline"], colmap.get("date"), wanted)
     header = [_norm(c) for c in rows[header_idx]]
 
     def idx(spec) -> int | None:
@@ -238,12 +246,62 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
                 if a is None or (skip_zero and a == 0):
                     continue
                 out.append(ParsedRow(amount=a * sign, **{**base, "mode": mode}))
+        elif debit_credit:
+            dr = parse_amount(cell(pos.get("debit"))) or Decimal(0)
+            cr = parse_amount(cell(pos.get("credit"))) or Decimal(0)
+            a = abs(cr) - abs(dr)
+            if skip_zero and a == 0:
+                continue
+            out.append(ParsedRow(amount=a * sign, **base))
         else:
             a = parse_amount(cell(pos.get("amount")))
             if a is None or (skip_zero and a == 0):
                 continue
             out.append(ParsedRow(amount=a * sign, **base))
     return out
+
+
+def _fold_multiline(rows, header_idx, cfg: dict, date_spec, wanted) -> tuple[list[list[Any]], int]:
+    """Zoho Banking exports one transaction over several rows:
+
+        Date | Statement Details                     | Deposits | Withdrawals
+        3/9  | Reference#: xxxx3692                  | 11800    |
+             | Description: UPI-ONE81 ...  Ref Num: ..|          |
+             | Payee: Counter-                       |          |
+
+    Rows without a date are joined to the dated row above. The details column is split on
+    "Label: value" into extra columns named after the label (Reference#, Description, Payee...).
+    """
+    header = list(rows[header_idx])
+    hnorm = [_norm(c) for c in header]
+    col = next((hnorm.index(_norm(n)) for n in wanted(cfg.get("column")) if _norm(n) in hnorm), None)
+    dcol = next((hnorm.index(_norm(n)) for n in wanted(date_spec) if _norm(n) in hnorm), None)
+    if col is None or dcol is None:
+        return rows, header_idx
+    strip = re.compile(cfg["strip_regex"], re.I) if cfg.get("strip_regex") else None
+    labels: list[str] = []
+    merged: list[tuple[list[Any], dict[str, str]]] = []
+    for r in rows[header_idx + 1:]:
+        r = list(r) + [None] * (len(header) - len(r))
+        dated = r[dcol] not in (None, "")
+        if dated:
+            merged.append((r, {}))
+        elif not merged:
+            continue
+        text = str(r[col] or "").replace("\xa0", " ").strip()
+        m = re.match(r"^([^:]{1,40}):\s*(.*)$", text, re.S)
+        if not m:
+            continue
+        label, value = m.group(1).strip(), m.group(2).strip()
+        if strip:
+            value = strip.sub("", value).strip()
+        if label not in labels:
+            labels.append(label)
+        fields = merged[-1][1]
+        fields[label] = f"{fields[label]} {value}".strip() if label in fields else value
+    out_header = header + labels
+    out = [out_header] + [r + [f.get(l) for l in labels] for r, f in merged]
+    return out, 0
 
 
 def _clean_ref(v: Any, regex: str | None = None) -> str | None:

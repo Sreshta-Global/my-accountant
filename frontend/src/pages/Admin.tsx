@@ -9,6 +9,7 @@ import { useAuth } from '@/lib/auth'
 import type { CoaPreviewT, DepositAccountT, ProfileT } from '@/lib/types'
 
 const ACTIONS = ['view', 'prepare', 'approve', 'post']
+const MODS = [['reco', 'Reco'], ['banking', 'Banking']] as const
 
 export function AdminPage() {
   const { me } = useAuth()
@@ -61,21 +62,21 @@ export function AdminPage() {
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
-              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Role</th>{clients.map((c) => <th key={c.id} className="px-4 py-2 font-medium">{c.name} · Reco</th>)}</tr>
+              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Role</th>{clients.flatMap((c) => MODS.map(([m, label]) => <th key={`${c.id}-${m}`} className="px-4 py-2 font-medium">{c.name} · {label}</th>))}</tr>
             </thead>
             <tbody>
               {users.map((u) => (
                 <tr key={u.id} className="border-t border-border">
                   <td className="px-4 py-2">{u.name}<div className="text-xs text-muted-foreground">{u.email}</div></td>
                   <td className="px-4 py-2"><Badge tone={u.role === 'firm_admin' ? 'info' : 'neutral'}>{u.role === 'firm_admin' ? 'Firm admin' : 'Member'}</Badge></td>
-                  {clients.map((c) => {
+                  {clients.flatMap((c) => MODS.map(([mod]) => {
                     const have = u.grants.filter((g: any) => g.client_id === c.id).map((g: any) => `${g.module}:${g.action}`)
                     return (
-                      <td key={c.id} className="px-4 py-2">
+                      <td key={`${c.id}-${mod}`} className="px-4 py-2">
                         {u.role === 'firm_admin' ? <span className="text-xs text-muted-foreground">all</span> : (
                           <div className="flex flex-wrap gap-2">
                             {ACTIONS.map((a) => {
-                              const p = `reco:${a}`
+                              const p = `${mod}:${a}`
                               return (
                                 <label key={a} className="flex items-center gap-1 text-xs capitalize">
                                   <input type="checkbox" checked={have.includes(p)} onChange={(e) => setGrants.mutate({ uid: u.id, cid: c.id, perms: e.target.checked ? [...have, p] : have.filter((x: string) => x !== p) })} />
@@ -87,7 +88,7 @@ export function AdminPage() {
                         )}
                       </td>
                     )
-                  })}
+                  }))}
                 </tr>
               ))}
             </tbody>
@@ -138,7 +139,7 @@ function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: number; c
   const qc = useQueryClient()
   const { data: accounts = [] } = useQuery<DepositAccountT[]>({ queryKey: ['deposit', org.id], queryFn: () => api(`/api/admin/orgs/${org.id}/deposit-accounts`) })
   const { data: profiles = [] } = useQuery<ProfileT[]>({ queryKey: ['profiles', clientId], queryFn: () => api(`/api/profiles?client_id=${clientId}`) })
-  const statements = profiles.filter((p) => p.kind === 'statement')
+  const statements = profiles.filter((p) => p.kind === 'statement' || p.kind === 'bank')
   const [name, setName] = useState('')
   const [def, setDef] = useState('')
   const refresh = (m: string) => () => { onMsg(m); qc.invalidateQueries({ queryKey: ['deposit', org.id] }) }

@@ -85,20 +85,28 @@ def require(ctx: Ctx, client_id: int, module: str, action: str) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"You do not have {module}:{action} on this client")
 
 
+# Modules that read client files (uploads, layouts); any of them grants access to the shared file tools.
+FILE_MODULES = ("reco", "banking", "bills", "compliance")
+
+
+def require_any(ctx: Ctx, client_id: int, action: str, modules: tuple[str, ...] = FILE_MODULES) -> None:
+    if not any(has_permission(ctx, client_id, m, action) for m in modules):
+        if ctx.db.get(Client, client_id) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Client not found")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"You do not have {action} permission on this client")
+
+
 def require_firm_admin(ctx: Ctx = Depends(current_ctx)) -> Ctx:
     if not ctx.is_firm_admin:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Firm admin only")
     return ctx
 
 
-def visible_client_ids(ctx: Ctx, module: str = "reco", action: str = "view") -> list[int] | None:
-    """None means all clients in the firm (admins)."""
+def visible_client_ids(ctx: Ctx, module: str | None = None, action: str = "view") -> list[int] | None:
+    """None means all clients in the firm (admins). module None = view on any module."""
     if ctx.is_firm_admin:
         return None
-    return list(
-        ctx.db.scalars(
-            select(Grant.client_id).where(
-                Grant.user_id == ctx.user.id, Grant.module == module, Grant.action == action
-            )
-        )
-    )
+    q = select(Grant.client_id).where(Grant.user_id == ctx.user.id, Grant.action == action)
+    if module:
+        q = q.where(Grant.module == module)
+    return list(set(ctx.db.scalars(q)))

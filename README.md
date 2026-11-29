@@ -4,10 +4,11 @@ White-label reconciliation and accounting automation for CA firms, built by
 Sreshta Business Finance Advisory LLP. Each firm signs in under its own name
 and logo; data is isolated firm → client → org (Zoho or Tally company).
 
-This repository is at **Phase 1** of the build plan: the reconciliation engine,
-the review-and-approve screen and the Zoho Customer Payments import sheet,
-piloted on Horizon Tech Trading LLP's Daily Billing vs Paytm data. Phase 0
-foundations (login, permissions, audit log, tenancy) are in place underneath.
+Phase 0 (login, permissions, audit log, tenancy) and Phase 1 (the reconciliation
+engine, review screen and Zoho Customer Payments sheet, piloted on Horizon Tech
+Trading LLP's Daily Billing vs Paytm data) are built. Phase 2 has started with
+Banking. GSTR-2B vs purchase register is drafted on the `wip/gstr2b` branch and
+paused.
 
 ## What works now
 
@@ -55,6 +56,24 @@ foundations (login, permissions, audit log, tenancy) are in place underneath.
   (re-pair, split, combine), skipped legs, one editor at a time per session.
 - **Zoho Customer Payments import sheet** (xlsx or csv) from accepted matches
   only; exported matches are stamped and frozen, so nothing is exported twice.
+- **Banking** (Phase 2, first part):
+  - Input: Zoho Banking › account › Uncategorized export (its two-row "Statement Details"
+    layout is folded into one line per transaction), or a bank's own statement with debit and
+    credit columns (HDFC, ICICI, SBI, Axis, Kotak and similar). Optional Zoho open invoices
+    and open bills exports.
+  - The bank account (Deposit To / Paid Through) is mandatory and comes from the org's list.
+  - Narrations are read for channel (UPI, NEFT, RTGS, IMPS, ...), party and reference, with
+    masked accounts and IFSCs ignored.
+  - Credits are matched to open invoices and debits to open bills with the reco engine.
+  - Every other line gets a type (expense, other income, transfer, drawings, contribution,
+    tax payment, journal) and a ledger from the org's Chart of Accounts. Suggestions come from
+    saved rules ("narration contains SALARY"), then past mappings of the same party, then
+    built-in keywords. Rules are saved with "Remember" and apply immediately.
+  - Approved lines become Zoho import sheets: Customer Payments, Vendor Payments, Expenses
+    and Manual Journals, all against the bank account. Exported lines are frozen.
+  - Permissions: `banking` view / prepare / approve / post.
+- **Chart of Accounts**: uploading Zoho's export in Admin fills the Deposit To list and keeps
+  the org's full ledger list for Banking.
 - **Background jobs**: matching runs as a job with progress; in-process locally,
   Celery + Redis when configured.
 
@@ -114,9 +133,10 @@ backend/
                   job, reco session, record, match, export batch
   app/ingest/     file parser driven by source profiles; built-in profiles and rule sets
   app/reco/       engine (pure, no database) and session service
-  app/export/     Zoho Customer Payments sheet
+  app/banking/    narration reader, suggestions, banking session service
+  app/export/     Zoho Customer Payments sheet; banking sheets (payments, expenses, journals)
   app/jobs/       job runner (thread locally, Celery in production)
-  app/api/        auth, admin, files/profiles/rules, reco, audit
+  app/api/        auth, admin, files/profiles/rules, reco, banking, audit
   alembic/        migrations (0001 creates schema, row-level security and role grants; 0002, 0003 add to it)
   scripts/        create_db.sh, seed.py, Horizon fixture builder and benchmark
 frontend/         React + TypeScript + Tailwind (shadcn-style components)
@@ -127,4 +147,5 @@ frontend/         React + TypeScript + Tailwind (shadcn-style components)
 - Confirm the payment import columns with one test import into Horizon's Zoho org.
 - Run a real month with the raw Daily Billing, Paytm and Zoho invoice export files.
 - Profile builder screen (the API is there: `/api/uploads/{id}/columns`, `/api/profiles/test`).
-- Then Phase 2 (Banking reuses this engine) and Phase 3 (Zoho API posting).
+- Banking: test one import of each sheet in Zoho, and add layouts for the banks clients use.
+- Then Bills (OCR) to finish Phase 2, and Phase 3 (Zoho API posting).

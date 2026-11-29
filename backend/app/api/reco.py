@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.audit import audit
 from app.core.db import set_tenant
-from app.core.deps import Ctx, current_ctx, require
+from app.core.deps import Ctx, current_ctx, require, require_any
 from app.core.storage import storage
 from app.export import zoho_payments
 from app.jobs.runner import enqueue
@@ -433,5 +433,5 @@ def job_status(jid: int, ctx: Ctx = Depends(current_ctx)):
     if not j:
         raise HTTPException(404, "Job not found")
     if j.client_id:
-        require(ctx, j.client_id, "reco", "view")
+        require_any(ctx, j.client_id, "view")
     return {"id": j.id, "type": j.type, "status": j.status, "progress": j.progress, "message": j.message}

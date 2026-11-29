@@ -9,13 +9,13 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select
 
 from app.core.audit import audit
-from app.core.deps import Ctx, current_ctx, require, require_firm_admin
+from app.core.deps import Ctx, current_ctx, has_permission, require, require_firm_admin
 from app.core.config import get_settings
 from app.core.security import hash_password
 from app.core.storage import scan_for_viruses, storage
-from app.ingest.chart_of_accounts import parse_chart_of_accounts
+from app.ingest.chart_of_accounts import parse_all_accounts, parse_chart_of_accounts
 from app.ingest.parser import ProfileError
-from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, Org, Upload, User
+from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, Upload, User
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -349,6 +349,42 @@ def import_chart_of_accounts(org_id: int, body: CoaImportIn, ctx: Ctx = Depends(
         audit(ctx.db, ctx.user, "deposit_account.create", "deposit_account", d.id, client_id=o.client_id, org_id=o.id,
               after={**_dep_out(d), "source": "chart_of_accounts", "upload_id": u.id})
         added.append(n)
+    ledgers = _sync_ledger_accounts(ctx, o, parse_all_accounts(storage.path(u.storage_key)))
     audit(ctx.db, ctx.user, "deposit_account.import", "org", o.id, client_id=o.client_id, org_id=o.id,
-          after={"upload_id": u.id, "filename": u.filename, "added": added, "updated": updated})
-    return {"added": added, "updated": updated}
+          after={"upload_id": u.id, "filename": u.filename, "added": added, "updated": updated, "ledger_accounts": ledgers})
+    return {"added": added, "updated": updated, "ledger_accounts": ledgers}
+
+
+def _sync_ledger_accounts(ctx: Ctx, o: Org, accounts) -> dict:
+    """Keep the org's full chart of accounts. Accounts missing from a newer export are marked inactive, never deleted."""
+    have = {a.name: a for a in ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == o.id))}
+    added = changed = 0
+    for a in accounts:
+        row = have.pop(a.name, None)
+        vals = {"account_type": a.account_type, "code": a.code, "parent": a.parent, "is_active": a.active,
+                "external_account_id": a.external_account_id or (row.external_account_id if row else None)}
+        if row is None:
+            ctx.db.add(LedgerAccount(firm_id=o.firm_id, org_id=o.id, name=a.name, **vals))
+            added += 1
+        elif any(getattr(row, k) != v for k, v in vals.items()):
+            for k, v in vals.items():
+                setattr(row, k, v)
+            changed += 1
+    for row in have.values():
+        if row.is_active:
+            row.is_active = False
+            changed += 1
+    ctx.db.flush()
+    return {"added": added, "changed": changed, "total": len(accounts)}
+
+
+@router.get("/orgs/{org_id}/ledger-accounts")
+def list_ledger_accounts(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    o = ctx.db.get(Org, org_id)
+    if not o:
+        raise HTTPException(404, "Org not found")
+    if not any(has_permission(ctx, o.client_id, m, "view") for m in ("banking", "bills", "reco")):
+        raise HTTPException(403, "Not allowed")
+    rows = ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == o.id).order_by(LedgerAccount.account_type, LedgerAccount.name))
+    return [{"id": a.id, "name": a.name, "account_type": a.account_type, "code": a.code, "parent": a.parent,
+             "is_active": a.is_active, "external_account_id": a.external_account_id} for a in rows]

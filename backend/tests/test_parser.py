@@ -61,3 +61,29 @@ def test_statement_alternative_headers_and_exclude(tmp_path):
     f.write_text("Settled Date,Payer Name,Amount\n02-Oct-26,RAVI K,1000\n02-Oct-26,EDI Rental Charges,-118\n")
     rows = parse_file(f, cfg("payment_statement"))
     assert len(rows) == 1 and rows[0].counterparty == "RAVI K" and rows[0].date == date(2026, 10, 2)
+
+
+def test_zoho_banking_multiline_export(tmp_path):
+    """Zoho Banking export: one transaction over several rows inside 'Statement Details'."""
+    import datetime as _dt
+
+    import openpyxl
+
+    from app.ingest.builtins import PROFILES
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Date", "Statement Details", "Deposits", "Withdrawals"])
+    ws.append([_dt.datetime(2026, 9, 3), "Reference#:\xa0xxxxxxxx3692", 11800, None])
+    ws.append([None, "Description:\xa0UPI-SOME BUYER-XXXX9028@YBL-HDFCXXXXXXX-PAYMENT Ref Num: XXXX3692", None, None])
+    ws.append([_dt.datetime(2026, 9, 1), "Reference#:\xa0HDFCH01228293841", None, 64150])
+    ws.append([None, "Description:\xa0NEFT DR-AUBLXXXX684-A VENDOR LLP-NETBANK MUM-HDFCHXXXX841-INVOICE 7 Ref Num: HDFCHXXXX3841", None, None])
+    ws.append([None, "Payee:\xa0Counter-", None, None])
+    p = tmp_path / "zoho_bank.xlsx"
+    wb.save(p)
+    cfg = next(x for x in PROFILES if x["key"] == "zoho_bank_transactions")["config"]
+    rows = parse_file(p, cfg)
+    assert [(r.date.isoformat(), r.amount, r.reference) for r in rows] == [
+        ("2026-09-03", Decimal("11800.00"), "xxxxxxxx3692"), ("2026-09-01", Decimal("-64150.00"), "HDFCH01228293841")]
+    assert rows[0].description == "UPI-SOME BUYER-XXXX9028@YBL-HDFCXXXXXXX-PAYMENT"  # "Ref Num" tail removed
+    assert rows[1].raw["Payee"] == "Counter-"

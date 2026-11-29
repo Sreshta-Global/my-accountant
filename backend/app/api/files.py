@@ -10,13 +10,14 @@ from sqlalchemy import or_, select
 
 from app.core.audit import audit
 from app.core.config import get_settings
-from app.core.deps import Ctx, current_ctx, require
+from app.core.deps import Ctx, current_ctx, require, require_any
 from app.core.storage import scan_for_viruses, storage
 from app.ingest.parser import FIELDS, ProfileError, list_columns, parse_file
 from app.models import RuleSet, SourceProfile, Upload
 
 router = APIRouter(prefix="/api", tags=["files"])
 ALLOWED = {".xlsx", ".xlsm", ".csv", ".txt"}
+PROFILE_KINDS = ("ledger", "statement", "zoho_invoices", "bank", "zoho_bills")
 
 
 def _upload_out(u: Upload) -> dict:
@@ -26,7 +27,7 @@ def _upload_out(u: Upload) -> dict:
 @router.post("/clients/{client_id}/uploads")
 async def upload(client_id: int, files: list[UploadFile] = File(...), ctx: Ctx = Depends(current_ctx)):
     """Accepts several files at once, and .zip archives (each spreadsheet inside becomes an upload)."""
-    require(ctx, client_id, "reco", "prepare")
+    require_any(ctx, client_id, "prepare")
     limit = get_settings().max_upload_mb * 1024 * 1024
     out = []
     for f in files:
@@ -57,7 +58,7 @@ async def upload(client_id: int, files: list[UploadFile] = File(...), ctx: Ctx =
 
 @router.get("/clients/{client_id}/uploads")
 def list_uploads(client_id: int, ctx: Ctx = Depends(current_ctx)):
-    require(ctx, client_id, "reco", "view")
+    require_any(ctx, client_id, "view")
     us = ctx.db.scalars(select(Upload).where(Upload.client_id == client_id).order_by(Upload.id.desc()).limit(100))
     return [_upload_out(u) for u in us]
 
@@ -68,7 +69,7 @@ def upload_columns(upload_id: int, sheet: str | None = None, ctx: Ctx = Depends(
     u = ctx.db.get(Upload, upload_id)
     if not u:
         raise HTTPException(404, "Upload not found")
-    require(ctx, u.client_id, "reco", "view")
+    require_any(ctx, u.client_id, "view")
     try:
         idx, header, preview = list_columns(storage.path(u.storage_key), sheet)
     except (ProfileError, KeyError) as e:
@@ -85,7 +86,7 @@ def _visible_profiles(ctx: Ctx, client_id: int | None):
     """Built-ins, the firm's own firm-wide profiles, and (if given) that client's own."""
     q = select(SourceProfile).where(or_(SourceProfile.firm_id.is_(None), SourceProfile.firm_id == ctx.user.firm_id))
     if client_id is not None:
-        require(ctx, client_id, "reco", "view")
+        require_any(ctx, client_id, "view")
         return q.where(or_(SourceProfile.client_id.is_(None), SourceProfile.client_id == client_id))
     return q.where(SourceProfile.client_id.is_(None))
 
@@ -107,10 +108,10 @@ class ProfileIn(BaseModel):
 
 @router.post("/profiles")
 def create_profile(body: ProfileIn, ctx: Ctx = Depends(current_ctx)):
-    if body.kind not in ("ledger", "statement", "zoho_invoices"):
-        raise HTTPException(400, "kind must be ledger, statement or zoho_invoices")
+    if body.kind not in PROFILE_KINDS:
+        raise HTTPException(400, "kind must be one of " + ", ".join(PROFILE_KINDS))
     if body.client_id:
-        require(ctx, body.client_id, "reco", "prepare")
+        require_any(ctx, body.client_id, "prepare")
     elif not ctx.is_firm_admin:
         raise HTTPException(403, "Only firm admins can create firm-wide profiles")
     p = SourceProfile(firm_id=ctx.user.firm_id, client_id=body.client_id, key=body.name.lower().replace(" ", "_")[:80],
@@ -127,7 +128,7 @@ def update_profile(profile_id: int, body: ProfileIn, ctx: Ctx = Depends(current_
     if not p or p.firm_id is None:
         raise HTTPException(404 if not p else 400, "Built-in profiles cannot be edited; save a copy instead")
     if p.client_id:
-        require(ctx, p.client_id, "reco", "prepare")
+        require_any(ctx, p.client_id, "prepare")
     elif not ctx.is_firm_admin:
         raise HTTPException(403, "Only firm admins can edit firm-wide profiles")
     before = {"name": p.name, "kind": p.kind, "config": p.config}
@@ -146,7 +147,7 @@ def test_profile(body: TestParseIn, ctx: Ctx = Depends(current_ctx)):
     u = ctx.db.get(Upload, body.upload_id)
     if not u:
         raise HTTPException(404, "Upload not found")
-    require(ctx, u.client_id, "reco", "view")
+    require_any(ctx, u.client_id, "view")
     try:
         rows = parse_file(storage.path(u.storage_key), body.config)
     except (ProfileError, KeyError) as e:
@@ -167,7 +168,7 @@ def test_profile(body: TestParseIn, ctx: Ctx = Depends(current_ctx)):
 def list_rulesets(client_id: int | None = None, ctx: Ctx = Depends(current_ctx)):
     q = select(RuleSet).where(or_(RuleSet.firm_id.is_(None), RuleSet.firm_id == ctx.user.firm_id))
     if client_id is not None:
-        require(ctx, client_id, "reco", "view")
+        require_any(ctx, client_id, "view")
         q = q.where(or_(RuleSet.client_id.is_(None), RuleSet.client_id == client_id))
     else:
         q = q.where(RuleSet.client_id.is_(None))
@@ -185,7 +186,7 @@ class RuleSetIn(BaseModel):
 @router.post("/rulesets")
 def create_ruleset(body: RuleSetIn, ctx: Ctx = Depends(current_ctx)):
     if body.client_id:
-        require(ctx, body.client_id, "reco", "prepare")
+        require_any(ctx, body.client_id, "prepare")
     elif not ctx.is_firm_admin:
         raise HTTPException(403, "Only firm admins can create firm-wide rule sets")
     r = RuleSet(firm_id=ctx.user.firm_id, client_id=body.client_id, key=body.name.lower().replace(" ", "_")[:80], name=body.name, config=body.config)

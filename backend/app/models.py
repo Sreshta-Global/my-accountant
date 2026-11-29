@@ -305,6 +305,155 @@ class ExportBatch(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class LedgerAccount(Base):
+    """An org's chart of accounts, from Zoho's Chart of Accounts export (later the API).
+
+    Banking (and later Bills) pick ledger accounts from here, never from free text."""
+
+    __tablename__ = "ledger_accounts"
+    __table_args__ = (UniqueConstraint("org_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    account_type: Mapped[str | None] = mapped_column(String(60))
+    code: Mapped[str | None] = mapped_column(String(60))
+    parent: Mapped[str | None] = mapped_column(String(200))
+    external_account_id: Mapped[str | None] = mapped_column(String(60))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+
+# ---- Banking ------------------------------------------------------------------------
+class BankSession(Base):
+    """One bank account's statement for a period: matched to open invoices and bills, the rest mapped to ledgers."""
+
+    __tablename__ = "bank_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    # The Zoho bank account this statement belongs to (Deposit To / Paid Through on every output).
+    bank_account_id: Mapped[int] = mapped_column(ForeignKey("deposit_accounts.id"))
+    bank_account: Mapped[str] = mapped_column(String(200))
+    statement_upload_id: Mapped[int] = mapped_column(ForeignKey("uploads.id"))
+    statement_profile_id: Mapped[int] = mapped_column(ForeignKey("source_profiles.id"))
+    invoices_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
+    invoices_profile_id: Mapped[int | None] = mapped_column(ForeignKey("source_profiles.id"))
+    bills_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
+    bills_profile_id: Mapped[int | None] = mapped_column(ForeignKey("source_profiles.id"))
+    rules: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | ready | failed
+    stats: Mapped[dict | None] = mapped_column(JSON)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    locked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BankOpenItem(Base):
+    """An open Zoho invoice (INV) or bill (BILL) a bank line may settle."""
+
+    __tablename__ = "bank_open_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("bank_sessions.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(4))  # INV | BILL
+    row_no: Mapped[int] = mapped_column(Integer)
+    date: Mapped[dt.date | None] = mapped_column(Date)
+    number: Mapped[str | None] = mapped_column(String(120))
+    party: Mapped[str | None] = mapped_column(String(200))
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))  # balance due
+    total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+
+
+class BankMatch(Base):
+    __tablename__ = "bank_matches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("bank_sessions.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # INV (customer payment) | BILL (vendor payment)
+    pass_name: Mapped[str] = mapped_column(String(40))
+    score: Mapped[int] = mapped_column(Integer)
+    confidence: Mapped[str] = mapped_column(String(10))
+    reason: Mapped[str] = mapped_column(Text)
+    difference: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    line_ids: Mapped[list] = mapped_column(JSON)
+    item_ids: Mapped[list] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="proposed")  # proposed | accepted | rejected
+    note: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    export_id: Mapped[int | None] = mapped_column(ForeignKey("bank_exports.id"))
+
+
+class BankLine(Base):
+    __tablename__ = "bank_lines"
+    __table_args__ = (Index("ix_bank_lines_session_status", "session_id", "status"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("bank_sessions.id", ondelete="CASCADE"))
+    row_no: Mapped[int] = mapped_column(Integer)
+    date: Mapped[dt.date | None] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))  # positive = credit (money in), negative = debit
+    direction: Mapped[str] = mapped_column(String(2))  # CR | DR
+    narration: Mapped[str | None] = mapped_column(Text)
+    reference: Mapped[str | None] = mapped_column(String(120))
+    balance: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    # Read from the narration
+    channel: Mapped[str | None] = mapped_column(String(20))  # UPI | NEFT | RTGS | IMPS | CHEQUE | ...
+    party: Mapped[str | None] = mapped_column(String(200))
+    party_ref: Mapped[str | None] = mapped_column(String(120))  # UPI ID / UTR / RRN
+    # Mapping (for lines not settled by a match)
+    category: Mapped[str | None] = mapped_column(String(30))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
+    contact: Mapped[str | None] = mapped_column(String(200))
+    notes: Mapped[str | None] = mapped_column(Text)
+    suggestion: Mapped[dict | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="open")  # open | approved | skipped | exported
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    export_id: Mapped[int | None] = mapped_column(ForeignKey("bank_exports.id"))
+
+
+class BankRule(Base):
+    """A learned mapping: narration contains PATTERN (and direction) -> category, account, contact."""
+
+    __tablename__ = "bank_rules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    pattern: Mapped[str] = mapped_column(String(200))
+    direction: Mapped[str] = mapped_column(String(3), default="ANY")  # CR | DR | ANY
+    category: Mapped[str] = mapped_column(String(30))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
+    contact: Mapped[str | None] = mapped_column(String(200))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BankExport(Base):
+    __tablename__ = "bank_exports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("bank_sessions.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(30))  # customer_payments | vendor_payments | expenses | journals
+    format: Mapped[str] = mapped_column(String(10))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    rows: Mapped[int] = mapped_column(Integer)
+    total: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 # Tables protected by row-level security on firm_id (see the initial migration).
 RLS_TABLES = (
     "clients",
@@ -319,6 +468,13 @@ RLS_TABLES = (
     "match_items",
     "export_batches",
     "deposit_accounts",
+    "ledger_accounts",
+    "bank_sessions",
+    "bank_open_items",
+    "bank_matches",
+    "bank_lines",
+    "bank_rules",
+    "bank_exports",
 )
 # Built-in rows (firm_id null) are readable by every firm.
 RLS_SHARED_TABLES = ("source_profiles", "rule_sets")
