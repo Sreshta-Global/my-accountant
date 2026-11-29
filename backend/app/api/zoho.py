@@ -202,7 +202,7 @@ def connect(body: ConnectIn | None = None, ctx: Ctx = Depends(require_firm_admin
     state = jwt.encode({"purpose": "zoho_state", "firm": ctx.user.firm_id, "sub": str(ctx.user.id), "n": secrets.token_hex(8),
                         "login": login.id if login else None, "dc": dc, "label": (body.label or "").strip()[:120] or None,
                         "exp": datetime.now(timezone.utc) + timedelta(minutes=15)}, s.jwt_secret, s.jwt_algorithm)
-    return {"url": zc.auth_url(a, state, dc)}
+    return {"url": zc.auth_url(a, state)}
 
 
 def _back(**q) -> RedirectResponse:

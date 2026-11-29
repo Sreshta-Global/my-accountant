@@ -81,15 +81,11 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
           </div>
           {adding && (
             <div className="flex flex-wrap items-end gap-2 rounded-md bg-muted/50 p-2 text-xs">
-              <div><Label hint="where this Zoho ID's Books opens: books.zoho.in is India, .com is US">Data center</Label>
-                <Select className="h-8 text-xs" value={add.data_center} onChange={(e) => setAdd({ ...add, data_center: e.target.value })}>
-                  {(ov?.data_centers ?? []).map((d) => <option key={d.code} value={d.code}>{DC_LABEL[d.code] ?? d.name}</option>)}
-                </Select></div>
               <div className="min-w-56 flex-1"><Label hint="your name for it, e.g. the Zoho email">Name</Label>
                 <Input className="h-8 text-xs" value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })} placeholder="sreshtaglobal (India)" /></div>
               <Button size="sm" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
               <Button size="sm" disabled={connect.isPending} onClick={() => connect.mutate({ data_center: add.data_center, label: add.label || undefined })}>Sign in at Zoho</Button>
-              <p className="basis-full text-muted-foreground">Sign in on Zoho's page with the Zoho ID you want to add. Accounts already connected stay connected. If this browser is still signed in to Zoho with another ID, Zoho uses that one without asking: sign out at accounts.zoho.com first, or use a private window.</p>
+              <p className="basis-full text-muted-foreground">Sign in on Zoho's page with the Zoho ID you want to add, whichever data center it is on: Zoho sends it to the right one (the API client needs Multi-DC turned on for it). Accounts already connected stay connected. If this browser is still signed in to Zoho with another ID, Zoho uses that one without asking: sign out at {app ? (DC_LABEL[app.data_center] ?? app.data_center) : 'Zoho'} accounts first, or use a private window.</p>
             </div>
           )}
           {logins.map((lg) => <ZohoLoginRow key={lg.id} lg={lg} ov={ov!} canSignIn={canSignIn} onConnect={(b) => connect.mutate(b)} onOv={setOv} onMsg={onMsg} />)}

@@ -728,7 +728,7 @@ def test_second_zoho_account(c, admin, staff, org, zoho):
     url = c.post("/api/admin/zoho/connect", headers=admin, json={"data_center": "com", "label": "mshco (US)"}).json()["url"]
     u = urlparse(url)
     state = parse_qs(u.query)["state"][0]
-    assert u.netloc == "accounts.zoho.com"
+    assert u.netloc == "accounts.zoho.in"  # the API client's own data center; Zoho sends the user on to theirs
     r = c.get("/api/zoho/callback", params={"code": "us-code", "state": state, "accounts-server": "https://accounts.zoho.com"},
               follow_redirects=False)
     assert "zoho=connected" in r.headers["location"] and "n=1" in r.headers["location"], r.headers["location"]

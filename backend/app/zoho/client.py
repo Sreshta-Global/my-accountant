@@ -58,8 +58,11 @@ TRANSPORT: httpx.BaseTransport | None = None
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
-def auth_url(app, state: str, dc: str | None = None) -> str:
-    accounts, _ = DCS[dc or app.data_center]
+def auth_url(app, state: str) -> str:
+    """Always the accounts server of the data center where the API client was created: with Multi-DC turned on, Zoho
+    sends a user from another data center on to theirs and says where in the callback (location, accounts-server).
+    Starting at another data center's server gives "Client ID passed does not exist"."""
+    accounts, _ = DCS[app.data_center]
     q = {"scope": SCOPES, "client_id": app.client_id, "response_type": "code", "access_type": "offline", "prompt": "consent",
          "redirect_uri": app.redirect_uri, "state": state}
     return f"{accounts}/oauth/v2/auth?{urlencode(q)}"
