@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
-import type { ZohoAppT, ZohoOrgT, ZohoOverviewT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
+import type { ZohoAppT, ZohoItemT, ZohoOrgT, ZohoOverviewT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
 import { fmtDateTime, money } from '@/lib/utils'
 
 const DC_LABEL: Record<string, string> = {
