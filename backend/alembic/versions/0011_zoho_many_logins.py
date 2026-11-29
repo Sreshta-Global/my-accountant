@@ -14,6 +14,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.execute("SELECT set_config('app.platform_admin', 'on', true)")  # row-level security hides rows otherwise
     op.execute("ALTER TABLE zoho_logins DROP CONSTRAINT IF EXISTS zoho_logins_firm_id_key")
     op.execute("""
         DO $$ DECLARE r record; BEGIN
