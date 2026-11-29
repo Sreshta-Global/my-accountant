@@ -104,6 +104,9 @@ class DepositAccount(Base):
     # Statement layout this account is proposed for by default.
     default_profile_id: Mapped[int | None] = mapped_column(ForeignKey("source_profiles.id"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # Filled when the account comes from Zoho's Chart of Accounts export (or, later, the API).
+    account_type: Mapped[str | None] = mapped_column(String(60))
+    external_account_id: Mapped[str | None] = mapped_column(String(60))
 
 
 class Grant(Base):

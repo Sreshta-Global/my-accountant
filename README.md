@@ -37,6 +37,11 @@ foundations (login, permissions, audit log, tenancy) are in place underneath.
 - **Deposit To is mandatory**: each Zoho org has a list of deposit accounts (Admin),
   each optionally the default for a statement layout. A reconciliation cannot start
   or export without one, there is no free text, and every change is audited.
+  The list is filled by uploading the org's Chart of Accounts export from Zoho
+  (Accountant › Chart of Accounts › Export): bank, cash and payment clearing accounts
+  are proposed, credit card and other current asset accounts are shown unticked, and
+  the admin confirms. Names come from the file, and the Zoho account ID is kept for
+  API posting later.
 - **Reco engine** (`backend/app/reco/engine.py`): source-agnostic, rules are data.
   Passes: reference, exact amount in date window, near amount within tolerance,
   splits (several receipts → one leg), combined (one receipt → several legs),
@@ -112,7 +117,7 @@ backend/
   app/export/     Zoho Customer Payments sheet
   app/jobs/       job runner (thread locally, Celery in production)
   app/api/        auth, admin, files/profiles/rules, reco, audit
-  alembic/        migrations (0001 creates schema, row-level security and role grants)
+  alembic/        migrations (0001 creates schema, row-level security and role grants; 0002, 0003 add to it)
   scripts/        create_db.sh, seed.py, Horizon fixture builder and benchmark
 frontend/         React + TypeScript + Tailwind (shadcn-style components)
 ```

@@ -165,6 +165,55 @@ def test_type_b_open_invoices_by_reference(c, admin, horizon):
     assert rv["session"]["deposit_to"] == "Paytm - YMS-B"
 
 
+COA = """Account ID,Account Name,Account Code,Description,Account Type,Account Status,Currency,Parent Account
+1001,HDFC Current A/c,,,Bank,Active,INR,
+1002,Paytm - TBDS,,,Bank,Active,INR,
+1003,Undeposited Funds,,,Cash,Active,INR,
+1004,Old SBI A/c,,,Bank,Inactive,INR,
+1005,TDS Receivable,,,Other Current Asset,Active,INR,
+1006,Razorpay Clearing,,,Payment Clearing Account,Active,INR,
+1007,Sales,,,Income,Active,INR,
+1008,Office Rent,,,Expense,Active,INR,
+"""
+
+
+def test_deposit_to_from_chart_of_accounts(c, admin, staff, horizon):
+    org_id = horizon["orgs"][0]["id"]
+    url = f"/api/admin/orgs/{org_id}/deposit-accounts"
+    up = lambda h, data=COA: c.post(f"{url}/chart-of-accounts", headers=h, files={"file": ("Chart_of_Accounts.csv", data.encode(), "text/csv")})
+    assert up(staff).status_code == 403
+    assert up(admin, "Name,Amount\nx,1\n").status_code == 400
+
+    r = up(admin)
+    assert r.status_code == 200, r.text
+    prev = r.json()
+    rows = {a["name"]: a for a in prev["accounts"]}
+    # Only types Zoho accepts as Deposit To; income and expense accounts are left out
+    assert set(rows) == {"HDFC Current A/c", "Paytm - TBDS", "Undeposited Funds", "Old SBI A/c", "TDS Receivable", "Razorpay Clearing"}
+    assert rows["HDFC Current A/c"]["suggested"] and rows["Undeposited Funds"]["suggested"] and rows["Razorpay Clearing"]["suggested"]
+    assert not rows["TDS Receivable"]["suggested"]  # other current asset: shown, not ticked
+    assert not rows["Old SBI A/c"]["suggested"] and not rows["Old SBI A/c"]["active_in_zoho"]
+    assert rows["Paytm - TBDS"]["already_listed"] and not rows["Paytm - TBDS"]["suggested"]
+
+    # Names must come from the file, never typed
+    bad = c.post(f"{url}/import", headers=admin, json={"upload_id": prev["upload_id"], "names": ["HDFC Current A/c", "Typo Bank"]})
+    assert bad.status_code == 400 and "Typo Bank" in bad.text
+    assert c.post(f"{url}/import", headers=staff, json={"upload_id": prev["upload_id"], "names": ["HDFC Current A/c"]}).status_code == 403
+
+    r = c.post(f"{url}/import", headers=admin, json={"upload_id": prev["upload_id"], "names": ["HDFC Current A/c", "Undeposited Funds"]})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"added": ["HDFC Current A/c", "Undeposited Funds"], "updated": ["Paytm - TBDS"]}
+    listed = {d["name"]: d for d in c.get(url, headers=admin).json()}
+    assert listed["HDFC Current A/c"]["external_account_id"] == "1001" and listed["HDFC Current A/c"]["account_type"] == "Bank"
+    assert listed["Paytm - TBDS"]["external_account_id"] == "1002"
+    assert "TDS Receivable" not in listed
+
+    # Importing again changes nothing
+    assert c.post(f"{url}/import", headers=admin, json={"upload_id": prev["upload_id"], "names": ["HDFC Current A/c"]}).json() == {"added": [], "updated": []}
+    acts = [e["action"] for e in c.get("/api/audit", headers=admin, params={"entity_type": "org"}).json()["events"]]
+    assert "deposit_account.import" in acts
+
+
 def test_login_wrong_password(c):
     assert c.post("/api/auth/login", json={"email": "admin@sreshta.local", "password": "nope"}).status_code == 401
 

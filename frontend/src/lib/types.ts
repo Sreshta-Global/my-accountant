@@ -62,6 +62,8 @@ export type Review = {
   unmatched_right: Rec[]
   excluded_left: Rec[]
 }
-export type DepositAccountT = { id: number; org_id: number; name: string; default_profile_id: number | null; is_active: boolean }
+export type DepositAccountT = { id: number; org_id: number; name: string; default_profile_id: number | null; is_active: boolean; account_type: string | null; external_account_id: string | null }
+export type CoaAccountT = { name: string; account_type: string; code: string | null; external_account_id: string | null; active_in_zoho: boolean; parent: string | null; currency: string | null; suggested: boolean; already_listed: boolean }
+export type CoaPreviewT = { upload_id: number; filename: string; accounts: CoaAccountT[] }
 export type ProfileT = { id: number; key: string; name: string; kind: string; config: any; builtin: boolean; client_id: number | null }
 export type RuleSetT = { id: number; key: string; name: string; config: any; builtin: boolean; client_id: number | null }

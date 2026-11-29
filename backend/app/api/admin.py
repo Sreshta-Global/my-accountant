@@ -2,15 +2,20 @@
 platform admins (Sreshta) can create firms."""
 
 import re
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import delete, select
 
 from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, require, require_firm_admin
+from app.core.config import get_settings
 from app.core.security import hash_password
-from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, Org, User
+from app.core.storage import scan_for_viruses, storage
+from app.ingest.chart_of_accounts import parse_chart_of_accounts
+from app.ingest.parser import ProfileError
+from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, Org, Upload, User
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -199,7 +204,8 @@ def create_org(client_id: int, body: OrgIn, ctx: Ctx = Depends(require_firm_admi
 
 # ---- deposit accounts (Zoho "Deposit To") ---------------------------------------
 def _dep_out(d: DepositAccount) -> dict:
-    return {"id": d.id, "org_id": d.org_id, "name": d.name, "default_profile_id": d.default_profile_id, "is_active": d.is_active}
+    return {"id": d.id, "org_id": d.org_id, "name": d.name, "default_profile_id": d.default_profile_id, "is_active": d.is_active,
+            "account_type": d.account_type, "external_account_id": d.external_account_id}
 
 
 @router.get("/orgs/{org_id}/deposit-accounts", tags=["admin"])
@@ -251,3 +257,98 @@ def update_deposit_account(dep_id: int, body: DepositAccountPatch, ctx: Ctx = De
     o = ctx.db.get(Org, d.org_id)
     audit(ctx.db, ctx.user, "deposit_account.update", "deposit_account", d.id, client_id=o.client_id, org_id=o.id, before=before, after=_dep_out(d))
     return _dep_out(d)
+
+
+# ---- fill the list from Zoho's Chart of Accounts export ---------------------------
+def _admin_org(ctx: Ctx, org_id: int) -> Org:
+    o = ctx.db.get(Org, org_id)
+    if not o or o.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "Org not found")
+    return o
+
+
+def _coa_accounts(ctx: Ctx, o: Org, upload_id: int):
+    u = ctx.db.get(Upload, upload_id)
+    if not u or u.client_id != o.client_id:
+        raise HTTPException(404, "Upload not found")
+    try:
+        return u, parse_chart_of_accounts(storage.path(u.storage_key))
+    except ProfileError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+def _coa_preview(ctx: Ctx, o: Org, u: Upload, accounts) -> dict:
+    existing = {d.name: d for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == o.id))}
+    return {
+        "upload_id": u.id,
+        "filename": u.filename,
+        "accounts": [
+            {"name": a.name, "account_type": a.account_type, "code": a.code, "external_account_id": a.external_account_id,
+             "active_in_zoho": a.active, "parent": a.parent, "currency": a.currency,
+             "suggested": a.suggested and a.name not in existing, "already_listed": a.name in existing}
+            for a in accounts
+        ],
+    }
+
+
+@router.post("/orgs/{org_id}/deposit-accounts/chart-of-accounts")
+async def preview_chart_of_accounts(org_id: int, file: UploadFile = File(...), ctx: Ctx = Depends(require_firm_admin)):
+    """Step 1: upload Zoho's Chart of Accounts export. Nothing is added yet; the admin picks from the list."""
+    o = _admin_org(ctx, org_id)
+    name = Path(file.filename or "chart_of_accounts.csv").name
+    if Path(name).suffix.lower() not in {".xlsx", ".xlsm", ".csv", ".txt"}:
+        raise HTTPException(400, "Upload the Chart of Accounts as .xlsx or .csv (Zoho: Accountant > Chart of Accounts > Export)")
+    data = await file.read()
+    if len(data) > get_settings().max_upload_mb * 1024 * 1024:
+        raise HTTPException(413, f"{name} is larger than {get_settings().max_upload_mb} MB")
+    key, sha = storage.save(o.firm_id, name, data)
+    u = Upload(firm_id=o.firm_id, client_id=o.client_id, filename=name, storage_key=key, sha256=sha,
+               size=len(data), scan_status=scan_for_viruses(data), uploaded_by=ctx.user.id)
+    ctx.db.add(u)
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "upload.create", "upload", u.id, client_id=o.client_id, org_id=o.id,
+          after={"filename": name, "size": len(data), "purpose": "chart_of_accounts"})
+    _, accounts = _coa_accounts(ctx, o, u.id)
+    if not accounts:
+        raise HTTPException(400, "No bank, cash, payment clearing, credit card or other current asset accounts were found in this file")
+    return _coa_preview(ctx, o, u, accounts)
+
+
+class CoaImportIn(BaseModel):
+    upload_id: int
+    names: list[str]
+
+
+@router.post("/orgs/{org_id}/deposit-accounts/import")
+def import_chart_of_accounts(org_id: int, body: CoaImportIn, ctx: Ctx = Depends(require_firm_admin)):
+    """Step 2: add the ticked accounts. Names must come from the uploaded file, so nothing is typed by hand.
+    Accounts already listed that appear in the file get their Zoho type and ID filled in; nothing is removed."""
+    o = _admin_org(ctx, org_id)
+    u, accounts = _coa_accounts(ctx, o, body.upload_id)
+    by_name = {a.name: a for a in accounts}
+    unknown = [n for n in body.names if n not in by_name]
+    if unknown:
+        raise HTTPException(400, f"Not in the uploaded Chart of Accounts: {', '.join(unknown)}")
+    existing = {d.name: d for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == o.id))}
+    added, updated = [], []
+    # Accounts already listed by hand are linked to their Zoho entry whenever the file has them.
+    for n in dict.fromkeys([*body.names, *(n for n in existing if n in by_name)]):
+        a = by_name[n]
+        d = existing.get(n)
+        if d:
+            before = _dep_out(d)
+            if (d.account_type, d.external_account_id) != (a.account_type, a.external_account_id or d.external_account_id):
+                d.account_type, d.external_account_id = a.account_type, a.external_account_id or d.external_account_id
+                audit(ctx.db, ctx.user, "deposit_account.update", "deposit_account", d.id, client_id=o.client_id, org_id=o.id,
+                      before=before, after=_dep_out(d))
+                updated.append(n)
+            continue
+        d = DepositAccount(firm_id=o.firm_id, org_id=o.id, name=n, account_type=a.account_type, external_account_id=a.external_account_id)
+        ctx.db.add(d)
+        ctx.db.flush()
+        audit(ctx.db, ctx.user, "deposit_account.create", "deposit_account", d.id, client_id=o.client_id, org_id=o.id,
+              after={**_dep_out(d), "source": "chart_of_accounts", "upload_id": u.id})
+        added.append(n)
+    audit(ctx.db, ctx.user, "deposit_account.import", "org", o.id, client_id=o.client_id, org_id=o.id,
+          after={"upload_id": u.id, "filename": u.filename, "added": added, "updated": updated})
+    return {"added": added, "updated": updated}
