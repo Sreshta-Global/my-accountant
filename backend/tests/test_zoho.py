@@ -44,6 +44,7 @@ class FakeZoho:
         self.fail_once_401 = {"/chartofaccounts"}
         self.refreshes = 0
         self.down = False
+        self.zbills: list[dict] = []  # bills "in Zoho": what the app posted
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -121,7 +122,7 @@ class FakeZoho:
             rows = [inv, paid] if q.get("filter_by") in ("Status.Unpaid", "Status.OverDue") else []
             return ok(invoices=rows, page_context={"has_more_page": False})
         if p == "/bills":
-            return ok(bills=[], page_context={"has_more_page": False})
+            return ok(bills=list(self.zbills), page_context={"has_more_page": False})
         if p == "/settings/taxes":
             return ok(taxes=[{"tax_id": "TG18", "tax_name": "GST18", "tax_percentage": 18, "tax_type": "tax_group"},
                              {"tax_id": "TG5", "tax_name": "GST5", "tax_percentage": 5, "tax_type": "tax_group"},
@@ -140,7 +141,11 @@ class FakeZoho:
         if p == "/bills":
             if body.get("bill_number") == "FAIL-1":
                 return httpx.Response(400, json={"code": 1000, "message": "IGST cannot be applied as this is an intrastate transaction"})
-            return ok(message="The bill has been created", bill={"bill_id": "BL1"})
+            bid = f"BL{len(self.zbills) + 1}"
+            self.zbills.append({"bill_id": bid, "bill_number": body["bill_number"], "vendor_id": body["vendor_id"],
+                                "vendor_name": {"V1": "Cloud Hosting Co", "V2": "Shree Rentals"}.get(body["vendor_id"]), "date": body["date"],
+                                "status": "open", "total": 0})
+            return ok(message="The bill has been created", bill={"bill_id": bid})
         if p == "/expenses":
             return ok(message="The expense has been recorded", expense={"expense_id": "EX1"})
         if p.endswith("/attachment") or p.endswith("/receipt"):
@@ -490,6 +495,113 @@ def test_delete_review_and_gst_checks(c, admin, staff, org, zoho):
     assert [x["filename"] for x in left] == ["rent.csv"]
     acts = {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
     assert "bill.delete" in acts
+
+
+def gstr2b_json() -> bytes:
+    host = "27AAJCA1234B1Z9"
+    return json.dumps({"data": {"gstin": BUYER, "rtnprd": "102026", "docdata": {
+        "b2b": [
+            {"ctin": host, "trdnm": "Cloud Hosting Co", "supprd": "102026", "inv": [
+                # already posted to Zoho by the test above
+                {"inum": "CH-2026-889", "dt": "03-10-2026", "val": 2950, "pos": "29", "rev": "N", "itcavl": "Y",
+                 "items": [{"rt": 18, "txval": 2500, "igst": 450, "cgst": 0, "sgst": 0, "cess": 0}]},
+                {"inum": "CH-2026-950", "dt": "20-10-2026", "val": 3540.4, "pos": "29", "rev": "N", "itcavl": "Y",
+                 "items": [{"rt": 18, "txval": 2000, "igst": 360, "cgst": 0, "sgst": 0, "cess": 0},
+                           {"rt": 18, "txval": 1000, "igst": 180, "cgst": 0, "sgst": 0, "cess": 0}]},
+                {"inum": "CH-RCM-1", "dt": "21-10-2026", "val": 1180, "pos": "29", "rev": "Y", "itcavl": "Y",
+                 "items": [{"rt": 18, "txval": 1000, "igst": 180, "cgst": 0, "sgst": 0, "cess": 0}]}]},
+            {"ctin": "29AAACB2222C1Z5", "trdnm": "Bengaluru Caterers", "supprd": "102026", "inv": [
+                {"inum": "BC/77", "dt": "15-10-2026", "val": 1050, "pos": "29", "rev": "N", "itcavl": "N",
+                 "items": [{"rt": 5, "txval": 1000, "igst": 0, "cgst": 25, "sgst": 25, "cess": 0}]}]}],
+        "cdnr": [{"ctin": host, "trdnm": "Cloud Hosting Co", "supprd": "102026", "nt": [
+            {"ntnum": "CN-12", "typ": "C", "dt": "25-10-2026", "val": 590, "pos": "29", "rev": "N", "itcavl": "Y",
+             "items": [{"rt": 18, "txval": 500, "igst": 90, "cgst": 0, "sgst": 0, "cess": 0}]}]}]}}}).encode()
+
+
+def test_bills_from_gstr2b(c, admin, staff, org, zoho):
+    o, cid = org["org"], org["client"]
+    up = lambda name, data, **kw: c.post(f"/api/clients/{cid}/bill-batches", headers=staff,
+                                         data={"org_id": str(o), "name": "2B Oct", "source": "gstr2b", **kw}, files=[("files", (name, data, "application/json"))])
+    assert up("bad.json", b"not json").status_code == 400
+    assert up("bill.pdf", b"%PDF").status_code == 400
+    r = up("returns_R2B_102026.json", gstr2b_json())
+    assert r.status_code == 200, r.text
+    b = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")
+    assert b["status"] == "ready" and b["source"] == "gstr2b", b
+    st = b["stats"]
+    assert st["in_zoho"] == 1 and st["notes_count"] == 1 and st["credit_debit_notes"][0]["no"] == "CN-12"
+    assert st["bills"] == 4 and st["skipped"] == 1
+    rv = c.get(f"/api/bill-batches/{b['id']}/review", headers=staff).json()
+    by = {x["bill_no"]: x for x in rv["bills"]}
+    # already in Zoho: set aside, with the Zoho bill named
+    old = by["CH-2026-889"]
+    assert old["status"] == "skipped" and old["extracted"]["in_zoho"]["bill_number"] == "CH-2026-889"
+    # two rows at one rate fold into one line; IGST from the 2B; vendor by GSTIN; round-off carried
+    new = by["CH-2026-950"]
+    assert new["lines"] == [{"taxable": "3000.00", "rate": "18"}] and new["inter_state"] is True
+    assert new["total"] == "3540.40" and new["adjustment"] == "0.40" and new["source"] == "gstr2b"
+    assert new["vendor_id"] and new["account_id"] and new["problems"] == [], new["problems"]  # account learned from the earlier bill
+    assert c.get(f"/api/bills/{new['id']}/file", headers=staff).status_code == 404
+    # reverse charge: the bill is the taxable value; ITC not available is flagged
+    rcm = by["CH-RCM-1"]
+    assert rcm["reverse_charge"] and rcm["total"] == "1000.00" and any("Reverse charge" in w for w in rcm["warnings"])
+    cat = by["BC/77"]
+    assert cat["inter_state"] is False and any("ITC is not available" in w for w in cat["warnings"]) and not cat["vendor_id"]
+
+    # the set-aside bill can be brought back
+    back = c.post(f"/api/bills/{old["id"]}/reopen", headers=admin).json()
+    assert back["status"] == "draft" and back["duplicate_of"]  # and the earlier posted bill is named as the duplicate
+    assert c.post(f"/api/bills/{old['id']}/skip", headers=staff).status_code == 200
+
+    ledgers = {a["name"]: a["id"] for a in c.get(f"/api/admin/orgs/{o}/ledger-accounts", headers=admin).json()}
+    keys = ("vendor_id", "account_id", "paid_through_id", "bill_no", "bill_date", "due_date", "inter_state", "lines", "cess", "adjustment",
+            "total", "notes", "duplicate_ok")
+    for x in (new, rcm):
+        r = c.put(f"/api/bills/{x['id']}", headers=staff, json={**{k: x[k] for k in keys}, "account_id": ledgers["IT and Internet Expenses"]})
+        assert r.json()["problems"] == [], r.json()
+        assert c.post(f"/api/bills/{x['id']}/approve", headers=admin).status_code == 200
+    pv = c.get(f"/api/bill-batches/{b['id']}/zoho-preview", headers=admin).json()
+    assert pv["ready"] == 2 and not any(i["attach"] for i in pv["items"])
+    n_att = len(zoho.posts("/attachment"))
+    r = c.post(f"/api/bill-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [i["ref"] for i in pv["items"]]})
+    assert r.json()["posted"] == 2, r.text
+    sent = {x[3]["bill_number"]: x[3] for x in zoho.posts("/bills") if x[1].endswith("/bills")}
+    assert sent["CH-2026-950"]["line_items"][0]["tax_id"] == "TI18" and sent["CH-2026-950"]["adjustment"] == 0.4
+    assert "is_reverse_charge_applied" not in sent["CH-2026-950"]
+    assert sent["CH-RCM-1"]["is_reverse_charge_applied"] is True
+    assert len(zoho.posts("/attachment")) == n_att  # no file to attach
+    # a second upload of the same 2B finds them in Zoho now
+    b2 = wait(c, staff, f"/api/bill-batches/{up('again.json', gstr2b_json()).json()['id']}")
+    assert b2["stats"]["in_zoho"] == 3, b2["stats"]
+
+
+def test_gstr2b_excel(tmp_path):
+    import openpyxl
+
+    from app.bills.gstr2b import own_gstin, parse_gstr2b
+
+    wb = openpyxl.Workbook()
+    rm = wb.active
+    rm.title = "Read me"
+    rm.append(["Goods and Services Tax - GSTR-2B"])
+    rm.append(["Financial Year", "2026-27"])
+    rm.append(["GSTIN", BUYER])
+    ws = wb.create_sheet("B2B")
+    ws.append(["Taxpayer-wise details of B2B invoices"])
+    ws.append(["GSTIN of supplier", "Trade/Legal name", "Invoice details", None, None, None, "Place of supply", "Supply Attract Reverse Charge",
+               "Rate (%)", "Taxable Value (₹)", "Tax Amount", None, None, None, "GSTR-1/IFF/GSTR-5 Period", "GSTR-1/IFF/GSTR-5 Filing Date",
+               "ITC Availability", "Reason"])
+    ws.append([None, None, "Invoice number", "Invoice type", "Invoice Date", "Invoice Value(₹)", None, None, None, None,
+               "Integrated Tax(₹)", "Central Tax(₹)", "State/UT Tax(₹)", "Cess(₹)"])
+    ws.append(["29AAACB2222C1Z5", "Bengaluru Caterers", "BC/78", "Regular", "16/10/2026", 2360, "Karnataka", "No", 18, 1000, 0, 90, 90, 0,
+               "Oct'26", "11/11/2026", "Yes", None])
+    ws.append(["29AAACB2222C1Z5", "Bengaluru Caterers", "BC/78", "Regular", "16/10/2026", 2360, "Karnataka", "No", 18, 1000, 0, 90, 90, 0,
+               "Oct'26", "11/11/2026", "Yes", None])
+    p = tmp_path / "2b.xlsx"
+    wb.save(p)
+    (d,) = parse_gstr2b(p)
+    assert (d.gstin, d.doc_no, str(d.date), d.taxable, d.cgst, d.total) == ("29AAACB2222C1Z5", "BC/78", "2026-10-16", 2000, 180, 2360)
+    assert own_gstin(p) == BUYER
 
 
 def test_disconnect(c, admin, org, zoho):

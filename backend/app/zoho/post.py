@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 from app.core.audit import audit
 from app.core.db import set_tenant
 from app.core.storage import storage
-from app.bills.service import buyer_state, gst_problems
+from app.bills.service import buyer_state, gst_problems, reverse_charge
 from app.export.zoho_banking import MODE
 from app.export.zoho_bills import STATES
 from app.models import (BankLine, BankMatch, BankOpenItem, BankSession, Bill, DepositAccount, LedgerAccount, Upload, User, Vendor,
@@ -229,6 +229,8 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
                 it.body["source_of_supply"] = src
             if dst:
                 it.body["destination_of_supply"] = dst
+            if reverse_charge(b):
+                it.body["is_reverse_charge_applied"] = True
             it.attach = ("/bills/{id}/attachment", "attachment", b.upload_id) if b.upload_id else None
         else:
             it.path = "/expenses"

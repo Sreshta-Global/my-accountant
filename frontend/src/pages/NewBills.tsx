@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, FolderOpen, UploadCloud, X } from 'lucide-react'
+import { AlertTriangle, FileSpreadsheet, FolderOpen, UploadCloud, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { Link, useNavigate } from 'react-router-dom'
@@ -13,12 +13,15 @@ import { cn } from '@/lib/utils'
 
 const EXT = ['.pdf', '.jpg', '.jpeg', '.png', '.tif', '.tiff', '.webp', '.bmp', '.xlsx', '.xlsm', '.csv', '.zip']
 const ok = (f: File) => EXT.some((e) => f.name.toLowerCase().endsWith(e)) && !f.name.startsWith('.')
+const TWOB = ['.xlsx', '.xlsm', '.json']
 const kb = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
 
 export function NewBillsPage() {
   const { client, org, can, me } = useAuth()
   const nav = useNavigate()
   const folder = useRef<HTMLInputElement>(null)
+  const [mode, setMode] = useState<'files' | 'gstr2b'>('files')
+  const [twob, setTwob] = useState<File | null>(null)
   const [files, setFiles] = useState<File[]>([])
   const [skipped, setSkipped] = useState<string[]>([])
   const [name, setName] = useState('')
@@ -36,16 +39,26 @@ export function NewBillsPage() {
     })
   }
   const { getRootProps, getInputProps, isDragActive } = useDropzone({ multiple: true, onDrop: add })
+  const pick2b = (list: File[]) => {
+    const f = list[0]
+    if (!f) return
+    if (!TWOB.some((e) => f.name.toLowerCase().endsWith(e))) { setErr('Upload the GSTR-2B as downloaded from the GST portal: the Excel (.xlsx) or the JSON.'); return }
+    setErr('')
+    setTwob(f)
+  }
+  const dz2b = useDropzone({ multiple: false, onDrop: pick2b })
 
   async function submit() {
-    if (!client || !org || !files.length) return
+    if (!client || !org || (mode === 'files' ? !files.length : !twob)) return
     setErr('')
     setBusy(true)
     try {
       const form = new FormData()
       form.append('org_id', String(org.id))
       form.append('name', name)
-      files.forEach((f) => form.append('files', f))
+      form.append('source', mode)
+      if (mode === 'gstr2b') form.append('files', twob!)
+      else files.forEach((f) => form.append('files', f))
       const b = await api<any>(`/api/clients/${client.id}/bill-batches`, { form })
       nav(`/bills/${b.id}`)
     } catch (e: any) {
@@ -69,6 +82,36 @@ export function NewBillsPage() {
           </div>
         </div>
       )}
+      <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
+        {([['files', 'Bill files'], ['gstr2b', 'From GSTR-2B']] as const).map(([v, l]) => (
+          <button key={v} role="tab" aria-selected={mode === v} onClick={() => { setMode(v); setErr('') }}
+            className={cn('cursor-pointer rounded px-3 py-1', mode === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
+        ))}
+      </div>
+      {mode === 'gstr2b' ? (
+      <Card>
+        <CardHeader><CardTitle>GSTR-2B</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          <div {...dz2b.getRootProps()} className={cn('flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed px-4 py-8 text-center',
+            dz2b.isDragActive ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50')}>
+            <input {...dz2b.getInputProps()} aria-label="GSTR-2B file" />
+            <FileSpreadsheet className="h-7 w-7 text-muted-foreground" />
+            <div className="text-sm font-medium">{twob ? twob.name : 'Drop the GSTR-2B here, or click to pick it'}</div>
+            <div className="text-xs text-muted-foreground">{twob ? kb(twob.size) : 'The Excel or JSON downloaded from the GST portal (Returns › GSTR-2B).'}</div>
+          </div>
+          <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+            <li>Each supplier invoice becomes a bill: vendor matched by GSTIN, account suggested, then the same review as other bills.</li>
+            <li>Invoices Zoho already has (same vendor and bill number) are set aside, so nothing is entered twice. You can bring one back.</li>
+            <li>Reverse charge, ITC not available and amounts that don't add up are flagged.</li>
+            <li>Credit and debit notes are listed but not posted for now.</li>
+          </ul>
+          <div className="max-w-sm">
+            <Label>Batch name</Label>
+            <Input value={name} placeholder={`GSTR-2B ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`} onChange={(e) => setName(e.target.value)} />
+          </div>
+        </CardContent>
+      </Card>
+      ) : (
       <Card>
         <CardHeader><CardTitle>Bills</CardTitle></CardHeader>
         <CardContent className="space-y-3">
@@ -104,9 +147,12 @@ export function NewBillsPage() {
           </div>
         </CardContent>
       </Card>
+      )}
       {err && <p className="text-sm text-danger">{err}</p>}
       <div className="flex justify-end">
-        <Button disabled={busy || !files.length || !can('bills:prepare')} onClick={submit}>{busy ? 'Uploading…' : `Read ${files.length || ''} bill${files.length === 1 ? '' : 's'}`}</Button>
+        {mode === 'gstr2b'
+          ? <Button disabled={busy || !twob || !can('bills:prepare')} onClick={submit}>{busy ? 'Uploading…' : 'Read the GSTR-2B'}</Button>
+          : <Button disabled={busy || !files.length || !can('bills:prepare')} onClick={submit}>{busy ? 'Uploading…' : `Read ${files.length || ''} bill${files.length === 1 ? '' : 's'}`}</Button>}
       </div>
     </div>
   )

@@ -487,6 +487,8 @@ class BillBatch(Base):
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
     name: Mapped[str] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(20), default="running")  # running | ready | failed
+    source: Mapped[str] = mapped_column(String(10), default="files", server_default="files")  # files | gstr2b
+    source_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))  # the GSTR-2B file
     stats: Mapped[dict | None] = mapped_column(JSON)
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
@@ -521,7 +523,7 @@ class Bill(Base):
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
     batch_id: Mapped[int] = mapped_column(ForeignKey("bill_batches.id", ondelete="CASCADE"), index=True)
     upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
-    source: Mapped[str] = mapped_column(String(20), default="upload")  # upload | gstr2b (later)
+    source: Mapped[str] = mapped_column(String(20), default="upload")  # upload | gstr2b
     filename: Mapped[str | None] = mapped_column(String(300))
     file_sha256: Mapped[str | None] = mapped_column(String(64))
     read_method: Mapped[str | None] = mapped_column(String(10))  # text | ocr | sheet | none

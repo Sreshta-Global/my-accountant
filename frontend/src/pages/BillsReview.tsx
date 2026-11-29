@@ -88,12 +88,15 @@ export function BillsReviewPage() {
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
         <Stat label="Bills" value={st.bills ?? 0} sub={money(st.total)} />
-        <Stat label="Read well" value={st.read_good ?? 0} sub={`${st.read_partial ?? 0} partly · ${st.unread ?? 0} to type`} tone="high" />
+        {b.source === 'gstr2b'
+          ? <Stat label="Already in Zoho" value={st.in_zoho ?? 0} sub="set aside, found in Zoho's bills" />
+          : <Stat label="Read well" value={st.read_good ?? 0} sub={`${st.read_partial ?? 0} partly · ${st.unread ?? 0} to type`} tone="high" />}
         <Stat label="To review" value={st.draft ?? 0} sub={`${ready} ready to approve`} tone="medium" />
         <Stat label="Approved" value={st.approved ?? 0} />
         <Stat label="Possible duplicates" value={st.duplicates ?? 0} tone={st.duplicates ? 'low' : undefined} />
         <Stat label="In Zoho" value={(st.posted ?? 0) + (st.exported ?? 0)} sub={`${st.posted ?? 0} posted · ${st.exported ?? 0} on sheets`} />
       </div>
+      {b.source === 'gstr2b' && <TwoBNote stats={st} />}
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
       {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setErr('') }} items={[
@@ -106,7 +109,9 @@ export function BillsReviewPage() {
         <PostToZoho previewUrl={`/api/bill-batches/${id}/zoho-preview`} postUrl={`/api/bill-batches/${id}/zoho-post`} queryKey={['bill-zoho', id]}
           canPost={can('bills:post')} onPosted={() => qc.invalidateQueries({ queryKey: ['bill-review', id] })}
           reopen={can('bills:approve') ? async (it) => { await api(`/api/bills/${it.entity_id}/reopen`, { body: {} }); setMsg(`${it.label}: back to review. Fix it in To review, approve, and post again.`) } : undefined}
-          intro="Approved bills with a vendor are created in Zoho as Bills; those without a vendor as Expenses. The bill's file is attached to each. GST is taken from the org's taxes in Zoho." />
+          intro={b.source === 'gstr2b'
+            ? "Approved invoices from the GSTR-2B are created in Zoho as Bills (without a vendor, as Expenses). There is no file to attach. Reverse charge invoices are marked as reverse charge. GST is taken from the org's taxes in Zoho."
+            : "Approved bills with a vendor are created in Zoho as Bills; those without a vendor as Expenses. The bill's file is attached to each. GST is taken from the org's taxes in Zoho."} />
       ) : tab === 'export' ? <ExportTab bid={id!} /> : (
         <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
           <BillList bills={list} sel={sel} onSel={setSel} data={data} />
@@ -148,6 +153,69 @@ function BillList({ bills, sel, onSel, data }: { bills: BillT[]; sel: number | n
 
 // ---- one bill: file on the left, mapping on the right ---------------------------------
 function Preview({ bill }: { bill: BillT }) {
+  return bill.source === 'gstr2b' ? <TwoBDetails bill={bill} /> : <FilePreview bill={bill} />
+}
+
+function TwoBDetails({ bill }: { bill: BillT }) {
+  const ex = bill.extracted ?? {}
+  const z = ex.in_zoho
+  const yesNo = (v: any) => (v == null || v === '' ? '—' : /^(y|yes)$/i.test(String(v)) ? 'Yes' : /^(n|no)$/i.test(String(v)) ? 'No' : String(v))
+  const row = (k: string, v: any) => <div className="flex gap-2 border-b border-border py-1 last:border-0"><span className="w-40 shrink-0 text-muted-foreground">{k}</span><span className="min-w-0 flex-1">{v ?? '—'}</span></div>
+  return (
+    <Card className="flex min-h-[60vh] flex-col overflow-hidden">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <span className="min-w-0 flex-1 truncate font-medium">From GSTR-2B{ex.period ? ` · period ${ex.period}` : ''}</span>
+        <Badge tone="info">GSTR-2B</Badge>
+      </div>
+      <div className="space-y-3 p-3 text-xs">
+        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Zoho already has this invoice: bill {z.bill_number} from {z.vendor ?? 'the vendor'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
+        <div>
+          {row('Supplier', <>{bill.supplier_name}{bill.vendor_gstin && <> · <span className="font-mono">{bill.vendor_gstin}</span></>}</>)}
+          {row('Invoice', `${bill.bill_no ?? ''}${bill.bill_date ? ` · ${bill.bill_date}` : ''}`)}
+          {row('Invoice value', ex.invoice_value != null ? money(ex.invoice_value) : '—')}
+          {row('Place of supply', ex.place_of_supply)}
+          {row('Reverse charge', ex.reverse_charge ? 'Yes: you pay the GST' : 'No')}
+          {row('ITC available', yesNo(ex.itc_available))}
+          {row('Sheet', ex.sheet)}
+        </div>
+        <table className="w-full text-right tabular-nums">
+          <thead className="text-muted-foreground"><tr><th className="text-left font-normal">Rate</th><th className="font-normal">Taxable</th><th className="font-normal">IGST</th><th className="font-normal">CGST</th><th className="font-normal">SGST</th><th className="font-normal">Cess</th></tr></thead>
+          <tbody>
+            {(ex.rates ?? []).map((r: any, i: number) => (
+              <tr key={i} className="border-t border-border"><td className="text-left">{r.rate ?? '?'}%</td><td>{money(r.taxable)}</td><td>{money(r.igst)}</td><td>{money(r.cgst)}</td><td>{money(r.sgst)}</td><td>{money(r.cess)}</td></tr>
+            ))}
+            <tr className="border-t border-border font-medium"><td className="text-left">Total</td><td>{money(ex.taxable)}</td><td>{money(ex.igst)}</td><td>{money(ex.cgst)}</td><td>{money(ex.sgst)}</td><td>{money(ex.cess)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
+
+function TwoBNote({ stats }: { stats: Record<string, any> }) {
+  const [open, setOpen] = useState(false)
+  const notes: any[] = stats.credit_debit_notes ?? []
+  return (
+    <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+      <div>From GSTR-2B{stats.file ? ` (${stats.file})` : ''}. {stats.zoho_check ?? ''}{stats.in_zoho ? `: ${stats.in_zoho} already there, set aside under Approved / skipped.` : '.'}</div>
+      {notes.length > 0 && (
+        <div className="mt-1">
+          {stats.notes_count ?? notes.length} credit/debit note{(stats.notes_count ?? notes.length) === 1 ? '' : 's'} in the 2B are listed here and not posted (Vendor Credits come later).
+          <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</button>
+          {open && (
+            <table className="mt-1 w-full tabular-nums">
+              <tbody>{notes.map((n, i) => (
+                <tr key={i} className="border-t border-border"><td className="py-0.5">{n.type}</td><td>{n.no}</td><td>{n.date}</td><td>{n.party}</td><td className="font-mono">{n.gstin}</td><td className="text-right">{money(n.total)}</td></tr>
+              ))}</tbody>
+            </table>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FilePreview({ bill }: { bill: BillT }) {
   const [url, setUrl] = useState<string | null>(null)
   const [kind, setKind] = useState('')
   const [text, setText] = useState('')
@@ -230,7 +298,8 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p })
   const taxable = f.lines.reduce((s, l) => s + (Number(l.taxable) || 0), 0)
   const tax = f.lines.reduce((s, l) => s + r2((Number(l.taxable) || 0) * (Number(l.rate) || 0) / 100), 0)
-  const sum = r2(taxable + tax + (Number(f.cess) || 0) + (Number(f.adjustment) || 0))
+  const rcm = bill.reverse_charge
+  const sum = r2(taxable + (rcm ? 0 : tax) + (Number(f.cess) || 0) + (Number(f.adjustment) || 0))
   const diff = r2((Number(f.total) || 0) - sum)
   const sv = bill.suggestion?.vendor, sa = bill.suggestion?.account
   const vendorName = (id?: number | null) => data.vendors.find((v) => v.id === id)?.name
@@ -268,7 +337,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
     }
   }
   const delBtn = can('bills:prepare') && (bill.status === 'draft' || bill.status === 'skipped') && (confirmDel ? (
-    <span className="ml-auto flex items-center gap-1 text-xs">Delete this bill and its file?
+    <span className="ml-auto flex items-center gap-1 text-xs">{bill.source === 'gstr2b' ? 'Delete this bill?' : 'Delete this bill and its file?'}
       <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirmDel(false)}>Cancel</Button>
       <Button size="sm" variant="danger" disabled={busy} onClick={remove}>Yes, delete</Button></span>
   ) : <Button size="sm" variant="ghost" className="ml-auto text-danger" disabled={busy} onClick={() => setConfirmDel(true)}><Trash2 className="h-4 w-4" /> Delete</Button>)
@@ -303,7 +372,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
         <CardContent className="space-y-3">
           <fieldset disabled={!editable || busy} className="space-y-3">
             <div className="rounded-md bg-muted/50 px-3 py-2 text-xs">
-              <div>On the bill: <span className="font-medium">{bill.supplier_name ?? 'name not read'}</span>{bill.vendor_gstin && <> · GSTIN <span className="font-mono">{bill.vendor_gstin}</span></>}</div>
+              <div>{bill.source === 'gstr2b' ? 'In the 2B' : 'On the bill'}: <span className="font-medium">{bill.supplier_name ?? 'name not read'}</span>{bill.vendor_gstin && <> · GSTIN <span className="font-mono">{bill.vendor_gstin}</span></>}</div>
               {bill.warnings.map((w, i) => <div key={i} className="mt-0.5 flex items-start gap-1 text-[oklch(0.45_0.1_70)]"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</div>)}
             </div>
             <div>
@@ -361,9 +430,9 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
             </div>
             {!f.total || !taxable ? <div className="rounded-md bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">Type the taxable value, rate and bill total from the bill; the check appears here.</div> :
             <div className={cn('rounded-md px-3 py-1.5 text-xs tabular-nums', Math.abs(diff) <= 1 ? 'bg-success/10' : 'bg-danger/10 text-danger')}>
-              Taxable {money(taxable)} + GST {money(tax)}{Number(f.cess) ? ` + cess ${money(f.cess)}` : ''}{Number(f.adjustment) ? ` + round off ${f.adjustment}` : ''} = {money(sum)}
+              Taxable {money(taxable)} {rcm ? `(GST ${money(tax)} under reverse charge, paid by you)` : `+ GST ${money(tax)}`}{Number(f.cess) ? ` + cess ${money(f.cess)}` : ''}{Number(f.adjustment) ? ` + round off ${f.adjustment}` : ''} = {money(sum)}
               {Math.abs(diff) <= 1 ? ' · matches the bill total' : ` · differs from the bill total by ${money(diff)}`}
-              {(ex.cgst || ex.igst) && <span className="text-muted-foreground"> · on the bill: {ex.igst ? `IGST ${money(ex.igst)}` : `CGST ${money(ex.cgst)} + SGST ${money(ex.sgst)}`}</span>}
+              {(Number(ex.cgst) > 0 || Number(ex.igst) > 0) && <span className="text-muted-foreground"> · {bill.source === 'gstr2b' ? 'in the 2B' : 'on the bill'}: {Number(ex.igst) > 0 ? `IGST ${money(ex.igst)}` : `CGST ${money(ex.cgst)} + SGST ${money(ex.sgst)}`}</span>}
             </div>}
             {bill.duplicate_of && (
               <label className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-xs">

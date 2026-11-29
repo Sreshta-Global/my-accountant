@@ -14,7 +14,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from app.bills import service
+from app.bills import gstr2b, service
 from app.bills.extract import GST_RATES, money, to_dec
 from app.bills.reader import SUPPORTED
 from app.core.audit import audit
@@ -73,7 +73,7 @@ def _bill_out(ctx: Ctx, bill: Bill) -> dict:
             "inter_state": bill.inter_state, "lines": bill.lines or [], "cess": str(bill.cess or 0), "adjustment": str(bill.adjustment or 0),
             "total": str(bill.total) if bill.total is not None else None, "computed": {"taxable": money(taxable), "tax": money(tax)},
             "notes": bill.notes, "suggestion": bill.suggestion or {}, "duplicate_of": bill.duplicate_of, "duplicate_ok": bill.duplicate_ok,
-            "status": bill.status, "target": service.target(bill), "problems": service.problems(ctx.db, bill) if bill.status == "draft" else [],
+            "status": bill.status, "source": bill.source, "reverse_charge": service.reverse_charge(bill), "target": service.target(bill), "problems": service.problems(ctx.db, bill) if bill.status == "draft" else [],
             "exported": bool(bill.export_id), "files_exported": bool(bill.files_export_id)}
 
 
@@ -81,7 +81,7 @@ def _batch_out(ctx: Ctx, b: BillBatch) -> dict:
     job = ctx.db.get(Job, b.job_id) if b.job_id else None
     org = ctx.db.get(Org, b.org_id)
     return {"id": b.id, "name": b.name, "client_id": b.client_id, "org_id": b.org_id, "org_name": org.name if org else None,
-            "status": b.status, "stats": b.stats or {}, "created_at": b.created_at.isoformat(),
+            "status": b.status, "source": b.source, "stats": b.stats or {}, "created_at": b.created_at.isoformat(),
             "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None}
 
 
@@ -149,15 +149,58 @@ def _expand(name: str, data: bytes) -> list[tuple[str, bytes]]:
     return out
 
 
+async def _create_2b(ctx: Ctx, client_id: int, org: Org, name: str, files: list[UploadFile], limit: int):
+    if len(files) != 1:
+        raise HTTPException(400, "Upload one GSTR-2B file at a time")
+    f = files[0]
+    data = await f.read()
+    fname = Path(f.filename or "gstr2b.xlsx").name
+    if len(data) > limit:
+        raise HTTPException(413, f"{fname} is larger than {get_settings().max_upload_mb} MB")
+    if Path(fname).suffix.lower() not in (".xlsx", ".xlsm", ".json"):
+        raise HTTPException(400, "Upload the GSTR-2B as downloaded from the GST portal: the Excel (.xlsx) or the JSON")
+    key, sha = storage.save(ctx.user.firm_id or 0, fname, data)
+    try:
+        docs = gstr2b.parse_gstr2b(storage.path(key))
+    except ProfileError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001 - a damaged or renamed file
+        raise HTTPException(400, "This file could not be read as a GSTR-2B. Download it again from the GST portal.") from e
+    if not docs:
+        raise HTTPException(400, "No supplier invoices found in this GSTR-2B (B2B and B2B-CDNR are empty)")
+    u = Upload(firm_id=ctx.user.firm_id, client_id=client_id, filename=fname, storage_key=key, sha256=sha, size=len(data),
+               scan_status=scan_for_viruses(data), uploaded_by=ctx.user.id)
+    ctx.db.add(u)
+    job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="bill_read", created_by=ctx.user.id, message="Queued")
+    ctx.db.add(job)
+    ctx.db.flush()
+    b = BillBatch(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, name=name.strip() or f"GSTR-2B {date.today():%d %b %Y}",
+                  status="running", source="gstr2b", source_upload_id=u.id, job_id=job.id, created_by=ctx.user.id, stats={"file": fname})
+    ctx.db.add(b)
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "bills.create", "bill_batch", b.id, client_id=client_id, org_id=org.id,
+          after={"name": b.name, "source": "gstr2b", "file": fname, "sha256": sha, "documents": len(docs)})
+    ctx.db.commit()
+    set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
+    enqueue(job.id, ctx.user.firm_id)
+    ctx.db.refresh(b)
+    return _batch_out(ctx, b)
+
+
 @router.post("/clients/{client_id}/bill-batches")
-async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form(""), files: list[UploadFile] = File(...),
-                       ctx: Ctx = Depends(current_ctx)):
-    """A folder (or several files, or a zip) of bills: PDF, photos, Excel/CSV. Each file is one bill."""
+async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form(""), source: str = Form("files"),
+                       files: list[UploadFile] = File(...), ctx: Ctx = Depends(current_ctx)):
+    """A folder (or several files, or a zip) of bills: PDF, photos, Excel/CSV. Each file is one bill.
+    With source=gstr2b: one GSTR-2B file (portal Excel or JSON); each supplier invoice in it becomes a bill."""
     require(ctx, client_id, MOD, "prepare")
     org = ctx.db.get(Org, org_id)
     if not org or org.client_id != client_id:
         raise HTTPException(400, "Org does not belong to this client")
     limit = get_settings().max_upload_mb * 1024 * 1024
+    if source == "gstr2b":
+        return await _create_2b(ctx, client_id, org, name, files, limit)
+    if source != "files":
+        raise HTTPException(400, "Unknown source")
     items: list[tuple[str, bytes]] = []
     ignored: list[str] = []
     for f in files:
@@ -228,7 +271,9 @@ def bill_file(bill_id: int, ctx: Ctx = Depends(current_ctx)):
     if not bill:
         raise HTTPException(404, "Bill not found")
     _batch(ctx, bill.batch_id)
-    up = ctx.db.get(Upload, bill.upload_id)
+    up = ctx.db.get(Upload, bill.upload_id) if bill.upload_id else None
+    if not up:
+        raise HTTPException(404, "This bill came from GSTR-2B, so there is no file")
     media = mimetypes.guess_type(up.filename)[0] or "application/octet-stream"
     return Response(storage.path(up.storage_key).read_bytes(), media_type=media,
                     headers={"Content-Disposition": f'inline; filename="{Path(up.filename).name}"', "X-Content-Type-Options": "nosniff"})
@@ -438,7 +483,7 @@ KINDS = ("bills", "expenses", "files")
 def _ready(ctx: Ctx, b: BillBatch, kind: str) -> list[Bill]:
     q = select(Bill).where(Bill.batch_id == b.id).order_by(Bill.bill_date, Bill.id)
     if kind == "files":
-        return [x for x in ctx.db.scalars(q.where(Bill.status.in_(("approved", "exported")), Bill.files_export_id.is_(None)))]
+        return [x for x in ctx.db.scalars(q.where(Bill.status.in_(("approved", "exported")), Bill.files_export_id.is_(None), Bill.upload_id.is_not(None)))]
     return [x for x in ctx.db.scalars(q.where(Bill.status == "approved", Bill.export_id.is_(None)))
             if service.target(x) == ("bill" if kind == "bills" else "expense")]
 

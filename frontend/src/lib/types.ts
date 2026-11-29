@@ -90,7 +90,7 @@ export type BankReviewT = { session: BankSessionT; matches: BankMatchT[]; lines:
 // ---- Bills ----
 export type VendorT = { id: number; name: string; company_name: string | null; gstin: string | null; is_active: boolean }
 export type BillBatchT = {
-  id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'
+  id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr2b'
   stats: Record<string, any>; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
 }
 export type BillLineT = { taxable: string; rate: string | null }
@@ -102,7 +102,7 @@ export type BillT = {
   bill_no: string | null; bill_date: string | null; due_date: string | null; inter_state: boolean
   lines: BillLineT[]; cess: string; adjustment: string; total: string | null; computed: { taxable: string; tax: string }
   notes: string | null; suggestion: { vendor?: BillSuggestT; account?: BillSuggestT }; duplicate_of: number | null; duplicate_ok: boolean
-  status: 'draft' | 'approved' | 'skipped' | 'exported' | 'posted'; target: 'bill' | 'expense'; problems: string[]; exported: boolean; files_exported: boolean
+  status: 'draft' | 'approved' | 'skipped' | 'exported' | 'posted'; source: 'upload' | 'gstr2b'; reverse_charge: boolean; target: 'bill' | 'expense'; problems: string[]; exported: boolean; files_exported: boolean
 }
 export type BillReviewT = {
   batch: BillBatchT; bills: BillT[]; vendors: VendorT[]; accounts: LedgerT[]

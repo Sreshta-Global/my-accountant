@@ -89,6 +89,11 @@ connection in Phase 3. GSTR-2B vs purchase register is drafted on the
     Through. Duplicates (same file, or same supplier and bill number) are flagged.
   - Outputs: Zoho Bills and Expenses import sheets, and a zip of the files renamed by entry with
     an index, to attach. Exported bills are frozen.
+  - From GSTR-2B (Bills › New › From GSTR-2B): the portal's Excel or JSON. Each supplier invoice
+    becomes a bill (rates folded per invoice, IGST or CGST+SGST from the 2B, round-off carried);
+    invoices Zoho already has for that vendor and bill number are set aside; reverse charge
+    (posted as reverse charge, bill = taxable value), ITC not available and totals that don't add
+    up are flagged. Credit/debit notes are listed, not posted (Vendor Credits later).
   - Permissions: `bills` view / prepare / approve / post.
 - **Zoho Books API** (Admin › Zoho Books):
   - Each firm registers its own Server-based client in the Zoho API Console and saves the

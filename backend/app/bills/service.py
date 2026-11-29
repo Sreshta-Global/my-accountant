@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from app.banking.narration import party_key
 from app.banking.suggest import KEYWORDS
 from app.bills.extract import GST_RATES, Extracted, extract, money, quality, to_dec
+from app.bills import gstr2b
 from app.bills.reader import read_file, tesseract_cmd
 from app.core.storage import storage
 from app.models import Bill, BillBatch, BillMemory, Client, DepositAccount, LedgerAccount, Org, Upload, Vendor
@@ -45,6 +46,8 @@ BILL_KEYWORDS: list[tuple[str, list[str]]] = [
 
 # ---- reading ----------------------------------------------------------------------
 def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
+    if b.source == "gstr2b":
+        return read_2b(db, b, progress)
     bills = db.scalars(select(Bill).where(Bill.batch_id == b.id).order_by(Bill.id)).all()
     results: list[tuple[Bill, Extracted]] = []
     org, client = db.get(Org, b.org_id), db.get(Client, b.client_id)
@@ -78,6 +81,146 @@ def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
 def _score(ex: Extracted) -> int:
     return (len(set(ex.found)) * 2 + (2 if ex.gstins else 0) + (1 if ex.rate is not None else 0) + (1 if ex.supplier_name else 0)
             - 3 * sum(1 for c in ex.checks if "add up" in c or "largest amount" in c))
+
+
+# ---- GSTR-2B ------------------------------------------------------------------------
+def _rate_str(r) -> str | None:
+    if r is None:
+        return None
+    return format(Decimal(str(r)).normalize(), "f")
+
+
+def _no_itc(v: str | None) -> bool:
+    return str(v or "").strip().lower() in ("n", "no")
+
+
+def read_2b(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
+    """One bill per supplier invoice in the 2B. Credit and debit notes are listed in the stats, not made into bills."""
+    up = db.get(Upload, b.source_upload_id)
+    path = storage.path(up.storage_key)
+    progress(10, f"Reading {up.filename}")
+    docs = gstr2b.parse_gstr2b(path)
+    own = gstr2b.own_gstin(path)
+    known = set()
+    for prev in db.scalars(select(BillBatch).where(BillBatch.org_id == b.org_id, BillBatch.id != b.id)):
+        known.update((prev.stats or {}).get("buyer_gstins", []))
+    if own:
+        known = {own}
+    b.stats = {**(b.stats or {}), "buyer_gstins": sorted(known), "source": "gstr2b", "own_gstin": own}
+    buyer = known
+    notes, made = [], []
+    for d in docs:
+        if d.doc_type != "INV":
+            notes.append({"type": "Credit note" if d.doc_type == "CN" else "Debit note", "gstin": d.gstin, "party": d.party,
+                          "no": d.doc_no, "date": d.date.isoformat() if d.date else None, "total": str(d.total if d.total is not None else d.taxable + d.tax),
+                          "period": d.filing_period})
+            continue
+        by_rate: dict[str | None, Decimal] = {}
+        for ln in d.lines:
+            r = _rate_str(ln.get("rate"))
+            by_rate[r] = by_rate.get(r, Decimal(0)) + Decimal(ln["taxable"])
+        rcm = bool(d.reverse_charge)
+        warn = []
+        bill = Bill(firm_id=b.firm_id, client_id=b.client_id, org_id=b.org_id, batch_id=b.id, upload_id=None, source="gstr2b",
+                    filename=f"GSTR-2B {d.doc_no}"[:255], read_method="gstr2b", read_quality="good",
+                    supplier_name=d.party, vendor_gstin=d.gstin, bill_no=d.doc_no[:60], bill_date=d.date,
+                    lines=[{"taxable": money(t), "rate": r} for r, t in by_rate.items()], cess=d.cess, adjustment=Decimal(0))
+        if d.igst:
+            bill.inter_state = True
+        elif d.cgst or d.sgst:
+            bill.inter_state = False
+        else:
+            bill.inter_state = bool(d.gstin and buyer and all(d.gstin[:2] != g[:2] for g in buyer))
+        taxable, tax = computed(bill)
+        if rcm:
+            bill.cess = Decimal(0)  # under reverse charge GST and cess are paid to the government, not the supplier
+            bill.total = taxable
+            warn.append(f"Reverse charge: you pay the GST of {money(d.tax)} to the government, so the bill is for the taxable value "
+                        f"{money(taxable)} and goes to Zoho marked as reverse charge")
+        else:
+            value = d.total if d.total is not None else taxable + d.tax
+            diff = value - (taxable + tax + (d.cess or 0))
+            if abs(diff) <= TOLERANCE:
+                bill.adjustment = diff
+            else:
+                warn.append(f"Invoice value in the 2B is {money(value)}, but taxable {money(taxable)} + GST {money(tax)} + cess is "
+                            f"{money(taxable + tax + (d.cess or 0))}; check with the supplier's invoice")
+            bill.total = value
+            if abs(tax - (d.igst + d.cgst + d.sgst)) > TOLERANCE:
+                warn.append(f"GST in the 2B is {money(d.igst + d.cgst + d.sgst)}, but the rate gives {money(tax)}")
+        if any(r is None or to_dec(r) not in GST_RATES for r in by_rate):
+            warn.append("The 2B rate isn't a GST slab; pick the rate")
+        if _no_itc(d.itc_available):
+            reason = next((ln.get("reason") for ln in d.lines if ln.get("reason")), None)
+            warn.append("The 2B says ITC is not available on this invoice" + (f" ({reason})" if reason else ""))
+        bill.warnings = warn
+        bill.extracted = {"source": "gstr2b", "sheet": d.source, "period": d.filing_period, "place_of_supply": d.pos,
+                          "reverse_charge": rcm, "itc_available": d.itc_available, "invoice_value": str(d.total) if d.total is not None else None,
+                          "taxable": money(d.taxable), "igst": money(d.igst), "cgst": money(d.cgst), "sgst": money(d.sgst), "cess": money(d.cess),
+                          "rates": [{"rate": ln.get("rate"), "taxable": ln["taxable"], "igst": ln["igst"], "cgst": ln["cgst"], "sgst": ln["sgst"], "cess": ln["cess"]}
+                                    for ln in d.lines]}
+        db.add(bill)
+        made.append(bill)
+    if not made and not notes:
+        raise gstr2b.ProfileError("No invoices found in this GSTR-2B")
+    b.stats = {**b.stats, "credit_debit_notes": notes[:500], "notes_count": len(notes)}
+    db.flush()
+    progress(60, "Checking which invoices are already in Zoho")
+    in_zoho_check(db, b, made)
+    progress(85, "Proposing vendors and accounts")
+    suggest_all(db, b)
+    mark_duplicates(db, b)
+    return stats(db, b)
+
+
+def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
+    """Set aside invoices Zoho already has a bill for (same vendor and bill number). They can be brought back."""
+    from app.zoho.client import ZohoError
+    from app.zoho.connection import client_for
+
+    if not bills:
+        return
+    try:
+        zc = client_for(db, b.org_id)
+    except ZohoError:
+        b.stats = {**b.stats, "zoho_check": "This org isn't linked to Zoho, so the 2B wasn't checked against Zoho's bills"}
+        return
+    dates = [x.bill_date for x in bills if x.bill_date]
+    params = {"date_start": min(dates).isoformat(), "date_end": max(dates).isoformat()} if dates else {}
+    try:
+        zbills = zc.get_all("/bills", "bills", **params)
+    except ZohoError as e:
+        b.stats = {**b.stats, "zoho_check": f"Couldn't read Zoho's bills: {e}"}
+        return
+    by_no: dict[str, list[dict]] = {}
+    for z in zbills:
+        if str(z.get("status") or "").lower() == "void":
+            continue
+        by_no.setdefault(norm_no(z.get("bill_number")), []).append(z)
+    vendors = db.scalars(select(Vendor).where(Vendor.org_id == b.org_id)).all()
+    contact_ids: dict[str, set[str]] = {}
+    for v in vendors:
+        if v.gstin and v.external_contact_id:
+            contact_ids.setdefault(v.gstin, set()).add(str(v.external_contact_id))
+    n = 0
+    for bill in bills:
+        for z in by_no.get(norm_no(bill.bill_no), []) if norm_no(bill.bill_no) else []:
+            ids = contact_ids.get(bill.vendor_gstin or "", set())
+            same_vendor = str(z.get("vendor_id") or "") in ids if ids else \
+                fuzz.token_sort_ratio(party_key(bill.supplier_name), party_key(z.get("vendor_name") or "")) >= 85
+            if same_vendor:
+                bill.status = "skipped"
+                bill.extracted = {**(bill.extracted or {}), "in_zoho": {"bill_id": z.get("bill_id"), "bill_number": z.get("bill_number"),
+                                                                         "date": z.get("date"), "total": z.get("total"), "vendor": z.get("vendor_name")}}
+                bill.warnings = (bill.warnings or []) + [f"Already in Zoho as bill {z.get('bill_number')} ({z.get('vendor_name')}, {z.get('date')}); set aside"]
+                n += 1
+                break
+    b.stats = {**b.stats, "zoho_check": f"Checked against {len(zbills)} bills in Zoho", "in_zoho": n}
+    db.flush()
+
+
+def reverse_charge(bill: Bill) -> bool:
+    return bool((bill.extracted or {}).get("reverse_charge")) and bill.source == "gstr2b"
 
 
 def buyer_gstins(db: Session, b: BillBatch, exs: list[Extracted]) -> set[str]:
@@ -284,6 +427,8 @@ def problems(db: Session, bill: Bill) -> list[str]:
             out.append("No vendor picked, so this goes as an expense: pick Paid Through")
         if len(bill.lines or []) > 1:
             out.append("An expense carries one GST rate; pick a vendor to post a bill with several rates")
+        if reverse_charge(bill):
+            out.append("A reverse charge invoice goes to Zoho as a bill: pick the vendor")
     acc = db.get(LedgerAccount, bill.account_id) if bill.account_id else None
     if not acc or acc.org_id != bill.org_id or not acc.is_active:
         out.append("Pick the account from the Chart of Accounts")
@@ -303,6 +448,8 @@ def problems(db: Session, bill: Bill) -> list[str]:
         out.append("Total is missing")
     elif bill.lines:
         taxable, tax = computed(bill)
+        if reverse_charge(bill):
+            tax = Decimal(0)  # under reverse charge the GST is paid to the government, not to the supplier
         diff = bill.total - (taxable + tax + (bill.cess or 0) + (bill.adjustment or 0))
         if abs(diff) > TOLERANCE:
             out.append(f"Amounts don't add up: taxable {money(taxable)} + tax {money(tax)} + cess + round off is "

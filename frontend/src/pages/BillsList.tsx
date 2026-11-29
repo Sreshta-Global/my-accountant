@@ -51,12 +51,12 @@ export function BillsListPage() {
             {data?.map((b) => (
               <tr key={b.id} className="border-t border-border hover:bg-muted/40">
                 <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/bills/${b.id}`}>{b.name}</Link>
-                  <div className="text-xs font-normal text-muted-foreground">{b.org_name}</div></td>
+                  <div className="text-xs font-normal text-muted-foreground">{b.org_name}{b.source === 'gstr2b' ? ' · from GSTR-2B' : ''}</div></td>
                 <td className="px-4 py-2.5">
                   {b.status === 'running' ? <Badge tone="info">Reading {b.job?.progress ?? 0}%</Badge> : b.status === 'failed' ? <Badge tone="low">Failed</Badge> : <Badge tone="high">Ready</Badge>}
                 </td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{b.stats?.bills ?? 0}</td>
-                <td className="px-4 py-2.5 text-right tabular-nums">{b.stats?.read_good ?? 0}</td>
+                <td className="px-4 py-2.5 text-right tabular-nums">{b.source === 'gstr2b' ? '2B' : b.stats?.read_good ?? 0}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{b.stats?.draft ?? 0}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{(b.stats?.approved ?? 0) + (b.stats?.exported ?? 0)}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{money(b.stats?.total)}</td>
