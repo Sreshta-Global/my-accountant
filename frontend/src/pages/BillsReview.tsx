@@ -35,6 +35,14 @@ export function BillsReviewPage() {
     onError: (e: Error) => setErr(e.message),
   })
 
+  const [delAll, setDelAll] = useState(false)
+  const skippedIds = useMemo(() => data?.bills.filter((b) => b.status === 'skipped').map((b) => b.id) ?? [], [data])
+  const skipped = skippedIds.length
+  const delSkipped = useMutation({
+    mutationFn: () => api<any>(`/api/bill-batches/${id}/delete`, { body: { ids: skippedIds } }),
+    onSuccess: (r) => { setDelAll(false); setMsg(`Deleted ${r.deleted} skipped bill${r.deleted === 1 ? '' : 's'}.`); qc.invalidateQueries({ queryKey: ['bill-review', id] }) },
+    onError: (e: Error) => setErr(e.message),
+  })
   const drafts = useMemo(() => data?.bills.filter((b) => b.status === 'draft') ?? [], [data])
   const done = useMemo(() => data?.bills.filter((b) => b.status !== 'draft') ?? [], [data])
   const list = tab === 'review' ? drafts : done
@@ -72,6 +80,11 @@ export function BillsReviewPage() {
         {tab === 'review' && can('bills:approve') && (
           <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>
         )}
+        {tab === 'done' && can('bills:prepare') && skipped > 0 && (delAll ? (
+          <span className="flex items-center gap-1 text-xs">Delete the {skipped} skipped bill{skipped === 1 ? '' : 's'} and their files?
+            <Button size="sm" variant="outline" onClick={() => setDelAll(false)}>Cancel</Button>
+            <Button size="sm" variant="danger" disabled={delSkipped.isPending} onClick={() => delSkipped.mutate()}>Yes, delete</Button></span>
+        ) : <Button size="sm" variant="outline" onClick={() => setDelAll(true)}><Trash2 className="h-4 w-4" /> Delete {skipped} skipped</Button>)}
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
         <Stat label="Bills" value={st.bills ?? 0} sub={money(st.total)} />
@@ -92,6 +105,7 @@ export function BillsReviewPage() {
       {tab === 'zoho' ? (
         <PostToZoho previewUrl={`/api/bill-batches/${id}/zoho-preview`} postUrl={`/api/bill-batches/${id}/zoho-post`} queryKey={['bill-zoho', id]}
           canPost={can('bills:post')} onPosted={() => qc.invalidateQueries({ queryKey: ['bill-review', id] })}
+          reopen={can('bills:approve') ? async (it) => { await api(`/api/bills/${it.entity_id}/reopen`, { body: {} }); setMsg(`${it.label}: back to review. Fix it in To review, approve, and post again.`) } : undefined}
           intro="Approved bills with a vendor are created in Zoho as Bills; those without a vendor as Expenses. The bill's file is attached to each. GST is taken from the org's taxes in Zoho." />
       ) : tab === 'export' ? <ExportTab bid={id!} /> : (
         <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
@@ -241,6 +255,23 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
       setBusy(false)
     }
   }
+  const [confirmDel, setConfirmDel] = useState(false)
+  async function remove() {
+    setBusy(true)
+    try {
+      await api(`/api/bills/${bill.id}`, { method: 'DELETE' })
+      onDone(`Deleted ${bill.filename}.`)
+      qc.invalidateQueries({ queryKey: ['bill-review', bid] })
+    } catch (e: any) {
+      onErr(e.message)
+      setBusy(false)
+    }
+  }
+  const delBtn = can('bills:prepare') && (bill.status === 'draft' || bill.status === 'skipped') && (confirmDel ? (
+    <span className="ml-auto flex items-center gap-1 text-xs">Delete this bill and its file?
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirmDel(false)}>Cancel</Button>
+      <Button size="sm" variant="danger" disabled={busy} onClick={remove}>Yes, delete</Button></span>
+  ) : <Button size="sm" variant="ghost" className="ml-auto text-danger" disabled={busy} onClick={() => setConfirmDel(true)}><Trash2 className="h-4 w-4" /> Delete</Button>)
   async function act(path: string, m: string) {
     setBusy(true)
     try {
@@ -351,11 +382,13 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
                 {can('bills:approve') && <Button size="sm" disabled={busy} onClick={() => save('approve')}><Check className="h-4 w-4" /> Save and approve</Button>}
                 {can('bills:prepare') && <Button size="sm" variant="outline" disabled={busy} onClick={() => save()}>Save</Button>}
                 {can('bills:prepare') && <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('skip', 'Skipped.')}><SkipForward className="h-4 w-4" /> Skip</Button>}
+                {delBtn}
               </>
             ) : (
               <>
                 <Badge tone={bill.status === 'skipped' ? 'neutral' : 'high'}>{bill.status === 'posted' ? 'in Zoho' : bill.status}{bill.exported ? ' to a Zoho sheet' : ''}</Badge>
-                {!bill.exported && bill.status !== 'posted' && can('bills:approve') && <Button size="sm" variant="outline" disabled={busy} onClick={() => act('reopen', 'Back to review.')}><RotateCcw className="h-4 w-4" /> Reopen</Button>}
+                {!bill.exported && bill.status !== 'posted' && can('bills:approve') && <Button size="sm" variant="outline" disabled={busy} onClick={() => act('reopen', 'Back to review.')}><RotateCcw className="h-4 w-4" /> Back to review</Button>}
+                {delBtn}
               </>
             )}
           </div>

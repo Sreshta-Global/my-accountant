@@ -365,6 +365,53 @@ class BulkIn(BaseModel):
     ids: list[int] = []
 
 
+DELETABLE = ("draft", "skipped")
+
+
+def _delete_bill(ctx: Ctx, b: BillBatch, bill: Bill) -> None:
+    """A bill still under review (or skipped) and its file. Approved, exported or posted bills stay."""
+    for other in ctx.db.scalars(select(Bill).where(Bill.org_id == bill.org_id, Bill.duplicate_of == bill.id)):
+        other.duplicate_of = None
+    up = ctx.db.get(Upload, bill.upload_id) if bill.upload_id else None
+    audit(ctx.db, ctx.user, "bill.delete", "bill", bill.id, client_id=b.client_id, org_id=b.org_id,
+          before={"filename": bill.filename, "status": bill.status, "bill_no": bill.bill_no, "total": bill.total,
+                  "sha256": up.sha256 if up else None})
+    ctx.db.delete(bill)
+    ctx.db.flush()
+    if up and not ctx.db.scalar(select(Bill.id).where(Bill.upload_id == up.id).limit(1)):
+        try:
+            storage.path(up.storage_key).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+        ctx.db.delete(up)
+
+
+@router.delete("/bills/{bill_id}")
+def delete_bill(bill_id: int, ctx: Ctx = Depends(current_ctx)):
+    bill, b = _bill(ctx, bill_id, "prepare")
+    if bill.status not in DELETABLE:
+        raise HTTPException(409, f"Only bills under review or skipped can be deleted; this one is {bill.status}. Send it back to review first.")
+    _delete_bill(ctx, b, bill)
+    service.mark_duplicates(ctx.db, b)
+    service.stats(ctx.db, b)
+    return {"ok": True}
+
+
+@router.post("/bill-batches/{bid}/delete")
+def delete_bills(bid: int, body: BulkIn, ctx: Ctx = Depends(current_ctx)):
+    """Delete the given bills of this batch that are under review or skipped (all such bills if none are given)."""
+    b = _batch(ctx, bid, "prepare")
+    q = select(Bill).where(Bill.batch_id == b.id, Bill.status.in_(DELETABLE))
+    if body.ids:
+        q = q.where(Bill.id.in_(body.ids))
+    bills = ctx.db.scalars(q).all()
+    for bill in bills:
+        _delete_bill(ctx, b, bill)
+    service.mark_duplicates(ctx.db, b)
+    service.stats(ctx.db, b)
+    return {"deleted": len(bills)}
+
+
 @router.post("/bill-batches/{bid}/approve-ready")
 def approve_ready(bid: int, body: BulkIn, ctx: Ctx = Depends(current_ctx)):
     """Approve the given drafts (or every draft) that have no problems left."""

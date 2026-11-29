@@ -123,6 +123,6 @@ export type ZohoOverviewT = {
 }
 export type ZohoAppT = { data_center: string; client_id: string; has_secret: boolean; redirect_uri: string; data_centers: string[]; homepage: string }
 export type ZohoBankT = { zoho_account_id: string; name: string; account_type: string; uncategorized: number | null; balance: number | null; bank_account_id: number | null }
-export type ZohoItemT = { ref: string; action: string; label: string; amount: string; problem: string | null; posted: { status: string; zoho_id: string | null; at: string } | null; attach: boolean }
+export type ZohoItemT = { ref: string; entity_type: string; entity_id: number; last_error: string | null; action: string; label: string; amount: string; problem: string | null; posted: { status: string; zoho_id: string | null; at: string } | null; attach: boolean }
 export type ZohoPreviewT = { items: ZohoItemT[]; ready: number; posted: number; error?: string; source?: string }
 export type ZohoResultT = ZohoItemT & { result: 'posted' | 'failed' | 'unknown' | 'skipped'; message: string | null; zoho_id?: string | null; attachment?: string }

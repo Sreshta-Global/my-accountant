@@ -31,7 +31,9 @@ from sqlalchemy.orm import Session
 from app.core.audit import audit
 from app.core.db import set_tenant
 from app.core.storage import storage
+from app.bills.service import buyer_state, gst_problems
 from app.export.zoho_banking import MODE
+from app.export.zoho_bills import STATES
 from app.models import (BankLine, BankMatch, BankOpenItem, BankSession, Bill, DepositAccount, LedgerAccount, Upload, User, Vendor,
                         ZohoPost)
 from app.zoho.client import ZohoClient, ZohoError
@@ -58,14 +60,22 @@ class Item:
     problem: str | None = None
     attach: tuple | None = None  # (path template with {id}, field name, upload id)
     done: dict | None = None  # an earlier post of the same thing
+    last_error: str | None = None  # Zoho's answer the last time this was tried
 
     def out(self) -> dict:
-        return {"ref": self.ref, "action": self.action, "label": self.label, "amount": str(self.amount), "problem": self.problem,
-                "posted": self.done, "attach": bool(self.attach)}
+        return {"ref": self.ref, "entity_type": self.entity_type, "entity_id": self.entity_id, "action": self.action, "label": self.label,
+                "amount": str(self.amount), "problem": self.problem, "posted": self.done, "attach": bool(self.attach),
+                "last_error": self.last_error}
 
 
 def _f(d: Decimal) -> float:
     return float(Decimal(d).quantize(Decimal("0.01")))
+
+
+def _last_error(db: Session, etype: str, eid: int) -> str | None:
+    p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid, ZohoPost.action != "attach")
+                  .order_by(ZohoPost.id.desc()).limit(1))
+    return p.error if p and p.status == "failed" else None
 
 
 def _existing(db: Session, etype: str, eid: int) -> dict | None:
@@ -94,6 +104,7 @@ def bank_plan(db: Session, s: BankSession) -> list[Item]:
         it = Item(f"match:{m.id}", "bank_match", m.id, kind, f"{', '.join(i.number or '?' for i in its)} · {its[0].party if its else ''}",
                   sum((abs(l.amount) for l in ls), Decimal(0)))
         it.done = _existing(db, "bank_match", m.id)
+        it.last_error = None if it.done else _last_error(db, "bank_match", m.id)
         it.problem = from_file or no_bank
         if not it.problem and len(ls) != 1:
             it.problem = "Several bank lines in one match can't be posted through Zoho; use the Payments sheet"
@@ -122,6 +133,7 @@ def bank_plan(db: Session, s: BankSession) -> list[Item]:
         acc = accounts.get(l.account_id)
         it = Item(f"line:{l.id}", "bank_line", l.id, l.category or "", f"{l.party or l.narration or ''}"[:80], abs(l.amount))
         it.done = _existing(db, "bank_line", l.id)
+        it.last_error = None if it.done else _last_error(db, "bank_line", l.id)
         it.problem = from_file or no_bank or (None if acc and acc.external_account_id else "The account has no Zoho id; run Sync from Zoho")
         base = {"date": l.date.isoformat() if l.date else None, "amount": _f(abs(l.amount)),
                 "reference_number": (l.party_ref or l.reference or "")[:50], "description": (l.narration or "")[:500]}
@@ -175,6 +187,7 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
         v = vendors.get(b.vendor_id) if b.vendor_id else None
         it = Item(f"bill:{b.id}", "bill", b.id, action, f"{b.bill_no or b.filename} · {v.name if v else 'expense'}", b.total or Decimal(0))
         it.done = _existing(db, "bill", b.id)
+        it.last_error = None if it.done else _last_error(db, "bill", b.id)
         acc = accounts.get(b.account_id)
         if b.status not in ("approved", "posted") or b.export_id:
             it.problem = "Approve it first" if b.status == "draft" else "Already in an import sheet"
@@ -184,6 +197,8 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
             it.problem = "The vendor has no Zoho id; run Sync from Zoho"
         elif not v and not (deps.get(b.paid_through_id) and deps[b.paid_through_id].external_account_id):
             it.problem = "Paid Through has no Zoho id; run Sync from Zoho"
+        elif not it.done and (gp := gst_problems(db, b)):
+            it.problem = gp[0] + ". Send it back to review to fix"
         out.append(it)
         if it.problem:
             continue
@@ -196,7 +211,8 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
                 if not tid:
                     it.problem = f"No Zoho tax found for {'IGST' if b.inter_state else 'GST'} {rate}% (Settings › Taxes)"
                     break
-            line = {"account_id": acc.external_account_id, "description": (b.supplier_name or b.filename or "")[:200],
+            what = f"Bill {b.bill_no}" if b.bill_no else (b.filename or "")
+            line = {"account_id": acc.external_account_id, "description": f"{what} · {v.name if v else (b.supplier_name or '')}"[:200].strip(" ·"),
                     "rate": float(Decimal(ln["taxable"])), "quantity": 1}
             if tid:
                 line["tax_id"] = tid
@@ -208,6 +224,11 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
             it.body = {"vendor_id": v.external_contact_id, "bill_number": b.bill_no, "date": b.bill_date.isoformat(),
                        "due_date": (b.due_date or b.bill_date).isoformat(), "is_inclusive_tax": False, "line_items": lines,
                        "adjustment": _f(b.adjustment or 0), "adjustment_description": "Round off", "notes": b.notes or ""}
+            src, dst = STATES.get((b.vendor_gstin or "")[:2]), STATES.get(buyer_state(db, b) or "")
+            if src:
+                it.body["source_of_supply"] = src
+            if dst:
+                it.body["destination_of_supply"] = dst
             it.attach = ("/bills/{id}/attachment", "attachment", b.upload_id) if b.upload_id else None
         else:
             it.path = "/expenses"

@@ -213,18 +213,24 @@ const ACTION_LABEL: Record<string, string> = {
   other_income: 'Other income', transfer_fund: 'Transfer', owner_contribution: "Owner's contribution", owner_drawings: 'Drawings',
 }
 
-export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPosted }: {
+export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPosted, reopen }: {
   previewUrl: string; postUrl: string; queryKey: unknown[]; canPost: boolean; intro: string; onPosted: () => void
+  reopen?: (item: ZohoItemT) => Promise<void>
 }) {
   const qc = useQueryClient()
   const { data, isLoading, error } = useQuery<ZohoPreviewT>({ queryKey, queryFn: () => api(previewUrl) })
   const [sel, setSel] = useState<string[]>([])
   const [confirm, setConfirm] = useState<string[] | null>(null)
   const [results, setResults] = useState<ZohoResultT[]>([])
+  const back = useMutation({
+    mutationFn: (it: ZohoItemT) => reopen!(it),
+    onSuccess: () => { qc.invalidateQueries({ queryKey }); onPosted() },
+    onError: (e: Error) => setResults([{ ref: '', entity_type: '', entity_id: 0, action: '', label: '', amount: '0', problem: null, posted: null, attach: false, last_error: null, result: 'failed', message: e.message }]),
+  })
   const post = useMutation({
     mutationFn: (refs: string[]) => api<{ results: ZohoResultT[] }>(postUrl, { body: { refs } }),
     onSuccess: (r) => { setResults(r.results); setSel([]); setConfirm(null); qc.invalidateQueries({ queryKey }); onPosted() },
-    onError: (e: Error) => { setResults([{ ref: '', action: '', label: '', amount: '0', problem: null, posted: null, attach: false, result: 'failed', message: e.message }]); setConfirm(null) },
+    onError: (e: Error) => { setResults([{ ref: '', entity_type: '', entity_id: 0, action: '', label: '', amount: '0', problem: null, posted: null, attach: false, last_error: null, result: 'failed', message: e.message }]); setConfirm(null) },
   })
   if (isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>
   if (error) return <p className="text-sm text-danger">{(error as Error).message}</p>
@@ -255,13 +261,17 @@ export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPo
         {data.items.map((i) => {
           const can = !i.problem && !i.posted
           return (
-            <label key={i.ref} className="grid cursor-pointer items-center gap-3 px-4 py-2 text-sm md:grid-cols-[24px_140px_minmax(0,1fr)_120px_minmax(0,1fr)]">
+            <label key={i.ref} className="grid cursor-pointer items-center gap-3 px-4 py-2 text-sm md:grid-cols-[24px_140px_minmax(0,1fr)_120px_minmax(0,1fr)_auto]">
               <input type="checkbox" disabled={!can || !canPost} checked={sel.includes(i.ref)} onChange={(e) => setSel(e.target.checked ? [...sel, i.ref] : sel.filter((x) => x !== i.ref))} aria-label={i.label} />
               <span><Badge tone="info">{ACTION_LABEL[i.action] ?? i.action}</Badge></span>
               <span className="truncate">{i.label}{i.attach && <span className="ml-1 text-xs text-muted-foreground">+ file</span>}</span>
               <span className="text-right tabular-nums">{money(i.amount)}</span>
               <span className="text-xs">{i.posted ? <Badge tone={i.posted.status === 'posted' ? 'high' : 'medium'}>{i.posted.status === 'posted' ? `In Zoho${i.posted.zoho_id ? ` · ${i.posted.zoho_id}` : ''}` : 'No answer from Zoho: check Admin › Zoho'}</Badge>
-                : i.problem ? <span className="text-danger">{i.problem}</span> : <span className="text-muted-foreground">Ready</span>}</span>
+                : i.problem ? <span className="text-danger">{i.problem}</span>
+                : i.last_error ? <span className="text-danger">Zoho refused it last time: {i.last_error}</span> : <span className="text-muted-foreground">Ready</span>}</span>
+              <span>{reopen && !i.posted && (i.problem || i.last_error) && (
+                <Button size="sm" variant="outline" disabled={back.isPending} onClick={(e) => { e.preventDefault(); back.mutate(i) }}>Back to review</Button>
+              )}</span>
             </label>
           )
         })}

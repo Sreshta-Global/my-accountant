@@ -102,7 +102,7 @@ class FakeZoho:
             assert q.get("contact_type") == "vendor"
             return ok(contacts=[{"contact_id": "V1", "contact_name": "Cloud Hosting Co", "gst_no": "27AAJCA1234B1Z9", "status": "active",
                                  "gst_treatment": "business_gst"},
-                                {"contact_id": "V2", "contact_name": "Shree Rentals", "status": "active"}], page_context={"has_more_page": False})
+                                {"contact_id": "V2", "contact_name": "Shree Rentals", "status": "active", "gst_treatment": "business_none"}], page_context={"has_more_page": False})
         if p == "/banktransactions":
             assert q.get("account_id") == "B1" and q.get("filter_by") == "Status.Uncategorized"
             return ok(banktransactions=[
@@ -138,6 +138,8 @@ class FakeZoho:
         if p.endswith("/categorize"):
             return ok(message="The transaction has been categorized", banktransaction={"transaction_id": "T3"})
         if p == "/bills":
+            if body.get("bill_number") == "FAIL-1":
+                return httpx.Response(400, json={"code": 1000, "message": "IGST cannot be applied as this is an intrastate transaction"})
             return ok(message="The bill has been created", bill={"bill_id": "BL1"})
         if p == "/expenses":
             return ok(message="The expense has been recorded", expense={"expense_id": "EX1"})
@@ -425,6 +427,69 @@ def test_bills_post_with_attachment(c, admin, staff, org, zoho):
     assert c.post(f"/api/bills/{h['id']}/reopen", headers=admin).status_code == 409
     assert c.post(f"/api/bills/{h['id']}/skip", headers=admin).status_code == 409
     assert c.post(f"/api/bill-batches/{b['id']}/export", headers=admin, json={"kind": "bills", "format": "csv"}).status_code == 400
+
+
+def test_delete_review_and_gst_checks(c, admin, staff, org, zoho):
+    o, cid = org["org"], org["client"]
+    rent = "Shree Rentals,,\nBill No,FAIL-1,\nDate,2026-10-07,\nRent October,,\nSub Total,1000.00,\nCGST 9%,90.00,\nSGST 9%,90.00,\nTotal,1180.00,\n"
+    files = [("files", ("hosting2.csv", SHEET_BILL.replace("CH-2026-889", "CH-2026-901").encode(), "text/csv")),
+             ("files", ("rent.csv", rent.encode(), "text/csv")), ("files", ("junk1.csv", b"nothing,here\n", "text/csv")),
+             ("files", ("junk2.csv", b"still,nothing\n", "text/csv"))]
+    r = c.post(f"/api/clients/{cid}/bill-batches", headers=staff, data={"org_id": str(o), "name": "Nov"}, files=files)
+    b = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")
+    rv = c.get(f"/api/bill-batches/{b['id']}/review", headers=staff).json()
+    by = {x["filename"]: x for x in rv["bills"]}
+    vendors = {v["name"]: v["id"] for v in rv["vendors"]}
+    keys = ("vendor_id", "account_id", "paid_through_id", "bill_no", "bill_date", "due_date", "inter_state", "lines", "cess", "adjustment",
+            "total", "notes", "duplicate_ok")
+    ledgers = {a["name"]: a["id"] for a in c.get(f"/api/admin/orgs/{o}/ledger-accounts", headers=admin).json()}
+    body = lambda x, **kw: {**{k: x[k] for k in keys}, **kw}
+
+    # IGST between Maharashtra and Karnataka is right; CGST+SGST is flagged before it reaches Zoho
+    h = by["hosting2.csv"]
+    assert h["inter_state"] is True
+    r = c.put(f"/api/bills/{h['id']}", headers=staff, json=body(h, account_id=ledgers["IT and Internet Expenses"], inter_state=False))
+    assert any("different states" in p for p in r.json()["problems"])
+    # GST on a bill from a vendor Zoho has as unregistered is flagged too
+    rt = by["rent.csv"]
+    r = c.put(f"/api/bills/{rt['id']}", headers=staff, json=body(rt, vendor_id=vendors["Shree Rentals"], account_id=ledgers["Rent Expense"],
+                                                                   bill_no="FAIL-1", bill_date="2026-10-07", total="1180.00",
+                                                                   lines=[{"taxable": "1000.00", "rate": "18"}], inter_state=False))
+    assert any("unregistered" in p for p in r.json()["problems"])
+    r = c.put(f"/api/bills/{rt['id']}", headers=staff, json=body(rt, vendor_id=vendors["Shree Rentals"], account_id=ledgers["Rent Expense"],
+                                                                   bill_no="FAIL-1", bill_date="2026-10-07", total="1000.00",
+                                                                   lines=[{"taxable": "1000.00", "rate": "0"}], inter_state=False))
+    assert r.json()["problems"] == [], r.json()
+
+    # Zoho refuses it: the error is shown, and the bill can be sent back to review, fixed and posted again
+    assert c.post(f"/api/bills/{rt['id']}/approve", headers=admin).status_code == 200
+    pv = c.get(f"/api/bill-batches/{b['id']}/zoho-preview", headers=admin).json()
+    ref = next(i["ref"] for i in pv["items"] if i["entity_id"] == rt["id"])
+    r = c.post(f"/api/bill-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [ref]})
+    assert r.json()["failed"] == 1
+    item = next(i for i in c.get(f"/api/bill-batches/{b['id']}/zoho-preview", headers=admin).json()["items"] if i["ref"] == ref)
+    assert "intrastate" in item["last_error"] and not item["posted"]
+    assert c.delete(f"/api/bills/{rt['id']}", headers=staff).status_code == 409  # approved bills are not deleted
+    assert c.post(f"/api/bills/{rt['id']}/reopen", headers=admin).json()["status"] == "draft"
+    fixed = c.get(f"/api/bill-batches/{b['id']}/review", headers=staff).json()
+    rt = next(x for x in fixed["bills"] if x["id"] == rt["id"])
+    assert c.put(f"/api/bills/{rt['id']}", headers=staff, json=body(rt, bill_no="RENT-OCT")).json()["problems"] == []
+    assert c.post(f"/api/bills/{rt['id']}/approve", headers=admin).status_code == 200
+    r = c.post(f"/api/bill-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [ref]})
+    assert r.json()["posted"] == 1, r.text
+    last = [x for x in zoho.posts("/bills") if x[1].endswith("/bills")][-1][3]
+    assert last["bill_number"] == "RENT-OCT" and last["destination_of_supply"] == "KA" and "source_of_supply" not in last
+    assert last["line_items"][0]["description"] == "Bill RENT-OCT · Shree Rentals"
+
+    # bills under review are deleted one by one or all at once; their files go too
+    assert c.delete(f"/api/bills/{by['junk1.csv']['id']}", headers=staff).status_code == 200
+    assert c.post(f"/api/bills/{by['junk2.csv']['id']}/skip", headers=staff).status_code == 200
+    r = c.post(f"/api/bill-batches/{b['id']}/delete", headers=staff, json={})
+    assert r.json()["deleted"] == 2  # the hosting draft and the skipped junk
+    left = c.get(f"/api/bill-batches/{b['id']}/review", headers=staff).json()["bills"]
+    assert [x["filename"] for x in left] == ["rent.csv"]
+    acts = {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
+    assert "bill.delete" in acts
 
 
 def test_disconnect(c, admin, org, zoho):

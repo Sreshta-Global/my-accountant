@@ -107,8 +107,13 @@ def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Ve
     bill.bill_date = date.fromisoformat(ex.bill_date) if ex.bill_date else None
     bill.due_date = date.fromisoformat(ex.due_date) if ex.due_date else None
     bill.inter_state = bool(ex.inter_state)
-    if ex.inter_state is None and seller and buyer:  # tax not split on the bill: compare states
-        bill.inter_state = all(seller[:2] != g[:2] for g in buyer)
+    if seller and buyer:  # the states decide: same state is CGST+SGST, different states IGST
+        by_states = all(seller[:2] != g[:2] for g in buyer)
+        if ex.inter_state is not None and ex.inter_state != by_states:
+            bill.warnings = (bill.warnings or []) + [
+                f"The bill reads as {'IGST' if ex.inter_state else 'CGST+SGST'}, but supplier and buyer GSTINs are "
+                f"{'in different states' if by_states else 'in the same state'}; set to {'IGST' if by_states else 'CGST+SGST'}"]
+        bill.inter_state = by_states
     bill.cess = to_dec(ex.cess) or Decimal(0)
     bill.adjustment = to_dec(ex.round_off) or Decimal(0)
     bill.total = to_dec(ex.total)
@@ -232,6 +237,39 @@ def computed(bill: Bill) -> tuple[Decimal, Decimal]:
     return taxable, tax
 
 
+UNREGISTERED = ("none", "unregistered", "consumer", "overseas")
+
+
+def unregistered(v: Vendor | None) -> bool:
+    t = (v.gst_treatment or "").lower() if v else ""
+    return any(w in t for w in UNREGISTERED)
+
+
+def buyer_state(db: Session, bill: Bill) -> str | None:
+    """GST state code of the client: its GSTIN, else the GSTIN learned from its bills."""
+    c = db.get(Client, bill.client_id)
+    if c and c.gstin and len(c.gstin) == 15:
+        return c.gstin[:2]
+    b = db.get(BillBatch, bill.batch_id)
+    states = {g[:2] for g in (b.stats or {}).get("buyer_gstins", [])} if b else set()
+    return states.pop() if len(states) == 1 else None
+
+
+def gst_problems(db: Session, bill: Bill) -> list[str]:
+    """What Zoho would refuse: IGST within one state (or CGST+SGST across states), GST from an unregistered vendor."""
+    out = []
+    taxed = any((to_dec(ln.get("rate")) or 0) > 0 for ln in bill.lines or [])
+    seller, buyer = (bill.vendor_gstin or "")[:2], buyer_state(db, bill)
+    if taxed and seller and buyer and bool(bill.inter_state) != (seller != buyer):
+        out.append(f"Supplier GSTIN and yours are {'in different states' if seller != buyer else 'in the same state'}: "
+                   f"use {'IGST (tick Inter-state)' if seller != buyer else 'CGST+SGST (untick Inter-state)'}")
+    v = db.get(Vendor, bill.vendor_id) if bill.vendor_id else None
+    if taxed and unregistered(v):
+        out.append(f"Zoho has {v.name} as an unregistered vendor ({v.gst_treatment}), so it won't take GST on the bill. "
+                   "Correct the vendor's GST treatment in Zoho and Sync from Zoho, or set the rate to 0")
+    return out
+
+
 def problems(db: Session, bill: Bill) -> list[str]:
     out = []
     if bill.vendor_id:
@@ -271,7 +309,7 @@ def problems(db: Session, bill: Bill) -> list[str]:
                        f"{money(taxable + tax + (bill.cess or 0) + (bill.adjustment or 0))}, the bill total is {money(bill.total)}")
     if bill.duplicate_of and not bill.duplicate_ok:
         out.append("Looks like a bill already entered; confirm it is not a duplicate")
-    return out
+    return out + gst_problems(db, bill)
 
 
 def target(bill: Bill) -> str:
