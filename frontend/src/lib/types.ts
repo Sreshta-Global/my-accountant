@@ -71,18 +71,18 @@ export type LedgerT = { id: number; name: string; account_type: string | null; i
 export type BankSessionT = {
   id: number; name: string; client_id: number; org_id: number; org_name: string | null; bank_account: string; bank_account_id: number
   status: string; stats: any; files: { statement: string | null; invoices: string | null; bills: string | null }
-  locked_by: number | null; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
+  locked_by: number | null; created_at: string; source: 'file' | 'zoho'; job: { id: number; status: string; progress: number; message: string | null } | null
 }
 export type SuggestionT = { category: string; account_id: number | null; contact: string | null; score: number; confidence: 'high' | 'medium' | 'low'; source: string; reason: string; rule_id: number | null }
 export type BankLineT = {
   id: number; row_no: number; date: string | null; amount: string; direction: 'CR' | 'DR'; narration: string | null; reference: string | null
   channel: string | null; party: string | null; party_ref: string | null; category: string | null; account_id: number | null
-  contact: string | null; notes: string | null; suggestion: SuggestionT | null; status: 'open' | 'approved' | 'skipped' | 'exported'; exported: boolean
+  contact: string | null; notes: string | null; suggestion: SuggestionT | null; status: 'open' | 'approved' | 'skipped' | 'exported' | 'posted'; exported: boolean
 }
 export type BankItemT = { id: number; kind: 'INV' | 'BILL'; date: string | null; number: string | null; party: string | null; amount: string; total: string | null }
 export type BankMatchT = {
   id: number; kind: 'INV' | 'BILL'; pass: string; score: number; confidence: 'high' | 'medium' | 'low'; reason: string; difference: string
-  status: 'proposed' | 'accepted'; note: string | null; exported: boolean; lines: BankLineT[]; items: BankItemT[]
+  status: 'proposed' | 'accepted' | 'posted'; note: string | null; exported: boolean; lines: BankLineT[]; items: BankItemT[]
 }
 export type CategoryT = { key: string; dir: 'CR' | 'DR' | 'ANY'; label: string; sheet: string }
 export type BankReviewT = { session: BankSessionT; matches: BankMatchT[]; lines: BankLineT[]; open_items: BankItemT[]; accounts: LedgerT[]; categories: CategoryT[] }
@@ -102,9 +102,20 @@ export type BillT = {
   bill_no: string | null; bill_date: string | null; due_date: string | null; inter_state: boolean
   lines: BillLineT[]; cess: string; adjustment: string; total: string | null; computed: { taxable: string; tax: string }
   notes: string | null; suggestion: { vendor?: BillSuggestT; account?: BillSuggestT }; duplicate_of: number | null; duplicate_ok: boolean
-  status: 'draft' | 'approved' | 'skipped' | 'exported'; target: 'bill' | 'expense'; problems: string[]; exported: boolean; files_exported: boolean
+  status: 'draft' | 'approved' | 'skipped' | 'exported' | 'posted'; target: 'bill' | 'expense'; problems: string[]; exported: boolean; files_exported: boolean
 }
 export type BillReviewT = {
   batch: BillBatchT; bills: BillT[]; vendors: VendorT[]; accounts: LedgerT[]
   paid_through: { id: number; name: string; account_type: string | null; is_active: boolean }[]; rates: string[]
 }
+
+export type ZohoConnT = {
+  status: 'not_connected' | 'pick_org' | 'connected' | 'error'; zoho_org_id?: string | null; zoho_org_name?: string | null
+  choices?: { organization_id: string; name: string; gst_no: string | null }[]; api_domain?: string; last_sync?: any; last_error?: string | null
+  connected_at?: string
+}
+export type ZohoAppT = { data_center: string; client_id: string; has_secret: boolean; redirect_uri: string; data_centers: string[]; homepage: string }
+export type ZohoBankT = { zoho_account_id: string; name: string; account_type: string; uncategorized: number | null; balance: number | null; bank_account_id: number | null }
+export type ZohoItemT = { ref: string; action: string; label: string; amount: string; problem: string | null; posted: { status: string; zoho_id: string | null; at: string } | null; attach: boolean }
+export type ZohoPreviewT = { items: ZohoItemT[]; ready: number; posted: number; error?: string; source?: string }
+export type ZohoResultT = ZohoItemT & { result: 'posted' | 'failed' | 'unknown' | 'skipped'; message: string | null; zoho_id?: string | null; attachment?: string }

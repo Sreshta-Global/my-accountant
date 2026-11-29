@@ -28,6 +28,12 @@ class Settings(BaseSettings):
     redis_url: str | None = None
     jobs_eager: bool = True
 
+    # Encrypts stored secrets (Zoho tokens). Falls back to a key derived from jwt_secret; set it in every real environment.
+    encryption_key: str | None = None
+    # Where this API and the web app are reachable (Zoho redirects the browser back here after sign-in).
+    public_api_url: str = "http://localhost:8000"
+    frontend_url: str = "http://localhost:5173"
+
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 

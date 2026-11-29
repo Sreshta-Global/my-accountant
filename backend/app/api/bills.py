@@ -330,6 +330,8 @@ class NoteIn(BaseModel):
 @router.post("/bills/{bill_id}/skip")
 def skip(bill_id: int, body: NoteIn | None = None, ctx: Ctx = Depends(current_ctx)):
     bill, b = _bill(ctx, bill_id, "prepare")
+    if bill.status == "posted":
+        raise HTTPException(409, "Already sent to Zoho; it can no longer change")
     if bill.status not in ("draft", "approved") or bill.export_id:
         raise HTTPException(409, f"Bill is {bill.status}")
     before = bill.status
@@ -346,6 +348,8 @@ def skip(bill_id: int, body: NoteIn | None = None, ctx: Ctx = Depends(current_ct
 @router.post("/bills/{bill_id}/reopen")
 def reopen(bill_id: int, ctx: Ctx = Depends(current_ctx)):
     bill, b = _bill(ctx, bill_id, "approve")
+    if bill.status == "posted":
+        raise HTTPException(409, "Already sent to Zoho; it can no longer change")
     if bill.export_id:
         raise HTTPException(409, "Already exported to a Zoho sheet; it can no longer change")
     before = bill.status

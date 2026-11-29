@@ -296,7 +296,7 @@ def stats(db: Session, b: BillBatch) -> dict:
     bills = db.scalars(select(Bill).where(Bill.batch_id == b.id)).all()
     st = Counter(x.status for x in bills)
     q = Counter(x.read_quality for x in bills)
-    out = {"bills": len(bills), "draft": st["draft"], "approved": st["approved"], "skipped": st["skipped"], "exported": st["exported"],
+    out = {"bills": len(bills), "draft": st["draft"], "approved": st["approved"], "skipped": st["skipped"], "exported": st["exported"], "posted": st["posted"],
            "read_good": q["good"], "read_partial": q["partial"], "unread": q["unread"],
            "duplicates": sum(1 for x in bills if x.duplicate_of and x.status != "skipped"),
            "total": money(sum((x.total or Decimal(0)) for x in bills if x.status != "skipped"))}

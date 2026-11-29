@@ -1,0 +1,174 @@
+"""Read masters and open documents from Zoho Books into the app (nothing is written to Zoho here).
+
+  chart of accounts  -> ledger accounts (Banking and Bills pick from these)
+  bank accounts      -> Deposit To / Paid Through list (bank and credit card accounts are added;
+                        cash and clearing accounts stay the admin's choice, now with their Zoho ids)
+  vendors            -> vendor list for Bills
+  uncategorized bank lines, open invoices, open bills -> a banking session
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.ingest.vendors import clean_gstin
+from app.models import BankLine, BankOpenItem, BankSession, DepositAccount, LedgerAccount, Org, Vendor
+from app.zoho.client import ZohoClient, ZohoError
+
+
+def nice_type(t: str | None) -> str | None:
+    """'other_current_asset' -> 'Other Current Asset' (as in Zoho's export)."""
+    return " ".join(w.capitalize() for w in (t or "").replace("_", " ").split()) or None
+
+
+def _d(s: str | None) -> date | None:
+    try:
+        return date.fromisoformat((s or "")[:10])
+    except ValueError:
+        return None
+
+
+def _amt(v) -> Decimal:
+    return Decimal(str(v or 0)).quantize(Decimal("0.01"))
+
+
+def sync_accounts(db: Session, org: Org, z: ZohoClient) -> dict:
+    rows = z.get_all("/chartofaccounts", "chartofaccounts")
+    have = {a.external_account_id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == org.id)) if a.external_account_id}
+    by_name = {a.name: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == org.id))}
+    added = updated = 0
+    seen = set()
+    for r in rows:
+        ext, name = str(r.get("account_id")), (r.get("account_name") or "").strip()
+        if not name or ext in seen:
+            continue
+        seen.add(ext)
+        a = have.get(ext) or by_name.get(name)
+        if a is None:
+            a = LedgerAccount(firm_id=org.firm_id, org_id=org.id, name=name)
+            db.add(a)
+            by_name[name] = a
+            added += 1
+        else:
+            updated += 1
+        a.name, a.external_account_id = name, ext
+        a.account_type, a.code = nice_type(r.get("account_type")), r.get("account_code") or None
+        a.parent, a.is_active = r.get("parent_account_name") or None, bool(r.get("is_active", True))
+    gone = 0
+    for a in by_name.values():
+        if a.external_account_id and a.external_account_id not in seen and a.is_active:
+            a.is_active, gone = False, gone + 1
+    # Deposit To accounts already listed get their Zoho id, matched by name
+    deps = db.scalars(select(DepositAccount).where(DepositAccount.org_id == org.id)).all()
+    ids = {(r.get("account_name") or "").strip(): str(r.get("account_id")) for r in rows}
+    for d in deps:
+        if d.name in ids:
+            d.external_account_id = ids[d.name]
+    db.flush()
+    return {"accounts": len(seen), "added": added, "updated": updated, "deactivated": gone}
+
+
+def sync_bank_accounts(db: Session, org: Org, z: ZohoClient) -> dict:
+    rows = z.get_all("/bankaccounts", "bankaccounts")
+    deps = db.scalars(select(DepositAccount).where(DepositAccount.org_id == org.id)).all()
+    by_ext = {d.external_account_id: d for d in deps if d.external_account_id}
+    by_name = {d.name: d for d in deps}
+    added = 0
+    out = []
+    for r in rows:
+        ext, name = str(r.get("account_id")), (r.get("account_name") or "").strip()
+        d = by_ext.get(ext) or by_name.get(name)
+        if d is None:
+            d = DepositAccount(firm_id=org.firm_id, org_id=org.id, name=name)
+            db.add(d)
+            added += 1
+        d.name, d.external_account_id = name, ext
+        d.account_type = nice_type(r.get("account_type")) or "Bank"
+        d.is_active = bool(r.get("is_active", True))
+        out.append({"name": name, "uncategorized": r.get("uncategorized_transactions"), "balance": r.get("balance")})
+    db.flush()
+    return {"bank_accounts": len(rows), "added": added, "list": out}
+
+
+def sync_vendors(db: Session, org: Org, z: ZohoClient) -> dict:
+    rows = z.get_all("/contacts", "contacts", contact_type="vendor")
+    have = list(db.scalars(select(Vendor).where(Vendor.org_id == org.id)))
+    by_ext = {v.external_contact_id: v for v in have if v.external_contact_id}
+    by_name = {v.name: v for v in have}
+    added = 0
+    seen = set()
+    for r in rows:
+        ext, name = str(r.get("contact_id")), (r.get("contact_name") or "").strip()
+        if not name:
+            continue
+        seen.add(ext)
+        v = by_ext.get(ext) or by_name.get(name)
+        if v is None:
+            v = Vendor(firm_id=org.firm_id, org_id=org.id, name=name)
+            db.add(v)
+            by_name[name] = v
+            added += 1
+        gstin = clean_gstin(r.get("gst_no"))
+        v.name, v.external_contact_id, v.company_name = name, ext, r.get("company_name") or None
+        v.gstin, v.pan = gstin, (r.get("pan_no") or (gstin[2:12] if gstin else None))
+        v.gst_treatment, v.place = r.get("gst_treatment") or None, r.get("place_of_contact") or None
+        v.is_active = (r.get("status") or "active") == "active"
+    gone = 0
+    for v in by_name.values():
+        if v.external_contact_id and v.external_contact_id not in seen and v.is_active:
+            v.is_active, gone = False, gone + 1
+    db.flush()
+    return {"vendors": len(seen), "added": added, "deactivated": gone, "with_gstin": sum(1 for r in rows if clean_gstin(r.get("gst_no")))}
+
+
+def sync_all(db: Session, org: Org, z: ZohoClient, conn) -> dict:
+    out = {"accounts": sync_accounts(db, org, z), "bank_accounts": sync_bank_accounts(db, org, z), "vendors": sync_vendors(db, org, z)}
+    conn.last_sync = {"at": datetime.now(timezone.utc).isoformat(), **{k: {kk: vv for kk, vv in v.items() if kk != "list"} for k, v in out.items()}}
+    return out
+
+
+# ---- banking session from Zoho ------------------------------------------------------
+def _open_docs(z: ZohoClient, path: str, key: str, filters: list[str]) -> list[dict]:
+    seen: dict[str, dict] = {}
+    for f in filters:
+        for r in z.get_all(path, key, filter_by=f):
+            seen[str(r.get("invoice_id") or r.get("bill_id"))] = r
+    return [r for r in seen.values() if _amt(r.get("balance")) > 0]
+
+
+def load_bank_session(db: Session, s: BankSession, z: ZohoClient, progress=lambda p, m: None) -> dict:
+    bank = db.get(DepositAccount, s.bank_account_id)
+    if not bank or not bank.external_account_id:
+        raise ZohoError("This bank account has no Zoho id yet; run Sync from Zoho in Admin")
+    progress(10, f"Fetching uncategorized lines of {bank.name} from Zoho")
+    txs = z.get_all("/banktransactions", "banktransactions", account_id=bank.external_account_id, filter_by="Status.Uncategorized")
+    from app.banking.narration import read_narration
+
+    lines = []
+    for k, t in enumerate(txs, start=1):
+        amt = _amt(t.get("amount"))
+        credit = (t.get("debit_or_credit") or "").lower() == "credit"
+        text = " ".join(filter(None, [t.get("description"), t.get("payee")]))
+        n = read_narration(text)
+        lines.append(BankLine(firm_id=s.firm_id, client_id=s.client_id, session_id=s.id, row_no=k, date=_d(t.get("date")),
+                              amount=amt if credit else -amt, direction="CR" if credit else "DR", narration=text or None,
+                              reference=t.get("reference_number") or None, channel=n.channel, party=n.party or t.get("payee") or None,
+                              party_ref=n.party_ref, external_id=str(t.get("transaction_id"))))
+    progress(25, "Fetching open invoices and bills from Zoho")
+    items = []
+    for k, r in enumerate(_open_docs(z, "/invoices", "invoices", ["Status.Unpaid", "Status.PartiallyPaid", "Status.OverDue"]), start=1):
+        items.append(BankOpenItem(firm_id=s.firm_id, client_id=s.client_id, session_id=s.id, kind="INV", row_no=k, date=_d(r.get("date")),
+                                  number=r.get("invoice_number"), party=r.get("customer_name"), amount=_amt(r.get("balance")),
+                                  total=_amt(r.get("total")), external_id=str(r.get("invoice_id")), party_external_id=str(r.get("customer_id"))))
+    for k, r in enumerate(_open_docs(z, "/bills", "bills", ["Status.Open", "Status.Overdue", "Status.PartiallyPaid"]), start=1):
+        items.append(BankOpenItem(firm_id=s.firm_id, client_id=s.client_id, session_id=s.id, kind="BILL", row_no=k, date=_d(r.get("date")),
+                                  number=r.get("bill_number"), party=r.get("vendor_name"), amount=_amt(r.get("balance")),
+                                  total=_amt(r.get("total")), external_id=str(r.get("bill_id")), party_external_id=str(r.get("vendor_id"))))
+    db.add_all(lines + items)
+    db.flush()
+    return {"lines": len(lines), "credits": sum(1 for l in lines if l.direction == "CR"), "debits": sum(1 for l in lines if l.direction == "DR"),
+            "open_invoices": sum(1 for i in items if i.kind == "INV"), "open_bills": sum(1 for i in items if i.kind == "BILL"), "source": "zoho"}

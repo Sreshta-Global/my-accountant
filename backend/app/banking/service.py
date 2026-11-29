@@ -29,6 +29,10 @@ def load(db: Session, s: BankSession, progress=lambda p, m: None) -> dict:
     db.execute(delete(BankMatch).where(BankMatch.session_id == s.id))
     db.execute(delete(BankLine).where(BankLine.session_id == s.id))
     db.execute(delete(BankOpenItem).where(BankOpenItem.session_id == s.id))
+    if s.source == "zoho":
+        from app.zoho import connection, sync
+
+        return sync.load_bank_session(db, s, connection.client_for(db, s.org_id), progress)
     progress(10, "Reading the statement")
     lines = []
     for r in _parse(db, s.statement_upload_id, s.statement_profile_id):
@@ -84,7 +88,7 @@ def suggest_all(db: Session, s: BankSession, only_ids: set[int] | None = None) -
     accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == s.org_id)).all()
     past = db.scalars(
         select(BankLine).join(BankSession, BankSession.id == BankLine.session_id)
-        .where(BankSession.org_id == s.org_id, BankLine.status.in_(("approved", "exported")), BankLine.category.is_not(None))
+        .where(BankSession.org_id == s.org_id, BankLine.status.in_(("approved", "exported", "posted")), BankLine.category.is_not(None))
     ).all()
     history = history_from(past)
     n = 0
@@ -116,11 +120,12 @@ def refresh_stats(db: Session, s: BankSession) -> dict:
     st = {
         "lines": len(lines),
         "matches_proposed": sum(1 for m in matches if m.status == "proposed"),
-        "matches_accepted": sum(1 for m in matches if m.status == "accepted"),
+        "matches_accepted": sum(1 for m in matches if m.status in ("accepted", "posted")),
         "to_map": sum(1 for l in free if l.status == "open"),
         "approved": sum(1 for l in free if l.status == "approved"),
         "skipped": sum(1 for l in free if l.status == "skipped"),
         "exported": sum(1 for l in free if l.status == "exported") + sum(1 for m in matches if m.export_id),
+        "posted": sum(1 for l in free if l.status == "posted") + sum(1 for m in matches if m.status == "posted"),
         "high_suggestions": sum(1 for l in free if l.status == "open" and (l.suggestion or {}).get("score", 0) >= 90 and l.account_id),
         "credits": str(sum((l.amount for l in lines if l.amount > 0), Decimal(0))),
         "debits": str(sum((-l.amount for l in lines if l.amount < 0), Decimal(0))),

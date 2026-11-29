@@ -12,8 +12,9 @@ import { useAuth } from '@/lib/auth'
 import type { BankItemT, BankLineT, BankMatchT, BankReviewT, CategoryT, LedgerT } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { Stat } from './Review'
+import { PostToZoho } from '@/components/Zoho'
 
-type Tab = 'matches' | 'map' | 'done' | 'export' | 'rules'
+type Tab = 'matches' | 'map' | 'done' | 'zoho' | 'export' | 'rules'
 type Run = (path: string, body?: unknown, method?: string) => Promise<any>
 
 export function BankingReviewPage() {
@@ -22,6 +23,7 @@ export function BankingReviewPage() {
   const [tab, setTab] = useState<Tab>('map')
   const [err, setErr] = useState('')
   const [msg, setMsg] = useState('')
+  const { can } = useAuth()
   const { data, isLoading } = useQuery<BankReviewT>({
     queryKey: ['bank-review', id],
     queryFn: () => api(`/api/bank-sessions/${id}/review`),
@@ -65,7 +67,7 @@ export function BankingReviewPage() {
       <div>
         <h1 className="text-xl font-semibold">{s.name}</h1>
         <p className="text-xs text-muted-foreground">
-          {s.org_name} · <span className="font-medium text-foreground">{s.bank_account}</span> · {s.files.statement}
+          {s.org_name} · <span className="font-medium text-foreground">{s.bank_account}</span> · {s.source === 'zoho' ? 'read from Zoho Books' : s.files.statement}
           {s.files.invoices ? ` · invoices: ${s.files.invoices}` : ''}{s.files.bills ? ` · bills: ${s.files.bills}` : ''}
         </p>
       </div>
@@ -75,7 +77,7 @@ export function BankingReviewPage() {
         <Stat label="To map" value={st.to_map ?? 0} sub={`${st.high_suggestions ?? 0} high-confidence`} tone="medium" />
         <Stat label="Approved" value={st.approved ?? 0} />
         <Stat label="Skipped" value={st.skipped ?? 0} />
-        <Stat label="Exported" value={st.exported ?? 0} />
+        {s.source === 'zoho' ? <Stat label="Posted to Zoho" value={st.posted ?? 0} sub={st.exported ? `${st.exported} on sheets` : undefined} /> : <Stat label="Exported" value={st.exported ?? 0} />}
       </div>
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
       {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
@@ -83,12 +85,18 @@ export function BankingReviewPage() {
         { value: 'map', label: 'To map', count: open.length },
         { value: 'matches', label: 'Invoices and bills', count: data.matches.length },
         { value: 'done', label: 'Approved / skipped', count: done.length },
+        ...(s.source === 'zoho' ? [{ value: 'zoho' as Tab, label: 'Post to Zoho' }] : []),
         { value: 'export', label: 'Zoho sheets' },
         { value: 'rules', label: 'Saved rules' },
       ]} />
       {tab === 'map' && <MapTab sid={id!} lines={open} data={data} run={run} busy={act.isPending} onMsg={setMsg} />}
       {tab === 'matches' && <MatchesTab sid={id!} matches={data.matches} run={run} busy={act.isPending} />}
       {tab === 'done' && <DoneTab lines={done} data={data} run={run} />}
+      {tab === 'zoho' && (
+        <PostToZoho previewUrl={`/api/bank-sessions/${id}/zoho-preview`} postUrl={`/api/bank-sessions/${id}/zoho-post`} queryKey={['bank-zoho', id]}
+          canPost={can('banking:post')} onPosted={() => qc.invalidateQueries({ queryKey: ['bank-review', id] })}
+          intro="Accepted matches are recorded in Zoho as payments against those invoices or bills, and approved lines are categorized in Zoho Banking. Journals (for example tax payments) stay on the Manual Journals sheet." />
+      )}
       {tab === 'export' && <ExportTab sid={id!} />}
       {tab === 'rules' && <RulesTab clientId={s.client_id} orgId={s.org_id} accounts={data.accounts} categories={data.categories} />}
     </div>
@@ -278,7 +286,7 @@ function MatchesTab({ sid, matches, run, busy }: { sid: string; matches: BankMat
             <div className="text-xs"><Badge tone={confTone(m.confidence)}>{m.score}</Badge> <span className="text-muted-foreground">{m.reason}</span>
               {Number(m.difference) !== 0 && <div className="text-warning">Difference {money(m.difference)}</div>}</div>
             <div className="flex justify-end gap-1">
-              {m.exported ? <Badge tone="neutral">Exported</Badge> : m.status === 'accepted' ? (
+              {m.status === 'posted' ? <Badge tone="high">In Zoho</Badge> : m.exported ? <Badge tone="neutral">Exported</Badge> : m.status === 'accepted' ? (
                 <><Badge tone="high">Accepted</Badge>{can('banking:approve') && <Button size="sm" variant="ghost" onClick={() => run(`/api/bank-matches/${m.id}/reject`)} title="Undo"><RotateCcw className="h-3.5 w-3.5" /></Button>}</>
               ) : (
                 <>
@@ -309,8 +317,8 @@ function DoneTab({ lines, data, run }: { lines: BankLineT[]; data: BankReviewT; 
           <div className="text-right"><Amount v={l.amount} /></div>
           <div className="text-sm">{l.status === 'skipped' ? <span className="text-muted-foreground">Skipped{l.notes ? `: ${l.notes}` : ''}</span> : <>{cat[l.category ?? '']} · <span className="font-medium">{acc[l.account_id ?? 0]}</span>{l.contact ? ` · ${l.contact}` : ''}</>}</div>
           <div className="flex items-center justify-end gap-1">
-            <Badge tone={l.status === 'approved' ? 'high' : 'neutral'}>{l.status === 'approved' ? 'Approved' : l.status === 'exported' ? 'Exported' : 'Skipped'}</Badge>
-            {l.status !== 'exported' && can('banking:approve') && <Button size="sm" variant="ghost" onClick={() => run(`/api/bank-lines/${l.id}/reopen`)} title="Reopen"><RotateCcw className="h-3.5 w-3.5" /></Button>}
+            <Badge tone={l.status === 'approved' || l.status === 'posted' ? 'high' : 'neutral'}>{l.status === 'approved' ? 'Approved' : l.status === 'exported' ? 'Exported' : l.status === 'posted' ? 'In Zoho' : 'Skipped'}</Badge>
+            {l.status !== 'exported' && l.status !== 'posted' && can('banking:approve') && <Button size="sm" variant="ghost" onClick={() => run(`/api/bank-lines/${l.id}/reopen`)} title="Reopen"><RotateCcw className="h-3.5 w-3.5" /></Button>}
           </div>
         </div>
       ))}

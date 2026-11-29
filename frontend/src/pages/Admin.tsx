@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { ZohoAdmin } from '@/components/Zoho'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
@@ -10,6 +12,10 @@ import type { CoaPreviewT, DepositAccountT, ProfileT } from '@/lib/types'
 
 const ACTIONS = ['view', 'prepare', 'approve', 'post']
 const MODS = [['reco', 'Reco'], ['banking', 'Banking'], ['bills', 'Bills']] as const
+const ZOHO_BACK: Record<string, string> = {
+  connected: 'Connected to Zoho Books. Run Sync from Zoho to bring in accounts, bank accounts and vendors.',
+  pick: 'Signed in to Zoho. Pick which Zoho organization this org is.',
+}
 
 export function AdminPage() {
   const { me } = useAuth()
@@ -19,6 +25,13 @@ export function AdminPage() {
   const { data: clients = [] } = useQuery<any[]>({ queryKey: ['clients'], queryFn: () => api('/api/admin/clients') })
   const done = (m: string) => () => { setMsg(m); qc.invalidateQueries(); }
   const fail = (e: Error) => setMsg(e.message)
+  const [params, setParams] = useSearchParams()
+  useEffect(() => {
+    const z = params.get('zoho')
+    if (!z) return
+    setMsg(z === 'error' ? `Zoho: ${params.get('msg') ?? 'sign-in failed'}` : ZOHO_BACK[z] ?? '')
+    setParams({}, { replace: true })
+  }, [params, setParams])
 
   const [firm, setFirm] = useState({ name: me?.firm.name ?? '', logo_url: me?.firm.logo_url ?? '', primary_color: me?.firm.primary_color ?? '#1F4E79' })
   const saveFirm = useMutation({ mutationFn: () => api('/api/admin/firm', { method: 'PATCH', body: firm }), onSuccess: done('Firm branding saved.'), onError: fail })
@@ -56,6 +69,8 @@ export function AdminPage() {
           </div>
         </CardContent>
       </Card>
+
+      <ZohoAdmin clients={clients} onMsg={setMsg} />
 
       <Card>
         <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Firm admins have every permission. For members, tick what they may do per client.</span></CardHeader>

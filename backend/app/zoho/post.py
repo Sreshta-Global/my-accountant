@@ -1,0 +1,300 @@
+"""Write approved work to Zoho Books, once.
+
+Banking (session read from Zoho, so every line has its uncategorized transaction id):
+  accepted match, credit -> invoices   categorize as a customer payment applied to those invoices
+  accepted match, debit  -> bills      categorize as a vendor payment applied to those bills
+  approved line, expense               categorize as an expense to the chosen account
+  approved line, other income / transfer / drawings / contribution
+                                       categorize as that transaction type against the chosen account
+  tax payments and other journals stay on the Manual Journals sheet (Zoho can't categorize to a journal)
+Bills:
+  with a vendor     create the bill, then attach the file
+  without a vendor  create the expense, then attach the file as its receipt
+
+Every write is a ZohoPost row, committed as "posting" before the call. A unique index allows one
+live row per (entity, action), so nothing is posted twice, even after a crash or a double click.
+If Zoho gives no answer, the row stays "posting" and must be checked in Zoho before it is cleared.
+"""
+
+from __future__ import annotations
+
+import mimetypes
+from dataclasses import dataclass, field
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.audit import audit
+from app.core.db import set_tenant
+from app.core.storage import storage
+from app.export.zoho_banking import MODE
+from app.models import (BankLine, BankMatch, BankOpenItem, BankSession, Bill, DepositAccount, LedgerAccount, Upload, User, Vendor,
+                        ZohoPost)
+from app.zoho.client import ZohoClient, ZohoError
+
+CATEGORIZE = {  # category -> (Zoho transaction_type, money flows from the other account into the bank?)
+    "other_income": ("other_income", True),
+    "transfer_in": ("transfer_fund", True),
+    "transfer_out": ("transfer_fund", False),
+    "owner_contribution": ("owner_contribution", True),
+    "owner_drawings": ("owner_drawings", False),
+}
+
+
+@dataclass
+class Item:
+    ref: str
+    entity_type: str
+    entity_id: int
+    action: str
+    label: str
+    amount: Decimal
+    path: str = ""
+    body: dict = field(default_factory=dict)
+    problem: str | None = None
+    attach: tuple | None = None  # (path template with {id}, field name, upload id)
+    done: dict | None = None  # an earlier post of the same thing
+
+    def out(self) -> dict:
+        return {"ref": self.ref, "action": self.action, "label": self.label, "amount": str(self.amount), "problem": self.problem,
+                "posted": self.done, "attach": bool(self.attach)}
+
+
+def _f(d: Decimal) -> float:
+    return float(Decimal(d).quantize(Decimal("0.01")))
+
+
+def _existing(db: Session, etype: str, eid: int) -> dict | None:
+    p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid,
+                                         ZohoPost.status.in_(("posting", "posted")), ZohoPost.action != "attach"))
+    return {"status": p.status, "zoho_id": p.zoho_id, "at": p.created_at.isoformat()} if p else None
+
+
+# ---- banking ---------------------------------------------------------------------------
+def bank_plan(db: Session, s: BankSession) -> list[Item]:
+    bank = db.get(DepositAccount, s.bank_account_id)
+    lines = {l.id: l for l in db.scalars(select(BankLine).where(BankLine.session_id == s.id))}
+    items = {i.id: i for i in db.scalars(select(BankOpenItem).where(BankOpenItem.session_id == s.id))}
+    accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == s.org_id))}
+    vendors = {v.name: v for v in db.scalars(select(Vendor).where(Vendor.org_id == s.org_id, Vendor.is_active))}
+    out: list[Item] = []
+    no_bank = None if bank and bank.external_account_id else "The bank account has no Zoho id; run Sync from Zoho in Admin"
+    from_file = None if s.source == "zoho" else "This session was read from a file; start it from Zoho to post directly, or use the sheets"
+    matches = db.scalars(select(BankMatch).where(BankMatch.session_id == s.id, BankMatch.status.in_(("accepted", "posted")),
+                                                 BankMatch.export_id.is_(None)).order_by(BankMatch.id)).all()
+    in_match = set()
+    for m in matches:
+        in_match.update(m.line_ids)
+        ls, its = [lines[i] for i in m.line_ids], [items[i] for i in m.item_ids]
+        kind = "customerpayments" if m.kind == "INV" else "vendorpayments"
+        it = Item(f"match:{m.id}", "bank_match", m.id, kind, f"{', '.join(i.number or '?' for i in its)} · {its[0].party if its else ''}",
+                  sum((abs(l.amount) for l in ls), Decimal(0)))
+        it.done = _existing(db, "bank_match", m.id)
+        it.problem = from_file or no_bank
+        if not it.problem and len(ls) != 1:
+            it.problem = "Several bank lines in one match can't be posted through Zoho; use the Payments sheet"
+        elif not it.problem and (len({i.party_external_id for i in its}) != 1 or any(not i.external_id for i in its)):
+            it.problem = "The documents belong to different parties"
+        if not it.problem:
+            l = ls[0]
+            remaining, alloc = abs(l.amount), []
+            for k, i in enumerate(its):
+                a = remaining if k == len(its) - 1 else min(i.amount, remaining)
+                alloc.append((i, a))
+                remaining -= a
+            doc = "invoices" if m.kind == "INV" else "bills"
+            body = {"amount": _f(abs(l.amount)), "date": l.date.isoformat(), "payment_mode": MODE.get(l.channel or "", "Bank Transfer"),
+                    "reference_number": (l.party_ref or l.reference or "")[:50], "description": (l.narration or "")[:500],
+                    doc: [{f"{doc[:-1]}_id": i.external_id, "amount_applied": _f(a)} for i, a in alloc if a > 0]}
+            if m.kind == "INV":
+                body.update(customer_id=its[0].party_external_id, account_id=bank.external_account_id)
+            else:
+                body.update(vendor_id=its[0].party_external_id, paid_through_account_id=bank.external_account_id)
+            it.path, it.body = f"/banktransactions/uncategorized/{l.external_id}/categorize/{kind}", body
+        out.append(it)
+    for l in sorted(lines.values(), key=lambda x: (x.date or 0, x.id)):
+        if l.id in in_match or l.status not in ("approved", "posted") or l.export_id:
+            continue
+        acc = accounts.get(l.account_id)
+        it = Item(f"line:{l.id}", "bank_line", l.id, l.category or "", f"{l.party or l.narration or ''}"[:80], abs(l.amount))
+        it.done = _existing(db, "bank_line", l.id)
+        it.problem = from_file or no_bank or (None if acc and acc.external_account_id else "The account has no Zoho id; run Sync from Zoho")
+        base = {"date": l.date.isoformat() if l.date else None, "amount": _f(abs(l.amount)),
+                "reference_number": (l.party_ref or l.reference or "")[:50], "description": (l.narration or "")[:500]}
+        if it.problem:
+            pass
+        elif l.category == "expense":
+            it.action = "expense"
+            body = {**base, "account_id": acc.external_account_id, "paid_through_account_id": bank.external_account_id}
+            v = vendors.get(l.contact or "")
+            if v and v.external_contact_id:
+                body["vendor_id"] = v.external_contact_id
+            it.path, it.body = f"/banktransactions/uncategorized/{l.external_id}/categorize/expenses", body
+        elif l.category in CATEGORIZE:
+            ttype, inward = CATEGORIZE[l.category]
+            it.action = ttype
+            body = {**base, "transaction_type": ttype,
+                    "from_account_id": acc.external_account_id if inward else bank.external_account_id,
+                    "to_account_id": bank.external_account_id if inward else acc.external_account_id}
+            it.path, it.body = f"/banktransactions/uncategorized/{l.external_id}/categorize", body
+        else:
+            it.problem = "Post this one with the Manual Journals sheet: Zoho can't categorize a bank line as a journal"
+        out.append(it)
+    return out
+
+
+# ---- bills ------------------------------------------------------------------------------
+def tax_ids(z: ZohoClient) -> dict:
+    """{("intra"|"inter", rate): tax_id} from the org's Zoho taxes."""
+    out = {}
+    for t in z.get_all("/settings/taxes", "taxes"):
+        try:
+            rate = Decimal(str(t.get("tax_percentage"))).normalize()
+        except Exception:  # noqa: BLE001
+            continue
+        kind = (t.get("tax_specific_type") or "").lower()
+        if t.get("tax_type") == "tax_group":
+            out.setdefault(("intra", rate), t["tax_id"])
+        elif kind == "igst" or (t.get("tax_name") or "").upper().startswith("IGST"):
+            out.setdefault(("inter", rate), t["tax_id"])
+    return out
+
+
+def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
+    out = []
+    org_id = bills[0].org_id if bills else None
+    accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == org_id))}
+    vendors = {v.id: v for v in db.scalars(select(Vendor).where(Vendor.org_id == org_id))}
+    deps = {d.id: d for d in db.scalars(select(DepositAccount).where(DepositAccount.org_id == org_id))}
+    for b in bills:
+        action = "bill" if b.vendor_id else "expense"
+        v = vendors.get(b.vendor_id) if b.vendor_id else None
+        it = Item(f"bill:{b.id}", "bill", b.id, action, f"{b.bill_no or b.filename} · {v.name if v else 'expense'}", b.total or Decimal(0))
+        it.done = _existing(db, "bill", b.id)
+        acc = accounts.get(b.account_id)
+        if b.status not in ("approved", "posted") or b.export_id:
+            it.problem = "Approve it first" if b.status == "draft" else "Already in an import sheet"
+        elif not acc or not acc.external_account_id:
+            it.problem = "The account has no Zoho id; run Sync from Zoho"
+        elif v and not v.external_contact_id:
+            it.problem = "The vendor has no Zoho id; run Sync from Zoho"
+        elif not v and not (deps.get(b.paid_through_id) and deps[b.paid_through_id].external_account_id):
+            it.problem = "Paid Through has no Zoho id; run Sync from Zoho"
+        out.append(it)
+        if it.problem:
+            continue
+        lines = []
+        for ln in b.lines or []:
+            rate = Decimal(str(ln.get("rate") or 0)).normalize()
+            tid = None
+            if rate:
+                tid = (taxes or {}).get(("inter" if b.inter_state else "intra", rate))
+                if not tid:
+                    it.problem = f"No Zoho tax found for {'IGST' if b.inter_state else 'GST'} {rate}% (Settings › Taxes)"
+                    break
+            line = {"account_id": acc.external_account_id, "description": (b.supplier_name or b.filename or "")[:200],
+                    "rate": float(Decimal(ln["taxable"])), "quantity": 1}
+            if tid:
+                line["tax_id"] = tid
+            lines.append(line)
+        if it.problem:
+            continue
+        if v:
+            it.path = "/bills"
+            it.body = {"vendor_id": v.external_contact_id, "bill_number": b.bill_no, "date": b.bill_date.isoformat(),
+                       "due_date": (b.due_date or b.bill_date).isoformat(), "is_inclusive_tax": False, "line_items": lines,
+                       "adjustment": _f(b.adjustment or 0), "adjustment_description": "Round off", "notes": b.notes or ""}
+            it.attach = ("/bills/{id}/attachment", "attachment", b.upload_id) if b.upload_id else None
+        else:
+            it.path = "/expenses"
+            it.body = {"account_id": acc.external_account_id, "paid_through_account_id": deps[b.paid_through_id].external_account_id,
+                       "date": b.bill_date.isoformat(), "amount": _f(b.total), "is_inclusive_tax": True,
+                       "reference_number": b.bill_no or "", "description": (b.notes or b.supplier_name or b.filename or "")[:500]}
+            if lines and lines[0].get("tax_id"):
+                it.body["tax_id"] = lines[0]["tax_id"]
+            if b.vendor_gstin:
+                it.body["gst_no"] = b.vendor_gstin
+            it.attach = ("/expenses/{id}/receipt", "receipt", b.upload_id) if b.upload_id else None
+    return out
+
+
+# ---- executing -------------------------------------------------------------------------
+def _zoho_id(d: dict) -> str | None:
+    for k, idk in (("customerpayment", "payment_id"), ("vendorpayment", "payment_id"), ("expense", "expense_id"),
+                   ("bill", "bill_id"), ("banktransaction", "transaction_id")):
+        if isinstance(d.get(k), dict) and d[k].get(idk):
+            return str(d[k][idk])
+    return None
+
+
+def _commit(db: Session, firm_id: int, platform: bool) -> None:
+    db.commit()
+    set_tenant(db, firm_id, platform)
+
+
+def execute(db: Session, z: ZohoClient, items: list[Item], *, user: User, client_id: int, org_id: int, firm_id: int,
+            platform: bool, on_posted) -> list[dict]:
+    """Post the given items one by one. on_posted(item, zoho_id) marks the app's own row."""
+    results = []
+    for it in items:
+        if it.problem or it.done:
+            results.append({**it.out(), "result": "skipped", "message": it.problem or "Already posted"})
+            continue
+        rec = ZohoPost(firm_id=firm_id, client_id=client_id, org_id=org_id, entity_type=it.entity_type, entity_id=it.entity_id,
+                       action=it.action, request={"path": it.path, "body": it.body}, status="posting", posted_by=user.id)
+        db.add(rec)
+        try:
+            _commit(db, firm_id, platform)
+        except IntegrityError:  # someone else is posting it right now
+            db.rollback()
+            set_tenant(db, firm_id, platform)
+            results.append({**it.out(), "result": "skipped", "message": "Already being posted"})
+            continue
+        try:
+            d = z.post(it.path, it.body)
+        except ZohoError as e:
+            rec.status, rec.error = "failed", str(e)[:2000]
+            audit(db, user, "zoho.post_failed", it.entity_type, it.entity_id, client_id=client_id, org_id=org_id,
+                  after={"action": it.action, "error": rec.error})
+            _commit(db, firm_id, platform)
+            results.append({**it.out(), "result": "failed", "message": str(e)})
+            continue
+        except httpx.HTTPError as e:  # no answer: Zoho may or may not have it
+            rec.error = f"No answer from Zoho ({type(e).__name__}). Check in Zoho before posting again."
+            _commit(db, firm_id, platform)
+            results.append({**it.out(), "result": "unknown", "message": rec.error})
+            continue
+        rec.status, rec.zoho_id = "posted", _zoho_id(d)
+        rec.response = {"message": d.get("message"), "zoho_id": rec.zoho_id}
+        on_posted(it, rec.zoho_id)
+        audit(db, user, "zoho.post", it.entity_type, it.entity_id, client_id=client_id, org_id=org_id,
+              after={"action": it.action, "zoho_id": rec.zoho_id, "amount": it.amount})
+        _commit(db, firm_id, platform)
+        res = {**it.out(), "result": "posted", "zoho_id": rec.zoho_id, "message": d.get("message")}
+        if it.attach and rec.zoho_id:
+            res["attachment"] = _attach(db, z, it, rec.zoho_id, user=user, client_id=client_id, org_id=org_id, firm_id=firm_id, platform=platform)
+        results.append(res)
+    return results
+
+
+def _attach(db, z, it: Item, zoho_id: str, *, user, client_id, org_id, firm_id, platform) -> str:
+    tmpl, fld, upload_id = it.attach
+    up = db.get(Upload, upload_id)
+    rec = ZohoPost(firm_id=firm_id, client_id=client_id, org_id=org_id, entity_type=it.entity_type, entity_id=it.entity_id,
+                   action="attach", request={"path": tmpl.format(id=zoho_id), "file": up.filename}, status="posting", posted_by=user.id)
+    db.add(rec)
+    _commit(db, firm_id, platform)
+    mime = mimetypes.guess_type(up.filename)[0] or "application/octet-stream"
+    try:
+        z.post(tmpl.format(id=zoho_id), files={fld: (Path(up.filename).name, storage.path(up.storage_key).read_bytes(), mime)})
+        rec.status, rec.zoho_id = "posted", zoho_id
+        msg = "attached"
+    except (ZohoError, httpx.HTTPError) as e:
+        rec.status, rec.error = "failed", str(e)[:2000]
+        msg = f"entry created, but the file was not attached: {e}"
+    _commit(db, firm_id, platform)
+    return msg

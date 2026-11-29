@@ -90,6 +90,24 @@ connection in Phase 3. GSTR-2B vs purchase register is drafted on the
   - Outputs: Zoho Bills and Expenses import sheets, and a zip of the files renamed by entry with
     an index, to attach. Exported bills are frozen.
   - Permissions: `bills` view / prepare / approve / post.
+- **Zoho Books API** (Admin › Zoho Books):
+  - Each firm registers its own Server-based client in the Zoho API Console and saves the
+    Client ID and Secret in Admin (the secret and every token are stored encrypted).
+    Redirect URI: `<public_api_url>/api/zoho/callback`. Scopes are least privilege: read
+    masters and open documents; create payments, expenses and bills; categorize bank lines.
+  - Each org connects once (Connect to Zoho, sign in, pick the Zoho organization if several).
+  - Sync from Zoho reads the chart of accounts, bank and credit card accounts (Deposit To /
+    Paid Through) and vendors. Nothing is written to Zoho by a sync.
+  - Banking › New session from Zoho reads a bank account's uncategorized lines and all open
+    invoices and bills live, then matches and suggests as before.
+  - Post to Zoho (banking sessions and bill batches): accepted matches become customer or vendor
+    payments applied to those invoices or bills; approved lines are categorized as expenses,
+    other income, transfers, owner's contribution or drawings; approved bills become Bills (with
+    a vendor) or Expenses, with the file attached. GST is mapped to the org's Zoho taxes.
+    Journals stay on the Manual Journals sheet.
+  - Safety: every write is logged before it is sent and can only be sent once (database-enforced).
+    If Zoho gives no answer, the entry is held until an admin checks Zoho and marks it.
+    The screen asks to post one entry first. Posted entries are frozen.
 - **Chart of Accounts**: uploading Zoho's export in Admin fills the Deposit To list and keeps
   the org's full ledger list for Banking and Bills.
 - **Background jobs**: matching runs as a job with progress; in-process locally,
@@ -142,7 +160,7 @@ Seeded sign-ins (password `ChangeMe-2026!`, change before sharing):
 
 Or everything in Docker: `docker compose up --build`.
 
-Tests: `cd backend && python -m pytest -q` (creates and drops `my_accountant_test`).
+Tests: `cd backend && python -m pytest -q` (creates and drops `my_accountant_test`; Zoho is a stand-in, nothing is sent).
 
 ## Layout
 
@@ -157,7 +175,8 @@ backend/
   app/bills/      bill reader (PDF text, OCR), field extraction, vendor/account suggestions, checks
   app/export/     Zoho Customer Payments sheet; banking sheets; Bills and Expenses sheets, files zip
   app/jobs/       job runner (thread locally, Celery in production)
-  app/api/        auth, admin, files/profiles/rules, reco, banking, bills, audit
+  app/zoho/       Zoho Books API client (OAuth, paging, refresh), sync, posting plan and execution
+  app/api/        auth, admin, files/profiles/rules, reco, banking, bills, zoho, audit
   alembic/        migrations (0001 creates schema, row-level security and role grants; 0002, 0003 add to it)
   scripts/        create_db.sh, seed.py, Horizon fixture builder and benchmark
 frontend/         React + TypeScript + Tailwind (shadcn-style components)
@@ -170,4 +189,5 @@ frontend/         React + TypeScript + Tailwind (shadcn-style components)
 - Profile builder screen (the API is there: `/api/uploads/{id}/columns`, `/api/profiles/test`).
 - Banking: test one import of each sheet in Zoho, and add layouts for the banks clients use.
 - Bills: one test import of each sheet in Zoho; more sample bills to tune the reader.
-- Phase 3: Zoho API, so bank lines and bills post directly and bill files are attached.
+- Zoho API: first live connection and one post of each kind (payment, expense, bill with file)
+  to confirm Zoho's field names on a real org.

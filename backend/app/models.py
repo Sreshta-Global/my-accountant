@@ -336,8 +336,9 @@ class BankSession(Base):
     # The Zoho bank account this statement belongs to (Deposit To / Paid Through on every output).
     bank_account_id: Mapped[int] = mapped_column(ForeignKey("deposit_accounts.id"))
     bank_account: Mapped[str] = mapped_column(String(200))
-    statement_upload_id: Mapped[int] = mapped_column(ForeignKey("uploads.id"))
-    statement_profile_id: Mapped[int] = mapped_column(ForeignKey("source_profiles.id"))
+    source: Mapped[str] = mapped_column(String(10), default="file", server_default="file")  # file | zoho
+    statement_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
+    statement_profile_id: Mapped[int | None] = mapped_column(ForeignKey("source_profiles.id"))
     invoices_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
     invoices_profile_id: Mapped[int | None] = mapped_column(ForeignKey("source_profiles.id"))
     bills_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
@@ -367,6 +368,8 @@ class BankOpenItem(Base):
     party: Mapped[str | None] = mapped_column(String(200))
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))  # balance due
     total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    external_id: Mapped[str | None] = mapped_column(String(60))  # Zoho invoice_id / bill_id
+    party_external_id: Mapped[str | None] = mapped_column(String(60))  # Zoho customer_id / vendor_id
 
 
 class BankMatch(Base):
@@ -408,6 +411,7 @@ class BankLine(Base):
     channel: Mapped[str | None] = mapped_column(String(20))  # UPI | NEFT | RTGS | IMPS | CHEQUE | ...
     party: Mapped[str | None] = mapped_column(String(200))
     party_ref: Mapped[str | None] = mapped_column(String(120))  # UPI ID / UTR / RRN
+    external_id: Mapped[str | None] = mapped_column(String(60))  # Zoho uncategorized transaction_id
     # Mapping (for lines not settled by a match)
     category: Mapped[str | None] = mapped_column(String(30))
     account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
@@ -567,6 +571,66 @@ class BillMemory(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+# ---- Zoho Books connection -------------------------------------------------------------
+class ZohoApp(Base):
+    """A firm's Zoho API client (api-console.zoho.in > Server-based Application). The secret is stored encrypted."""
+
+    __tablename__ = "zoho_apps"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), unique=True)
+    data_center: Mapped[str] = mapped_column(String(10), default="in")  # in | com | eu | au | jp | ca | sa | uk
+    client_id: Mapped[str] = mapped_column(String(120))
+    client_secret_enc: Mapped[str] = mapped_column(Text)
+    redirect_uri: Mapped[str] = mapped_column(String(300))
+    updated_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ZohoConnection(Base):
+    """An org's link to one Zoho Books organization. Tokens are stored encrypted."""
+
+    __tablename__ = "zoho_connections"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), unique=True)
+    status: Mapped[str] = mapped_column(String(20), default="pick_org")  # pick_org | connected | error
+    api_domain: Mapped[str] = mapped_column(String(120))  # e.g. https://www.zohoapis.in
+    accounts_domain: Mapped[str] = mapped_column(String(120))  # e.g. https://accounts.zoho.in
+    refresh_token_enc: Mapped[str] = mapped_column(Text)
+    access_token_enc: Mapped[str | None] = mapped_column(Text)
+    access_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    zoho_org_id: Mapped[str | None] = mapped_column(String(40))
+    zoho_org_name: Mapped[str | None] = mapped_column(String(200))
+    choices: Mapped[list | None] = mapped_column(JSON)  # organizations this sign-in can see
+    last_sync: Mapped[dict | None] = mapped_column(JSON)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    connected_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ZohoPost(Base):
+    """Every write to Zoho. One live row per (entity, action): a second post of the same thing is refused.
+    status: posting (sent, answer not yet stored) | posted | failed."""
+
+    __tablename__ = "zoho_posts"
+    __table_args__ = (Index("uq_zoho_posts_live", "entity_type", "entity_id", "action", unique=True,
+                            postgresql_where="status in ('posting', 'posted')"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    entity_type: Mapped[str] = mapped_column(String(30))  # bank_line | bank_match | bill
+    entity_id: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(40))
+    request: Mapped[dict | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(10), default="posting")
+    zoho_id: Mapped[str | None] = mapped_column(String(60))
+    response: Mapped[dict | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    posted_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 # Tables protected by row-level security on firm_id (see the initial migration).
 RLS_TABLES = (
     "clients",
@@ -593,6 +657,9 @@ RLS_TABLES = (
     "bill_exports",
     "bills",
     "bill_memory",
+    "zoho_apps",
+    "zoho_connections",
+    "zoho_posts",
 )
 # Built-in rows (firm_id null) are readable by every firm.
 RLS_SHARED_TABLES = ("source_profiles", "rule_sets")

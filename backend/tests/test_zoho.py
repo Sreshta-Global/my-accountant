@@ -1,0 +1,391 @@
+"""Zoho Books: firm API client, connecting an org, syncing masters, banking from Zoho and posting, all against a stand-in Zoho."""
+
+import json
+import time
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.zoho import client as zc
+
+PW = "ChangeMe-2026!"
+API = "https://www.zohoapis.in/books/v3"
+BUYER = "29AAKFH1234M1Z4"
+ZORG = "900001"
+
+SHEET_BILL = f"""Tax Invoice,,
+Cloud Hosting Co,,
+GSTIN,27AAJCA1234B1Z9,
+Bill to GSTIN,{BUYER},
+Invoice Number,CH-2026-889,
+Invoice Date,2026-10-03,
+Description,Hosting October,
+Subtotal,2500.00,
+IGST 18%,450.00,
+Total Amount,2950.00,
+"""
+CAFE = """Hotel Annapoorna,,
+Bill No,7781,
+Date,2026-10-05,
+Meals for staff meeting,,
+Sub Total,1000.00,
+Grand Total,1050.00,
+"""
+
+
+class FakeZoho:
+    """Just enough of Zoho Books for the app: OAuth, lists with paging, categorize, bills, expenses, attachments."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, str, dict, object]] = []
+        self.fail_once_401 = {"/chartofaccounts"}
+        self.refreshes = 0
+        self.down = False
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        url = req.url
+        q = {k: v for k, v in url.params.items()}
+        path = url.path
+        body = None
+        if req.method == "POST" and req.headers.get("content-type", "").startswith("application/json"):
+            body = json.loads(req.content)
+        elif req.method == "POST" and "multipart" in req.headers.get("content-type", ""):
+            body = req.content
+        if self.down and url.host == "www.zohoapis.in":
+            raise httpx.ConnectError("down")  # no answer at all
+        self.calls.append((req.method, path, q, body))
+        if url.host == "accounts.zoho.in":
+            if path == "/oauth/v2/token" and q.get("grant_type") == "authorization_code":
+                if q.get("code") != "good-code" or q.get("client_secret") != "s3cret":
+                    return httpx.Response(200, json={"error": "invalid_code"})
+                return httpx.Response(200, json={"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 3600,
+                                                 "api_domain": "https://www.zohoapis.in"})
+            if path == "/oauth/v2/token" and q.get("grant_type") == "refresh_token":
+                self.refreshes += 1
+                return httpx.Response(200, json={"access_token": f"at-r{self.refreshes}", "expires_in": 3600})
+            if path == "/oauth/v2/token/revoke":
+                return httpx.Response(200, json={"status": "success"})
+            return httpx.Response(404, json={"error": "nope"})
+        assert url.host == "www.zohoapis.in", url
+        assert req.headers["authorization"].startswith("Zoho-oauthtoken ")
+        p = path.removeprefix("/books/v3")
+        if p in self.fail_once_401:
+            self.fail_once_401.discard(p)
+            return httpx.Response(401, json={"code": 57, "message": "You are not authorized to perform this operation"})
+        if p == "/organizations":
+            return ok(organizations=[{"organization_id": ZORG, "name": "Zoho Test Co", "gst_no": BUYER}])
+        assert q.get("organization_id") == ZORG, (p, q)
+        if req.method == "GET":
+            return self.get(p, q)
+        return self.post(p, q, body)
+
+    def get(self, p, q):
+        page = int(q.get("page", 1))
+        if p == "/chartofaccounts":
+            rows = [acc("B1", "HDFC Bank", "bank"), acc("A1", "Bank Fees and Charges", "expense"), acc("A2", "Interest Income", "other_income"),
+                    acc("A3", "IT and Internet Expenses", "expense"), acc("A4", "Staff Welfare", "expense"), acc("A5", "Petty Cash", "cash"),
+                    acc("A6", "Rent Expense", "expense")]
+            # two pages, to prove paging
+            return ok(chartofaccounts=rows[:4] if page == 1 else rows[4:], page_context={"has_more_page": page == 1})
+        if p == "/bankaccounts":
+            return ok(bankaccounts=[{"account_id": "B1", "account_name": "HDFC Bank", "account_type": "bank", "is_active": True,
+                                     "uncategorized_transactions": 3, "balance": 100000}], page_context={"has_more_page": False})
+        if p == "/contacts":
+            assert q.get("contact_type") == "vendor"
+            return ok(contacts=[{"contact_id": "V1", "contact_name": "Cloud Hosting Co", "gst_no": "27AAJCA1234B1Z9", "status": "active",
+                                 "gst_treatment": "business_gst"},
+                                {"contact_id": "V2", "contact_name": "Shree Rentals", "status": "active"}], page_context={"has_more_page": False})
+        if p == "/banktransactions":
+            assert q.get("account_id") == "B1" and q.get("filter_by") == "Status.Uncategorized"
+            return ok(banktransactions=[
+                {"transaction_id": "T1", "date": "2026-10-05", "amount": 11800, "debit_or_credit": "credit",
+                 "description": "NEFT CR-HDFC0000123-ACME TRADING PVT LTD-HORIZON-N1234567890 INV-101"},
+                {"transaction_id": "T2", "date": "2026-10-08", "amount": 17.70, "debit_or_credit": "debit",
+                 "description": "SMS CHARGES FOR SEP 2026"},
+                {"transaction_id": "T3", "date": "2026-10-10", "amount": 412, "debit_or_credit": "credit",
+                 "description": "CREDIT INTEREST CAPITALISED"}], page_context={"has_more_page": False})
+        if p == "/invoices":
+            inv = {"invoice_id": "I1", "invoice_number": "INV-101", "customer_name": "Acme Trading Pvt Ltd", "customer_id": "C1",
+                   "date": "2026-09-28", "total": 11800, "balance": 11800}
+            paid = {"invoice_id": "I0", "invoice_number": "INV-099", "customer_name": "Paid", "customer_id": "C9", "date": "2026-09-01",
+                    "total": 500, "balance": 0}
+            # the same invoice under two filters is read once
+            rows = [inv, paid] if q.get("filter_by") in ("Status.Unpaid", "Status.OverDue") else []
+            return ok(invoices=rows, page_context={"has_more_page": False})
+        if p == "/bills":
+            return ok(bills=[], page_context={"has_more_page": False})
+        if p == "/settings/taxes":
+            return ok(taxes=[{"tax_id": "TG18", "tax_name": "GST18", "tax_percentage": 18, "tax_type": "tax_group"},
+                             {"tax_id": "TG5", "tax_name": "GST5", "tax_percentage": 5, "tax_type": "tax_group"},
+                             {"tax_id": "TI18", "tax_name": "IGST18", "tax_percentage": 18.0, "tax_type": "tax", "tax_specific_type": "igst"},
+                             {"tax_id": "TC9", "tax_name": "CGST9", "tax_percentage": 9, "tax_type": "tax", "tax_specific_type": "cgst"}],
+                      page_context={"has_more_page": False})
+        return httpx.Response(404, json={"code": 5, "message": f"Invalid URL {p}"})
+
+    def post(self, p, q, body):
+        if p.endswith("/categorize/customerpayments"):
+            return ok(message="The payment has been recorded", customerpayment={"payment_id": "P1"})
+        if p.endswith("/categorize/expenses"):
+            return ok(message="The expense has been recorded", expense={"expense_id": "E1"})
+        if p.endswith("/categorize"):
+            return ok(message="The transaction has been categorized", banktransaction={"transaction_id": "T3"})
+        if p == "/bills":
+            return ok(message="The bill has been created", bill={"bill_id": "BL1"})
+        if p == "/expenses":
+            return ok(message="The expense has been recorded", expense={"expense_id": "EX1"})
+        if p.endswith("/attachment") or p.endswith("/receipt"):
+            return ok(message="The attachment has been added")
+        return httpx.Response(404, json={"code": 5, "message": f"Invalid URL {p}"})
+
+    def posts(self, contains: str):
+        return [c for c in self.calls if c[0] == "POST" and contains in c[1]]
+
+
+def ok(**kw):
+    return httpx.Response(200, json={"code": 0, "message": "success", **kw})
+
+
+def acc(i, name, t):
+    return {"account_id": i, "account_name": name, "account_type": t, "is_active": True}
+
+
+@pytest.fixture(scope="module")
+def zoho():
+    fake = FakeZoho()
+    zc.TRANSPORT = httpx.MockTransport(fake)
+    yield fake
+    zc.TRANSPORT = None
+
+
+@pytest.fixture(scope="module")
+def c():
+    return TestClient(app)
+
+
+def login(c, email):
+    r = c.post("/api/auth/login", json={"email": email, "password": PW})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+@pytest.fixture(scope="module")
+def admin(c):
+    return login(c, "admin@sreshta.local")
+
+
+@pytest.fixture(scope="module")
+def staff(c):
+    return login(c, "staff@sreshta.local")
+
+
+@pytest.fixture(scope="module")
+def org(c, admin):
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Zoho Test Co", "gstin": BUYER, "state": "Karnataka"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "Zoho Test Co (Zoho Books)"}).json()["id"]
+    sid = next(u["id"] for u in c.get("/api/admin/users", headers=admin).json() if u["email"] == "staff@sreshta.local")
+    perms = [f"{m}:{a}" for m in ("banking", "bills") for a in ("view", "prepare")]
+    assert c.put(f"/api/admin/users/{sid}/grants", headers=admin, json={"client_id": cid, "permissions": perms}).status_code == 200
+    return {"client": cid, "org": oid}
+
+
+def test_app_settings_and_connect(c, admin, staff, org, zoho):
+    o = org["org"]
+    assert c.post(f"/api/orgs/{o}/zoho/connect", headers=admin).status_code == 400  # no API client yet
+    assert c.put("/api/admin/zoho-app", headers=staff, json={"client_id": "x", "client_secret": "y"}).status_code == 403
+    assert c.put("/api/admin/zoho-app", headers=admin, json={"client_id": "1000.TEST"}).status_code == 400  # secret needed first time
+    assert c.put("/api/admin/zoho-app", headers=admin, json={"data_center": "in", "client_id": "1000.TEST", "client_secret": "s3cret"}).status_code == 200
+    a = c.get("/api/admin/zoho-app", headers=admin).json()
+    assert a["has_secret"] and "client_secret" not in a and a["redirect_uri"].endswith("/api/zoho/callback")
+    # only a firm admin connects
+    assert c.post(f"/api/orgs/{o}/zoho/connect", headers=staff).status_code == 403
+    url = c.post(f"/api/orgs/{o}/zoho/connect", headers=admin).json()["url"]
+    u = urlparse(url)
+    qs = {k: v[0] for k, v in parse_qs(u.query).items()}
+    assert u.netloc == "accounts.zoho.in" and qs["client_id"] == "1000.TEST" and qs["access_type"] == "offline"
+    assert "ZohoBooks.bills.CREATE" in qs["scope"] and "ZohoBooks.fullaccess.all" not in qs["scope"]
+
+    # a forged state is refused; a bad code leaves no connection behind
+    r = c.get("/api/zoho/callback", params={"code": "good-code", "state": "forged"}, follow_redirects=False)
+    assert r.status_code == 303 and "zoho=error" in r.headers["location"]
+    r = c.get("/api/zoho/callback", params={"code": "bad", "state": qs["state"], "accounts-server": "https://accounts.zoho.in"},
+              follow_redirects=False)
+    assert "zoho=error" in r.headers["location"] and "expired" in r.headers["location"]
+    assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "not_connected"
+    # an accounts server that isn't Zoho's is never called
+    r = c.get("/api/zoho/callback", params={"code": "good-code", "state": qs["state"], "accounts-server": "https://evil.example"},
+              follow_redirects=False)
+    assert "zoho=connected" in r.headers["location"]
+    assert not any("evil" in str(x) for x in zoho.calls)
+    st = c.get(f"/api/orgs/{o}/zoho", headers=staff).json()
+    assert (st["status"], st["zoho_org_id"], st["zoho_org_name"]) == ("connected", ZORG, "Zoho Test Co")  # single org picked
+    assert "refresh_token" not in json.dumps(st)
+
+
+def test_sync_masters(c, admin, staff, org, zoho):
+    o = org["org"]
+    r = c.post(f"/api/orgs/{o}/zoho/sync", headers=staff)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["accounts"]["accounts"] == 7 and out["accounts"]["added"] == 7  # both pages
+    assert zoho.refreshes == 1  # the 401 refreshed the token once
+    assert out["bank_accounts"]["added"] == 1 and out["vendors"]["vendors"] == 2 and out["vendors"]["with_gstin"] == 1
+    ledgers = {a["name"]: a for a in c.get(f"/api/admin/orgs/{o}/ledger-accounts", headers=admin).json()}
+    assert ledgers["Interest Income"]["account_type"] == "Other Income"
+    deps = {d["name"]: d for d in c.get(f"/api/admin/orgs/{o}/deposit-accounts", headers=admin).json()}
+    assert deps["HDFC Bank"]["external_account_id"] == "B1"
+    vs = {v["name"]: v for v in c.get(f"/api/orgs/{o}/vendors", headers=admin).json()}
+    assert vs["Cloud Hosting Co"]["gstin"] == "27AAJCA1234B1Z9"
+    # syncing again adds nothing
+    again = c.post(f"/api/orgs/{o}/zoho/sync", headers=admin).json()
+    assert again["accounts"]["added"] == 0 and again["bank_accounts"]["added"] == 0 and again["vendors"]["added"] == 0
+    banks = c.get(f"/api/orgs/{o}/zoho/bank-accounts", headers=admin).json()
+    assert banks == [{"zoho_account_id": "B1", "name": "HDFC Bank", "account_type": "bank", "uncategorized": 3, "balance": 100000,
+                      "bank_account_id": deps["HDFC Bank"]["id"]}]
+    # Petty Cash (a cash account) becomes a Paid Through choice once the admin adds it; it then carries its Zoho id
+    assert c.post(f"/api/admin/orgs/{o}/deposit-accounts", headers=admin, json={"name": "Petty Cash"}).status_code == 200
+    c.post(f"/api/orgs/{o}/zoho/sync", headers=admin)
+    deps = {d["name"]: d for d in c.get(f"/api/admin/orgs/{o}/deposit-accounts", headers=admin).json()}
+    assert deps["Petty Cash"]["external_account_id"] == "A5"
+
+
+def wait(c, h, url):
+    for _ in range(600):
+        s = c.get(url, headers=h).json()
+        if s["status"] in ("ready", "failed"):
+            return s
+        time.sleep(0.1)
+    raise AssertionError("did not finish")
+
+
+def test_banking_from_zoho_and_post(c, admin, staff, org, zoho):
+    o, cid = org["org"], org["client"]
+    bank = c.get(f"/api/orgs/{o}/zoho/bank-accounts", headers=admin).json()[0]["bank_account_id"]
+    r = c.post(f"/api/clients/{cid}/bank-sessions/zoho", headers=admin, json={"org_id": o, "bank_account_id": bank})
+    assert r.status_code == 200, r.text
+    s = wait(c, admin, f"/api/bank-sessions/{r.json()['id']}")
+    assert s["status"] == "ready", s
+    sid = s["id"]
+    assert s["stats"]["load"] == {"lines": 3, "credits": 2, "debits": 1, "open_invoices": 1, "open_bills": 0, "source": "zoho"}
+    rv = c.get(f"/api/bank-sessions/{sid}/review", headers=admin).json()
+    assert [m["items"][0]["number"] for m in rv["matches"]] == ["INV-101"]
+    lines = {l["narration"][:6]: l for l in rv["lines"]}
+    ledgers = {a["name"]: a["id"] for a in c.get(f"/api/admin/orgs/{o}/ledger-accounts", headers=admin).json()}
+    assert lines["SMS CH"]["account_id"] == ledgers["Bank Fees and Charges"]
+    assert lines["CREDIT"]["category"] == "other_income" and lines["CREDIT"]["account_id"] == ledgers["Interest Income"]
+
+    # nothing approved yet: nothing ready
+    pv = c.get(f"/api/bank-sessions/{sid}/zoho-preview", headers=admin).json()
+    assert pv["ready"] == 0
+    assert c.post(f"/api/bank-matches/{rv['matches'][0]['id']}/accept", headers=admin).status_code == 200
+    for l in lines.values():
+        assert c.post(f"/api/bank-lines/{l['id']}/approve", headers=admin).status_code == 200
+    pv = c.get(f"/api/bank-sessions/{sid}/zoho-preview", headers=admin).json()
+    by = {i["ref"].split(":")[0] + ":" + i["action"]: i for i in pv["items"]}
+    assert pv["ready"] == 3 and set(by) == {"match:customerpayments", "line:expense", "line:other_income"}
+
+    # staff can't post
+    assert c.post(f"/api/bank-sessions/{sid}/zoho-post", headers=staff, json={"refs": [by["match:customerpayments"]["ref"]]}).status_code == 403
+    # one first
+    r = c.post(f"/api/bank-sessions/{sid}/zoho-post", headers=admin, json={"refs": [by["match:customerpayments"]["ref"]]})
+    assert r.status_code == 200 and r.json()["posted"] == 1, r.text
+    (call,) = zoho.posts("/categorize/customerpayments")
+    assert call[1].endswith("/banktransactions/uncategorized/T1/categorize/customerpayments")
+    b = call[3]
+    assert (b["customer_id"], b["account_id"], b["amount"], b["date"]) == ("C1", "B1", 11800.0, "2026-10-05")
+    assert b["invoices"] == [{"invoice_id": "I1", "amount_applied": 11800.0}]
+    # never twice, even when asked again
+    r = c.post(f"/api/bank-sessions/{sid}/zoho-post", headers=admin, json={"refs": [by["match:customerpayments"]["ref"]]})
+    assert r.json()["posted"] == 0 and r.json()["results"][0]["message"] == "Already posted"
+    assert len(zoho.posts("/categorize/customerpayments")) == 1
+    # a posted match can't be rejected
+    assert c.post(f"/api/bank-matches/{rv['matches'][0]['id']}/reject", headers=admin).status_code == 409
+
+    # Zoho unreachable: the post stays "posting" and can't be retried until resolved
+    zoho.down = True
+    r = c.post(f"/api/bank-sessions/{sid}/zoho-post", headers=admin, json={"refs": [by["line:expense"]["ref"]]})
+    assert r.json()["results"][0]["result"] == "unknown"
+    zoho.down = False
+    r = c.post(f"/api/bank-sessions/{sid}/zoho-post", headers=admin, json={"refs": [by["line:expense"]["ref"]]})
+    assert r.json()["posted"] == 0 and not zoho.posts("/categorize/expenses")
+    log = c.get(f"/api/orgs/{o}/zoho/posts", headers=admin).json()
+    stuck = next(p for p in log if p["status"] == "posting")
+    assert c.post(f"/api/zoho-posts/{stuck['id']}/resolve", headers=staff, json={"posted_in_zoho": False}).status_code == 403
+    assert c.post(f"/api/zoho-posts/{stuck['id']}/resolve", headers=admin, json={"posted_in_zoho": False}).status_code == 200
+
+    # the rest
+    r = c.post(f"/api/bank-sessions/{sid}/zoho-post", headers=admin, json={"refs": [by["line:expense"]["ref"], by["line:other_income"]["ref"]]})
+    assert r.json()["posted"] == 2, r.text
+    (exp,) = zoho.posts("/categorize/expenses")
+    assert exp[1].endswith("/T2/categorize/expenses") and exp[3]["account_id"] == "A1" and exp[3]["paid_through_account_id"] == "B1"
+    (oi,) = [x for x in zoho.posts("/categorize") if x[1].endswith("/T3/categorize")]
+    assert (oi[3]["transaction_type"], oi[3]["from_account_id"], oi[3]["to_account_id"], oi[3]["amount"]) == ("other_income", "A2", "B1", 412.0)
+    # posted lines are frozen
+    assert c.post(f"/api/bank-lines/{lines['SMS CH']['id']}/reopen", headers=admin).status_code == 409
+    s = c.get(f"/api/bank-sessions/{sid}", headers=admin).json()
+    assert s["stats"]["posted"] == 3
+    acts = {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
+    assert {"zoho.app_update", "zoho.connect", "zoho.sync", "zoho.post", "zoho.post_resolve"} <= acts
+
+
+def test_bills_post_with_attachment(c, admin, staff, org, zoho):
+    o, cid = org["org"], org["client"]
+    files = [("files", ("hosting.csv", SHEET_BILL.encode(), "text/csv")), ("files", ("cafe.csv", CAFE.encode(), "text/csv"))]
+    r = c.post(f"/api/clients/{cid}/bill-batches", headers=staff, data={"org_id": str(o), "name": "Oct"}, files=files)
+    assert r.status_code == 200, r.text
+    b = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")
+    assert b["status"] == "ready", b
+    rv = c.get(f"/api/bill-batches/{b['id']}/review", headers=staff).json()
+    by = {x["filename"]: x for x in rv["bills"]}
+    ledgers = {a["name"]: a["id"] for a in c.get(f"/api/admin/orgs/{o}/ledger-accounts", headers=admin).json()}
+    deps = {d["name"]: d["id"] for d in c.get(f"/api/admin/orgs/{o}/deposit-accounts", headers=admin).json()}
+    keys = ("vendor_id", "account_id", "paid_through_id", "bill_no", "bill_date", "due_date", "inter_state", "lines", "cess", "adjustment",
+            "total", "notes", "duplicate_ok")
+    h, cafe = by["hosting.csv"], by["cafe.csv"]
+    assert h["vendor_id"] and h["inter_state"] is True
+    body = {**{k: h[k] for k in keys}, "account_id": ledgers["IT and Internet Expenses"]}
+    assert c.put(f"/api/bills/{h['id']}", headers=staff, json=body).json()["problems"] == []
+    body = {**{k: cafe[k] for k in keys}, "vendor_id": None, "paid_through_id": deps["Petty Cash"], "account_id": ledgers["Staff Welfare"],
+            "bill_no": "7781", "bill_date": "2026-10-05", "inter_state": False, "total": "1050.00", "lines": [{"taxable": "1000.00", "rate": "5"}]}
+    assert c.put(f"/api/bills/{cafe['id']}", headers=staff, json=body).json()["problems"] == []
+
+    pv = c.get(f"/api/bill-batches/{b['id']}/zoho-preview", headers=admin).json()
+    assert pv["items"] == []  # nothing approved
+    for x in (h, cafe):
+        assert c.post(f"/api/bills/{x['id']}/approve", headers=admin).status_code == 200
+    pv = c.get(f"/api/bill-batches/{b['id']}/zoho-preview", headers=admin).json()
+    assert pv["ready"] == 2 and all(i["attach"] for i in pv["items"])
+    refs = {i["action"]: i["ref"] for i in pv["items"]}
+    assert c.post(f"/api/bill-batches/{b['id']}/zoho-post", headers=staff, json={"refs": [refs["bill"]]}).status_code == 403
+
+    r = c.post(f"/api/bill-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [refs["bill"]]})
+    assert r.json()["posted"] == 1 and r.json()["results"][0]["attachment"] == "attached", r.text
+    (bill,) = [x for x in zoho.posts("/bills") if x[1].endswith("/bills")]
+    bb = bill[3]
+    assert (bb["vendor_id"], bb["bill_number"], bb["date"]) == ("V1", "CH-2026-889", "2026-10-03")
+    assert bb["line_items"] == [{"account_id": "A3", "description": bb["line_items"][0]["description"], "rate": 2500.0, "quantity": 1,
+                                 "tax_id": "TI18"}]
+    (att,) = zoho.posts("/bills/BL1/attachment")
+    assert b'name="attachment"; filename="hosting.csv"' in att[3]
+
+    r = c.post(f"/api/bill-batches/{b['id']}/zoho-post", headers=admin, json={"refs": list(refs.values())})
+    assert r.json()["posted"] == 1  # the bill is not sent again
+    (ex,) = [x for x in zoho.posts("/expenses") if x[1] == "/books/v3/expenses"]
+    assert (ex[3]["account_id"], ex[3]["paid_through_account_id"], ex[3]["amount"], ex[3]["tax_id"]) == ("A4", "A5", 1050.0, "TG5")
+    assert zoho.posts("/expenses/EX1/receipt")
+    rv = c.get(f"/api/bill-batches/{b['id']}/review", headers=admin).json()
+    assert {x["status"] for x in rv["bills"]} == {"posted"}
+    # posted bills are frozen and never go on an import sheet
+    assert c.post(f"/api/bills/{h['id']}/reopen", headers=admin).status_code == 409
+    assert c.post(f"/api/bills/{h['id']}/skip", headers=admin).status_code == 409
+    assert c.post(f"/api/bill-batches/{b['id']}/export", headers=admin, json={"kind": "bills", "format": "csv"}).status_code == 400
+
+
+def test_disconnect(c, admin, org, zoho):
+    o = org["org"]
+    assert c.delete(f"/api/orgs/{o}/zoho", headers=admin).status_code == 200
+    assert zoho.posts("/oauth/v2/token/revoke")
+    assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "not_connected"
+    assert c.post(f"/api/orgs/{o}/zoho/sync", headers=admin).status_code == 502

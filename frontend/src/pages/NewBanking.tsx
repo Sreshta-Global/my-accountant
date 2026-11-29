@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import type { DepositAccountT, LedgerT, ProfileT } from '@/lib/types'
+import type { DepositAccountT, LedgerT, ProfileT, ZohoBankT, ZohoConnT } from '@/lib/types'
 
 type Slot = 'statement' | 'invoices' | 'bills'
 
@@ -25,6 +25,10 @@ export function NewBankingPage() {
   const [name, setName] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const { data: conn } = useQuery<ZohoConnT>({ queryKey: ['zoho', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/zoho`), enabled: !!org })
+  const live = conn?.status === 'connected'
+  const [mode, setMode] = useState<'zoho' | 'files' | null>(null)
+  const from = mode ?? (live ? 'zoho' : 'files')
 
   const ordered = (ps: ProfileT[], first: string) => [...ps].sort((a, b) => Number(!!b.client_id) - Number(!!a.client_id) || Number(b.key === first) - Number(a.key === first))
   const choices: Record<Slot, ProfileT[]> = {
@@ -63,6 +67,8 @@ export function NewBankingPage() {
     }
   }
 
+  if (from === 'zoho' && client && org) return <FromZoho clientId={client.id} orgId={org.id} title={`${client.name} · ${org.name}`} onFiles={() => setMode('files')} />
+
   const slots: [Slot, string, string][] = [
     ['statement', 'Uncategorized bank lines', 'Zoho Books › Banking › the account › Uncategorized › Export (or the bank’s own statement)'],
     ['invoices', 'Open invoices (optional)', 'Zoho Books › Invoices, filtered to unpaid, Export. Credits are matched to these.'],
@@ -73,7 +79,8 @@ export function NewBankingPage() {
     <div className="mx-auto max-w-4xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">New banking session</h1>
-        <p className="text-sm text-muted-foreground">{client?.name} · {org?.name}</p>
+        <p className="text-sm text-muted-foreground">{client?.name} · {org?.name}
+          {live && <> · <button className="cursor-pointer text-primary hover:underline" onClick={() => setMode('zoho')}>read straight from Zoho instead</button></>}</p>
       </div>
       <Card>
         <CardHeader><CardTitle>1. Bank account in Zoho</CardTitle></CardHeader>
@@ -117,6 +124,63 @@ export function NewBankingPage() {
       {err && <p className="text-sm text-danger">{err}</p>}
       <div className="flex justify-end">
         <Button disabled={busy || !ready || !can('banking:prepare')} onClick={submit}>{busy ? 'Uploading…' : 'Read and match'}</Button>
+      </div>
+    </div>
+  )
+}
+
+function FromZoho({ clientId, orgId, title, onFiles }: { clientId: number; orgId: number; title: string; onFiles: () => void }) {
+  const { can, me } = useAuth()
+  const nav = useNavigate()
+  const { data: banks = [], isLoading, error } = useQuery<ZohoBankT[]>({ queryKey: ['zoho-banks', orgId], queryFn: () => api(`/api/orgs/${orgId}/zoho/bank-accounts`) })
+  const [pick, setPick] = useState<string>('')
+  const [name, setName] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const b = banks.find((x) => x.zoho_account_id === pick)
+  async function start() {
+    if (!b?.bank_account_id) return
+    setBusy(true)
+    setErr('')
+    try {
+      const s = await api(`/api/clients/${clientId}/bank-sessions/zoho`, { body: { org_id: orgId, bank_account_id: b.bank_account_id, name: name || null } })
+      nav(`/banking/${s.id}`)
+    } catch (e: any) {
+      setErr(e.message)
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mx-auto max-w-4xl space-y-4">
+      <div>
+        <h1 className="text-xl font-semibold">New banking session from Zoho</h1>
+        <p className="text-sm text-muted-foreground">{title} · <button className="cursor-pointer text-primary hover:underline" onClick={onFiles}>upload exported files instead</button></p>
+      </div>
+      <Card>
+        <CardHeader><CardTitle>Which bank account?</CardTitle><span className="text-xs text-muted-foreground">Its uncategorized lines, and all open invoices and bills, are read from Zoho now. Receipts are matched to invoices and payments to bills.</span></CardHeader>
+        <CardContent className="space-y-2">
+          {isLoading && <p className="text-sm text-muted-foreground">Asking Zoho…</p>}
+          {error && <p className="text-sm text-danger">{(error as Error).message}</p>}
+          {banks.map((x) => (
+            <label key={x.zoho_account_id} className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-sm ${pick === x.zoho_account_id ? 'border-primary bg-primary/5' : 'border-border'}`}>
+              <input type="radio" name="bank" checked={pick === x.zoho_account_id} disabled={!x.bank_account_id} onChange={() => setPick(x.zoho_account_id)} />
+              <span className="font-medium">{x.name}</span>
+              <span className="text-xs text-muted-foreground">{x.account_type?.replace('_', ' ')}</span>
+              <span className="ml-auto text-xs">{x.uncategorized ?? 0} uncategorized</span>
+              {x.balance !== null && <span className="w-32 text-right text-xs tabular-nums text-muted-foreground">balance {Number(x.balance).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>}
+              {!x.bank_account_id && <span className="text-xs text-danger">not synced yet</span>}
+            </label>
+          ))}
+          {banks.some((x) => !x.bank_account_id) && (
+            <p className="flex items-center gap-1 text-xs text-warning"><AlertTriangle className="h-3.5 w-3.5" /> Some accounts are new in Zoho.
+              {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Run Sync from Zoho in Admin</Link> : ' Ask a firm admin to run Sync from Zoho.'}</p>
+          )}
+          <div className="max-w-sm pt-2"><Label>Name</Label><Input value={name} placeholder={b ? `${b.name} · from Zoho` : ''} onChange={(e) => setName(e.target.value)} /></div>
+        </CardContent>
+      </Card>
+      {err && <p className="text-sm text-danger">{err}</p>}
+      <div className="flex justify-end">
+        <Button disabled={busy || !b?.bank_account_id || !can('banking:prepare')} onClick={start}>{busy ? 'Starting…' : 'Read from Zoho and match'}</Button>
       </div>
     </div>
   )

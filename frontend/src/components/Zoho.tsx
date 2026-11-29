@@ -1,0 +1,241 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, Check, RefreshCw, Send, Unplug } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input, Label, Select } from '@/components/ui/input'
+import { api } from '@/lib/api'
+import type { ZohoAppT, ZohoConnT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
+import { fmtDateTime, money } from '@/lib/utils'
+
+const DC_LABEL: Record<string, string> = {
+  in: 'India (zoho.in)', com: 'US (zoho.com)', eu: 'Europe (zoho.eu)', au: 'Australia', jp: 'Japan', ca: 'Canada', sa: 'Saudi Arabia', uk: 'United Kingdom',
+}
+
+// ---- Admin › Zoho Books ----------------------------------------------------------------
+export function ZohoAdmin({ clients, onMsg }: { clients: any[]; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const { data: app } = useQuery<ZohoAppT>({ queryKey: ['zoho-app'], queryFn: () => api('/api/admin/zoho-app') })
+  const [f, setF] = useState({ data_center: 'in', client_id: '', client_secret: '' })
+  useEffect(() => { if (app) setF((x) => ({ ...x, data_center: app.data_center, client_id: app.client_id })) }, [app])
+  const save = useMutation({
+    mutationFn: () => api('/api/admin/zoho-app', { method: 'PUT', body: { ...f, client_secret: f.client_secret || null, redirect_uri: app?.redirect_uri } }),
+    onSuccess: () => { setF({ ...f, client_secret: '' }); onMsg('Zoho API client saved.'); qc.invalidateQueries({ queryKey: ['zoho-app'] }) },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const console_ = f.data_center === 'com' ? 'https://api-console.zoho.com' : `https://api-console.zoho.${f.data_center === 'au' ? 'com.au' : f.data_center}`
+  return (
+    <Card id="zoho">
+      <CardHeader>
+        <CardTitle>Zoho Books</CardTitle>
+        <span className="text-xs text-muted-foreground">Connect each org once. The app then reads the chart of accounts, bank accounts, vendors, uncategorized bank lines and open invoices and bills from Zoho, and posts what you approve.</span>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <div className="space-y-3 rounded-lg border border-border p-3">
+          <div className="text-sm font-medium">1. Your firm's Zoho API client <span className="font-normal text-muted-foreground">(once for the firm)</span></div>
+          <ol className="list-decimal space-y-0.5 pl-5 text-xs text-muted-foreground">
+            <li>Open the <a className="text-primary underline" href={console_} target="_blank" rel="noreferrer">Zoho API Console</a>, signed in as a Zoho Books admin, and choose Add Client › Server-based Applications.</li>
+            <li>Client Name: your firm's name. Homepage URL: <code className="text-foreground">{app?.homepage}</code></li>
+            <li>Authorized Redirect URI: <code className="select-all text-foreground">{app?.redirect_uri}</code></li>
+            <li>Create, then copy the Client ID and Client Secret into the boxes below. The secret is stored encrypted and is never shown again.</li>
+          </ol>
+          <div className="grid gap-3 md:grid-cols-4">
+            <div><Label>Data center</Label>
+              <Select value={f.data_center} onChange={(e) => setF({ ...f, data_center: e.target.value })}>
+                {(app?.data_centers ?? ['in']).map((d) => <option key={d} value={d}>{DC_LABEL[d] ?? d}</option>)}
+              </Select></div>
+            <div><Label>Client ID</Label><Input value={f.client_id} onChange={(e) => setF({ ...f, client_id: e.target.value })} placeholder="1000.XXXX" /></div>
+            <div><Label hint={app?.has_secret ? 'saved; type only to change' : 'required'}>Client Secret</Label>
+              <Input type="password" autoComplete="off" value={f.client_secret} onChange={(e) => setF({ ...f, client_secret: e.target.value })} placeholder={app?.has_secret ? '••••••••' : ''} /></div>
+            <div className="flex items-end"><Button className="w-full" disabled={!f.client_id.trim() || (!app?.has_secret && !f.client_secret) || save.isPending} onClick={() => save.mutate()}>Save</Button></div>
+          </div>
+        </div>
+        <div className="space-y-3">
+          <div className="text-sm font-medium">2. Connect each org</div>
+          {clients.flatMap((c) => c.orgs.map((o: any) => <OrgZoho key={o.id} clientName={c.name} org={o} ready={!!app?.has_secret} onMsg={onMsg} />))}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function OrgZoho({ clientName, org, ready, onMsg }: { clientName: string; org: any; ready: boolean; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const { data: conn } = useQuery<ZohoConnT>({ queryKey: ['zoho', org.id], queryFn: () => api(`/api/orgs/${org.id}/zoho`) })
+  const [pick, setPick] = useState('')
+  const [sync, setSync] = useState<any>(null)
+  const [showLog, setShowLog] = useState(false)
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['zoho', org.id] }); qc.invalidateQueries({ queryKey: ['clients'] }) }
+  const connect = useMutation({
+    mutationFn: () => api<{ url: string }>(`/api/orgs/${org.id}/zoho/connect`, { method: 'POST' }),
+    onSuccess: (r) => { window.location.href = r.url },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const choose = useMutation({
+    mutationFn: () => api(`/api/orgs/${org.id}/zoho/organization`, { body: { zoho_org_id: pick } }),
+    onSuccess: () => { onMsg('Zoho organization linked. Now run Sync from Zoho.'); refresh() },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const doSync = useMutation({
+    mutationFn: () => api(`/api/orgs/${org.id}/zoho/sync`, { method: 'POST' }),
+    onSuccess: (r) => { setSync(r); onMsg(''); refresh(); qc.invalidateQueries({ queryKey: ['deposit', org.id] }) },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const disconnect = useMutation({
+    mutationFn: () => api(`/api/orgs/${org.id}/zoho`, { method: 'DELETE' }),
+    onSuccess: () => { onMsg('Disconnected from Zoho.'); refresh() },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const st = conn?.status ?? 'not_connected'
+  const last = conn?.last_sync
+  return (
+    <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">{clientName}</span><span className="text-muted-foreground">· {org.name}</span>
+        {st === 'connected' && <Badge tone="high">Connected to {conn?.zoho_org_name} ({conn?.zoho_org_id})</Badge>}
+        {st === 'pick_org' && <Badge tone="medium">Pick the Zoho organization</Badge>}
+        {st === 'error' && <Badge tone="low">Needs reconnecting</Badge>}
+        {st === 'not_connected' && <Badge>Not connected</Badge>}
+        <span className="ml-auto flex gap-2">
+          {st === 'connected' && <Button size="sm" disabled={doSync.isPending} onClick={() => doSync.mutate()}><RefreshCw className={doSync.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> {doSync.isPending ? 'Syncing…' : 'Sync from Zoho'}</Button>}
+          <Button size="sm" variant={st === 'connected' ? 'outline' : 'default'} disabled={!ready || connect.isPending} title={ready ? '' : 'Save the API client first'} onClick={() => connect.mutate()}>
+            {st === 'not_connected' ? 'Connect to Zoho' : 'Reconnect'}
+          </Button>
+          {st !== 'not_connected' && <Button size="sm" variant="danger" onClick={() => disconnect.mutate()} title="Disconnect"><Unplug className="h-3.5 w-3.5" /></Button>}
+        </span>
+      </div>
+      {conn?.last_error && <p className="flex items-center gap-1 text-xs text-danger"><AlertTriangle className="h-3.5 w-3.5" /> {conn.last_error}</p>}
+      {st === 'pick_org' && (
+        <div className="flex gap-2">
+          <Select className="h-8 w-96 text-xs" value={pick} onChange={(e) => setPick(e.target.value)}>
+            <option value="">Which Zoho organization is {org.name}?</option>
+            {(conn?.choices ?? []).map((c) => <option key={c.organization_id} value={c.organization_id}>{c.name} · {c.organization_id}{c.gst_no ? ` · GSTIN ${c.gst_no}` : ''}</option>)}
+          </Select>
+          <Button size="sm" disabled={!pick || choose.isPending} onClick={() => choose.mutate()}>Link</Button>
+        </div>
+      )}
+      {sync && (
+        <p className="text-xs"><Check className="mr-1 inline h-3.5 w-3.5 text-success" />
+          {sync.accounts.accounts} accounts ({sync.accounts.added} new{sync.accounts.deactivated ? `, ${sync.accounts.deactivated} no longer in Zoho` : ''}) ·
+          {' '}{sync.bank_accounts.bank_accounts} bank accounts ({sync.bank_accounts.added} new) ·
+          {' '}{sync.vendors.vendors} vendors ({sync.vendors.added} new, {sync.vendors.with_gstin} with GSTIN)
+        </p>
+      )}
+      {!sync && last?.at && <p className="text-xs text-muted-foreground">Last synced {fmtDateTime(last.at)}: {last.accounts?.accounts} accounts, {last.bank_accounts?.bank_accounts} bank accounts, {last.vendors?.vendors} vendors.</p>}
+      {st === 'connected' && <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setShowLog(!showLog)}>{showLog ? 'Hide' : 'Show'} what was sent to Zoho</button>}
+      {showLog && <PostLog orgId={org.id} />}
+    </div>
+  )
+}
+
+function PostLog({ orgId }: { orgId: number }) {
+  const qc = useQueryClient()
+  const { data = [] } = useQuery<any[]>({ queryKey: ['zoho-posts', orgId], queryFn: () => api(`/api/orgs/${orgId}/zoho/posts`) })
+  const resolve = useMutation({
+    mutationFn: ({ id, yes }: { id: number; yes: boolean }) => api(`/api/zoho-posts/${id}/resolve`, { body: { posted_in_zoho: yes } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['zoho-posts', orgId] }),
+  })
+  if (!data.length) return <p className="text-xs text-muted-foreground">Nothing sent yet.</p>
+  return (
+    <table className="w-full text-xs">
+      <thead className="text-left text-muted-foreground"><tr><th className="py-1 font-medium">When</th><th className="font-medium">What</th><th className="font-medium">Status</th><th className="font-medium">Zoho id</th><th /></tr></thead>
+      <tbody>
+        {data.map((p) => (
+          <tr key={p.id} className="border-t border-border">
+            <td className="py-1">{fmtDateTime(p.created_at)}</td>
+            <td>{p.entity_type.replace('_', ' ')} #{p.entity_id} · {p.action}</td>
+            <td><Badge tone={p.status === 'posted' ? 'high' : p.status === 'failed' ? 'low' : 'medium'}>{p.status === 'posting' ? 'no answer from Zoho' : p.status}</Badge>
+              {p.error && <div className="text-danger">{p.error}</div>}</td>
+            <td>{p.zoho_id}</td>
+            <td className="text-right">{p.status === 'posting' && (
+              <span className="flex justify-end gap-1">
+                <span className="self-center text-muted-foreground">Check Zoho. Is it there?</span>
+                <Button size="sm" variant="outline" onClick={() => resolve.mutate({ id: p.id, yes: true })}>Yes</Button>
+                <Button size="sm" variant="outline" onClick={() => resolve.mutate({ id: p.id, yes: false })}>No, allow again</Button>
+              </span>
+            )}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+// ---- Post to Zoho (banking sessions and bill batches) -----------------------------------
+const ACTION_LABEL: Record<string, string> = {
+  customerpayments: 'Customer payment', vendorpayments: 'Vendor payment', expense: 'Expense', bill: 'Bill',
+  other_income: 'Other income', transfer_fund: 'Transfer', owner_contribution: "Owner's contribution", owner_drawings: 'Drawings',
+}
+
+export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPosted }: {
+  previewUrl: string; postUrl: string; queryKey: unknown[]; canPost: boolean; intro: string; onPosted: () => void
+}) {
+  const qc = useQueryClient()
+  const { data, isLoading, error } = useQuery<ZohoPreviewT>({ queryKey, queryFn: () => api(previewUrl) })
+  const [sel, setSel] = useState<string[]>([])
+  const [confirm, setConfirm] = useState<string[] | null>(null)
+  const [results, setResults] = useState<ZohoResultT[]>([])
+  const post = useMutation({
+    mutationFn: (refs: string[]) => api<{ results: ZohoResultT[] }>(postUrl, { body: { refs } }),
+    onSuccess: (r) => { setResults(r.results); setSel([]); setConfirm(null); qc.invalidateQueries({ queryKey }); onPosted() },
+    onError: (e: Error) => { setResults([{ ref: '', action: '', label: '', amount: '0', problem: null, posted: null, attach: false, result: 'failed', message: e.message }]); setConfirm(null) },
+  })
+  if (isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>
+  if (error) return <p className="text-sm text-danger">{(error as Error).message}</p>
+  if (!data) return null
+  if (data.error) return <p className="text-sm text-danger">{data.error}</p>
+  const ready = data.items.filter((i) => !i.problem && !i.posted)
+  const anyPosted = data.posted > 0
+  const total = (refs: string[]) => data.items.filter((i) => refs.includes(i.ref)).reduce((s, i) => s + Number(i.amount), 0)
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-muted-foreground">{intro} Each entry is sent once; the app keeps a record of every post with Zoho's id.</p>
+      {!anyPosted && ready.length > 0 && (
+        <p className="flex items-center gap-1 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs"><AlertTriangle className="h-3.5 w-3.5" />
+          Nothing has been posted from here yet. Post one entry first and check it in Zoho before sending the rest.</p>
+      )}
+      {results.length > 0 && (
+        <Card><CardContent className="space-y-1 p-3 text-sm">
+          {results.map((r, k) => (
+            <div key={r.ref || k} className={r.result === 'posted' ? '' : r.result === 'skipped' ? 'text-muted-foreground' : 'text-danger'}>
+              {r.result === 'posted' ? <Check className="mr-1 inline h-3.5 w-3.5 text-success" /> : <AlertTriangle className="mr-1 inline h-3.5 w-3.5" />}
+              {r.label && `${r.label}: `}{r.result === 'posted' ? `posted (Zoho id ${r.zoho_id ?? '?'})${r.attachment ? `, ${r.attachment}` : ''}` : r.message}
+            </div>
+          ))}
+        </CardContent></Card>
+      )}
+      <Card className="divide-y divide-border">
+        {data.items.length === 0 && <p className="p-6 text-sm text-muted-foreground">Nothing approved yet. Approve entries first; they appear here to post.</p>}
+        {data.items.map((i) => {
+          const can = !i.problem && !i.posted
+          return (
+            <label key={i.ref} className="grid cursor-pointer items-center gap-3 px-4 py-2 text-sm md:grid-cols-[24px_140px_minmax(0,1fr)_120px_minmax(0,1fr)]">
+              <input type="checkbox" disabled={!can || !canPost} checked={sel.includes(i.ref)} onChange={(e) => setSel(e.target.checked ? [...sel, i.ref] : sel.filter((x) => x !== i.ref))} aria-label={i.label} />
+              <span><Badge tone="info">{ACTION_LABEL[i.action] ?? i.action}</Badge></span>
+              <span className="truncate">{i.label}{i.attach && <span className="ml-1 text-xs text-muted-foreground">+ file</span>}</span>
+              <span className="text-right tabular-nums">{money(i.amount)}</span>
+              <span className="text-xs">{i.posted ? <Badge tone={i.posted.status === 'posted' ? 'high' : 'medium'}>{i.posted.status === 'posted' ? `In Zoho${i.posted.zoho_id ? ` · ${i.posted.zoho_id}` : ''}` : 'No answer from Zoho: check Admin › Zoho'}</Badge>
+                : i.problem ? <span className="text-danger">{i.problem}</span> : <span className="text-muted-foreground">Ready</span>}</span>
+            </label>
+          )
+        })}
+      </Card>
+      {canPost ? (
+        confirm ? (
+          <div className="flex flex-wrap items-center justify-end gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
+            <span>Send {confirm.length} entr{confirm.length === 1 ? 'y' : 'ies'} totalling {money(total(confirm))} to Zoho Books? This can't be undone from here.</span>
+            <Button size="sm" variant="outline" onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button size="sm" disabled={post.isPending} onClick={() => post.mutate(confirm)}><Send className="h-3.5 w-3.5" /> {post.isPending ? 'Posting…' : 'Yes, post'}</Button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap justify-end gap-2">
+            {ready.length > 0 && <Button size="sm" variant="outline" onClick={() => setSel(sel.length === ready.length ? [] : ready.map((i) => i.ref))}>{sel.length === ready.length ? 'Clear' : 'Select all ready'}</Button>}
+            {!anyPosted && ready.length > 0 && sel.length !== 1 && <Button size="sm" onClick={() => setConfirm([ready[0].ref])}>Post the first one only</Button>}
+            <Button size="sm" disabled={!sel.length} onClick={() => setConfirm(sel)}><Send className="h-3.5 w-3.5" /> Post {sel.length || ''} selected</Button>
+          </div>
+        )
+      ) : <p className="text-right text-xs text-muted-foreground">You need the post permission to send entries to Zoho.</p>}
+    </div>
+  )
+}

@@ -48,7 +48,8 @@ def _line_out(l: BankLine) -> dict:
     return {"id": l.id, "row_no": l.row_no, "date": _d(l.date), "amount": str(l.amount), "direction": l.direction,
             "narration": l.narration, "reference": l.reference, "channel": l.channel, "party": l.party, "party_ref": l.party_ref,
             "category": l.category, "account_id": l.account_id, "contact": l.contact, "notes": l.notes,
-            "suggestion": l.suggestion, "status": l.status, "exported": bool(l.export_id)}
+            "suggestion": l.suggestion, "status": l.status, "exported": bool(l.export_id),
+            "zoho_id": l.external_id}
 
 
 def _item_out(i: BankOpenItem) -> dict:
@@ -70,7 +71,7 @@ def _session_out(s: BankSession, ctx: Ctx) -> dict:
     return {"id": s.id, "name": s.name, "client_id": s.client_id, "org_id": s.org_id, "org_name": org.name if org else None,
             "bank_account": s.bank_account, "bank_account_id": s.bank_account_id, "status": s.status, "stats": s.stats or {},
             "files": {"statement": up.get(s.statement_upload_id), "invoices": up.get(s.invoices_upload_id), "bills": up.get(s.bills_upload_id)},
-            "locked_by": s.locked_by, "created_at": s.created_at.isoformat(),
+            "locked_by": s.locked_by, "created_at": s.created_at.isoformat(), "source": s.source,
             "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None}
 
 
@@ -171,8 +172,8 @@ def _match(ctx: Ctx, mid: int, action: str) -> tuple[BankMatch, BankSession]:
         raise HTTPException(404, "Match not found")
     s = _session(ctx, m.session_id, action)
     _edit_lock(ctx, s)
-    if m.export_id:
-        raise HTTPException(409, "Already exported to a Zoho sheet; it can no longer change")
+    if m.export_id or m.status == "posted":
+        raise HTTPException(409, "Already sent to Zoho; it can no longer change")
     return m, s
 
 
@@ -276,8 +277,8 @@ def _line(ctx: Ctx, lid: int, action: str) -> tuple[BankLine, BankSession]:
         raise HTTPException(404, "Line not found")
     s = _session(ctx, l.session_id, action)
     _edit_lock(ctx, s)
-    if l.export_id:
-        raise HTTPException(409, "Already exported to a Zoho sheet; it can no longer change")
+    if l.export_id or l.status == "posted":
+        raise HTTPException(409, "Already sent to Zoho; it can no longer change")
     if l.id in service.matched_line_ids(ctx.db, s.id):
         raise HTTPException(409, "This line is in a match; reject the match to map it instead")
     return l, s

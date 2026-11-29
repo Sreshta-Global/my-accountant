@@ -12,8 +12,9 @@ import { useAuth } from '@/lib/auth'
 import type { BillLineT, BillReviewT, BillT, LedgerT, VendorT } from '@/lib/types'
 import { cn, fmtDateTime, money } from '@/lib/utils'
 import { Stat } from './Review'
+import { PostToZoho } from '@/components/Zoho'
 
-type Tab = 'review' | 'done' | 'export'
+type Tab = 'review' | 'done' | 'zoho' | 'export'
 
 export function BillsReviewPage() {
   const { id } = useParams()
@@ -78,16 +79,21 @@ export function BillsReviewPage() {
         <Stat label="To review" value={st.draft ?? 0} sub={`${ready} ready to approve`} tone="medium" />
         <Stat label="Approved" value={st.approved ?? 0} />
         <Stat label="Possible duplicates" value={st.duplicates ?? 0} tone={st.duplicates ? 'low' : undefined} />
-        <Stat label="Exported" value={st.exported ?? 0} />
+        <Stat label="In Zoho" value={(st.posted ?? 0) + (st.exported ?? 0)} sub={`${st.posted ?? 0} posted · ${st.exported ?? 0} on sheets`} />
       </div>
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
       {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setErr('') }} items={[
         { value: 'review', label: 'To review', count: drafts.length },
         { value: 'done', label: 'Approved / skipped', count: done.length },
+        { value: 'zoho', label: 'Post to Zoho' },
         { value: 'export', label: 'Zoho sheets and files' },
       ]} />
-      {tab === 'export' ? <ExportTab bid={id!} /> : (
+      {tab === 'zoho' ? (
+        <PostToZoho previewUrl={`/api/bill-batches/${id}/zoho-preview`} postUrl={`/api/bill-batches/${id}/zoho-post`} queryKey={['bill-zoho', id]}
+          canPost={can('bills:post')} onPosted={() => qc.invalidateQueries({ queryKey: ['bill-review', id] })}
+          intro="Approved bills with a vendor are created in Zoho as Bills; those without a vendor as Expenses. The bill's file is attached to each. GST is taken from the org's taxes in Zoho." />
+      ) : tab === 'export' ? <ExportTab bid={id!} /> : (
         <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
           <BillList bills={list} sel={sel} onSel={setSel} data={data} />
           {current ? (
@@ -117,7 +123,7 @@ function BillList({ bills, sel, onSel, data }: { bills: BillT[]; sel: number | n
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">{b.bill_no ?? b.filename}</span>
             {b.status === 'draft' ? (b.problems.length ? <Badge tone="medium">{b.problems.length} to fix</Badge> : <Badge tone="high">ready</Badge>)
-              : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status}</Badge>}
+              : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? 'in Zoho' : b.status}</Badge>}
             {b.duplicate_of && b.status === 'draft' && <Badge tone="low">duplicate?</Badge>}
           </div>
         </button>
@@ -348,8 +354,8 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
               </>
             ) : (
               <>
-                <Badge tone={bill.status === 'skipped' ? 'neutral' : 'high'}>{bill.status}{bill.exported ? ' to a Zoho sheet' : ''}</Badge>
-                {!bill.exported && can('bills:approve') && <Button size="sm" variant="outline" disabled={busy} onClick={() => act('reopen', 'Back to review.')}><RotateCcw className="h-4 w-4" /> Reopen</Button>}
+                <Badge tone={bill.status === 'skipped' ? 'neutral' : 'high'}>{bill.status === 'posted' ? 'in Zoho' : bill.status}{bill.exported ? ' to a Zoho sheet' : ''}</Badge>
+                {!bill.exported && bill.status !== 'posted' && can('bills:approve') && <Button size="sm" variant="outline" disabled={busy} onClick={() => act('reopen', 'Back to review.')}><RotateCcw className="h-4 w-4" /> Reopen</Button>}
               </>
             )}
           </div>
