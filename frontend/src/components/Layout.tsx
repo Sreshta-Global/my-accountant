@@ -1,0 +1,91 @@
+import { BarChart3, Building2, ClipboardCheck, FileText, Landmark, LogOut, Receipt, ScrollText, Settings2, ShieldCheck } from 'lucide-react'
+import { NavLink, Outlet } from 'react-router-dom'
+import { useAuth } from '@/lib/auth'
+import { cn } from '@/lib/utils'
+import { Select } from './ui/input'
+
+const NAV = [
+  { to: '/reco', label: 'Reconciliation', icon: ClipboardCheck },
+  { to: '/banking', label: 'Banking', icon: Landmark, soon: true },
+  { to: '/bills', label: 'Bills', icon: Receipt, soon: true },
+  { to: '/compliance', label: 'Compliance', icon: ShieldCheck, soon: true },
+  { to: '/statements', label: 'Statements', icon: BarChart3, soon: true },
+]
+
+export function Layout() {
+  const { me, client, org, setClientOrg, logout, loading } = useAuth()
+  if (loading || !me) return <div className="p-8 text-sm text-muted-foreground">Loading…</div>
+  const isAdmin = me.user.role !== 'member'
+
+  return (
+    <div className="flex min-h-screen">
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-card md:flex">
+        <div className="flex h-14 items-center gap-2 border-b border-border px-4">
+          {me.firm.logo_url ? (
+            <img src={me.firm.logo_url} alt="" className="h-7 w-7 rounded object-contain" />
+          ) : (
+            <div className="grid h-7 w-7 place-items-center rounded bg-primary text-xs font-bold text-primary-foreground">
+              {me.firm.name.slice(0, 1)}
+            </div>
+          )}
+          <span className="truncate text-sm font-semibold" title={me.firm.name}>{me.firm.name}</span>
+        </div>
+        <nav className="flex-1 space-y-0.5 p-2">
+          {NAV.map((n) => (
+            <NavLink
+              key={n.to}
+              to={n.to}
+              className={({ isActive }) =>
+                cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground')
+              }
+            >
+              <n.icon className="h-4 w-4" />
+              <span className="flex-1">{n.label}</span>
+              {n.soon && <span className="text-[10px] uppercase tracking-wide opacity-60">soon</span>}
+            </NavLink>
+          ))}
+          <div className="my-2 border-t border-border" />
+          <NavLink to="/audit" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
+            <ScrollText className="h-4 w-4" /> Audit log
+          </NavLink>
+          {isAdmin && (
+            <NavLink to="/admin" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
+              <Settings2 className="h-4 w-4" /> Admin
+            </NavLink>
+          )}
+        </nav>
+        <div className="border-t border-border p-3 text-xs text-muted-foreground">
+          <div className="truncate font-medium text-foreground">{me.user.name}</div>
+          <div className="truncate">{me.user.email}</div>
+          <button onClick={logout} className="mt-2 flex items-center gap-1 hover:text-foreground cursor-pointer"><LogOut className="h-3 w-3" /> Sign out</button>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 items-center gap-3 border-b border-border bg-card px-4">
+          <Building2 className="h-4 w-4 text-muted-foreground" />
+          {me.clients.length ? (
+            <>
+              <Select className="w-56" value={client?.id ?? ''} onChange={(e) => setClientOrg(Number(e.target.value))} aria-label="Client">
+                {me.clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </Select>
+              <Select className="w-64" value={org?.id ?? ''} onChange={(e) => client && setClientOrg(client.id, Number(e.target.value))} aria-label="Organisation">
+                {client?.orgs.map((o) => (
+                  <option key={o.id} value={o.id}>{o.name}{o.external_org_id ? ` · ${o.external_org_id}` : ''}</option>
+                ))}
+              </Select>
+            </>
+          ) : (
+            <span className="text-sm text-muted-foreground">No clients yet{isAdmin ? ', add one in Admin' : ''}</span>
+          )}
+          <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+            <FileText className="h-3.5 w-3.5" /> Phase 1 pilot
+          </div>
+        </header>
+        <main className="min-w-0 flex-1 p-4 md:p-6">
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  )
+}

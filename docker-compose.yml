@@ -1,0 +1,48 @@
+# Local stack: Postgres, Redis, API, worker and the frontend dev server.
+#   docker compose up --build      then open http://localhost:5173
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+  redis:
+    image: redis:7
+  api:
+    build: ./backend
+    environment: &env
+      MA_DATABASE_URL: postgresql+psycopg://myacc_app:myacc_app@db:5432/my_accountant
+      MA_DATABASE_ADMIN_URL: postgresql+psycopg://myacc_owner:myacc_owner@db:5432/my_accountant
+      MA_REDIS_URL: redis://redis:6379/0
+      MA_JOBS_EAGER: "false"
+      MA_STORAGE_DIR: /data/uploads
+      PG_SUPER_URL: postgresql://postgres:postgres@db:5432
+    command: sh -c "scripts/create_db.sh && alembic upgrade head && python scripts/seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    ports: ["8000:8000"]
+    volumes: [uploads:/data/uploads]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+  worker:
+    build: ./backend
+    environment: *env
+    command: celery -A app.jobs.celery_app worker --loglevel=info --concurrency=4
+    volumes: [uploads:/data/uploads]
+    depends_on: [api]
+  web:
+    image: node:22
+    working_dir: /app
+    environment:
+      API_URL: http://api:8000
+    command: sh -c "npm ci && npx vite --host 0.0.0.0 --port 5173"
+    ports: ["5173:5173"]
+    volumes: ["./frontend:/app", "/app/node_modules"]
+    depends_on: [api]
+volumes:
+  pgdata:
+  uploads:

@@ -1,0 +1,60 @@
+export type Org = { id: number; name: string; external_org_id: string | null; provider: string }
+export type ClientT = { id: number; name: string; orgs: Org[]; permissions: string[] }
+export type Me = {
+  user: { id: number; email: string; name: string; role: string; mfa_enabled: boolean }
+  firm: { name: string; logo_url: string | null; primary_color: string | null; slug: string | null }
+  clients: ClientT[]
+}
+export type Rec = {
+  id: number
+  side: 'L' | 'R'
+  row_no: number
+  date: string | null
+  amount: string
+  reference: string | null
+  counterparty: string | null
+  mode: string | null
+  description: string | null
+  excluded_reason: string | null
+  target_reference: string | null
+  target_customer: string | null
+  target_balance: string | null
+  target_note: string | null
+}
+export type MatchT = {
+  id: number
+  kind: string
+  pass: string
+  score: number
+  confidence: 'high' | 'medium' | 'low'
+  reason: string
+  difference: string
+  status: 'proposed' | 'accepted' | 'rejected'
+  note: string | null
+  exported: boolean
+  left: Rec[]
+  right: Rec[]
+}
+export type SessionT = {
+  id: number
+  name: string
+  client_id: number
+  org_id: number
+  org_name: string | null
+  status: string
+  stats: any
+  deposit_to: string | null
+  files: { left: string | null; right: string | null; zoho: string | null }
+  labels: { left: string; right: string }
+  locked_by: number | null
+  created_at: string
+  job: { id: number; status: string; progress: number; message: string | null } | null
+}
+export type Review = {
+  session: SessionT
+  matches: MatchT[]
+  rejected: MatchT[]
+  unmatched_left: Rec[]
+  unmatched_right: Rec[]
+  excluded_left: Rec[]
+}

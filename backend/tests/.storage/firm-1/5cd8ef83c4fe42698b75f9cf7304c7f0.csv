@@ -1,6 +1,0 @@
-Invoice Date,Invoice Number,Customer Name,Total,Balance,Invoice Status
-2026-10-01,INV-D-1,Mr. Ravi Kumar,1000,1000,Sent
-2026-10-01,INV-D-2,Ms. Anita Rao,2500,2500,Overdue
-2026-10-01,INV-D-3,Mr. Paid Already,700,0,Paid
-2026-10-02,INV-D-4,Mr. Chethan Kumar H S,174800,174800,Sent
-2026-10-02,INV-D-9,Mr. Renumbered Person,3300,3300,Sent

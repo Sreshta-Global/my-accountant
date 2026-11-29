@@ -15,7 +15,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(scope="session", autouse=True)
 def database():
-    psql = os.environ.get("PSQL", "sudo -u postgres psql")
+    url = os.environ.get("PG_SUPER_URL")
+    psql = f'psql "{url}/postgres"' if url else "sudo -u postgres psql"
     subprocess.run(f'{psql} -q -c "DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)"', shell=True, check=True, capture_output=True)
     subprocess.run([str(BACKEND / "scripts" / "create_db.sh"), TEST_DB], check=True, capture_output=True)
     subprocess.run(["alembic", "upgrade", "head"], cwd=BACKEND, check=True, capture_output=True, env=os.environ)

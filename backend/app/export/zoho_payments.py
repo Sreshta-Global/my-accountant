@@ -85,7 +85,9 @@ def build_rows(s: RecoSession, matches: list[Match], export_cfg: dict | None = N
 
         for rec, allocs in per_receipt:
             seq += 1
-            number = f"{prefix}{s.id}-{m.id}-{seq}" if prefix else ""
+            # Blank lets Zoho auto-number. A payment applied to several invoices needs one shared
+            # number across its rows, so those always get one.
+            number = f"{prefix or 'MA-'}{s.id}-{m.id}-{seq}" if (prefix or len(allocs) > 1) else ""
             for inv, amt in allocs:
                 applied_per_invoice[inv] += amt
                 balance_per_invoice.setdefault(inv, next((l.target_balance for l in lefts if l.target_reference == inv), None))
