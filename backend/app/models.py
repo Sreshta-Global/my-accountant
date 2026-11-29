@@ -1,0 +1,296 @@
+"""Data model.
+
+Tenancy has three levels: firm (a CA firm using My Accountant), client (that
+firm's customer) and org (a Zoho or Tally company of that client). Every tenant
+table carries firm_id, and client-level tables also carry client_id, so row-level
+security and permission checks can be enforced on every row.
+"""
+
+from datetime import date, datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.db import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+MODULES = ("reco", "banking", "bills", "compliance", "statements", "admin")
+ACTIONS = ("view", "prepare", "approve", "post")
+
+
+class Firm(Base):
+    __tablename__ = "firms"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    slug: Mapped[str] = mapped_column(String(80), unique=True)
+    logo_url: Mapped[str | None] = mapped_column(Text)
+    primary_color: Mapped[str | None] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Null firm_id = platform admin (Sreshta's own team, across all firms).
+    firm_id: Mapped[int | None] = mapped_column(ForeignKey("firms.id"))
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    password_hash: Mapped[str] = mapped_column(String(200))
+    role: Mapped[str] = mapped_column(String(30), default="member")  # platform_admin | firm_admin | member
+    totp_secret: Mapped[str | None] = mapped_column(String(64))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    firm: Mapped[Firm | None] = relationship()
+
+
+class Client(Base):
+    __tablename__ = "clients"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    gstin: Mapped[str | None] = mapped_column(String(20))
+    pan: Mapped[str | None] = mapped_column(String(12))
+    state: Mapped[str | None] = mapped_column(String(60))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    orgs: Mapped[list["Org"]] = relationship(back_populates="client", order_by="Org.id")
+
+
+class Org(Base):
+    __tablename__ = "orgs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    provider: Mapped[str] = mapped_column(String(20), default="zoho")  # zoho | tally
+    external_org_id: Mapped[str | None] = mapped_column(String(64))
+    fy_start_month: Mapped[int] = mapped_column(Integer, default=4)
+
+    client: Mapped[Client] = relationship(back_populates="orgs")
+
+
+class Grant(Base):
+    """user x client x module x action. Firm admins implicitly hold every grant in their firm."""
+
+    __tablename__ = "grants"
+    __table_args__ = (UniqueConstraint("user_id", "client_id", "module", "action"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    module: Mapped[str] = mapped_column(String(30))
+    action: Mapped[str] = mapped_column(String(20))
+
+
+class AuditEvent(Base):
+    """Append-only. The app role has INSERT and SELECT only on this table (see migration)."""
+
+    __tablename__ = "audit_events"
+    __table_args__ = (Index("ix_audit_firm_at", "firm_id", "at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int | None] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int | None] = mapped_column(Integer)
+    org_id: Mapped[int | None] = mapped_column(Integer)
+    user_id: Mapped[int | None] = mapped_column(Integer)
+    user_email: Mapped[str | None] = mapped_column(String(254))
+    action: Mapped[str] = mapped_column(String(80))
+    entity_type: Mapped[str] = mapped_column(String(60))
+    entity_id: Mapped[str | None] = mapped_column(String(60))
+    before: Mapped[dict | None] = mapped_column(JSON)
+    after: Mapped[dict | None] = mapped_column(JSON)
+    ip: Mapped[str | None] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SourceProfile(Base):
+    """How one kind of statement maps onto the common schema.
+
+    firm_id null = built-in profile shared by every firm (read-only for them).
+    """
+
+    __tablename__ = "source_profiles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int | None] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"))
+    key: Mapped[str] = mapped_column(String(80))
+    name: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(30))  # ledger | statement | zoho_invoices
+    config: Mapped[dict] = mapped_column(JSON)
+
+
+class RuleSet(Base):
+    __tablename__ = "rule_sets"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int | None] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"))
+    key: Mapped[str] = mapped_column(String(80))
+    name: Mapped[str] = mapped_column(String(200))
+    config: Mapped[dict] = mapped_column(JSON)
+
+
+class Upload(Base):
+    __tablename__ = "uploads"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    scan_status: Mapped[str] = mapped_column(String(20), default="not_scanned")
+    uploaded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"))
+    type: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued | running | done | failed
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[dict | None] = mapped_column(JSON)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RecoSession(Base):
+    __tablename__ = "reco_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    # Left = what should be settled (invoice legs). Right = money received (statement lines).
+    left_upload_id: Mapped[int] = mapped_column(ForeignKey("uploads.id"))
+    left_profile_id: Mapped[int] = mapped_column(ForeignKey("source_profiles.id"))
+    right_upload_id: Mapped[int] = mapped_column(ForeignKey("uploads.id"))
+    right_profile_id: Mapped[int] = mapped_column(ForeignKey("source_profiles.id"))
+    zoho_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
+    zoho_profile_id: Mapped[int | None] = mapped_column(ForeignKey("source_profiles.id"))
+    ruleset_id: Mapped[int] = mapped_column(ForeignKey("rule_sets.id"))
+    rules_snapshot: Mapped[dict | None] = mapped_column(JSON)
+    deposit_to: Mapped[str | None] = mapped_column(String(200))  # Zoho "Deposit To" account
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | running | ready | failed
+    stats: Mapped[dict | None] = mapped_column(JSON)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    locked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Record(Base):
+    """One normalized line from an uploaded file, in the common schema."""
+
+    __tablename__ = "records"
+    __table_args__ = (Index("ix_records_session_side", "session_id", "side"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("reco_sessions.id", ondelete="CASCADE"))
+    side: Mapped[str] = mapped_column(String(1))  # L | R
+    row_no: Mapped[int] = mapped_column(Integer)
+    date: Mapped[date | None] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    reference: Mapped[str | None] = mapped_column(String(120))
+    description: Mapped[str | None] = mapped_column(Text)
+    counterparty: Mapped[str | None] = mapped_column(String(200))
+    mode: Mapped[str | None] = mapped_column(String(40))
+    # Set when the record is not eligible for matching (e.g. invoice already paid in Zoho).
+    excluded_reason: Mapped[str | None] = mapped_column(Text)
+    # Zoho enrichment for invoice legs: the Zoho invoice actually to pay, its balance, notes.
+    target_reference: Mapped[str | None] = mapped_column(String(120))
+    target_customer: Mapped[str | None] = mapped_column(String(200))
+    target_balance: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    target_note: Mapped[str | None] = mapped_column(Text)
+    raw: Mapped[dict | None] = mapped_column(JSON)
+
+
+class Match(Base):
+    __tablename__ = "matches"
+    __table_args__ = (Index("ix_matches_session_status", "session_id", "status"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("reco_sessions.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))  # one_to_one | split | combined | manual
+    pass_name: Mapped[str] = mapped_column(String(40))
+    score: Mapped[int] = mapped_column(Integer)
+    confidence: Mapped[str] = mapped_column(String(10))  # high | medium | low
+    reason: Mapped[str] = mapped_column(Text)
+    difference: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    status: Mapped[str] = mapped_column(String(20), default="proposed")  # proposed | accepted | rejected
+    note: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    export_batch_id: Mapped[int | None] = mapped_column(ForeignKey("export_batches.id"))
+
+    items: Mapped[list["MatchItem"]] = relationship(
+        back_populates="match", cascade="all, delete-orphan", order_by="MatchItem.id"
+    )
+
+
+class MatchItem(Base):
+    __tablename__ = "match_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id", ondelete="CASCADE"), index=True)
+    record_id: Mapped[int] = mapped_column(ForeignKey("records.id", ondelete="CASCADE"), index=True)
+    side: Mapped[str] = mapped_column(String(1))
+
+    match: Mapped[Match] = relationship(back_populates="items")
+    record: Mapped[Record] = relationship()
+
+
+class ExportBatch(Base):
+    __tablename__ = "export_batches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("reco_sessions.id", ondelete="CASCADE"))
+    format: Mapped[str] = mapped_column(String(20))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    rows: Mapped[int] = mapped_column(Integer)
+    total: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# Tables protected by row-level security on firm_id (see the initial migration).
+RLS_TABLES = (
+    "clients",
+    "orgs",
+    "grants",
+    "audit_events",
+    "uploads",
+    "jobs",
+    "reco_sessions",
+    "records",
+    "matches",
+    "match_items",
+    "export_batches",
+)
+# Built-in rows (firm_id null) are readable by every firm.
+RLS_SHARED_TABLES = ("source_profiles", "rule_sets")

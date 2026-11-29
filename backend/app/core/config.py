@@ -1,0 +1,32 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="MA_", extra="ignore")
+
+    app_name: str = "My Accountant"
+    # App role: must NOT be a superuser, or Postgres row-level security is bypassed.
+    database_url: str = "postgresql+psycopg://myacc_app:myacc_app@localhost:5432/my_accountant"
+    # Owner role, used only by migrations and the seed script.
+    database_admin_url: str = "postgresql+psycopg://myacc_owner:myacc_owner@localhost:5432/my_accountant"
+
+    jwt_secret: str = "dev-only-change-me"
+    jwt_algorithm: str = "HS256"
+    access_token_minutes: int = 60 * 10
+
+    storage_dir: Path = Path(__file__).resolve().parents[2] / "var" / "uploads"
+    max_upload_mb: int = 25
+
+    # Background jobs. Locally they run inline unless a Redis broker is configured.
+    redis_url: str | None = None
+    jobs_eager: bool = True
+
+    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

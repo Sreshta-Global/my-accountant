@@ -1,0 +1,241 @@
+"""Turn an uploaded CSV/XLSX into rows of the common schema, driven by a source profile.
+
+Common schema: date, amount, reference, description, counterparty, mode
+(+ balance and status for Zoho invoice exports).
+
+A profile config looks like:
+
+    {
+      "sheet": "Sheet1",                 # optional, name or 0-based index (xlsx)
+      "columns": {                       # common field -> source column (or list of alternatives)
+        "date": "Settlement Date",
+        "amount": "Amount Received",
+        "counterparty": ["Payer Name", "Customer Name"],
+        "reference": "Transaction ID"
+      },
+      "amount_columns": {"UPI TBDS": "UPI", "Card": "Card"},   # wide layout: one record per non-empty column, mode = value
+      "constant": {"mode": "UPI"},       # fixed values
+      "dayfirst": true,
+      "date_formats": ["%d-%b-%y"],
+      "skip_zero": true,
+      "include_if": [{"column": "Status", "regex": "SUCCESS"}],
+      "exclude_if": [{"column": "Payer Name", "regex": "^EDI Rental"}]
+    }
+"""
+
+import csv
+import io
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+import openpyxl
+
+FIELDS = ("date", "amount", "reference", "description", "counterparty", "mode", "balance", "status")
+
+
+@dataclass
+class ParsedRow:
+    row_no: int
+    date: date | None
+    amount: Decimal
+    reference: str | None = None
+    description: str | None = None
+    counterparty: str | None = None
+    mode: str | None = None
+    balance: Decimal | None = None
+    status: str | None = None
+    raw: dict = field(default_factory=dict)
+
+
+class ProfileError(ValueError):
+    pass
+
+
+def _norm(s: Any) -> str:
+    return re.sub(r"\s+", " ", str(s or "")).strip().lower()
+
+
+def read_table(path: Path, sheet: str | int | None = None) -> list[list[Any]]:
+    suffix = path.suffix.lower()
+    if suffix in (".xlsx", ".xlsm"):
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        if sheet is None:
+            ws = wb.worksheets[0]
+        elif isinstance(sheet, int):
+            ws = wb.worksheets[sheet]
+        else:
+            ws = wb[sheet]
+        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        wb.close()
+        return rows
+    if suffix in (".csv", ".txt"):
+        text = path.read_bytes().decode("utf-8-sig", errors="replace")
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|") if text.strip() else csv.excel
+        return [row for row in csv.reader(io.StringIO(text), dialect)]
+    raise ProfileError(f"Unsupported file type {suffix}. Use .xlsx or .csv")
+
+
+def list_columns(path: Path, sheet: str | int | None = None, scan_rows: int = 25) -> tuple[int, list[str], list[list[Any]]]:
+    """Guess the header row (the first row with mostly text cells) and return it with a preview."""
+    rows = read_table(path, sheet)
+    best, best_score = 0, -1
+    for i, r in enumerate(rows[:scan_rows]):
+        cells = [c for c in r if c not in (None, "")]
+        score = sum(1 for c in cells if isinstance(c, str) and not _looks_number(c))
+        if score > best_score and len(cells) >= 2:
+            best, best_score = i, score
+    header = [str(c).strip() if c is not None else "" for c in (rows[best] if rows else [])]
+    return best, header, rows[best + 1 : best + 11]
+
+
+def _looks_number(s: str) -> bool:
+    return parse_amount(s) is not None
+
+
+def parse_amount(v: Any) -> Decimal | None:
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float, Decimal)):
+        return Decimal(str(v)).quantize(Decimal("0.01"))
+    s = str(v).strip()
+    neg = s.startswith("(") and s.endswith(")") or s.lower().endswith("dr")
+    s = re.sub(r"(?i)(rs\.?|inr|₹|cr|dr|,|\s|\(|\))", "", s)
+    if s in ("", "-"):
+        return None
+    try:
+        d = Decimal(s).quantize(Decimal("0.01"))
+    except InvalidOperation:
+        return None
+    return -d if neg else d
+
+
+_DEFAULT_DATE_FORMATS = (
+    "%d-%b-%y", "%d-%b-%Y", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", "%d/%m/%y",
+    "%d %b %Y", "%d %B %Y", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S",
+    "%d/%m/%Y %H:%M", "%d-%b-%Y %H:%M:%S",
+)
+
+
+def parse_date(v: Any, formats: list[str] | None = None) -> date | None:
+    if v is None or v == "":
+        return None
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    if isinstance(v, (int, float)) and 20000 < v < 80000:  # Excel serial
+        return date(1899, 12, 30) + timedelta(days=int(v))
+    s = str(v).strip()
+    # "01-Oct-26, 02-Oct-26" -> take the first
+    s = re.split(r"[;,](?=\s*\d)", s)[0].strip()
+    for fmt in list(formats or []) + list(_DEFAULT_DATE_FORMATS):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _clean_str(v: Any) -> str | None:
+    if v is None:
+        return None
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    s = re.sub(r"\s+", " ", str(v)).strip()
+    return s or None
+
+
+def parse_file(path: Path, config: dict) -> list[ParsedRow]:
+    rows = read_table(path, config.get("sheet"))
+    colmap: dict = config.get("columns", {})
+    amount_columns: dict = config.get("amount_columns") or {}
+    required = [c for c in (colmap.get("date"), colmap.get("amount")) if c] + list(amount_columns)
+
+    def wanted(spec) -> list[str]:
+        return [spec] if isinstance(spec, str) else list(spec or [])
+
+    all_names = {_norm(n) for spec in list(colmap.values()) + list(amount_columns) for n in wanted(spec)}
+    for r in (config.get("include_if") or []) + (config.get("exclude_if") or []):
+        all_names.add(_norm(r["column"]))
+
+    # Header row = first row (in the first 30) that contains every required column.
+    header_idx = None
+    req_norm = [[_norm(n) for n in wanted(spec)] for spec in required]
+    for i, r in enumerate(rows[:30]):
+        cells = {_norm(c) for c in r}
+        if all(any(n in cells for n in alts) for alts in req_norm):
+            header_idx = i
+            break
+    if header_idx is None:
+        raise ProfileError(
+            "Could not find the header row. Expected columns: "
+            + ", ".join(" / ".join(wanted(s)) for s in required)
+        )
+    header = [_norm(c) for c in rows[header_idx]]
+
+    def idx(spec) -> int | None:
+        for n in wanted(spec):
+            if _norm(n) in header:
+                return header.index(_norm(n))
+        return None
+
+    pos = {f: idx(colmap.get(f)) for f in FIELDS if colmap.get(f)}
+    amt_pos = {name: idx(name) for name in amount_columns}
+    inc = [(idx(r["column"]), re.compile(r["regex"], re.I)) for r in config.get("include_if") or []]
+    exc = [(idx(r["column"]), re.compile(r["regex"], re.I)) for r in config.get("exclude_if") or []]
+    const = config.get("constant") or {}
+    formats = config.get("date_formats")
+    skip_zero = config.get("skip_zero", True)
+    sign = Decimal(-1) if config.get("negate") else Decimal(1)
+
+    out: list[ParsedRow] = []
+    for i, r in enumerate(rows[header_idx + 1 :], start=header_idx + 2):
+        r = list(r) + [None] * (len(header) - len(r))
+        if all(c in (None, "") for c in r):
+            continue
+
+        def cell(p):
+            return r[p] if p is not None and p < len(r) else None
+
+        if any(p is None or not rx.search(str(cell(p) or "")) for p, rx in inc):
+            continue
+        if any(p is not None and rx.search(str(cell(p) or "")) for p, rx in exc):
+            continue
+        raw = {rows[header_idx][j] if j < len(rows[header_idx]) else f"col{j}": _raw(v) for j, v in enumerate(r) if v not in (None, "")}
+        base = dict(
+            row_no=i,
+            date=parse_date(cell(pos.get("date")), formats),
+            reference=_clean_str(cell(pos.get("reference"))) or const.get("reference"),
+            description=_clean_str(cell(pos.get("description"))) or const.get("description"),
+            counterparty=_clean_str(cell(pos.get("counterparty"))) or const.get("counterparty"),
+            mode=_clean_str(cell(pos.get("mode"))) or const.get("mode"),
+            balance=parse_amount(cell(pos.get("balance"))),
+            status=_clean_str(cell(pos.get("status"))),
+            raw=raw,
+        )
+        if base["date"] is None and pos.get("date") is not None:
+            continue  # totals / footer rows
+        if amount_columns:
+            for name, mode in amount_columns.items():
+                a = parse_amount(cell(amt_pos[name]))
+                if a is None or (skip_zero and a == 0):
+                    continue
+                out.append(ParsedRow(amount=a * sign, **{**base, "mode": mode}))
+        else:
+            a = parse_amount(cell(pos.get("amount")))
+            if a is None or (skip_zero and a == 0):
+                continue
+            out.append(ParsedRow(amount=a * sign, **base))
+    return out
+
+
+def _raw(v: Any) -> Any:
+    if isinstance(v, (datetime, date)):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        return str(v)
+    return v

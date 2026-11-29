@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+backend/var/
+backend/tests/fixtures/horizon/
+node_modules/
+frontend/dist/
+.pytest_cache/
+*.log
+.DS_Store
