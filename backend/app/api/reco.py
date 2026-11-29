@@ -15,7 +15,7 @@ from app.core.deps import Ctx, current_ctx, require
 from app.core.storage import storage
 from app.export import zoho_payments
 from app.jobs.runner import enqueue
-from app.models import ExportBatch, Firm, Job, Match, MatchItem, Org, Record, RecoSession, RuleSet, SourceProfile, Upload
+from app.models import DepositAccount, ExportBatch, Firm, Job, Match, MatchItem, Org, Record, RecoSession, RuleSet, SourceProfile, Upload
 from app.reco import service
 
 router = APIRouter(prefix="/api", tags=["reco"])
@@ -44,7 +44,7 @@ def _rec_out(r: Record) -> dict:
         "amount": str(r.amount), "reference": r.reference, "counterparty": r.counterparty, "mode": r.mode,
         "description": r.description, "excluded_reason": r.excluded_reason, "target_reference": r.target_reference,
         "target_customer": r.target_customer, "target_balance": str(r.target_balance) if r.target_balance is not None else None,
-        "target_note": r.target_note,
+        "target_note": r.target_note, "payment_ref": r.payment_ref,
     }
 
 
@@ -64,7 +64,8 @@ def _session_out(s: RecoSession, ctx: Ctx) -> dict:
     org = ctx.db.get(Org, s.org_id)
     return {
         "id": s.id, "name": s.name, "client_id": s.client_id, "org_id": s.org_id, "org_name": org.name if org else None,
-        "status": s.status, "stats": s.stats or {}, "deposit_to": s.deposit_to,
+        "status": s.status, "stats": s.stats or {}, "deposit_to": s.deposit_to, "deposit_account_id": s.deposit_account_id,
+        "input_type": s.input_type, "left_modes": (s.rules_snapshot or {}).get("left_modes"),
         "files": {"left": up.get(s.left_upload_id), "right": up.get(s.right_upload_id), "zoho": up.get(s.zoho_upload_id)},
         "labels": {"left": (s.rules_snapshot or {}).get("left_label", "Left"), "right": (s.rules_snapshot or {}).get("right_label", "Right")},
         "locked_by": s.locked_by, "created_at": s.created_at.isoformat(),
@@ -83,7 +84,10 @@ class SessionIn(BaseModel):
     zoho_upload_id: int | None = None
     zoho_profile_id: int | None = None
     ruleset_id: int
-    deposit_to: str | None = None
+    input_type: str = "A"
+    deposit_account_id: int
+    # Type A: which payment modes settle through this statement (overrides the rule set).
+    left_modes: list[str] | None = None
 
 
 @router.post("/clients/{client_id}/reco-sessions")
@@ -100,17 +104,30 @@ def create_session(client_id: int, body: SessionIn, ctx: Ctx = Depends(current_c
         if ctx.db.get(SourceProfile, pid) is None:
             raise HTTPException(400, "Unknown profile")
     rs = ctx.db.get(RuleSet, body.ruleset_id)
-    if rs is None:
+    if rs is None or (rs.client_id and rs.client_id != client_id):
         raise HTTPException(400, "Unknown rule set")
+    if body.input_type not in ("A", "B"):
+        raise HTTPException(400, "input_type must be A (billing sheet) or B (open invoices with reference)")
+    if body.input_type == "B" and body.zoho_upload_id:
+        raise HTTPException(400, "Type B already uses the Zoho open-invoice file; do not add a second Zoho file")
+    dep = ctx.db.get(DepositAccount, body.deposit_account_id)
+    if dep is None or dep.org_id != org.id or not dep.is_active:
+        raise HTTPException(400, "Pick the Deposit To account from this org's list (Admin > Deposit accounts)")
+    rules = dict(rs.config)
+    if body.left_modes is not None:
+        if not body.left_modes:
+            raise HTTPException(400, "Pick at least one payment mode")
+        rules["left_modes"] = body.left_modes
     job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="reco_run", created_by=ctx.user.id, message="Queued")
     ctx.db.add(job)
     ctx.db.flush()
-    s = RecoSession(firm_id=ctx.user.firm_id, client_id=client_id, created_by=ctx.user.id, rules_snapshot=rs.config,
-                    status="running", job_id=job.id, **body.model_dump())
+    data = body.model_dump(exclude={"left_modes"})
+    s = RecoSession(firm_id=ctx.user.firm_id, client_id=client_id, created_by=ctx.user.id, rules_snapshot=rules,
+                    status="running", job_id=job.id, deposit_to=dep.name, **data)
     ctx.db.add(s)
     ctx.db.flush()
     audit(ctx.db, ctx.user, "reco.create", "reco_session", s.id, client_id=client_id, org_id=org.id,
-          after={**body.model_dump(), "rules": rs.config})
+          after={**body.model_dump(), "deposit_to": dep.name, "rules": rules})
     ctx.db.commit()  # the job runs in another transaction and must see these rows
     set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)  # the new transaction needs its scope again
     enqueue(job.id, ctx.user.firm_id)
@@ -319,11 +336,38 @@ def export_preview(sid: int, ctx: Ctx = Depends(current_ctx)):
     s = _session(ctx, sid, "view")
     rows, problems = zoho_payments.build_rows(s, _exportable(ctx, s), (s.rules_snapshot or {}).get("export"))
     return {
+        "deposit_to": s.deposit_to if s.deposit_account_id else None,
         "columns": zoho_payments.DEFAULT_COLUMNS,
         "rows": [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
         "problems": [{"match_id": p.match_id, "message": p.message} for p in problems],
         "total": sum(r["Amount Applied to Invoice"] for r in rows),
     }
+
+
+def _require_deposit(ctx: Ctx, s: RecoSession) -> DepositAccount:
+    dep = ctx.db.get(DepositAccount, s.deposit_account_id) if s.deposit_account_id else None
+    if dep is None or not dep.is_active or dep.org_id != s.org_id:
+        raise HTTPException(400, "Set the Deposit To account for this reconciliation before exporting")
+    s.deposit_to = dep.name
+    return dep
+
+
+class DepositIn(BaseModel):
+    deposit_account_id: int
+
+
+@router.put("/reco-sessions/{sid}/deposit-account")
+def set_deposit(sid: int, body: DepositIn, ctx: Ctx = Depends(current_ctx)):
+    """Change Deposit To. Rows already exported keep the account they were exported with."""
+    s = _session(ctx, sid, "approve")
+    dep = ctx.db.get(DepositAccount, body.deposit_account_id)
+    if dep is None or dep.org_id != s.org_id or not dep.is_active:
+        raise HTTPException(400, "Pick the Deposit To account from this org's list")
+    before = {"deposit_account_id": s.deposit_account_id, "deposit_to": s.deposit_to}
+    s.deposit_account_id, s.deposit_to = dep.id, dep.name
+    audit(ctx.db, ctx.user, "reco.deposit_to", "reco_session", s.id, client_id=s.client_id, org_id=s.org_id,
+          before=before, after={"deposit_account_id": dep.id, "deposit_to": dep.name})
+    return _session_out(s, ctx)
 
 
 class ExportIn(BaseModel):
@@ -339,6 +383,7 @@ def export(sid: int, body: ExportIn, ctx: Ctx = Depends(current_ctx)):
     s = _session(ctx, sid, "post")
     if body.format not in ("xlsx", "csv"):
         raise HTTPException(400, "format must be xlsx or csv")
+    _require_deposit(ctx, s)
     matches = _exportable(ctx, s)
     rows, problems = zoho_payments.build_rows(s, matches, (s.rules_snapshot or {}).get("export"))
     if not rows:

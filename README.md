@@ -22,10 +22,21 @@ foundations (login, permissions, audit log, tenancy) are in place underneath.
   the same transaction as the change. Sign-ins, uploads, runs, every accept,
   reject, note, manual pair and export.
 - **Uploads**: drag and drop CSV/XLSX, several at once, or a .zip.
+- **Two invoice-side input types**, picked per reconciliation:
+  - **A. Billing sheet with collection modes**: invoice number plus the amount
+    collected per mode (UPI, card, gateway, cash...). You choose which modes
+    settle through the statement being reconciled.
+  - **B. Zoho open invoices with payment reference**: POS invoices that carry the
+    UPI transaction ID (matched exactly) or the card's last 6 digits (matched on
+    the last 4, as statements mask the rest, and only with amount and date agreeing).
+    Matching uses the balance due, so part-paid invoices work.
 - **Source profiles**: map any file's columns to the common schema (date, amount,
-  reference, description, counterparty, mode). Built in: Horizon Daily Billing
-  (UPI TBDS and Card columns), Paytm settlement, Zoho bank statement, Zoho
-  invoice export, a generic invoice list.
+  reference, payment reference, description, counterparty, mode). The built-ins are
+  generic; a client's own layouts and rules are saved under that client only
+  (the pilot client's are in `backend/scripts/presets/`).
+- **Deposit To is mandatory**: each Zoho org has a list of deposit accounts (Admin),
+  each optionally the default for a statement layout. A reconciliation cannot start
+  or export without one, there is no free text, and every change is audited.
 - **Reco engine** (`backend/app/reco/engine.py`): source-agnostic, rules are data.
   Passes: reference, exact amount in date window, near amount within tolerance,
   splits (several receipts → one leg), combined (one receipt → several legs),

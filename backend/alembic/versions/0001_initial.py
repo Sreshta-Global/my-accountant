@@ -7,7 +7,11 @@ Create Date: 2026-11-29
 from alembic import op
 
 from app.core.db import Base
-from app.models import RLS_SHARED_TABLES, RLS_TABLES
+
+# Frozen at the time of this revision; later tables get their policies in later revisions.
+RLS_TABLES = ("clients", "orgs", "grants", "audit_events", "uploads", "jobs", "reco_sessions", "records",
+              "matches", "match_items", "export_batches")
+RLS_SHARED_TABLES = ("source_profiles", "rule_sets")
 
 revision = "0001"
 down_revision = None

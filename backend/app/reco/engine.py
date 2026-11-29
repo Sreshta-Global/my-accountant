@@ -68,6 +68,7 @@ class Rec:
     reference: str | None = None
     description: str | None = None
     mode: str | None = None
+    payment_ref: str | None = None  # UPI transaction ID / UTR, or card last digits, recorded on the left side
 
 
 @dataclass
@@ -199,21 +200,9 @@ class Engine:
         for r in rights:
             by_amount[r.amount].append(r.id)
 
-        # 1. reference
+        # 1. reference: payment reference on the invoice side, or the invoice number on the receipt
         if self.r["reference_match"].get("enabled"):
-            minlen = self.r["reference_match"].get("min_length", 4)
-            for lid in sorted(free_l):
-                left = L[lid]
-                ref = _norm_ref(left.reference)
-                if len(ref) < minlen:
-                    continue
-                for rid in by_amount.get(left.amount, []):
-                    if rid not in free_r:
-                        continue
-                    hay = _norm_ref(R[rid].reference) + "|" + _norm_ref(R[rid].description)
-                    if ref in hay:
-                        add("one_to_one", "reference", 100, f"Exact amount and reference {left.reference} on the receipt", [lid], [rid])
-                        break
+            self._reference_pass(L, R, free_l, free_r, add, by_amount)
 
         # 2 + 3 + 6: one-to-one passes, resolved globally best-score-first.
         self._one_to_one(L, R, free_l, free_r, add, pass_name="exact", exact=True, extended=False)
@@ -234,6 +223,70 @@ class Engine:
         res.unmatched_left = sorted(free_l)
         res.unmatched_right = sorted(free_r)
         return res
+
+    def _reference_pass(self, L, R, free_l, free_r, add, by_amount):
+        cfg = self.r["reference_match"]
+        minlen = int(cfg.get("min_length", 6))
+        card_n = int(cfg.get("card_digits", 4))
+        by_ref: dict[str, list[int]] = defaultdict(list)
+        by_card: dict[str, list[int]] = defaultdict(list)
+        for r in R.values():
+            if _norm_ref(r.reference):
+                by_ref[_norm_ref(r.reference)].append(r.id)
+            digits = _card_tail(r.counterparty) or _card_tail(r.reference)
+            if digits:
+                by_card[digits[-card_n:]].append(r.id)
+        hay = {r.id: "|".join(_norm_ref(x) for x in (r.reference, r.description, r.counterparty)) for r in R.values()}
+
+        cands = []  # (score, lid, rid, reason)
+        for lid in free_l:
+            left = L[lid]
+            pr = _norm_ref(left.payment_ref)
+            if pr and pr.isdigit() and len(pr) <= 6:  # card: last digits of the card number
+                tail = pr[-card_n:]
+                for rid in by_card.get(tail, []):
+                    right = R[rid]
+                    off = self._offset(left, right)
+                    diff = right.amount - left.amount
+                    if diff == 0 and self._in_window(off):
+                        score, why = 96, f"Card ending {tail}, exact amount, {self._offset_text(off)}"
+                    elif diff == 0 and self._in_window(off, extended=True):
+                        score, why = 80, f"Card ending {tail}, exact amount, date gap {self._offset_text(off)}"
+                    elif abs(diff) <= self._tolerance(left.amount) and self._in_window(off):
+                        score, why = 72, f"Card ending {tail}, amount differs by Rs {diff:+,.2f}"
+                    else:
+                        continue  # the digits alone are too weak
+                    cands.append((score, lid, rid, why))
+            elif pr and len(pr) >= minlen:  # UPI transaction ID / UTR / RRN
+                rids = set(by_ref.get(pr, []))
+                if len(pr) >= 8:
+                    rids |= {rid for rid, h in hay.items() if pr in h}
+                for rid in rids:
+                    diff = R[rid].amount - left.amount
+                    if diff == 0:
+                        cands.append((100, lid, rid, f"Payment reference {left.payment_ref} and amount match"))
+                    else:
+                        cands.append((78, lid, rid, f"Payment reference {left.payment_ref} matches, amount differs by Rs {diff:+,.2f}"))
+            ref = _norm_ref(left.reference)
+            if len(ref) >= minlen:  # invoice number written on the receipt
+                for rid in by_amount.get(left.amount, []):
+                    if ref in hay[rid]:
+                        cands.append((99, lid, rid, f"Exact amount and invoice {left.reference} on the receipt"))
+
+        count_l: dict[tuple, int] = defaultdict(int)
+        count_r: dict[tuple, int] = defaultdict(int)
+        for c in cands:
+            count_l[(c[1], c[0])] += 1
+            count_r[(c[2], c[0])] += 1
+        for score, lid, rid, why in sorted(cands, key=lambda c: (-c[0], c[1], c[2])):
+            if lid not in free_l or rid not in free_r:
+                continue
+            if count_l[(lid, score)] > 1 or count_r[(rid, score)] > 1:
+                score, why = min(score, 72), why + "; more than one candidate, check"
+            adj, signals = self._soft_signals(L[lid], [R[rid]])
+            if adj < 0 and score > 72:
+                why += "; " + ", ".join(signals)
+            add("one_to_one", "reference", score, why, [lid], [rid])
 
     def _one_to_one(self, L, R, free_l, free_r, add, *, pass_name, exact, extended):
         pref = self.r["date_offset"]["preferred"]
@@ -377,6 +430,15 @@ class Engine:
                 score = min(score, 62)
                 reason += f"; {len(found)} possible combinations, check"
             add("combined", "combined", score, reason, [x.id for x in best], [rid])
+
+
+_CARD_TAIL = re.compile(r"[\*Xx]{4,}\s*-?\s*(\d{4,6})\s*$")
+
+
+def _card_tail(s: str | None) -> str | None:
+    """'************1260' -> '1260' (masked card numbers on settlement statements)."""
+    m = _CARD_TAIL.search(s or "")
+    return m.group(1) if m else None
 
 
 def _spread(c) -> int:

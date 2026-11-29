@@ -5,11 +5,11 @@ import { useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
+import { Input, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import type { MatchT, Rec, Review } from '@/lib/types'
+import type { DepositAccountT, MatchT, Rec, Review, SessionT } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 
 type Tab = 'review' | 'accepted' | 'unmatched' | 'excluded' | 'export'
@@ -26,7 +26,7 @@ export function ReviewPage() {
     refetchInterval: (q) => (q.state.data?.session.status === 'running' ? 1000 : false),
   })
   const act = useMutation({
-    mutationFn: ({ path, body }: { path: string; body?: unknown }) => api(path, { method: 'POST', body: body ?? {} }),
+    mutationFn: ({ path, body }: { path: string; body?: unknown }) => api(path, { method: path.endsWith('/deposit-account') ? 'PUT' : 'POST', body: body ?? {} }),
     onSuccess: () => {
       setErr('')
       qc.invalidateQueries({ queryKey: ['review', id] })
@@ -71,7 +71,9 @@ export function ReviewPage() {
           <p className="text-xs text-muted-foreground">
             {s.org_name} · {s.files.left} vs {s.files.right}
             {s.files.zoho ? ` · Zoho: ${s.files.zoho}` : ''}
+            {s.left_modes ? ` · Modes: ${s.left_modes.join(', ')}` : ''}
           </p>
+          <DepositTo s={s} run={run} />
         </div>
         {can('reco:prepare') && (
           <Button variant="outline" size="sm" onClick={() => run(`/api/reco-sessions/${id}/rerun`)} title="Propose again for everything not accepted">
@@ -112,6 +114,26 @@ export function ReviewPage() {
       {tab === 'unmatched' && <Unmatched data={data} sid={id!} run={run} busy={act.isPending} />}
       {tab === 'excluded' && <RecTable recs={data.excluded_left} note="These legs were not matched because their invoice is already paid or void in Zoho. Recording them again would double count." />}
       {tab === 'export' && <ExportTab sid={id!} />}
+    </div>
+  )
+}
+
+function DepositTo({ s, run }: { s: SessionT; run: (p: string, b?: unknown) => void }) {
+  const { can } = useAuth()
+  const [edit, setEdit] = useState(false)
+  const { data: accounts = [] } = useQuery<DepositAccountT[]>({ queryKey: ['deposit', s.org_id], queryFn: () => api(`/api/admin/orgs/${s.org_id}/deposit-accounts`), enabled: edit })
+  return (
+    <div className="mt-1.5 flex items-center gap-2 text-sm">
+      <span className="text-muted-foreground">Deposit To:</span>
+      {edit ? (
+        <Select className="h-8 w-56" value={s.deposit_account_id ?? ''} onChange={(e) => { run(`/api/reco-sessions/${s.id}/deposit-account`, { deposit_account_id: Number(e.target.value) }); setEdit(false) }}>
+          <option value="" disabled>Choose…</option>
+          {accounts.filter((a) => a.is_active).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </Select>
+      ) : (
+        <Badge tone={s.deposit_to ? 'info' : 'low'}>{s.deposit_to ?? 'not set'}</Badge>
+      )}
+      {!edit && can('reco:approve') && <button className="text-xs text-primary hover:underline cursor-pointer" onClick={() => setEdit(true)}>change</button>}
     </div>
   )
 }
@@ -250,6 +272,7 @@ function LegLine({ r }: { r: Rec }) {
       <div className="text-xs">
         {r.reference}
         {r.target_reference && r.target_reference !== r.reference && <span className="ml-1 text-primary">→ Zoho {r.target_reference}</span>}
+        {r.payment_ref && <span className="ml-1 text-muted-foreground">· ref {r.payment_ref}</span>}
         <span className="text-muted-foreground"> · {r.counterparty}</span>
       </div>
     </div>
@@ -377,13 +400,14 @@ function ExportTab({ sid }: { sid: string }) {
           </div>
           {can('reco:post') && (
             <div className="flex gap-2">
-              <Button size="sm" variant="outline" disabled={!prev.rows.length || gen.isPending} onClick={() => gen.mutate('csv')}><Download className="h-3.5 w-3.5" /> CSV</Button>
-              <Button size="sm" disabled={!prev.rows.length || gen.isPending} onClick={() => gen.mutate('xlsx')}><Download className="h-3.5 w-3.5" /> Excel ({prev.rows.length} rows)</Button>
+              <Button size="sm" variant="outline" disabled={!prev.rows.length || !prev.deposit_to || gen.isPending} onClick={() => gen.mutate('csv')}><Download className="h-3.5 w-3.5" /> CSV</Button>
+              <Button size="sm" disabled={!prev.rows.length || !prev.deposit_to || gen.isPending} onClick={() => gen.mutate('xlsx')}><Download className="h-3.5 w-3.5" /> Excel ({prev.rows.length} rows)</Button>
             </div>
           )}
         </CardHeader>
         <CardContent className="space-y-3">
           {msg && <p className="text-sm">{msg}</p>}
+          <p className="text-sm">Deposit To: {prev.deposit_to ? <Badge tone="info">{prev.deposit_to}</Badge> : <Badge tone="low">not set, pick it above before exporting</Badge>}</p>
           {prev.problems.length > 0 && (
             <div className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">
               <div className="mb-1 font-medium">{prev.problems.length} accepted matches will be left out:</div>

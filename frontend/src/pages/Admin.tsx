@@ -6,6 +6,7 @@ import { Input, Label, Select } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import type { DepositAccountT, ProfileT } from '@/lib/types'
 
 const ACTIONS = ['view', 'prepare', 'approve', 'post']
 
@@ -120,6 +121,63 @@ export function AdminPage() {
           </div>
         </CardContent>
       </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>Deposit To accounts</CardTitle>
+          <span className="text-xs text-muted-foreground">Type each name exactly as in Zoho. Every reconciliation must pick one of these.</span>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          {clients.flatMap((c) => c.orgs.map((o: any) => <OrgDeposits key={o.id} clientId={c.id} clientName={c.name} org={o} onMsg={setMsg} />))}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: number; clientName: string; org: any; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const { data: accounts = [] } = useQuery<DepositAccountT[]>({ queryKey: ['deposit', org.id], queryFn: () => api(`/api/admin/orgs/${org.id}/deposit-accounts`) })
+  const { data: profiles = [] } = useQuery<ProfileT[]>({ queryKey: ['profiles', clientId], queryFn: () => api(`/api/profiles?client_id=${clientId}`) })
+  const statements = profiles.filter((p) => p.kind === 'statement')
+  const [name, setName] = useState('')
+  const [def, setDef] = useState('')
+  const refresh = (m: string) => () => { onMsg(m); qc.invalidateQueries({ queryKey: ['deposit', org.id] }) }
+  const add = useMutation({
+    mutationFn: () => api(`/api/admin/orgs/${org.id}/deposit-accounts`, { body: { name, default_profile_id: def ? Number(def) : null } }),
+    onSuccess: () => { setName(''); setDef(''); refresh('Deposit account added.')() },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const patch = useMutation({
+    mutationFn: ({ id, body }: { id: number; body: any }) => api(`/api/admin/deposit-accounts/${id}`, { method: 'PATCH', body }),
+    onSuccess: refresh('Deposit account updated.'),
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const pname = (id: number | null) => statements.find((p) => p.id === id)?.name
+  return (
+    <div className="space-y-2">
+      <div className="text-sm font-medium">{clientName} <span className="font-normal text-muted-foreground">· {org.name}</span></div>
+      {accounts.length === 0 && <p className="text-xs text-danger">None yet. Reconciliations for this org cannot start until one is added.</p>}
+      {accounts.map((a) => (
+        <div key={a.id} className="flex flex-wrap items-center gap-3 text-sm">
+          <Badge tone={a.is_active ? 'info' : 'neutral'}>{a.name}</Badge>
+          <Select className="h-8 w-72 text-xs" value={a.default_profile_id ?? ''} onChange={(e) => patch.mutate({ id: a.id, body: { default_profile_id: e.target.value ? Number(e.target.value) : null } })}>
+            <option value="">No default statement</option>
+            {statements.map((p) => <option key={p.id} value={p.id}>Default for: {p.name}</option>)}
+          </Select>
+          <button className="text-xs text-muted-foreground hover:text-foreground cursor-pointer" onClick={() => patch.mutate({ id: a.id, body: { is_active: !a.is_active } })}>
+            {a.is_active ? 'Deactivate' : 'Reactivate'}
+          </button>
+          {a.default_profile_id && <span className="sr-only">{pname(a.default_profile_id)}</span>}
+        </div>
+      ))}
+      <div className="flex flex-wrap gap-2">
+        <Input className="h-8 w-56" placeholder="e.g. Paytm - TBDS" value={name} onChange={(e) => setName(e.target.value)} />
+        <Select className="h-8 w-72 text-xs" value={def} onChange={(e) => setDef(e.target.value)}>
+          <option value="">No default statement</option>
+          {statements.map((p) => <option key={p.id} value={p.id}>Default for: {p.name}</option>)}
+        </Select>
+        <Button size="sm" disabled={!name.trim()} onClick={() => add.mutate()}>Add account</Button>
+      </div>
     </div>
   )
 }

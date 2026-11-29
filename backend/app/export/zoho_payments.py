@@ -56,6 +56,8 @@ def build_rows(s: RecoSession, matches: list[Match], export_cfg: dict | None = N
     balance_per_invoice: dict[str, Decimal | None] = {}
     seq = 0
 
+    if not s.deposit_to:
+        return [], [Problem(m.id, "No Deposit To account set") for m in matches]
     for m in matches:
         lefts: list[Record] = [i.record for i in m.items if i.side == "L"]
         rights: list[Record] = [i.record for i in m.items if i.side == "R"]

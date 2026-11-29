@@ -34,7 +34,7 @@ from typing import Any
 
 import openpyxl
 
-FIELDS = ("date", "amount", "reference", "description", "counterparty", "mode", "balance", "status", "invoice_total")
+FIELDS = ("date", "amount", "reference", "description", "counterparty", "mode", "balance", "status", "invoice_total", "payment_ref")
 
 
 @dataclass
@@ -49,6 +49,7 @@ class ParsedRow:
     balance: Decimal | None = None
     status: str | None = None
     invoice_total: Decimal | None = None
+    payment_ref: str | None = None
     raw: dict = field(default_factory=dict)
 
 
@@ -157,7 +158,9 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
     rows = read_table(path, config.get("sheet"))
     colmap: dict = config.get("columns", {})
     amount_columns: dict = config.get("amount_columns") or {}
-    required = [c for c in (colmap.get("date"), colmap.get("amount")) if c] + list(amount_columns)
+    required = [c for c in (colmap.get("date"), colmap.get("amount")) if c]
+    if amount_columns:  # wide layout: at least one of the mode columns must be there
+        required.append(list(amount_columns))
 
     def wanted(spec) -> list[str]:
         return [spec] if isinstance(spec, str) else list(spec or [])
@@ -188,7 +191,7 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
         return None
 
     pos = {f: idx(colmap.get(f)) for f in FIELDS if colmap.get(f)}
-    amt_pos = {name: idx(name) for name in amount_columns}
+    amt_pos = {name: idx(name) for name in amount_columns if idx(name) is not None}
     inc = [(idx(r["column"]), re.compile(r["regex"], re.I)) for r in config.get("include_if") or []]
     exc = [(idx(r["column"]), re.compile(r["regex"], re.I)) for r in config.get("exclude_if") or []]
     const = config.get("constant") or {}
@@ -220,12 +223,17 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
             balance=parse_amount(cell(pos.get("balance"))),
             status=_clean_str(cell(pos.get("status"))),
             invoice_total=parse_amount(cell(pos.get("invoice_total"))),
+            payment_ref=_clean_ref(cell(pos.get("payment_ref")), config.get("payment_ref_regex")),
             raw=raw,
         )
         if base["date"] is None and pos.get("date") is not None:
             continue  # totals / footer rows
+        if base["mode"] is None and config.get("mode_from_ref") and base["payment_ref"]:
+            base["mode"] = mode_from_ref(base["payment_ref"], config["mode_from_ref"])
         if amount_columns:
             for name, mode in amount_columns.items():
+                if name not in amt_pos:
+                    continue
                 a = parse_amount(cell(amt_pos[name]))
                 if a is None or (skip_zero and a == 0):
                     continue
@@ -236,6 +244,27 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
                 continue
             out.append(ParsedRow(amount=a * sign, **base))
     return out
+
+
+def _clean_ref(v: Any, regex: str | None = None) -> str | None:
+    """A payment reference, optionally pulled out of free text (e.g. a Remarks column) by a regex."""
+    s = _clean_str(v)
+    if not s:
+        return None
+    if regex:
+        m = re.search(regex, s)
+        if not m:
+            return None
+        s = m.group(1) if m.groups() else m.group(0)
+    return s
+
+
+def mode_from_ref(ref: str, rule: dict) -> str | None:
+    """{"card_max_digits": 6, "card": "Card", "other": "UPI"}: short all-digit refs are card digits."""
+    digits = re.sub(r"\D", "", ref)
+    if digits and digits == re.sub(r"\s", "", ref) and len(digits) <= int(rule.get("card_max_digits", 6)):
+        return rule.get("card", "Card")
+    return rule.get("other", "UPI")
 
 
 def _raw(v: Any) -> Any:

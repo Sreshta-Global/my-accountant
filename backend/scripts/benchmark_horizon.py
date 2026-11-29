@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.ingest.builtins import PROFILES, RULE_SETS  # noqa: E402
+from scripts.presets.horizon import PROFILES_HORIZON as PROFILES, RULE_SETS_HORIZON as RULE_SETS  # noqa: E402
 from app.ingest.parser import parse_file  # noqa: E402
 from app.reco.engine import Engine, Rec  # noqa: E402
 
@@ -25,7 +25,7 @@ def profile(key):
 
 def run(month: int | None = None, verbose: bool = False) -> dict:
     left_rows = parse_file(FIX / "daily_billing.csv", profile("horizon_daily_billing"))
-    right_rows = parse_file(FIX / "paytm_tbds.csv", profile("paytm_settlement"))
+    right_rows = parse_file(FIX / "paytm_tbds.csv", profile("horizon_paytm"))
     if month:
         left_rows = [r for r in left_rows if r.date and r.date.month == month]
         right_rows = [r for r in right_rows if r.date and (r.date.month == month or (r.date.month == month + 1 and r.date.day <= 3))]
@@ -38,7 +38,7 @@ def run(month: int | None = None, verbose: bool = False) -> dict:
     manual = {}
     with open(FIX / "manual_answers.csv") as f:
         for a in csv.DictReader(f):
-            manual[(a["invoice"], a["mode"])] = (a["manual_status"], set(filter(None, (x.strip() for x in a["manual_receipts"].split(";")))))
+            manual[(a["invoice"], {"UPI TBDS": "UPI"}.get(a["mode"], a["mode"]))] = (a["manual_status"], set(filter(None, (x.strip() for x in a["manual_receipts"].split(";")))))
     L = {x.id: x for x in lefts}
     R = {x.id: x for x in rights}
     rref = {x.id: right_rows[x.id - 10_000].reference for x in rights}

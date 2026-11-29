@@ -14,8 +14,12 @@ from sqlalchemy.orm import Session  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
-from app.ingest.builtins import PROFILES, RULE_SETS  # noqa: E402
-from app.models import Client, Firm, Grant, Org, RuleSet, SourceProfile, User  # noqa: E402
+from app.ingest.builtins import PROFILES, RETIRED_KEYS, RULE_SETS  # noqa: E402
+from app.models import Client, DepositAccount, Firm, Grant, Org, RecoSession, RuleSet, SourceProfile, User  # noqa: E402
+from scripts.presets.horizon import DEPOSIT_ACCOUNTS_HORIZON, PROFILES_HORIZON, RULE_SETS_HORIZON  # noqa: E402
+
+# Retired built-in key -> key of the Horizon preset that replaces it.
+RETIRED_TO_PRESET = {"horizon_daily_billing": "horizon_daily_billing", "paytm_settlement": "horizon_paytm", "horizon_paytm": "horizon_paytm"}
 
 DEV_PASSWORD = os.environ.get("MA_SEED_PASSWORD", "ChangeMe-2026!")
 
@@ -23,19 +27,6 @@ DEV_PASSWORD = os.environ.get("MA_SEED_PASSWORD", "ChangeMe-2026!")
 def seed(db: Session) -> list[tuple[str, str]]:
     db.execute(text("select set_config('app.platform_admin', 'on', true)"))
     created = []
-
-    for p in PROFILES:
-        row = db.scalar(select(SourceProfile).where(SourceProfile.key == p["key"], SourceProfile.firm_id.is_(None)))
-        if row is None:
-            db.add(SourceProfile(firm_id=None, **p))
-        else:
-            row.name, row.kind, row.config = p["name"], p["kind"], p["config"]
-    for r in RULE_SETS:
-        row = db.scalar(select(RuleSet).where(RuleSet.key == r["key"], RuleSet.firm_id.is_(None)))
-        if row is None:
-            db.add(RuleSet(firm_id=None, **r))
-        else:
-            row.name, row.config = r["name"], r["config"]
 
     firm = db.scalar(select(Firm).where(Firm.slug == "sreshta"))
     if firm is None:
@@ -63,11 +54,57 @@ def seed(db: Session) -> list[tuple[str, str]]:
         db.flush()
         db.add(Org(firm_id=firm.id, client_id=client.id, name="Horizon Tech Trading LLP (Zoho Books)",
                    provider="zoho", external_org_id="60011079555", fy_start_month=4))
+    db.flush()
+    org = client.orgs[0] if client.orgs else db.scalar(select(Org).where(Org.client_id == client.id))
+    _upsert_settings(db, firm, client, org)
+
     # Staff can prepare and view reco for Horizon, but not approve or export.
     for action in ("view", "prepare"):
         if not db.scalar(select(Grant).where(Grant.user_id == staff.id, Grant.client_id == client.id, Grant.module == "reco", Grant.action == action)):
             db.add(Grant(firm_id=firm.id, user_id=staff.id, client_id=client.id, module="reco", action=action))
     return created
+
+
+def _referenced(db, model, row_id: int) -> bool:
+    cols = (RecoSession.left_profile_id, RecoSession.right_profile_id, RecoSession.zoho_profile_id) if model is SourceProfile else (RecoSession.ruleset_id,)
+    return any(db.scalar(select(RecoSession.id).where(c == row_id).limit(1)) for c in cols)
+
+
+def _upsert_settings(db: Session, firm: Firm, client: Client, org: Org) -> None:
+    # Retired Horizon-flavoured built-ins: hand them to the Horizon client if a session uses them, else drop them.
+    for model, keys in ((SourceProfile, RETIRED_KEYS["profiles"]), (RuleSet, RETIRED_KEYS["rule_sets"])):
+        for row in db.scalars(select(model).where(model.firm_id.is_(None), model.key.in_(keys))):
+            if _referenced(db, model, row.id) and row.key in RETIRED_TO_PRESET:
+                row.firm_id, row.client_id, row.key = firm.id, client.id, RETIRED_TO_PRESET[row.key]
+            else:
+                if model is SourceProfile:
+                    for d in db.scalars(select(DepositAccount).where(DepositAccount.default_profile_id == row.id)):
+                        d.default_profile_id = None
+                db.delete(row)
+    db.flush()
+
+    def upsert(model, items, firm_id, client_id):
+        for it in items:
+            row = db.scalar(select(model).where(model.key == it["key"], model.firm_id.is_(firm_id) if firm_id is None else model.firm_id == firm_id,
+                                                model.client_id.is_(client_id) if client_id is None else model.client_id == client_id))
+            if row is None:
+                db.add(model(firm_id=firm_id, client_id=client_id, **it))
+            else:
+                for k, v in it.items():
+                    setattr(row, k, v)
+        db.flush()
+
+    upsert(SourceProfile, PROFILES, None, None)
+    upsert(RuleSet, RULE_SETS, None, None)
+    upsert(SourceProfile, PROFILES_HORIZON, firm.id, client.id)
+    upsert(RuleSet, RULE_SETS_HORIZON, firm.id, client.id)
+    for name, default_key in DEPOSIT_ACCOUNTS_HORIZON:
+        prof = db.scalar(select(SourceProfile).where(SourceProfile.key == default_key, SourceProfile.client_id == client.id)) if default_key else None
+        acc = db.scalar(select(DepositAccount).where(DepositAccount.org_id == org.id, DepositAccount.name == name))
+        if acc is None:
+            db.add(DepositAccount(firm_id=firm.id, org_id=org.id, name=name, default_profile_id=prof.id if prof else None))
+        elif prof and acc.default_profile_id is None:
+            acc.default_profile_id = prof.id
 
 
 if __name__ == "__main__":

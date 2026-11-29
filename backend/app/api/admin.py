@@ -8,9 +8,9 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select
 
 from app.core.audit import audit
-from app.core.deps import Ctx, current_ctx, require_firm_admin
+from app.core.deps import Ctx, current_ctx, require, require_firm_admin
 from app.core.security import hash_password
-from app.models import ACTIONS, MODULES, Client, Firm, Grant, Org, User
+from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, Org, User
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -195,3 +195,59 @@ def create_org(client_id: int, body: OrgIn, ctx: Ctx = Depends(require_firm_admi
     ctx.db.flush()
     audit(ctx.db, ctx.user, "org.create", "org", o.id, client_id=c.id, org_id=o.id, after=body.model_dump())
     return {"id": o.id}
+
+
+# ---- deposit accounts (Zoho "Deposit To") ---------------------------------------
+def _dep_out(d: DepositAccount) -> dict:
+    return {"id": d.id, "org_id": d.org_id, "name": d.name, "default_profile_id": d.default_profile_id, "is_active": d.is_active}
+
+
+@router.get("/orgs/{org_id}/deposit-accounts", tags=["admin"])
+def list_deposit_accounts(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    """Readable by anyone who can view the org's client (needed to start a reco)."""
+    o = ctx.db.get(Org, org_id)
+    if not o:
+        raise HTTPException(404, "Org not found")
+    require(ctx, o.client_id, "reco", "view")
+    return [_dep_out(d) for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == o.id).order_by(DepositAccount.name))]
+
+
+class DepositAccountIn(BaseModel):
+    name: str
+    default_profile_id: int | None = None
+
+
+@router.post("/orgs/{org_id}/deposit-accounts")
+def create_deposit_account(org_id: int, body: DepositAccountIn, ctx: Ctx = Depends(require_firm_admin)):
+    o = ctx.db.get(Org, org_id)
+    if not o or o.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "Org not found")
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "Enter the account name exactly as it appears in Zoho")
+    if ctx.db.scalar(select(DepositAccount).where(DepositAccount.org_id == o.id, DepositAccount.name == name)):
+        raise HTTPException(409, "This account is already listed")
+    d = DepositAccount(firm_id=o.firm_id, org_id=o.id, name=name, default_profile_id=body.default_profile_id)
+    ctx.db.add(d)
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "deposit_account.create", "deposit_account", d.id, client_id=o.client_id, org_id=o.id, after=_dep_out(d))
+    return _dep_out(d)
+
+
+class DepositAccountPatch(BaseModel):
+    name: str | None = None
+    default_profile_id: int | None = None
+    is_active: bool | None = None
+
+
+@router.patch("/deposit-accounts/{dep_id}")
+def update_deposit_account(dep_id: int, body: DepositAccountPatch, ctx: Ctx = Depends(require_firm_admin)):
+    d = ctx.db.get(DepositAccount, dep_id)
+    if not d or d.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "Account not found")
+    before = _dep_out(d)
+    for k, v in body.model_dump(exclude_unset=True).items():
+        setattr(d, k, v.strip() if isinstance(v, str) else v)
+    o = ctx.db.get(Org, d.org_id)
+    audit(ctx.db, ctx.user, "deposit_account.update", "deposit_account", d.id, client_id=o.client_id, org_id=o.id, before=before, after=_dep_out(d))
+    return _dep_out(d)

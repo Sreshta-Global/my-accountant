@@ -20,6 +20,7 @@ export type Rec = {
   target_customer: string | null
   target_balance: string | null
   target_note: string | null
+  payment_ref: string | null
 }
 export type MatchT = {
   id: number
@@ -44,6 +45,9 @@ export type SessionT = {
   status: string
   stats: any
   deposit_to: string | null
+  deposit_account_id: number | null
+  input_type: 'A' | 'B'
+  left_modes: string[] | null
   files: { left: string | null; right: string | null; zoho: string | null }
   labels: { left: string; right: string }
   locked_by: number | null
@@ -58,3 +62,6 @@ export type Review = {
   unmatched_right: Rec[]
   excluded_left: Rec[]
 }
+export type DepositAccountT = { id: number; org_id: number; name: string; default_profile_id: number | null; is_active: boolean }
+export type ProfileT = { id: number; key: string; name: string; kind: string; config: any; builtin: boolean; client_id: number | null }
+export type RuleSetT = { id: number; key: string; name: string; config: any; builtin: boolean; client_id: number | null }

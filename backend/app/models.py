@@ -88,6 +88,24 @@ class Org(Base):
     client: Mapped[Client] = relationship(back_populates="orgs")
 
 
+class DepositAccount(Base):
+    """A Zoho account payments may be deposited to (e.g. "Paytm - TBDS"), listed per org.
+
+    Reco sessions must pick one of these; free text is not accepted, so a misspelt
+    name can never send payments to the wrong ledger.
+    """
+
+    __tablename__ = "deposit_accounts"
+    __table_args__ = (UniqueConstraint("org_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    # Statement layout this account is proposed for by default.
+    default_profile_id: Mapped[int | None] = mapped_column(ForeignKey("source_profiles.id"))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+
 class Grant(Base):
     """user x client x module x action. Firm admins implicitly hold every grant in their firm."""
 
@@ -192,7 +210,10 @@ class RecoSession(Base):
     zoho_profile_id: Mapped[int | None] = mapped_column(ForeignKey("source_profiles.id"))
     ruleset_id: Mapped[int] = mapped_column(ForeignKey("rule_sets.id"))
     rules_snapshot: Mapped[dict | None] = mapped_column(JSON)
-    deposit_to: Mapped[str | None] = mapped_column(String(200))  # Zoho "Deposit To" account
+    # A = billing sheet with collected amounts per mode; B = open invoices carrying the payment reference.
+    input_type: Mapped[str] = mapped_column(String(1), default="A", server_default="A")
+    deposit_account_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
+    deposit_to: Mapped[str | None] = mapped_column(String(200))  # name snapshot of the Zoho "Deposit To" account
     status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | running | ready | failed
     stats: Mapped[dict | None] = mapped_column(JSON)
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
@@ -222,6 +243,8 @@ class Record(Base):
     # Set when the record is not eligible for matching (e.g. invoice already paid in Zoho).
     excluded_reason: Mapped[str | None] = mapped_column(Text)
     # Zoho enrichment for invoice legs: the Zoho invoice actually to pay, its balance, notes.
+    # Payment reference recorded on the invoice side (UPI transaction ID, card last digits, UTR).
+    payment_ref: Mapped[str | None] = mapped_column(String(120))
     target_reference: Mapped[str | None] = mapped_column(String(120))
     target_customer: Mapped[str | None] = mapped_column(String(200))
     target_balance: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
@@ -292,6 +315,7 @@ RLS_TABLES = (
     "matches",
     "match_items",
     "export_batches",
+    "deposit_accounts",
 )
 # Built-in rows (firm_id null) are readable by every firm.
 RLS_SHARED_TABLES = ("source_profiles", "rule_sets")

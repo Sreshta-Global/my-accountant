@@ -67,10 +67,24 @@ def horizon(c, admin):
     return cl
 
 
-def ids(c, h):
-    profiles = {p["key"]: p["id"] for p in c.get("/api/profiles", headers=h).json()}
-    rules = {r["key"]: r["id"] for r in c.get("/api/rulesets", headers=h).json()}
+def ids(c, h, client_id=None):
+    q = {"client_id": client_id} if client_id else {}
+    profiles = {p["key"]: p["id"] for p in c.get("/api/profiles", headers=h, params=q).json()}
+    rules = {r["key"]: r["id"] for r in c.get("/api/rulesets", headers=h, params=q).json()}
     return profiles, rules
+
+
+def deposit_accounts(c, h, org_id):
+    return {d["name"]: d["id"] for d in c.get(f"/api/admin/orgs/{org_id}/deposit-accounts", headers=h).json()}
+
+
+def wait_ready(c, h, sid):
+    for _ in range(100):
+        s = c.get(f"/api/reco-sessions/{sid}", headers=h).json()
+        if s["status"] in ("ready", "failed"):
+            return s
+        time.sleep(0.1)
+    return s
 
 
 @pytest.fixture(scope="module")
@@ -79,14 +93,19 @@ def session(c, admin, horizon):
              (("billing.csv", BILLING), ("paytm.csv", PAYTM), ("zoho.csv", ZOHO))]
     ups = c.post(f"/api/clients/{horizon['id']}/uploads", headers=admin, files=files).json()
     up = {u["filename"]: u["id"] for u in ups}
-    profiles, rules = ids(c, admin)
+    profiles, rules = ids(c, admin, horizon["id"])
+    org_id = horizon["orgs"][0]["id"]
     body = {
         "name": "Oct 2026 TBDS", "org_id": horizon["orgs"][0]["id"],
         "left_upload_id": up["billing.csv"], "left_profile_id": profiles["horizon_daily_billing"],
-        "right_upload_id": up["paytm.csv"], "right_profile_id": profiles["paytm_settlement"],
+        "right_upload_id": up["paytm.csv"], "right_profile_id": profiles["horizon_paytm"],
         "zoho_upload_id": up["zoho.csv"], "zoho_profile_id": profiles["zoho_invoice_export"],
-        "ruleset_id": rules["horizon_paytm"], "deposit_to": "Paytm - TBDS",
+        "ruleset_id": rules["horizon_paytm"],
     }
+    # Deposit To is mandatory and must come from the org's own list
+    assert c.post(f"/api/clients/{horizon['id']}/reco-sessions", headers=admin, json=body).status_code == 422
+    assert c.post(f"/api/clients/{horizon['id']}/reco-sessions", headers=admin, json={**body, "deposit_account_id": 99999}).status_code == 400
+    body["deposit_account_id"] = deposit_accounts(c, admin, org_id)["Paytm - TBDS"]
     r = c.post(f"/api/clients/{horizon['id']}/reco-sessions", headers=admin, json=body)
     assert r.status_code == 200, r.text
     sid = r.json()["id"]
@@ -97,6 +116,53 @@ def session(c, admin, horizon):
         time.sleep(0.1)
     assert s["status"] == "ready", s
     return sid
+
+
+def test_builtins_are_generic_and_client_settings_stay_with_the_client(c, admin, horizon):
+    builtin = c.get("/api/profiles", headers=admin).json()
+    assert builtin and not any("horizon" in (p["name"] + p["key"]).lower() for p in builtin)
+    assert not any("horizon" in r["name"].lower() for r in c.get("/api/rulesets", headers=admin).json())
+    scoped, rules = ids(c, admin, horizon["id"])
+    assert "horizon_daily_billing" in scoped and "horizon_paytm" in rules
+
+
+def test_type_b_open_invoices_by_reference(c, admin, horizon):
+    zoho_open = (
+        "Invoice Date,Invoice Number,Customer Name,Total,Balance,Invoice Status,Reference#\n"
+        "2026-10-05,INV-B-1,General customer,1500,1500,Sent,432198765012\n"
+        "2026-10-05,INV-B-2,Mr. Card Payer,2500,2500,Sent,601260\n"
+        "2026-10-05,INV-B-3,Mr. Paid,900,0,Paid,432100000000\n"
+        "2026-10-05,INV-B-4,Ms. Part Paid,5000,2000,Partially Paid,\n"
+    )
+    stmt = (
+        "Settlement Date,Payer Name,Amount Received,Transaction ID\n"
+        "06-Oct-26,SOMEONE,1500,999999999999\n"
+        "08-Oct-26,GEN C,1500,432198765012\n"
+        "06-Oct-26,************1260,2500,R1\n"
+        "06-Oct-26,PART P,2000,R2\n"
+    )
+    files = [("files", ("zoho_open.csv", zoho_open.encode(), "text/csv")), ("files", ("stmt.csv", stmt.encode(), "text/csv"))]
+    up = {u["filename"]: u["id"] for u in c.post(f"/api/clients/{horizon['id']}/uploads", headers=admin, files=files).json()}
+    profiles, rules = ids(c, admin, horizon["id"])
+    org_id = horizon["orgs"][0]["id"]
+    body = {
+        "name": "Type B", "org_id": org_id, "input_type": "B",
+        "left_upload_id": up["zoho_open.csv"], "left_profile_id": profiles["zoho_open_invoices"],
+        "right_upload_id": up["stmt.csv"], "right_profile_id": profiles["payment_statement"],
+        "ruleset_id": rules["open_invoices_by_reference"], "deposit_account_id": deposit_accounts(c, admin, org_id)["Paytm - YMS-B"],
+    }
+    r = c.post(f"/api/clients/{horizon['id']}/reco-sessions", headers=admin, json=body)
+    assert r.status_code == 200, r.text
+    s = wait_ready(c, admin, r.json()["id"])
+    assert s["status"] == "ready", s
+    rv = c.get(f"/api/reco-sessions/{s['id']}/review", headers=admin).json()
+    got = {m["left"][0]["reference"]: (m["right"][0]["reference"], m["pass"], m["confidence"]) for m in rv["matches"]}
+    assert got["INV-B-1"] == ("432198765012", "reference", "high")  # transaction ID wins over the same-amount line on T+1
+    assert got["INV-B-2"] == ("R1", "reference", "high")  # card 601260 -> masked ...1260
+    assert got["INV-B-4"][0] == "R2"  # matched on the balance due, by amount
+    assert "INV-B-3" not in got  # paid invoices are not in the open list
+    assert {x["reference"] for x in rv["unmatched_right"]} == {"999999999999"}
+    assert rv["session"]["deposit_to"] == "Paytm - YMS-B"
 
 
 def test_login_wrong_password(c):

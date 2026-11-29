@@ -40,7 +40,7 @@ def load_records(db: Session, s: RecoSession, progress=lambda p, m: None) -> dic
         return Record(
             firm_id=s.firm_id, client_id=s.client_id, session_id=s.id, side=side, row_no=r.row_no,
             date=r.date, amount=r.amount, reference=r.reference, description=r.description,
-            counterparty=r.counterparty, mode=r.mode,
+            counterparty=r.counterparty, mode=r.mode, payment_ref=r.payment_ref,
             raw={**r.raw, **({"_invoice_total": str(r.invoice_total)} if r.invoice_total is not None else {})},
         )
 
@@ -48,9 +48,12 @@ def load_records(db: Session, s: RecoSession, progress=lambda p, m: None) -> dic
     rrecs = [mk("R", r) for r in right]
     zstats = enrich_from_zoho(lrecs, zoho, rules) if zoho is not None else {"zoho_loaded": False}
     if zoho is None:
+        # Type B (the left file is itself the Zoho open-invoice list), or type A without a Zoho export.
         for r in lrecs:
             r.target_reference = r.reference
             r.target_customer = r.counterparty
+            if s.input_type == "B":
+                r.target_balance = r.amount
     db.add_all(lrecs + rrecs)
     db.flush()
     return {"left_rows": len(lrecs), "right_rows": len(rrecs), **zstats}
@@ -143,7 +146,7 @@ def run_engine(db: Session, s: RecoSession, progress=lambda p, m: None) -> dict:
 
 
 def _rec(r: Record) -> Rec:
-    return Rec(r.id, r.date, r.amount, r.counterparty, r.reference, r.description, r.mode)
+    return Rec(r.id, r.date, r.amount, r.counterparty, r.reference, r.description, r.mode, r.payment_ref)
 
 
 def refresh_stats(db: Session, s: RecoSession) -> dict:

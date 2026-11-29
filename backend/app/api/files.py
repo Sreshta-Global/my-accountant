@@ -81,15 +81,20 @@ def _cell(c):
 
 
 # ---- source profiles --------------------------------------------------------
-def _visible_profiles(ctx: Ctx):
-    return select(SourceProfile).where(or_(SourceProfile.firm_id.is_(None), SourceProfile.firm_id == ctx.user.firm_id))
+def _visible_profiles(ctx: Ctx, client_id: int | None):
+    """Built-ins, the firm's own firm-wide profiles, and (if given) that client's own."""
+    q = select(SourceProfile).where(or_(SourceProfile.firm_id.is_(None), SourceProfile.firm_id == ctx.user.firm_id))
+    if client_id is not None:
+        require(ctx, client_id, "reco", "view")
+        return q.where(or_(SourceProfile.client_id.is_(None), SourceProfile.client_id == client_id))
+    return q.where(SourceProfile.client_id.is_(None))
 
 
 @router.get("/profiles")
-def list_profiles(ctx: Ctx = Depends(current_ctx)):
+def list_profiles(client_id: int | None = None, ctx: Ctx = Depends(current_ctx)):
     return [
         {"id": p.id, "key": p.key, "name": p.name, "kind": p.kind, "config": p.config, "builtin": p.firm_id is None, "client_id": p.client_id}
-        for p in ctx.db.scalars(_visible_profiles(ctx).order_by(SourceProfile.firm_id.nulls_first(), SourceProfile.id))
+        for p in ctx.db.scalars(_visible_profiles(ctx, client_id).order_by(SourceProfile.client_id.nulls_last(), SourceProfile.id))
     ]
 
 
@@ -159,8 +164,14 @@ def test_profile(body: TestParseIn, ctx: Ctx = Depends(current_ctx)):
 
 # ---- rule sets ---------------------------------------------------------------
 @router.get("/rulesets")
-def list_rulesets(ctx: Ctx = Depends(current_ctx)):
-    q = select(RuleSet).where(or_(RuleSet.firm_id.is_(None), RuleSet.firm_id == ctx.user.firm_id)).order_by(RuleSet.id)
+def list_rulesets(client_id: int | None = None, ctx: Ctx = Depends(current_ctx)):
+    q = select(RuleSet).where(or_(RuleSet.firm_id.is_(None), RuleSet.firm_id == ctx.user.firm_id))
+    if client_id is not None:
+        require(ctx, client_id, "reco", "view")
+        q = q.where(or_(RuleSet.client_id.is_(None), RuleSet.client_id == client_id))
+    else:
+        q = q.where(RuleSet.client_id.is_(None))
+    q = q.order_by(RuleSet.client_id.nulls_last(), RuleSet.id)
     return [{"id": r.id, "key": r.key, "name": r.name, "config": r.config, "builtin": r.firm_id is None, "client_id": r.client_id}
             for r in ctx.db.scalars(q)]
 
