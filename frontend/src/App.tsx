@@ -12,8 +12,11 @@ import { LoginPage } from './pages/Login'
 import { NewBankingPage } from './pages/NewBanking'
 import { NewBillsPage } from './pages/NewBills'
 import { NewRecoPage } from './pages/NewReco'
+import { NewSalesPage } from './pages/NewSales'
 import { RecoListPage } from './pages/RecoList'
 import { ReviewPage } from './pages/Review'
+import { SalesListPage } from './pages/SalesList'
+import { SalesReviewPage } from './pages/SalesReview'
 
 function Protected({ children }: { children: React.ReactNode }) {
   return getToken() ? <>{children}</> : <Navigate to="/login" replace />
@@ -34,6 +37,9 @@ export default function App() {
         <Route path="/bills" element={<BillsListPage />} />
         <Route path="/bills/new" element={<NewBillsPage />} />
         <Route path="/bills/:id" element={<BillsReviewPage />} />
+        <Route path="/sales" element={<SalesListPage />} />
+        <Route path="/sales/new" element={<NewSalesPage />} />
+        <Route path="/sales/:id" element={<SalesReviewPage />} />
         <Route path="/compliance" element={<ComingSoon title="Compliance" phase="Phase 4" text="TDS, GST RCM, Rule 37, blocked ITC and cash payment scans." />} />
         <Route path="/statements" element={<ComingSoon title="Financial statements" phase="Phase 5" text="Schedule III statements from the Trial Balance, and the Tally connector." />} />
         <Route path="/audit" element={<AuditPage />} />

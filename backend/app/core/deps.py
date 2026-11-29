@@ -86,7 +86,7 @@ def require(ctx: Ctx, client_id: int, module: str, action: str) -> None:
 
 
 # Modules that read client files (uploads, layouts); any of them grants access to the shared file tools.
-FILE_MODULES = ("reco", "banking", "bills", "compliance")
+FILE_MODULES = ("reco", "banking", "bills", "sales", "compliance")
 
 
 def require_any(ctx: Ctx, client_id: int, action: str, modules: tuple[str, ...] = FILE_MODULES) -> None:

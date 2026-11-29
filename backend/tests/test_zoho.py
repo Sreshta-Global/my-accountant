@@ -47,6 +47,9 @@ class FakeZoho:
         self.down = False
         self.zbills: list[dict] = []  # bills "in Zoho": what the app posted
         self.contacts: list[dict] = []  # vendors the app created
+        self.customers: list[dict] = []  # customers the app created
+        self.zinvoices: list[dict] = [{"invoice_id": "SI0", "invoice_number": "S-099", "customer_name": "Acme Trading Pvt Ltd",
+                                       "customer_id": "C1", "date": "2026-10-01", "total": 590, "status": "sent"}]
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -110,12 +113,15 @@ class FakeZoho:
         if p == "/chartofaccounts":
             rows = [acc("B1", "HDFC Bank", "bank"), acc("A1", "Bank Fees and Charges", "expense"), acc("A2", "Interest Income", "other_income"),
                     acc("A3", "IT and Internet Expenses", "expense"), acc("A4", "Staff Welfare", "expense"), acc("A5", "Petty Cash", "cash"),
-                    acc("A6", "Rent Expense", "expense")]
+                    acc("A6", "Rent Expense", "expense"), acc("A7", "Sales", "income")]
             # two pages, to prove paging
             return ok(chartofaccounts=rows[:4] if page == 1 else rows[4:], page_context={"has_more_page": page == 1})
         if p == "/bankaccounts":
             return ok(bankaccounts=[{"account_id": "B1", "account_name": "HDFC Bank", "account_type": "bank", "is_active": True,
                                      "uncategorized_transactions": 3, "balance": 100000}], page_context={"has_more_page": False})
+        if p == "/contacts" and q.get("contact_type") == "customer":
+            return ok(contacts=[{"contact_id": "C1", "contact_name": "Acme Trading Pvt Ltd", "gst_no": "27AABCA4321K1ZW", "status": "active",
+                                 "gst_treatment": "business_gst"}, *self.customers], page_context={"has_more_page": False})
         if p == "/contacts":
             assert q.get("contact_type") == "vendor"
             return ok(contacts=[{"contact_id": "V1", "contact_name": "Cloud Hosting Co", "gst_no": "27AAJCA1234B1Z9", "status": "active",
@@ -138,7 +144,7 @@ class FakeZoho:
             paid = {"invoice_id": "I0", "invoice_number": "INV-099", "customer_name": "Paid", "customer_id": "C9", "date": "2026-09-01",
                     "total": 500, "balance": 0}
             # the same invoice under two filters is read once
-            rows = [inv, paid] if q.get("filter_by") in ("Status.Unpaid", "Status.OverDue") else []
+            rows = [inv, paid] if q.get("filter_by") in ("Status.Unpaid", "Status.OverDue") else [] if q.get("filter_by") else self.zinvoices
             return ok(invoices=rows, page_context={"has_more_page": False})
         if p == "/bills":
             rows = [b for b in self.zbills if not q.get("vendor_id") or b["vendor_id"] == q["vendor_id"]]
@@ -175,6 +181,16 @@ class FakeZoho:
             return ok(message="The bill has been created", bill={"bill_id": bid})
         if p == "/expenses":
             return ok(message="The expense has been recorded", expense={"expense_id": "EX1"})
+        if p == "/contacts" and body["contact_type"] == "customer":
+            c = {"contact_id": f"CN{len(self.customers) + 1}", "status": "active", **body}
+            self.customers.append(c)
+            return ok(message="The contact has been added", contact=c)
+        if p == "/invoices":
+            assert q.get("ignore_auto_number_generation") == "true"  # our own invoice numbers are kept
+            iid = f"SI{len(self.zinvoices) + 1}"
+            self.zinvoices.append({"invoice_id": iid, "invoice_number": body["invoice_number"], "customer_id": body["customer_id"],
+                                   "date": body["date"], "status": "sent", "total": 0})
+            return ok(message="The invoice has been created", invoice={"invoice_id": iid})
         if p == "/contacts":
             assert body["contact_type"] == "vendor"
             c = {"contact_id": f"VN{len(self.contacts) + 1}", "status": "active", **body}
@@ -312,7 +328,7 @@ def test_sync_masters(c, admin, staff, org, zoho):
     r = c.post(f"/api/orgs/{o}/zoho/sync", headers=staff)
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["accounts"]["accounts"] == 7 and out["accounts"]["added"] == 7  # both pages
+    assert out["accounts"]["accounts"] == 8 and out["accounts"]["added"] == 8  # both pages
     assert zoho.refreshes == 1  # the 401 refreshed the token once
     assert out["bank_accounts"]["added"] == 1 and out["vendors"]["vendors"] == 2 and out["vendors"]["with_gstin"] == 1
     ledgers = {a["name"]: a for a in c.get(f"/api/admin/orgs/{o}/ledger-accounts", headers=admin).json()}
@@ -621,7 +637,7 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
         lg = db.scalars(select(ZohoLogin)).one()
         keep, lg.scopes = lg.scopes, None
         db.commit()
-    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors"]
+    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors and customers", "create sales invoices"]
     r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin, json=ask)
     assert r.status_code == 409 and "Sign in again" in r.json()["detail"]
     with session_factory()() as db:
@@ -689,6 +705,76 @@ def test_suggestions_catch_up_with_zoho(c, admin, staff, org, zoho):
     b3 = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")
     (t,) = c.get(f"/api/bill-batches/{b3['id']}/review", headers=staff).json()["bills"]
     assert t["account_id"] == ledgers["Rent Expense"] and t["suggestion"]["account"]["score"] == 88, t["suggestion"]
+
+
+def test_sales_from_gstr1_and_post(c, admin, staff, org, zoho):
+    """GSTR-1 -> invoices; customers by GSTIN from Zoho; missing ones created on confirm; posted keeping our numbers."""
+    from tests.test_sales import ACME, MYSORE, NILA, gstr1_json
+
+    o, cid = org["org"], org["client"]
+    c.post(f"/api/orgs/{o}/zoho/sync", headers=admin)  # customers come with the masters
+    assert [x["name"] for x in c.get(f"/api/orgs/{o}/customers", headers=admin).json()] == ["Acme Trading Pvt Ltd"]
+    up = lambda data, name="GSTR1.json": c.post(f"/api/clients/{cid}/sales-batches", headers=admin,
+                                                data={"org_id": str(o), "source": "gstr1"}, files=[("files", (name, data, "application/json"))])
+    assert c.post(f"/api/clients/{cid}/sales-batches", headers=staff, data={"org_id": str(o), "source": "gstr1"},
+                  files=[("files", ("g.json", gstr1_json(), "application/json"))]).status_code == 403  # no sales permission
+    assert up(b"{}").status_code == 400
+    r = up(gstr1_json())
+    assert r.status_code == 200, r.text
+    b = wait(c, admin, f"/api/sales-batches/{r.json()['id']}")
+    assert b["status"] == "ready" and b["name"] == "GSTR-1 10/2026", b
+    st = b["stats"]
+    assert st["invoices"] == 5 and st["in_zoho"] == 1 and st["skipped"] == 1
+    assert st["b2cs_count"] == 1 and st["notes_count"] == 1 and st["exports_count"] == 1
+    rv = c.get(f"/api/sales-batches/{b['id']}/review", headers=admin).json()
+    by = {x["invoice_no"]: x for x in rv["invoices"]}
+    assert by["S-099"]["status"] == "skipped" and by["S-099"]["extracted"]["in_zoho"]["invoice_number"] == "S-099"
+    acme = by["S-101"]
+    accounts = {a["id"]: a["name"] for a in rv["accounts"]}
+    assert acme["customer_id"] and accounts[acme["account_id"]] == "Sales" and acme["problems"] == [], acme
+    assert acme["inter_state"] is True and acme["place_of_supply"] == "27" and acme["lines"] == [{"taxable": "10000.00", "rate": "18"}]
+    mysore = by["S-103"]
+    assert mysore["inter_state"] is False and mysore["adjustment"] == "0.40" and mysore["customer_id"] is None
+    assert by["S-104"]["kind"] == "B2CL" and by["S-102"]["lines"] == [{"taxable": "2000.00", "rate": "18"}]
+
+    # customers not in Zoho: listed by GSTIN; the B2CL invoice has no name or GSTIN, so it isn't
+    mc = c.get(f"/api/sales-batches/{b['id']}/missing-customers", headers=admin).json()["customers"]
+    assert {(m["gstin"], m["state"], m["gst_treatment"]) for m in mc} == {(NILA, "TN", "business_gst"), (MYSORE, "KA", "business_gst")}
+    r = c.post(f"/api/sales-batches/{b['id']}/create-customers", headers=admin,
+               json={"customers": [{"gstin": NILA, "name": "Nila Foods Pvt Ltd"}, {"gstin": MYSORE, "name": ""}]}).json()
+    assert [x["result"] for x in r["results"]] == ["created", "skipped"] and r["results"][0]["invoices"] == 1, r
+    made = [x[3] for x in zoho.posts("/contacts") if x[3]["contact_type"] == "customer"]
+    assert made == [{"contact_name": "Nila Foods Pvt Ltd", "company_name": "Nila Foods Pvt Ltd", "contact_type": "customer",
+                     "gst_treatment": "business_gst", "gst_no": NILA, "place_of_contact": "TN"}]
+    again = c.post(f"/api/sales-batches/{b['id']}/create-customers", headers=admin, json={"customers": [{"gstin": NILA, "name": "x"}]}).json()
+    assert again["results"][0]["result"] == "found" and len([x for x in zoho.posts("/contacts") if x[3]["contact_type"] == "customer"]) == 1
+
+    # approve and post: one first, then the rest; each once
+    nila = c.get(f"/api/sales-batches/{b['id']}/review", headers=admin).json()
+    nila = next(x for x in nila["invoices"] if x["invoice_no"] == "S-102")
+    assert nila["customer_id"] and nila["problems"] == [], nila
+    assert c.post(f"/api/sales-batches/{b['id']}/approve-ready", headers=admin, json={}).json() == {"approved": 2, "need_fixing": 2}
+    pv = c.get(f"/api/sales-batches/{b['id']}/zoho-preview", headers=admin).json()
+    assert pv["ready"] == 2, pv
+    first = next(i["ref"] for i in pv["items"] if "S-101" in i["label"])
+    assert c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=staff, json={"refs": [first]}).status_code == 403
+    assert c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [first]}).json()["posted"] == 1
+    sent = {x[3]["invoice_number"]: x for x in zoho.posts("/invoices")}
+    body = sent["S-101"][3]
+    assert sent["S-101"][2]["ignore_auto_number_generation"] == "true"
+    assert body["customer_id"] == "C1" and body["place_of_supply"] == "MH" and body["date"] == "2026-10-05"
+    assert body["line_items"] == [{"account_id": "A7", "name": "Invoice S-101", "description": "Sales · Acme Trading Pvt Ltd", "rate": 10000.0,
+                                   "quantity": 1, "tax_id": "TI18"}]
+    r = c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [i["ref"] for i in pv["items"]]}).json()
+    assert [x["result"] for x in r["results"]] == ["skipped", "posted"] and len(zoho.posts("/invoices")) == 2, r
+    rv = c.get(f"/api/sales-batches/{b['id']}/review", headers=admin).json()
+    assert {x["invoice_no"]: x["status"] for x in rv["invoices"]}["S-102"] == "posted"
+    assert c.post(f"/api/sales-invoices/{acme['id']}/reopen", headers=admin).status_code == 409
+    # the same GSTR-1 again: everything posted is found in Zoho
+    b2 = wait(c, admin, f"/api/sales-batches/{up(gstr1_json(), 'again.json').json()['id']}")
+    assert b2["stats"]["in_zoho"] == 3, b2["stats"]
+    acts = {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
+    assert {"sales.create", "sales.read", "sales_invoice.approve", "zoho.post"} <= acts
 
 
 def test_gstr2b_excel(tmp_path):

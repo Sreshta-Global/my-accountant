@@ -80,3 +80,27 @@ def bill_read_failed(db, job_id: int, message: str) -> None:
     if b:
         b.status = "failed"
         b.stats = {**(b.stats or {}), "error": message}
+
+
+@task("sales_read")
+def sales_read(db, job_id: int, progress) -> dict:
+    from app.models import SalesBatch
+    from app.sales import service as sales
+
+    job = db.get(Job, job_id)
+    b = db.scalar(select(SalesBatch).where(SalesBatch.job_id == job_id))
+    out = sales.read_batch(db, b, progress)
+    b.status = "ready"
+    actor = db.get(User, job.created_by) if job.created_by else None
+    audit(db, actor, "sales.read", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id, after=out)
+    return {"batch_id": b.id, **out}
+
+
+@task("sales_read:failed")
+def sales_read_failed(db, job_id: int, message: str) -> None:
+    from app.models import SalesBatch
+
+    b = db.scalar(select(SalesBatch).where(SalesBatch.job_id == job_id))
+    if b:
+        b.status = "failed"
+        b.stats = {**(b.stats or {}), "error": message}

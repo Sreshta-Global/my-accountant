@@ -103,13 +103,13 @@ def _orgs_of(o: list[dict]) -> list[dict]:
              "is_default": bool(x.get("is_default_org"))} for x in o]
 
 
-SCOPE_LABELS = {"ZohoBooks.contacts.CREATE": "create vendors"}
+SCOPE_LABELS = {"ZohoBooks.contacts.CREATE": "create vendors and customers", "ZohoBooks.invoices.CREATE": "create sales invoices"}
 
 
 def missing_scopes(login: ZohoLogin) -> list[str]:
     """Permissions the app now asks for that this sign-in wasn't granted (it predates them)."""
-    # sign-ins from before this was recorded had the list as it was then: everything except creating vendors
-    have = set(login.scopes.split(",")) if login.scopes else set(zc.SCOPES.split(",")) - {"ZohoBooks.contacts.CREATE"}
+    # sign-ins from before this was recorded had the list as it was then: everything except creating vendors and invoices
+    have = set(login.scopes.split(",")) if login.scopes else set(zc.SCOPES.split(",")) - {"ZohoBooks.contacts.CREATE", "ZohoBooks.invoices.CREATE"}
     return [SCOPE_LABELS.get(s, s) for s in zc.SCOPES.split(",") if s not in have]
 
 
@@ -397,7 +397,7 @@ def disconnect(ctx: Ctx = Depends(require_firm_admin)):
 @router.get("/orgs/{org_id}/zoho")
 def status(org_id: int, ctx: Ctx = Depends(current_ctx)):
     o = _org(ctx, org_id)
-    require_any(ctx, o.client_id, "view", ("reco", "banking", "bills"))
+    require_any(ctx, o.client_id, "view", ("reco", "banking", "bills", "sales"))
     return _conn_out(ctx.db, o)
 
 
@@ -405,7 +405,7 @@ def status(org_id: int, ctx: Ctx = Depends(current_ctx)):
 def sync_org(org_id: int, ctx: Ctx = Depends(current_ctx)):
     """Chart of accounts, bank accounts and vendors from Zoho (read only)."""
     o = _org(ctx, org_id)
-    require_any(ctx, o.client_id, "prepare", ("banking", "bills"))
+    require_any(ctx, o.client_id, "prepare", ("banking", "bills", "sales"))
     try:
         z = client_for(ctx.db, o.id)
         out = sync.sync_all(ctx.db, o, z, conn_for(ctx.db, o.id))
@@ -413,7 +413,10 @@ def sync_org(org_id: int, ctx: Ctx = Depends(current_ctx)):
         raise _zerr(e) from e
     from app.bills import service as bills_service
 
+    from app.sales import service as sales_service
+
     out["bills_refreshed"] = {"bills": bills_service.refresh_org(ctx.db, o.id, with_zoho=True)}
+    out["sales_refreshed"] = {"invoices": sales_service.refresh_org(ctx.db, o.id)}
     audit(ctx.db, ctx.user, "zoho.sync", "org", o.id, client_id=o.client_id, org_id=o.id,
           after={k: {kk: vv for kk, vv in v.items() if kk != "list"} for k, v in out.items()})
     return out
@@ -610,7 +613,7 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
 
     conn = conn_for(ctx.db, b.org_id)
     login = login_of(ctx.db, conn) if conn else None
-    if login and "create vendors" in missing_scopes(login):
+    if login and "create vendors and customers" in missing_scopes(login):
         raise HTTPException(409, "Your Zoho sign-in doesn't allow creating vendors yet. A firm admin needs to sign in again once: "
                                  "Admin › Zoho Books › Sign in again, then Accept. The org links stay as they are.")
     try:
@@ -629,7 +632,7 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
 @router.get("/orgs/{org_id}/zoho/posts")
 def posts(org_id: int, ctx: Ctx = Depends(current_ctx)):
     o = _org(ctx, org_id)
-    require_any(ctx, o.client_id, "view", ("banking", "bills"))
+    require_any(ctx, o.client_id, "view", ("banking", "bills", "sales"))
     return [{"id": p.id, "entity_type": p.entity_type, "entity_id": p.entity_id, "action": p.action, "status": p.status,
              "zoho_id": p.zoho_id, "error": p.error, "created_at": p.created_at.isoformat()}
             for p in ctx.db.scalars(select(ZohoPost).where(ZohoPost.org_id == o.id).order_by(ZohoPost.id.desc()).limit(300))]
@@ -651,6 +654,10 @@ def resolve(pid: int, body: ResolveIn, ctx: Ctx = Depends(require_firm_admin)):
     if body.posted_in_zoho:
         if p.entity_type == "bill":
             ctx.db.get(Bill, p.entity_id).status = "posted"
+        elif p.entity_type == "sales_invoice":
+            from app.models import SalesInvoice
+
+            ctx.db.get(SalesInvoice, p.entity_id).status = "posted"
         elif p.entity_type == "bank_line":
             ctx.db.get(BankLine, p.entity_id).status = "posted"
         elif p.entity_type == "bank_match":

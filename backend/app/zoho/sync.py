@@ -125,8 +125,42 @@ def sync_vendors(db: Session, org: Org, z: ZohoClient) -> dict:
     return {"vendors": len(seen), "added": added, "deactivated": gone, "with_gstin": sum(1 for r in rows if clean_gstin(r.get("gst_no")))}
 
 
+def sync_customers(db: Session, org: Org, z: ZohoClient) -> dict:
+    from app.models import Customer
+
+    rows = z.get_all("/contacts", "contacts", contact_type="customer")
+    have = list(db.scalars(select(Customer).where(Customer.org_id == org.id)))
+    by_ext = {c.external_contact_id: c for c in have if c.external_contact_id}
+    by_name = {c.name: c for c in have}
+    added = 0
+    seen = set()
+    for r in rows:
+        ext, name = str(r.get("contact_id")), (r.get("contact_name") or "").strip()
+        if not name:
+            continue
+        seen.add(ext)
+        c = by_ext.get(ext) or by_name.get(name)
+        if c is None:
+            c = Customer(firm_id=org.firm_id, org_id=org.id, name=name)
+            db.add(c)
+            by_name[name] = c
+            added += 1
+        gstin = clean_gstin(r.get("gst_no"))
+        c.name, c.external_contact_id, c.company_name = name, ext, r.get("company_name") or None
+        c.gstin, c.pan = gstin, (r.get("pan_no") or (gstin[2:12] if gstin else None))
+        c.gst_treatment, c.place = r.get("gst_treatment") or None, r.get("place_of_contact") or None
+        c.is_active = (r.get("status") or "active") == "active"
+    gone = 0
+    for c in by_name.values():
+        if c.external_contact_id and c.external_contact_id not in seen and c.is_active:
+            c.is_active, gone = False, gone + 1
+    db.flush()
+    return {"customers": len(seen), "added": added, "deactivated": gone, "with_gstin": sum(1 for r in rows if clean_gstin(r.get("gst_no")))}
+
+
 def sync_all(db: Session, org: Org, z: ZohoClient, conn) -> dict:
-    out = {"accounts": sync_accounts(db, org, z), "bank_accounts": sync_bank_accounts(db, org, z), "vendors": sync_vendors(db, org, z)}
+    out = {"accounts": sync_accounts(db, org, z), "bank_accounts": sync_bank_accounts(db, org, z), "vendors": sync_vendors(db, org, z),
+           "customers": sync_customers(db, org, z)}
     conn.last_sync = {"at": datetime.now(timezone.utc).isoformat(), **{k: {kk: vv for kk, vv in v.items() if kk != "list"} for k, v in out.items()}}
     return out
 

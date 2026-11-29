@@ -1,4 +1,4 @@
-import { BarChart3, Building2, ClipboardCheck, FileText, Landmark, LogOut, Receipt, ScrollText, Settings2, ShieldCheck } from 'lucide-react'
+import { BarChart3, Building2, ClipboardCheck, FileText, Landmark, LogOut, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
@@ -8,6 +8,7 @@ const NAV = [
   { to: '/reco', label: 'Reconciliation', icon: ClipboardCheck },
   { to: '/banking', label: 'Banking', icon: Landmark },
   { to: '/bills', label: 'Bills', icon: Receipt },
+  { to: '/sales', label: 'Sales', icon: ShoppingCart },
   { to: '/compliance', label: 'Compliance', icon: ShieldCheck, soon: true },
   { to: '/statements', label: 'Statements', icon: BarChart3, soon: true },
 ]

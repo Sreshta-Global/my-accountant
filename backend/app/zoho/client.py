@@ -30,11 +30,11 @@ DCS = {
 }
 ACCOUNTS = {a for a, _ in DCS.values()}
 APIS = {b for _, b in DCS.values()}
-# Least privilege: read masters and open documents; create vendors, payments, expenses, bills; categorize bank lines.
+# Least privilege: read masters and open documents; create contacts, invoices, payments, expenses, bills; categorize bank lines.
 # Adding a scope here asks every firm to sign in again (the app compares this list with the one each sign-in granted).
 SCOPES = ",".join([
     "ZohoBooks.settings.READ", "ZohoBooks.contacts.READ", "ZohoBooks.contacts.CREATE", "ZohoBooks.accountants.READ",
-    "ZohoBooks.invoices.READ", "ZohoBooks.customerpayments.CREATE", "ZohoBooks.vendorpayments.CREATE",
+    "ZohoBooks.invoices.READ", "ZohoBooks.invoices.CREATE", "ZohoBooks.customerpayments.CREATE", "ZohoBooks.vendorpayments.CREATE",
     "ZohoBooks.banking.READ", "ZohoBooks.banking.CREATE", "ZohoBooks.banking.UPDATE",
     "ZohoBooks.bills.READ", "ZohoBooks.bills.CREATE", "ZohoBooks.bills.UPDATE",
     "ZohoBooks.expenses.READ", "ZohoBooks.expenses.CREATE", "ZohoBooks.expenses.UPDATE",
@@ -155,8 +155,8 @@ class ZohoClient:
     def get(self, path: str, **params) -> dict:
         return self.request("GET", path, params=params)
 
-    def post(self, path: str, body: dict | None = None, files: dict | None = None) -> dict:
-        return self.request("POST", path, json=body, files=files)
+    def post(self, path: str, body: dict | None = None, files: dict | None = None, params: dict | None = None) -> dict:
+        return self.request("POST", path, params=params, json=body, files=files)
 
     def get_all(self, path: str, key: str, **params) -> list[dict]:
         out: list[dict] = []

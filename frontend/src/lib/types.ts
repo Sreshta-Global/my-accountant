@@ -130,3 +130,23 @@ export type ZohoBankT = { zoho_account_id: string; name: string; account_type: s
 export type ZohoItemT = { ref: string; entity_type: string; entity_id: number; last_error: string | null; action: string; label: string; amount: string; problem: string | null; posted: { status: string; zoho_id: string | null; at: string } | null; attach: boolean }
 export type ZohoPreviewT = { items: ZohoItemT[]; ready: number; posted: number; error?: string; source?: string }
 export type ZohoResultT = ZohoItemT & { result: 'posted' | 'failed' | 'unknown' | 'skipped'; message: string | null; zoho_id?: string | null; attachment?: string }
+
+// ---- Sales ----
+export type CustomerT = { id: number; name: string; company_name: string | null; gstin: string | null; gst_treatment: string | null; is_active: boolean }
+export type SalesBatchT = {
+  id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr1'
+  stats: Record<string, any>; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
+}
+export type SalesInvoiceT = {
+  id: number; filename: string | null; read_method: string | null; read_quality: 'good' | 'partial' | 'unread' | null; kind: string | null
+  warnings: string[]; extracted: Record<string, any>; customer_name: string | null; customer_gstin: string | null
+  customer_id: number | null; account_id: number | null; invoice_no: string | null; invoice_date: string | null; due_date: string | null
+  place_of_supply: string | null; inter_state: boolean
+  lines: BillLineT[]; cess: string; adjustment: string; total: string | null; computed: { taxable: string; tax: string }
+  notes: string | null; suggestion: { customer?: BillSuggestT; account?: BillSuggestT }; duplicate_of: number | null; duplicate_ok: boolean
+  status: 'draft' | 'approved' | 'skipped' | 'posted'; source: 'upload' | 'gstr1'; has_file: boolean; problems: string[]
+}
+export type SalesReviewT = {
+  batch: SalesBatchT; invoices: SalesInvoiceT[]; customers: CustomerT[]; accounts: (LedgerT & { income: boolean })[]
+  states: { code: string; name: string }[]; rates: string[]
+}

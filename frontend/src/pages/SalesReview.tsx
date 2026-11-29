@@ -1,0 +1,566 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { useParams } from 'react-router-dom'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input, Label, Select } from '@/components/ui/input'
+import { Tabs } from '@/components/ui/tabs'
+import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
+import type { BillLineT, CustomerT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
+import { cn, money } from '@/lib/utils'
+import { Stat } from './Review'
+import { PostToZoho } from '@/components/Zoho'
+
+type Tab = 'review' | 'done' | 'zoho'
+
+export function SalesReviewPage() {
+  const { id } = useParams()
+  const qc = useQueryClient()
+  const { can } = useAuth()
+  const [tab, setTab] = useState<Tab>('review')
+  const [sel, setSel] = useState<number | null>(null)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+  const { data, isLoading } = useQuery<SalesReviewT>({
+    queryKey: ['sales-review', id],
+    queryFn: () => api(`/api/sales-batches/${id}/review`),
+    refetchInterval: (q) => (q.state.data?.batch.status === 'running' ? 1000 : false),
+  })
+  const bulk = useMutation({
+    mutationFn: () => api<any>(`/api/sales-batches/${id}/approve-ready`, { body: {} }),
+    onSuccess: (r) => { setMsg(`Approved ${r.approved}. ${r.need_fixing ? `${r.need_fixing} still need fixing.` : ''}`); qc.invalidateQueries({ queryKey: ['sales-review', id] }) },
+    onError: (e: Error) => setErr(e.message),
+  })
+  const [delAll, setDelAll] = useState(false)
+  const skippedIds = useMemo(() => data?.invoices.filter((b) => b.status === 'skipped').map((b) => b.id) ?? [], [data])
+  const delSkipped = useMutation({
+    mutationFn: () => api<any>(`/api/sales-batches/${id}/delete`, { body: { ids: skippedIds } }),
+    onSuccess: (r) => { setDelAll(false); setMsg(`Deleted ${r.deleted} skipped invoice${r.deleted === 1 ? '' : 's'}.`); qc.invalidateQueries({ queryKey: ['sales-review', id] }) },
+    onError: (e: Error) => setErr(e.message),
+  })
+  const drafts = useMemo(() => data?.invoices.filter((b) => b.status === 'draft') ?? [], [data])
+  const done = useMemo(() => data?.invoices.filter((b) => b.status !== 'draft') ?? [], [data])
+  const list = tab === 'review' ? drafts : done
+  useEffect(() => {
+    if (list.length && !list.some((b) => b.id === sel)) setSel(list[0].id)
+  }, [list, sel])
+
+  if (isLoading || !data) return <p className="text-sm text-muted-foreground">Loading…</p>
+  const b = data.batch
+  if (b.status === 'running')
+    return (
+      <Card className="mx-auto max-w-md"><CardContent className="space-y-3 p-6">
+        <div className="text-sm font-medium">Reading {b.name}…</div>
+        <div className="h-2 overflow-hidden rounded bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${b.job?.progress ?? 5}%` }} /></div>
+        <div className="text-xs text-muted-foreground">{b.job?.message}</div>
+      </CardContent></Card>
+    )
+  if (b.status === 'failed')
+    return <Card className="mx-auto max-w-xl"><CardContent className="space-y-2 p-6"><div className="font-medium text-danger">Reading the invoices failed</div><p className="text-sm">{b.job?.message ?? b.stats?.error}</p></CardContent></Card>
+
+  const st = b.stats
+  const ready = drafts.filter((x) => x.problems.length === 0).length
+  const current = list.find((x) => x.id === sel) ?? null
+  const idx = current ? list.indexOf(current) : -1
+  const next = () => { if (idx >= 0 && idx < list.length - 1) setSel(list[idx + 1].id) }
+  const skipped = skippedIds.length
+
+  return (
+    <div className="mx-auto max-w-[1500px] space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold">{b.name}</h1>
+          <p className="text-xs text-muted-foreground">{b.org_name} · each invoice goes to Zoho as a sales invoice with its own number</p>
+        </div>
+        {tab === 'review' && can('sales:approve') && (
+          <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>
+        )}
+        {tab === 'done' && can('sales:prepare') && skipped > 0 && (delAll ? (
+          <span className="flex items-center gap-1 text-xs">Delete the {skipped} skipped invoice{skipped === 1 ? '' : 's'}?
+            <Button size="sm" variant="outline" onClick={() => setDelAll(false)}>Cancel</Button>
+            <Button size="sm" variant="danger" disabled={delSkipped.isPending} onClick={() => delSkipped.mutate()}>Yes, delete</Button></span>
+        ) : <Button size="sm" variant="outline" onClick={() => setDelAll(true)}><Trash2 className="h-4 w-4" /> Delete {skipped} skipped</Button>)}
+      </div>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+        <Stat label="Invoices" value={st.invoices ?? 0} sub={money(st.total)} />
+        {b.source === 'gstr1'
+          ? <Stat label="Already in Zoho" value={st.in_zoho ?? 0} sub="set aside, found in Zoho's invoices" />
+          : <Stat label="Read well" value={st.read_good ?? 0} sub={`${st.read_partial ?? 0} partly · ${st.unread ?? 0} to type`} tone="high" />}
+        <Stat label="To review" value={st.draft ?? 0} sub={`${ready} ready to approve`} tone="medium" />
+        <Stat label="Approved" value={st.approved ?? 0} />
+        <Stat label="Possible duplicates" value={st.duplicates ?? 0} tone={st.duplicates ? 'low' : undefined} />
+        <Stat label="Posted to Zoho" value={st.posted ?? 0} />
+      </div>
+      <SourceNote stats={st} source={b.source} />
+      {tab === 'review' && <MissingCustomers bid={id!} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
+      {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
+      {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
+      <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setErr('') }} items={[
+        { value: 'review', label: 'To review', count: drafts.length },
+        { value: 'done', label: 'Approved / skipped', count: done.length },
+        { value: 'zoho', label: 'Post to Zoho' },
+      ]} />
+      {tab === 'zoho' ? (
+        <PostToZoho previewUrl={`/api/sales-batches/${id}/zoho-preview`} postUrl={`/api/sales-batches/${id}/zoho-post`} queryKey={['sales-zoho', id]}
+          canPost={can('sales:post')} onPosted={() => qc.invalidateQueries({ queryKey: ['sales-review', id] })}
+          reopen={can('sales:approve') ? async (it) => { await api(`/api/sales-invoices/${it.entity_id}/reopen`, { body: {} }); setMsg(`${it.label}: back to review. Fix it in To review, approve, and post again.`) } : undefined}
+          intro="Approved invoices are created in Zoho as sales invoices, keeping your invoice numbers. No files are attached. GST is taken from the org's taxes in Zoho, and the place of supply decides IGST or CGST+SGST." />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
+          <InvoiceList invs={list} sel={sel} onSel={setSel} data={data} />
+          {current ? (
+            <InvoicePane key={`${current.id}-${current.status}`} inv={current} data={data} bid={id!} onDone={(m) => { setMsg(m); setErr(''); next() }} onErr={setErr}
+              nav={{ prev: idx > 0 ? () => setSel(list[idx - 1].id) : undefined, next: idx < list.length - 1 ? next : undefined, pos: `${idx + 1} of ${list.length}` }} />
+          ) : <p className="text-sm text-muted-foreground">{tab === 'review' ? 'Nothing left to review.' : 'Nothing approved or skipped yet.'}</p>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const quality = (b: SalesInvoiceT) =>
+  b.read_quality === 'good' ? <Badge tone="high">read</Badge> : b.read_quality === 'partial' ? <Badge tone="medium">partly read</Badge> : <Badge tone="low">type in</Badge>
+
+function InvoiceList({ invs, sel, onSel, data }: { invs: SalesInvoiceT[]; sel: number | null; onSel: (id: number) => void; data: SalesReviewT }) {
+  const customers = useMemo(() => Object.fromEntries(data.customers.map((v) => [v.id, v.name])), [data.customers])
+  return (
+    <Card className="max-h-[78vh] overflow-y-auto">
+      {invs.map((b) => (
+        <button key={b.id} onClick={() => onSel(b.id)}
+          className={cn('block w-full cursor-pointer border-b border-border px-3 py-2 text-left last:border-0 hover:bg-muted/50', sel === b.id && 'bg-primary/5')}>
+          <div className="flex items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">{(b.customer_id && customers[b.customer_id]) || b.customer_name || b.customer_gstin || b.filename}</span>
+            <span className="text-xs tabular-nums">{b.total ? money(b.total) : '—'}</span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">{b.invoice_no ?? b.filename}</span>
+            {b.kind && <span>{b.kind}</span>}
+            {b.status === 'draft' ? (b.problems.length ? <Badge tone="medium">{b.problems.length} to fix</Badge> : <Badge tone="high">ready</Badge>)
+              : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? 'in Zoho' : b.status}</Badge>}
+            {b.duplicate_of && b.status === 'draft' && <Badge tone="low">duplicate?</Badge>}
+          </div>
+        </button>
+      ))}
+    </Card>
+  )
+}
+
+function SourceNote({ stats, source }: { stats: Record<string, any>; source: string }) {
+  const [open, setOpen] = useState<string | null>(null)
+  if (source !== 'gstr1') return stats.zoho_check ? <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">{stats.zoho_check}{stats.in_zoho ? `: ${stats.in_zoho} already there, set aside under Approved / skipped.` : '.'}</div> : null
+  const groups: [string, string, any[], number][] = [
+    ['b2cs', 'B2CS summaries (rate and state, not invoices)', stats.b2cs ?? [], stats.b2cs_count ?? 0],
+    ['notes', 'credit/debit notes', stats.notes ?? [], stats.notes_count ?? 0],
+    ['exports', 'export invoices', stats.exports ?? [], stats.exports_count ?? 0],
+  ]
+  return (
+    <div className="space-y-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+      <div>From GSTR-1{stats.file ? ` (${stats.file})` : ''}{stats.period ? `, period ${stats.period.slice(0, 2)}/${stats.period.slice(2)}` : ''}. {stats.zoho_check ?? ''}{stats.in_zoho ? `: ${stats.in_zoho} already there, set aside under Approved / skipped.` : '.'}</div>
+      {groups.filter(([, , , n]) => n > 0).map(([k, label, rows, n]) => (
+        <div key={k}>
+          {n} {label} listed here and not posted for now.
+          <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => setOpen(open === k ? null : k)}>{open === k ? 'Hide' : 'Show'}</button>
+          {open === k && (
+            <table className="mt-1 w-full tabular-nums">
+              <tbody>{rows.map((r, i) => (
+                <tr key={i} className="border-t border-border">
+                  {k === 'b2cs'
+                    ? <><td className="py-0.5">State {r.pos ?? '?'}</td><td>{r.rate ?? '?'}%</td><td>{r.type}</td><td className="text-right">{money(r.taxable)} taxable</td></>
+                    : <><td className="py-0.5">{r.type}</td><td>{r.no}</td><td>{r.date}</td><td className="font-mono">{r.gstin ?? ''}</td><td className="text-right">{money(r.total)}</td></>}
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+        </div>
+      ))}
+      {(stats.skipped_sheets ?? []).length > 0 && <div className="text-muted-foreground">Sheets not read: {stats.skipped_sheets.join(', ')}</div>}
+    </div>
+  )
+}
+
+type MissingT = { key: string; gstin: string | null; name: string | null; state: string | null; gst_treatment: string; treatment_label: string; invoice_ids: number[]; total: number }
+type CustomerResultT = { gstin: string | null; name: string; result: string; message: string | null; customer_id?: number; invoices?: number }
+
+function useCreateCustomers(bid: string) {
+  const qc = useQueryClient()
+  return async (customers: { gstin: string | null; name: string; invoice_ids: number[] }[]) => {
+    try {
+      return await api<{ results: CustomerResultT[]; created: number; found: number }>(`/api/sales-batches/${bid}/create-customers`, { body: { customers } })
+    } finally {
+      qc.invalidateQueries({ queryKey: ['sales-review', bid] })
+      qc.invalidateQueries({ queryKey: ['missing-customers', bid] })
+    }
+  }
+}
+
+function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string) => void; onErr: (m: string) => void }) {
+  const { can } = useAuth()
+  const { data } = useQuery<{ customers: MissingT[]; linked: boolean }>({ queryKey: ['missing-customers', bid], queryFn: () => api(`/api/sales-batches/${bid}/missing-customers`) })
+  const create = useCreateCustomers(bid)
+  const [open, setOpen] = useState(false)
+  const [names, setNames] = useState<Record<string, string>>({})
+  const [picked, setPicked] = useState<Record<string, boolean>>({})
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [results, setResults] = useState<CustomerResultT[]>([])
+  const rows = data?.customers ?? []
+  if (!rows.length && !results.length) return null
+  const nameOf = (m: MissingT) => (names[m.key] ?? m.name ?? '').trim()
+  const isPicked = (m: MissingT) => (picked[m.key] ?? true) && !!nameOf(m)
+  const chosen = rows.filter(isPicked)
+  async function go() {
+    setBusy(true)
+    try {
+      const r = await create(chosen.map((m) => ({ gstin: m.gstin, name: nameOf(m), invoice_ids: m.invoice_ids })))
+      setResults(r.results)
+      onMsg(`${r.created} customer${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
+      setConfirm(false)
+    } catch (e: any) {
+      onErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const noName = rows.filter((m) => !m.name).length
+  return (
+    <div className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+        <span className="flex-1">{rows.length ? `${rows.length} customer${rows.length === 1 ? ' is' : 's are'} not in your Zoho customer list.` : 'Customers created.'}</span>
+        {rows.length > 0 && can('sales:post') && data?.linked && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Create in Zoho…'}</Button>}
+        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">Link this org to Zoho (Admin › Zoho Books) to create them.</span>}
+      </div>
+      {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={r.result === 'created' || r.result === 'found' ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
+      {open && rows.length > 0 && (
+        <div className="mt-2 space-y-2">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[560px]">
+              <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">Name in Zoho</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Invoices</th></tr></thead>
+              <tbody>
+                {rows.map((m) => (
+                  <tr key={m.key} className="border-t border-border">
+                    <td><input type="checkbox" aria-label={`Create ${m.name ?? m.gstin}`} checked={isPicked(m)} disabled={!nameOf(m)} onChange={(e) => setPicked({ ...picked, [m.key]: e.target.checked })} /></td>
+                    <td className="py-1 pr-2"><Input className={cn('h-7 text-xs', !nameOf(m) && 'border-warning')} value={names[m.key] ?? m.name ?? ''} placeholder="Type the customer's name" aria-label="Customer name" onChange={(e) => setNames({ ...names, [m.key]: e.target.value })} /></td>
+                    <td className="font-mono">{m.gstin ?? '—'}</td>
+                    <td>{m.treatment_label}</td>
+                    <td>{m.state ?? '—'}</td>
+                    <td className="text-right tabular-nums">{m.invoice_ids.length} · {money(m.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {noName > 0 && <p className="text-muted-foreground">GSTR-1 carries no customer names, so type the name for each GSTIN. Rows without a name are left out.</p>}
+          {confirm ? (
+            <span className="flex flex-wrap items-center gap-1">This creates {chosen.length} customer{chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a customer already there is linked instead.
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
+              <Button size="sm" disabled={busy} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></span>
+          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} customer{chosen.length === 1 ? '' : 's'} in Zoho</Button>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: string; onMade: (id: number, m: string) => void; onErr: (m: string) => void }) {
+  const create = useCreateCustomers(bid)
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState(inv.customer_name ?? '')
+  const [busy, setBusy] = useState(false)
+  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>Create this customer in Zoho…</button>
+  async function go() {
+    setBusy(true)
+    try {
+      const r = await create([{ gstin: inv.customer_gstin, name: name.trim(), invoice_ids: [inv.id] }])
+      const x = r.results[0]
+      if (x?.customer_id && (x.result === 'created' || x.result === 'found')) onMade(x.customer_id, `${x.name || x.gstin}: ${x.message}`)
+      else onErr(x?.message ?? 'Not created')
+      setOpen(false)
+    } catch (e: any) {
+      onErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mt-1 space-y-1 rounded-md border border-border p-2 text-xs">
+      <div className="flex items-center gap-2"><Label>Name in Zoho</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New customer name" onChange={(e) => setName(e.target.value)} /></div>
+      <div className="text-muted-foreground">{inv.customer_gstin ? <>GSTIN <span className="font-mono">{inv.customer_gstin}</span> · Registered business</> : 'No GSTIN: created as a consumer'}</div>
+      <div className="flex items-center gap-1">Create it in Zoho Books?
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+        <Button size="sm" disabled={busy || !name.trim()} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></div>
+    </div>
+  )
+}
+
+function Preview({ inv }: { inv: SalesInvoiceT }) {
+  return inv.has_file ? <FilePreview inv={inv} /> : <Gstr1Details inv={inv} />
+}
+
+function Gstr1Details({ inv }: { inv: SalesInvoiceT }) {
+  const ex = inv.extracted ?? {}
+  const z = ex.in_zoho
+  const row = (k: string, v: any) => <div className="flex gap-2 border-b border-border py-1 last:border-0"><span className="w-36 shrink-0 text-muted-foreground">{k}</span><span className="min-w-0 flex-1">{v ?? '—'}</span></div>
+  return (
+    <Card className="flex min-h-[40vh] flex-col overflow-hidden">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <span className="min-w-0 flex-1 truncate font-medium">From GSTR-1{ex.sheet ? ` · ${ex.sheet}` : ''}</span>
+        <Badge tone="info">GSTR-1</Badge>
+      </div>
+      <div className="space-y-3 p-3 text-xs">
+        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Zoho already has this invoice: {z.invoice_number} for {z.customer ?? 'the customer'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
+        <div>
+          {row('Customer GSTIN', inv.customer_gstin ? <span className="font-mono">{inv.customer_gstin}</span> : 'none (B2C)')}
+          {row('Invoice', `${inv.invoice_no ?? ''}${inv.invoice_date ? ` · ${inv.invoice_date}` : ''}`)}
+          {row('Invoice value', ex.invoice_value != null ? money(ex.invoice_value) : '—')}
+          {row('Place of supply', inv.place_of_supply)}
+          {row('Reverse charge', ex.reverse_charge ? 'Yes' : 'No')}
+          {row('Taxable', money(ex.taxable))}
+          {row('Tax in GSTR-1', Number(ex.igst) > 0 ? `IGST ${money(ex.igst)}` : Number(ex.cgst) > 0 ? `CGST ${money(ex.cgst)} + SGST ${money(ex.sgst)}` : '—')}
+        </div>
+      </div>
+    </Card>
+  )
+}
+
+function FilePreview({ inv }: { inv: SalesInvoiceT }) {
+  const [url, setUrl] = useState<string | null>(null)
+  const [kind, setKind] = useState('')
+  const [text, setText] = useState('')
+  useEffect(() => {
+    let u: string | null = null
+    api<Blob>(`/api/sales-invoices/${inv.id}/file`).then(async (blob) => {
+      u = URL.createObjectURL(blob)
+      setKind(blob.type)
+      if (blob.type.startsWith('text/')) setText(await blob.text())
+      setUrl(u)
+    }).catch(() => setUrl(null))
+    return () => { if (u) URL.revokeObjectURL(u) }
+  }, [inv.id])
+  return (
+    <Card className="flex min-h-[60vh] flex-col overflow-hidden">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <span className="min-w-0 flex-1 truncate font-medium">{inv.filename}</span>
+        {quality(inv)}
+        <span className="text-muted-foreground">{inv.read_method === 'ocr' ? 'OCR' : inv.read_method === 'text' ? 'text' : inv.read_method === 'sheet' ? 'sheet' : 'not read'}</span>
+      </div>
+      <div className="flex-1 bg-muted/30">
+        {!url ? <p className="p-4 text-sm text-muted-foreground">Loading the file…</p>
+          : kind === 'application/pdf' ? <iframe title="Invoice" src={url} className="h-[70vh] w-full" />
+          : kind.startsWith('image/') ? <img alt="Invoice" src={url} className="max-h-[70vh] w-full object-contain" />
+          : text ? <pre className="max-h-[70vh] overflow-auto p-3 text-xs">{text}</pre>
+          : <p className="p-4 text-sm text-muted-foreground">Word or Excel invoice: the browser can't show it here. Check the details read on the right against the file.</p>}
+      </div>
+    </Card>
+  )
+}
+
+function CustomerPicker({ customers, value, onChange }: { customers: CustomerT[]; value: number | null; onChange: (v: number | null) => void }) {
+  const [q, setQ] = useState('')
+  const shown = useMemo(() => {
+    const s = q.trim().toLowerCase()
+    return customers.filter((v) => (v.is_active || v.id === value) && (!s || v.name.toLowerCase().includes(s) || (v.gstin ?? '').toLowerCase().includes(s) || v.id === value))
+  }, [customers, q, value])
+  return (
+    <div className="space-y-1">
+      <Input className="h-8 text-xs" placeholder="Search customer name or GSTIN…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search customers" />
+      <Select className={cn('h-8 text-xs', !value && 'border-warning')} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)} aria-label="Customer">
+        <option value="">Pick the customer…</option>
+        {shown.map((v) => <option key={v.id} value={v.id}>{v.name}{v.gstin ? ` · ${v.gstin}` : ''}</option>)}
+      </Select>
+    </div>
+  )
+}
+
+function IncomeSelect({ accounts, value, onChange }: { accounts: SalesReviewT['accounts']; value: number | null; onChange: (v: number | null) => void }) {
+  const groups = useMemo(() => {
+    const g: Record<string, SalesReviewT['accounts']> = {}
+    accounts.filter((a) => a.is_active || a.id === value).forEach((a) => { (g[a.account_type ?? 'Other'] ??= []).push(a) })
+    const first = (t: string) => (/^income$/i.test(t) ? 0 : /income/i.test(t) ? 1 : 2)
+    return Object.entries(g).sort(([a], [b]) => first(a) - first(b) || a.localeCompare(b))
+  }, [accounts, value])
+  return (
+    <Select className={cn('h-8 text-xs', !value && 'border-warning')} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)} aria-label="Income account">
+      <option value="">Pick from the Chart of Accounts…</option>
+      {groups.map(([t, as]) => <optgroup key={t} label={t}>{as.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</optgroup>)}
+    </Select>
+  )
+}
+
+const r2 = (n: number) => Math.round(n * 100) / 100
+
+function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
+  inv: SalesInvoiceT; data: SalesReviewT; bid: string; onDone: (m: string) => void; onErr: (m: string) => void
+  nav: { prev?: () => void; next?: () => void; pos: string }
+}) {
+  const { can } = useAuth()
+  const qc = useQueryClient()
+  const editable = inv.status === 'draft' && can('sales:prepare')
+  const [f, setF] = useState({
+    customer_id: inv.customer_id, account_id: inv.account_id, invoice_no: inv.invoice_no ?? '', invoice_date: inv.invoice_date ?? '',
+    due_date: inv.due_date ?? '', place_of_supply: inv.place_of_supply ?? '', inter_state: inv.inter_state,
+    lines: (inv.lines.length ? inv.lines : [{ taxable: '', rate: null }]) as BillLineT[], cess: inv.cess, adjustment: inv.adjustment,
+    total: inv.total ?? '', notes: inv.notes ?? '', duplicate_ok: inv.duplicate_ok,
+  })
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+  const [confirmDel, setConfirmDel] = useState(false)
+  const set = (p: Partial<typeof f>) => setF({ ...f, ...p })
+  const taxable = f.lines.reduce((s, l) => s + (Number(l.taxable) || 0), 0)
+  const tax = f.lines.reduce((s, l) => s + r2((Number(l.taxable) || 0) * (Number(l.rate) || 0) / 100), 0)
+  const sum = r2(taxable + tax + (Number(f.cess) || 0) + (Number(f.adjustment) || 0))
+  const diff = r2((Number(f.total) || 0) - sum)
+  const sc = inv.suggestion?.customer, sa = inv.suggestion?.account
+  const custName = (id?: number | null) => data.customers.find((v) => v.id === id)?.name
+  const accName = (id?: number | null) => data.accounts.find((a) => a.id === id)?.name
+  const ex = inv.extracted ?? {}
+
+  async function save(then?: 'approve') {
+    setBusy(true)
+    try {
+      const body = { ...f, invoice_no: f.invoice_no || null, invoice_date: f.invoice_date || null, due_date: f.due_date || null, total: f.total || null,
+        place_of_supply: f.place_of_supply || null, lines: f.lines.filter((l) => l.taxable !== '') }
+      const saved = await api<SalesInvoiceT>(`/api/sales-invoices/${inv.id}`, { method: 'PUT', body })
+      if (then === 'approve') {
+        await api(`/api/sales-invoices/${inv.id}/approve`, { body: {} })
+        onDone(`Approved ${saved.invoice_no ?? inv.filename}.`)
+      } else onDone(saved.problems.length ? `Saved. Still to fix: ${saved.problems.join('; ')}` : 'Saved. Ready to approve.')
+      qc.invalidateQueries({ queryKey: ['sales-review', bid] })
+    } catch (e: any) {
+      onErr(e.message)
+      qc.invalidateQueries({ queryKey: ['sales-review', bid] })
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function act(path: string, m: string, method?: string) {
+    setBusy(true)
+    try {
+      await api(`/api/sales-invoices/${inv.id}${path}`, method ? { method } : { body: {} })
+      onDone(m)
+      qc.invalidateQueries({ queryKey: ['sales-review', bid] })
+    } catch (e: any) {
+      onErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const delBtn = can('sales:prepare') && (inv.status === 'draft' || inv.status === 'skipped') && (confirmDel ? (
+    <span className="ml-auto flex items-center gap-1 text-xs">{inv.has_file ? 'Delete this invoice and its file?' : 'Delete this invoice?'}
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirmDel(false)}>Cancel</Button>
+      <Button size="sm" variant="danger" disabled={busy} onClick={() => act('', `Deleted ${inv.invoice_no ?? inv.filename}.`, 'DELETE')}>Yes, delete</Button></span>
+  ) : <Button size="sm" variant="ghost" className="ml-auto text-danger" disabled={busy} onClick={() => setConfirmDel(true)}><Trash2 className="h-4 w-4" /> Delete</Button>)
+
+  return (
+    <div className="grid gap-4 xl:grid-cols-2">
+      <Preview inv={inv} />
+      <Card>
+        <CardHeader>
+          <div className="flex w-full items-center gap-2">
+            <CardTitle>Sales invoice</CardTitle>
+            <span className="text-xs text-muted-foreground">Zoho › Sales › Invoices</span>
+            <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
+              <button aria-label="Previous invoice" disabled={!nav.prev} onClick={nav.prev} className="cursor-pointer rounded p-1 hover:bg-muted disabled:opacity-30"><ChevronLeft className="h-4 w-4" /></button>
+              {nav.pos}
+              <button aria-label="Next invoice" disabled={!nav.next} onClick={nav.next} className="cursor-pointer rounded p-1 hover:bg-muted disabled:opacity-30"><ChevronRight className="h-4 w-4" /></button>
+            </span>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <fieldset disabled={!editable || busy} className="space-y-3">
+            <div className="rounded-md bg-muted/50 px-3 py-2 text-xs">
+              <div>{inv.source === 'gstr1' ? 'In GSTR-1' : 'On the invoice'}: <span className="font-medium">{inv.customer_name ?? (inv.source === 'gstr1' ? 'no name in GSTR-1' : 'name not read')}</span>{inv.customer_gstin && <> · GSTIN <span className="font-mono">{inv.customer_gstin}</span></>}{inv.kind && <> · {inv.kind}</>}</div>
+              {(ex.hsn?.length ?? 0) > 0 && <div className="mt-0.5 text-muted-foreground">HSN/SAC: <span className="font-mono">{ex.hsn.join(', ')}</span></div>}
+              {inv.warnings.map((w, i) => <div key={i} className="mt-0.5 flex items-start gap-1 text-[oklch(0.45_0.1_70)]"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</div>)}
+            </div>
+            <div>
+              <Label hint="from your Zoho customer list">Customer</Label>
+              <CustomerPicker customers={data.customers} value={f.customer_id} onChange={(v) => set({ customer_id: v })} />
+              {sc && <p className="mt-1 text-xs text-muted-foreground">Suggested: {custName(sc.id)} ({sc.score}) · {sc.reason}
+                {f.customer_id !== sc.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ customer_id: sc.id })}>use</button>}</p>}
+              {!sc && inv.customer_gstin && !f.customer_id && <p className="mt-1 text-xs text-muted-foreground">GSTIN {inv.customer_gstin} is not in your customer list. Create it in Zoho below.</p>}
+              {!f.customer_id && editable && can('sales:post') && (inv.customer_gstin || inv.customer_name) && !data.customers.some((v) => v.is_active && v.gstin && v.gstin === inv.customer_gstin) &&
+                <NewCustomer inv={inv} bid={bid} onMade={(cid, m) => { set({ customer_id: cid }); onErr(''); setNote(m) }} onErr={onErr} />}
+              {note && <p className="mt-1 text-xs text-success">{note}</p>}
+            </div>
+            <div>
+              <Label hint="from the Chart of Accounts">Income account</Label>
+              <IncomeSelect accounts={data.accounts} value={f.account_id} onChange={(v) => set({ account_id: v })} />
+              {sa && <p className="mt-1 text-xs text-muted-foreground">Suggested: {accName(sa.id)} ({sa.score}) · {sa.reason}
+                {f.account_id !== sa.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ account_id: sa.id })}>use</button>}</p>}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div><Label>Invoice number</Label><Input className="h-8 text-xs" value={f.invoice_no} onChange={(e) => set({ invoice_no: e.target.value })} aria-label="Invoice number" /></div>
+              <div><Label>Invoice date</Label><Input className="h-8 text-xs" type="date" value={f.invoice_date} onChange={(e) => set({ invoice_date: e.target.value })} aria-label="Invoice date" /></div>
+              <div><Label>Due date</Label><Input className="h-8 text-xs" type="date" value={f.due_date} onChange={(e) => set({ due_date: e.target.value })} aria-label="Due date" /></div>
+              <div><Label>Place of supply</Label>
+                <Select className={cn('h-8 text-xs', !f.place_of_supply && 'border-warning')} value={f.place_of_supply} aria-label="Place of supply" onChange={(e) => set({ place_of_supply: e.target.value })}>
+                  <option value="">State…</option>
+                  {data.states.map((s) => <option key={s.code} value={s.code}>{s.code} · {s.name}</option>)}
+                </Select></div>
+            </div>
+            <div>
+              <div className="mb-1 flex items-center gap-3">
+                <Label>Taxable value and GST rate</Label>
+                <label className="ml-auto flex items-center gap-1.5 text-xs"><input type="checkbox" checked={f.inter_state} onChange={(e) => set({ inter_state: e.target.checked })} /> Inter-state (IGST)</label>
+              </div>
+              {f.lines.map((l, i) => (
+                <div key={i} className="mb-1.5 flex items-center gap-2">
+                  <Input className="h-8 text-right text-xs tabular-nums" inputMode="decimal" value={l.taxable} aria-label="Taxable value"
+                    onChange={(e) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, taxable: e.target.value } : x)) })} />
+                  <Select className={cn('h-8 w-32 text-xs', l.rate === null && 'border-warning')} value={l.rate ?? ''} aria-label="GST rate"
+                    onChange={(e) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, rate: e.target.value || null } : x)) })}>
+                    <option value="">Rate…</option>
+                    {data.rates.map((r) => <option key={r} value={r}>{r}% {f.inter_state ? 'IGST' : 'GST'}</option>)}
+                  </Select>
+                  <span className="w-24 text-right text-xs tabular-nums text-muted-foreground">+ {money(r2((Number(l.taxable) || 0) * (Number(l.rate) || 0) / 100))}</span>
+                  {f.lines.length > 1 && <button aria-label="Remove line" className="cursor-pointer text-muted-foreground hover:text-danger" onClick={() => set({ lines: f.lines.filter((_, j) => j !== i) })}><Trash2 className="h-3.5 w-3.5" /></button>}
+                </div>
+              ))}
+              <button className="flex cursor-pointer items-center gap-1 text-xs text-primary hover:underline" onClick={() => set({ lines: [...f.lines, { taxable: '', rate: null }] })}><Plus className="h-3 w-3" /> another rate</button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div><Label>Cess</Label><Input className="h-8 text-right text-xs tabular-nums" value={f.cess} onChange={(e) => set({ cess: e.target.value })} aria-label="Cess" /></div>
+              <div><Label>Round off</Label><Input className="h-8 text-right text-xs tabular-nums" value={f.adjustment} onChange={(e) => set({ adjustment: e.target.value })} aria-label="Round off" /></div>
+              <div><Label>Invoice total</Label><Input className="h-8 text-right text-xs font-medium tabular-nums" value={f.total} onChange={(e) => set({ total: e.target.value })} aria-label="Invoice total" /></div>
+            </div>
+            {!f.total || !taxable ? <div className="rounded-md bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">Type the taxable value, rate and invoice total; the check appears here.</div> :
+            <div className={cn('rounded-md px-3 py-1.5 text-xs tabular-nums', Math.abs(diff) <= 1 ? 'bg-success/10' : 'bg-danger/10 text-danger')}>
+              Taxable {money(taxable)} + GST {money(tax)}{Number(f.cess) ? ` + cess ${money(f.cess)}` : ''}{Number(f.adjustment) ? ` + round off ${f.adjustment}` : ''} = {money(sum)}
+              {Math.abs(diff) <= 1 ? ' · matches the invoice total' : ` · differs from the invoice total by ${money(diff)}`}
+            </div>}
+            {inv.duplicate_of && (
+              <label className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-xs">
+                <input type="checkbox" checked={f.duplicate_ok} onChange={(e) => set({ duplicate_ok: e.target.checked })} />
+                <span>Same file or same invoice number as another invoice already entered. Tick only if this is a different invoice, or skip it.</span>
+              </label>
+            )}
+            <div><Label>Notes</Label><Input className="h-8 text-xs" value={f.notes} onChange={(e) => set({ notes: e.target.value })} aria-label="Notes" /></div>
+          </fieldset>
+          {inv.status === 'draft' && inv.problems.length > 0 && (
+            <ul className="space-y-0.5 text-xs text-danger">{inv.problems.map((p) => <li key={p}>• {p}</li>)}</ul>
+          )}
+          <div className="flex flex-wrap gap-2 pt-1">
+            {inv.status === 'draft' ? (
+              <>
+                {can('sales:approve') && <Button size="sm" disabled={busy} onClick={() => save('approve')}><Check className="h-4 w-4" /> Save and approve</Button>}
+                {can('sales:prepare') && <Button size="sm" variant="outline" disabled={busy} onClick={() => save()}>Save</Button>}
+                {can('sales:prepare') && <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('/skip', 'Skipped.')}><SkipForward className="h-4 w-4" /> Skip</Button>}
+                {delBtn}
+              </>
+            ) : (
+              <>
+                <Badge tone={inv.status === 'skipped' ? 'neutral' : 'high'}>{inv.status === 'posted' ? 'in Zoho' : inv.status}</Badge>
+                {inv.status !== 'posted' && can('sales:approve') && <Button size="sm" variant="outline" disabled={busy} onClick={() => act('/reopen', 'Back to review.')}><RotateCcw className="h-4 w-4" /> Back to review</Button>}
+                {delBtn}
+              </>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

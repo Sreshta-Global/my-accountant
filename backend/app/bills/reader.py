@@ -4,6 +4,7 @@
   scanned PDF             -> each page rendered (pdfium) and read by Tesseract OCR
   JPG / PNG / TIFF / WEBP -> Tesseract OCR (phone photos are turned upright first)
   XLSX / CSV              -> the cells, row by row
+  DOCX (Word)             -> its paragraphs and table rows
 
 Nothing leaves the server. When Tesseract is not installed, scans are marked
 unread and the details are typed in beside the preview.
@@ -20,6 +21,7 @@ from pathlib import Path
 PDF = {".pdf"}
 IMAGES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"}
 SHEETS = {".xlsx", ".xlsm", ".csv"}
+WORD = {".docx"}
 SUPPORTED = PDF | IMAGES | SHEETS
 MAX_PAGES = 6
 MIN_TEXT = 40  # fewer letters/digits than this on a PDF means it is a scan
@@ -76,7 +78,42 @@ def read_file(path: Path, filename: str | None = None, ocr: bool = False) -> Rea
         rows = read_table(path)
         lines = ["  ".join(str(c).strip() for c in r if c not in (None, "")) for r in rows]
         return ReadResult("\n".join(l for l in lines if l), "sheet")
+    if suffix in WORD:
+        return _read_docx(path)
+    if suffix == ".doc":
+        return ReadResult("", "none", warnings=["Old Word (.doc) files can't be read; save it as .docx or PDF, or type the details in"])
     return ReadResult("", "none", warnings=[f"{suffix or 'This'} files can't be read; type the details in"])
+
+
+def _read_docx(path: Path) -> ReadResult:
+    """Paragraphs in order, and each table row as its cells side by side (two spaces apart, like a printed bill)."""
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+    def text_of(el) -> str:
+        return "".join(t.text or "" if t.tag == w + "t" else "\t" if t.tag == w + "tab" else "" for t in el.iter() if t.tag in (w + "t", w + "tab"))
+
+    try:
+        with zipfile.ZipFile(path) as z:
+            parts = ["word/document.xml"] + sorted(n for n in z.namelist() if n.startswith("word/header") and n.endswith(".xml"))
+            out: list[str] = []
+            for part in parts:
+                if part not in z.namelist():
+                    continue
+                body = ET.fromstring(z.read(part))
+                root = body.find(w + "body") if body.find(w + "body") is not None else body
+                for el in root:
+                    if el.tag == w + "p":
+                        out.append(text_of(el))
+                    elif el.tag == w + "tbl":
+                        for tr in el.iter(w + "tr"):
+                            cells = [" ".join(text_of(p) for p in tc.iter(w + "p")).strip() for tc in tr.findall(w + "tc")]
+                            out.append("  ".join(c for c in cells if c))
+    except (zipfile.BadZipFile, ET.ParseError, KeyError) as e:
+        return ReadResult("", "none", warnings=[f"The Word file could not be opened ({type(e).__name__})"])
+    return ReadResult("\n".join(l for l in out if l.strip()), "text")
 
 
 def _read_pdf(path: Path, force_ocr: bool = False) -> ReadResult:

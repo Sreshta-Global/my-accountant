@@ -32,7 +32,7 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-MODULES = ("reco", "banking", "bills", "compliance", "statements", "admin")
+MODULES = ("reco", "banking", "bills", "sales", "compliance", "statements", "admin")
 ACTIONS = ("view", "prepare", "approve", "post")
 
 
@@ -571,6 +571,102 @@ class BillMemory(Base):
     vendor_id: Mapped[int | None] = mapped_column(ForeignKey("vendors.id"))
     account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
     paid_through_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+# ---- Sales ------------------------------------------------------------------------------
+class Customer(Base):
+    """An org's customers, synced from Zoho. Sales invoices pick customers from here, never free text."""
+
+    __tablename__ = "customers"
+    __table_args__ = (UniqueConstraint("org_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))  # Zoho display name
+    company_name: Mapped[str | None] = mapped_column(String(200))
+    gstin: Mapped[str | None] = mapped_column(String(15), index=True)
+    pan: Mapped[str | None] = mapped_column(String(10))
+    gst_treatment: Mapped[str | None] = mapped_column(String(60))
+    place: Mapped[str | None] = mapped_column(String(60))
+    external_contact_id: Mapped[str | None] = mapped_column(String(60))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+
+class SalesBatch(Base):
+    """Sales invoices read together (a folder of invoice files, or one GSTR-1), approved and posted to Zoho."""
+
+    __tablename__ = "sales_batches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | ready | failed
+    source: Mapped[str] = mapped_column(String(10), default="files", server_default="files")  # files | gstr1
+    source_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))  # the GSTR-1 file
+    stats: Mapped[dict | None] = mapped_column(JSON)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SalesInvoice(Base):
+    """One sales invoice. lines: [{"taxable": "1000.00", "rate": "18"}]; Zoho computes the tax from the rate."""
+
+    __tablename__ = "sales_invoices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("sales_batches.id", ondelete="CASCADE"), index=True)
+    upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
+    source: Mapped[str] = mapped_column(String(20), default="upload")  # upload | gstr1
+    kind: Mapped[str | None] = mapped_column(String(10))  # B2B | B2CL | B2C (from GSTR-1, or by GSTIN)
+    filename: Mapped[str | None] = mapped_column(String(300))
+    file_sha256: Mapped[str | None] = mapped_column(String(64))
+    read_method: Mapped[str | None] = mapped_column(String(10))
+    read_quality: Mapped[str | None] = mapped_column(String(10))
+    raw_text: Mapped[str | None] = mapped_column(Text)
+    extracted: Mapped[dict | None] = mapped_column(JSON)
+    warnings: Mapped[list | None] = mapped_column(JSON)
+    customer_name: Mapped[str | None] = mapped_column(String(200))  # as printed on the invoice
+    customer_gstin: Mapped[str | None] = mapped_column(String(15))
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
+    invoice_no: Mapped[str | None] = mapped_column(String(60))
+    invoice_date: Mapped[dt.date | None] = mapped_column(Date)
+    due_date: Mapped[dt.date | None] = mapped_column(Date)
+    place_of_supply: Mapped[str | None] = mapped_column(String(2))  # GST state code, e.g. 29
+    inter_state: Mapped[bool] = mapped_column(Boolean, default=False)
+    lines: Mapped[list | None] = mapped_column(JSON)
+    cess: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    adjustment: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    notes: Mapped[str | None] = mapped_column(Text)
+    suggestion: Mapped[dict | None] = mapped_column(JSON)
+    duplicate_of: Mapped[int | None] = mapped_column(Integer)
+    duplicate_ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | approved | skipped | posted
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class SalesMemory(Base):
+    """What was approved before for a customer (by GSTIN, else name) or an HSN/SAC code: customer and income account."""
+
+    __tablename__ = "sales_memory"
+    __table_args__ = (UniqueConstraint("org_id", "key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    key: Mapped[str] = mapped_column(String(220))
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
     hits: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

@@ -61,6 +61,7 @@ class Item:
     attach: tuple | None = None  # (path template with {id}, field name, upload id)
     done: dict | None = None  # an earlier post of the same thing
     last_error: str | None = None  # Zoho's answer the last time this was tried
+    params: dict | None = None  # query parameters for the write (e.g. keep our own invoice number)
 
     def out(self) -> dict:
         return {"ref": self.ref, "entity_type": self.entity_type, "entity_id": self.entity_id, "action": self.action, "label": self.label,
@@ -247,10 +248,71 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
     return out
 
 
+# ---- sales invoices ----------------------------------------------------------------------
+def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
+    """Approved sales invoices -> Zoho invoices, keeping our own invoice numbers. No files are attached."""
+    from app.models import Customer
+    from app.sales.service import gst_problems as sales_gst_problems
+
+    out = []
+    org_id = invs[0].org_id if invs else None
+    accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == org_id))}
+    customers = {c.id: c for c in db.scalars(select(Customer).where(Customer.org_id == org_id))}
+    for inv in invs:
+        c = customers.get(inv.customer_id)
+        it = Item(f"invoice:{inv.id}", "sales_invoice", inv.id, "invoice", f"{inv.invoice_no or inv.filename} · {c.name if c else '?'}",
+                  inv.total or Decimal(0))
+        it.done = _existing(db, "sales_invoice", inv.id)
+        it.last_error = None if it.done else _last_error(db, "sales_invoice", inv.id)
+        acc = accounts.get(inv.account_id)
+        if inv.status not in ("approved", "posted"):
+            it.problem = "Approve it first"
+        elif not c or not c.external_contact_id:
+            it.problem = "The customer has no Zoho id; run Sync from Zoho"
+        elif not acc or not acc.external_account_id:
+            it.problem = "The account has no Zoho id; run Sync from Zoho"
+        elif not STATES.get(inv.place_of_supply or ""):
+            it.problem = "Pick the place of supply"
+        elif not it.done and (gp := sales_gst_problems(db, inv)):
+            it.problem = gp[0] + ". Send it back to review to fix"
+        out.append(it)
+        if it.problem:
+            continue
+        codes = [x for x in ((inv.extracted or {}).get("hsn") or []) if isinstance(x, str)]
+        lines = []
+        for ln in inv.lines or []:
+            rate = Decimal(str(ln.get("rate") or 0)).normalize()
+            tid = None
+            if rate:
+                tid = (taxes or {}).get(("inter" if inv.inter_state else "intra", rate))
+                if not tid:
+                    it.problem = f"No Zoho tax found for {'IGST' if inv.inter_state else 'GST'} {rate}% (Settings › Taxes)"
+                    break
+            line = {"account_id": acc.external_account_id, "name": f"Invoice {inv.invoice_no}"[:100],
+                    "description": f"{acc.name} · {inv.customer_name or c.name}"[:200], "rate": float(Decimal(ln["taxable"])), "quantity": 1}
+            if tid:
+                line["tax_id"] = tid
+            if len(codes) == 1:
+                line["hsn_or_sac"] = codes[0]
+            lines.append(line)
+        if it.problem:
+            continue
+        it.path = "/invoices"
+        it.params = {"ignore_auto_number_generation": "true"}
+        it.body = {"customer_id": c.external_contact_id, "invoice_number": inv.invoice_no, "date": inv.invoice_date.isoformat(),
+                   "place_of_supply": STATES[inv.place_of_supply], "is_inclusive_tax": False, "line_items": lines,
+                   "adjustment": _f(inv.adjustment or 0), "adjustment_description": "Round off", "notes": inv.notes or ""}
+        if inv.due_date:
+            it.body["due_date"] = inv.due_date.isoformat()
+        if (inv.extracted or {}).get("reverse_charge"):
+            it.body["is_reverse_charge_applied"] = True
+    return out
+
+
 # ---- executing -------------------------------------------------------------------------
 def _zoho_id(d: dict) -> str | None:
     for k, idk in (("customerpayment", "payment_id"), ("vendorpayment", "payment_id"), ("expense", "expense_id"),
-                   ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id")):
+                   ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id"), ("invoice", "invoice_id")):
         if isinstance(d.get(k), dict) and d[k].get(idk):
             return str(d[k][idk])
     return None
@@ -280,7 +342,7 @@ def execute(db: Session, z: ZohoClient, items: list[Item], *, user: User, client
             results.append({**it.out(), "result": "skipped", "message": "Already being posted"})
             continue
         try:
-            d = z.post(it.path, it.body)
+            d = z.post(it.path, it.body, params=it.params) if it.params else z.post(it.path, it.body)
         except ZohoError as e:
             rec.status, rec.error = "failed", str(e)[:2000]
             audit(db, user, "zoho.post_failed", it.entity_type, it.entity_id, client_id=client_id, org_id=org_id,
