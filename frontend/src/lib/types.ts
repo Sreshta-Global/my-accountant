@@ -118,7 +118,7 @@ export type ZohoOrgT = {
   linked: (ZohoAppOrgT & { last_sync: any }) | null; suggested_org_id?: number | null
 }
 export type ZohoOverviewT = {
-  login: { status: string; connected_at: string; last_error: string | null; organizations_at: string | null } | null
+  login: { status: string; connected_at: string; last_error: string | null; organizations_at: string | null; missing_scopes: string[] } | null
   organizations: ZohoOrgT[]; app_orgs: ZohoAppOrgT[]
 }
 export type ZohoAppT = { data_center: string; client_id: string; has_secret: boolean; redirect_uri: string; data_centers: string[]; homepage: string }

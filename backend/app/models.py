@@ -602,6 +602,7 @@ class ZohoLogin(Base):
     access_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     organizations: Mapped[list | None] = mapped_column(JSON)  # every Zoho Books organization this sign-in can see
     organizations_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scopes: Mapped[str | None] = mapped_column(Text)  # what this sign-in was granted; older than SCOPES means sign in again
     last_error: Mapped[str | None] = mapped_column(Text)
     connected_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -120,5 +120,9 @@ def create(db: Session, z: ZohoClient, b: BillBatch, asks: list[dict], *, user: 
             results.append({**res, "result": "created", "vendor_id": made["v"].id, "zoho_id": r.get("zoho_id"), "bills": made["n"],
                             "message": f"Created in Zoho; picked on {made['n']} bill{'s' if made['n'] != 1 else ''}"})
         else:
-            results.append({**res, "result": r["result"], "message": r.get("message")})
+            msg = r.get("message") or ""
+            if "not authorized" in msg.lower():
+                msg = ("Zoho didn't allow creating vendors with the current sign-in. A firm admin needs to sign in again: "
+                       "Admin › Zoho Books › Sign in again")
+            results.append({**res, "result": r["result"], "message": msg})
     return results

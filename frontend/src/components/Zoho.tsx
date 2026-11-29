@@ -82,6 +82,7 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
               {login && <Button size="sm" variant="danger" onClick={() => signOut.mutate()} title="Sign out of Zoho"><Unplug className="h-3.5 w-3.5" /></Button>}
             </span>
           </div>
+          {login && login.missing_scopes?.length > 0 && <p className="flex items-center gap-1 text-xs text-[oklch(0.45_0.1_70)]"><AlertTriangle className="h-3.5 w-3.5" /> The app now also needs permission to {login.missing_scopes.join(', ')}. Click Sign in again and Accept once; the links below stay as they are.</p>}
           {login?.last_error && <p className="flex items-center gap-1 text-xs text-danger"><AlertTriangle className="h-3.5 w-3.5" /> {login.last_error}</p>}
           {login?.status === 'connected' && ov && ov.organizations.length === 0 && (
             <p className="flex items-start gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />

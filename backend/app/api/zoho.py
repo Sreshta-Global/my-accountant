@@ -100,6 +100,16 @@ def _orgs_of(o: list[dict]) -> list[dict]:
              "is_default": bool(x.get("is_default_org"))} for x in o]
 
 
+SCOPE_LABELS = {"ZohoBooks.contacts.CREATE": "create vendors"}
+
+
+def missing_scopes(login: ZohoLogin) -> list[str]:
+    """Permissions the app now asks for that this sign-in wasn't granted (it predates them)."""
+    # sign-ins from before this was recorded had the list as it was then: everything except creating vendors
+    have = set(login.scopes.split(",")) if login.scopes else set(zc.SCOPES.split(",")) - {"ZohoBooks.contacts.CREATE"}
+    return [SCOPE_LABELS.get(s, s) for s in zc.SCOPES.split(",") if s not in have]
+
+
 def _overview(ctx: Ctx) -> dict:
     fid = ctx.user.firm_id
     login = login_for(ctx.db, fid)
@@ -134,7 +144,8 @@ def _overview(ctx: Ctx) -> dict:
             zoho.append({"organization_id": zid, "name": c.zoho_org_name, "gst_no": None, "is_default": False, "missing": True,
                          "linked": {**app_org(by_id[c.org_id]), "last_sync": c.last_sync}})
     return {"login": {"status": login.status, "connected_at": login.connected_at.isoformat(), "last_error": login.last_error,
-                      "organizations_at": login.organizations_at.isoformat() if login.organizations_at else None} if login else None,
+                      "organizations_at": login.organizations_at.isoformat() if login.organizations_at else None,
+                      "missing_scopes": missing_scopes(login)} if login else None,
             "organizations": zoho,
             "app_orgs": [{**app_org(o), "zoho_org_id": linked_org.get(o.id)} for o in orgs]}
 
@@ -184,6 +195,7 @@ def callback(request: Request):
             login.refresh_token_enc, login.access_token_enc = encrypt(tok["refresh_token"]), encrypt(tok["access_token"])
             login.access_expires_at = datetime.now(timezone.utc) + timedelta(seconds=int(tok.get("expires_in", 3600)))
             login.status, login.connected_by, login.connected_at, login.last_error = "connected", user.id, datetime.now(timezone.utc), None
+            login.scopes = zc.SCOPES
             if login.id is None:
                 db.add(login)
             login.organizations = _orgs_of(zc.ZohoClient(login, a).organizations())
@@ -489,6 +501,10 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
     from app.bills import service
     from app.zoho import vendors as zv
 
+    login = login_for(ctx.db, b.firm_id)
+    if login and "create vendors" in missing_scopes(login):
+        raise HTTPException(409, "Your Zoho sign-in doesn't allow creating vendors yet. A firm admin needs to sign in again once: "
+                                 "Admin › Zoho Books › Sign in again, then Accept. The org links stay as they are.")
     try:
         z = client_for(ctx.db, b.org_id)
         results = zv.create(ctx.db, z, b, [v.model_dump() for v in body.vendors], user=ctx.user, platform=ctx.is_platform_admin)

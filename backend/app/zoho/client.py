@@ -30,9 +30,10 @@ DCS = {
 }
 ACCOUNTS = {a for a, _ in DCS.values()}
 APIS = {b for _, b in DCS.values()}
-# Least privilege: read masters and open documents; create payments, expenses, bills; categorize bank lines.
+# Least privilege: read masters and open documents; create vendors, payments, expenses, bills; categorize bank lines.
+# Adding a scope here asks every firm to sign in again (the app compares this list with the one each sign-in granted).
 SCOPES = ",".join([
-    "ZohoBooks.settings.READ", "ZohoBooks.contacts.READ", "ZohoBooks.accountants.READ",
+    "ZohoBooks.settings.READ", "ZohoBooks.contacts.READ", "ZohoBooks.contacts.CREATE", "ZohoBooks.accountants.READ",
     "ZohoBooks.invoices.READ", "ZohoBooks.customerpayments.CREATE", "ZohoBooks.vendorpayments.CREATE",
     "ZohoBooks.banking.READ", "ZohoBooks.banking.CREATE", "ZohoBooks.banking.UPDATE",
     "ZohoBooks.bills.READ", "ZohoBooks.bills.CREATE", "ZohoBooks.bills.UPDATE",

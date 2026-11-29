@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from sqlalchemy import select
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -586,6 +587,23 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
     (m,) = mv["vendors"]
     assert (m["gstin"], m["name"], m["state"], m["gst_treatment"]) == ("29AAACB2222C1Z5", "Bengaluru Caterers", "KA", "business_gst")
     ask = {"vendors": [{"gstin": m["gstin"], "name": "Bengaluru Caterers Pvt Ltd"}]}
+    # a sign-in from before vendors could be created is asked to sign in again first
+    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == []
+    from app.core.db import session_factory, set_tenant
+    from app.models import ZohoLogin
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        lg = db.scalars(select(ZohoLogin)).one()
+        keep, lg.scopes = lg.scopes, None
+        db.commit()
+    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors"]
+    r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin, json=ask)
+    assert r.status_code == 409 and "Sign in again" in r.json()["detail"]
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        db.scalars(select(ZohoLogin)).one().scopes = keep
+        db.commit()
     assert c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=staff, json=ask).status_code == 403
     r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin, json=ask).json()
     assert r["created"] == 1 and r["results"][0]["bills"] == 1, r
