@@ -50,6 +50,7 @@ class FakeZoho:
         self.customers: list[dict] = []  # customers the app created
         self.zinvoices: list[dict] = [{"invoice_id": "SI0", "invoice_number": "S-099", "customer_name": "Acme Trading Pvt Ltd",
                                        "customer_id": "C1", "date": "2026-10-01", "total": 590, "status": "sent"}]
+        self.books: dict | None = None  # {"bill": {id: doc}, "invoice": {...}, "expense": {...}}: served for date-range lists
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -138,6 +139,16 @@ class FakeZoho:
                  "description": "SMS CHARGES FOR SEP 2026"},
                 {"transaction_id": "T3", "date": "2026-10-10", "amount": 412, "debit_or_credit": "debit", "transaction_type": "deposit",
                  "description": "CREDIT INTEREST CAPITALISED"}], page_context={"has_more_page": False})
+        kinds = {"/bills": "bill", "/invoices": "invoice", "/expenses": "expense"}
+        if self.books is not None and p in kinds and q.get("date_start"):
+            k = kinds[p]
+            rows = [{kk: v for kk, v in d.items() if kk not in ("line_items", "payments", "notes")} for d in self.books[k].values()
+                    if q["date_start"] <= d["date"] <= q["date_end"]]
+            return ok(**{p[1:]: rows}, page_context={"has_more_page": False})
+        if self.books is not None and p.count("/") == 2 and "/" + p.split("/")[1] in kinds:
+            k, i = kinds["/" + p.split("/")[1]], p.split("/")[2]
+            if i in self.books[k]:
+                return ok(**{k: self.books[k][i]})
         if p == "/invoices":
             inv = {"invoice_id": "I1", "invoice_number": "INV-101", "customer_name": "Acme Trading Pvt Ltd", "customer_id": "C1",
                    "date": "2026-09-28", "total": 11800, "balance": 11800}
@@ -353,7 +364,7 @@ def test_sync_masters(c, admin, staff, org, zoho):
 def wait(c, h, url):
     for _ in range(600):
         s = c.get(url, headers=h).json()
-        if s["status"] in ("ready", "failed"):
+        if s["status"] in ("ready", "failed", "partial"):
             return s
         time.sleep(0.1)
     raise AssertionError("did not finish")
@@ -804,6 +815,156 @@ def test_gstr2b_excel(tmp_path):
     (d,) = parse_gstr2b(p)
     assert (d.gstin, d.doc_no, str(d.date), d.taxable, d.cgst, d.total) == ("29AAACB2222C1Z5", "BC/78", "2026-10-16", 2000, 180, 2360)
     assert own_gstin(p) == BUYER
+
+
+def _bk(kind, i, number, d, total, balance, lines, party="V1", **kw):
+    key = {"bill": ("bill_id", "bill_number", "vendor_id"), "invoice": ("invoice_id", "invoice_number", "customer_id"),
+           "expense": ("expense_id", "reference_number", "vendor_id")}[kind]
+    return {key[0]: i, key[1]: number, key[2]: party, "date": d, "total": total, "balance": balance, "status": "open",
+            "line_items": lines, "last_modified_time": "2026-01-01T10:00:00+0530", "created_time": d + "T10:00:00+0530", **kw}
+
+
+def _li(amount, pct=0, hsn="", account="", **kw):
+    return {"item_total": amount, "tax_percentage": pct, "tax_id": "T" if pct else "", "hsn_or_sac": hsn, "account_name": account,
+            "name": kw.pop("name", account or hsn), "itc_eligibility": "eligible" if pct else "", **kw}
+
+
+def audit_books():
+    it = "IT and Internet Expenses"
+    bills = [
+        _bk("bill", "AB1", "CH-1", "2025-06-01", 11800, 11800, [_li(10000, 18, "998315", it)]),  # never paid
+        _bk("bill", "AB2", "CH-2", "2025-07-01", 11800, 0, [_li(10000, 18, "998315", it)], payments=[{"date": "2025-08-01", "amount": 11800}]),
+        _bk("bill", "AB3", "CH-3", "2025-05-01", 11800, 0, [_li(10000, 18, "998315", it)], payments=[{"date": "2025-12-15", "amount": 11800}]),
+        _bk("bill", "AB4", "MEAL-1", "2025-09-10", 1180, 0, [_li(1000, 18, "996331", "Staff Welfare")],
+            payments=[{"date": "2025-09-10", "amount": 1180}]),
+        _bk("bill", "AB5", "CAR-9", "2025-10-01", 1024000, 0, [_li(800000, 28, "870323", "Motor Vehicles")],
+            payments=[{"date": "2025-10-01", "amount": 1024000}]),
+        _bk("bill", "AB6", "AWS-1", "2025-08-05", 100, 0, [_li(100, 0, "998315", it)], party="V9", currency_code="USD", exchange_rate=85,
+            payments=[{"date": "2025-08-05", "amount": 100}]),
+        _bk("bill", "AB7", "ZOOM-1", "2025-08-06", 50, 0, [_li(50, 0, "998315", it, reverse_charge_tax_id="R18", reverse_charge_tax_percentage=18)],
+            party="V9", currency_code="USD", exchange_rate=85, is_reverse_charge_applied=True, payments=[{"date": "2025-08-06", "amount": 50}]),
+        _bk("bill", "AB8", "OLD-1", "2024-12-01", 5900, 5900, [_li(5000, 18, "998315", it)]),  # before the period, still unpaid
+        _bk("bill", "AB9", "VOID-1", "2025-06-01", 11800, 11800, [_li(10000, 18)], status="void"),
+    ]
+    expenses = [
+        {"expense_id": "AE1", "reference_number": "GIFT-1", "date": "2025-11-11", "vendor_id": "V1", "account_name": "Gifts to Customers",
+         "sub_total": 5000, "tax_percentage": 18, "tax_id": "T", "tax_amount": 900, "total": 5900, "itc_eligibility": "eligible"},
+        {"expense_id": "AE2", "reference_number": "FIGMA-1", "date": "2025-12-01", "vendor_id": "V9", "account_name": "Software Subscriptions",
+         "sub_total": 20, "total": 20, "currency_code": "USD", "exchange_rate": 85},
+    ]
+    zero = lambda amount, hsn="998314": [_li(amount, 0, hsn, name="Software development")]  # noqa: E731
+    usd = {"currency_code": "USD", "exchange_rate": 85}
+    invoices = [
+        _bk("invoice", "AI1", "EXP-1", "2024-11-01", 1000, 0, zero(1000), party="C8", **usd, notes="LUT ARN AD290324012345X",
+            payments=[{"date": "2025-12-20", "amount": 1000}]),  # received 49 days after the year ended
+        _bk("invoice", "AI2", "EXP-2", "2025-06-10", 500, 500, zero(500), party="C8", **usd, notes="Thank you"),
+        _bk("invoice", "AI3", "EXP-3", "2025-07-10", 500, 0, zero(500), party="C8", **usd, notes="Supply under LUT ARN AD290325000111A",
+            payments=[{"date": "2025-08-01", "amount": 500}]),
+        _bk("invoice", "AI4", "EXP-4", "2025-08-10", 500, 0, zero(500), party="C8", **usd, notes="LUT AD290324012345X",
+            payments=[{"date": "2025-09-01", "amount": 500}]),
+        _bk("invoice", "AI5", "EXP-5", "2025-08-20", 590, 0, [_li(500, 18, "998314")], party="C8", **usd, tax_total=90,
+            payments=[{"date": "2025-09-01", "amount": 590}]),  # exported with IGST paid: no LUT needed
+        _bk("invoice", "AI6", "EXP-6", "2024-06-01", 300, 300, zero(300), party="C8", **usd, notes="LUT ARN AD290324012345X"),
+        _bk("invoice", "AI7", "INV-201", "2025-09-01", 13800, 13800,
+            [_li(10000, 18, "8471"), _li(1000, 0, "0401", name="Milk", tax_exemption_code="exempt"), _li(1000, 0, "4901", name="Books")],
+            party="C1", tax_total=1800),
+    ]
+    return {"bill": {b["bill_id"]: b for b in bills}, "expense": {e["expense_id"]: e for e in expenses},
+            "invoice": {i["invoice_id"]: i for i in invoices}}
+
+
+def test_gst_audit_from_zoho(c, admin, staff, org, zoho):
+    import io
+
+    from openpyxl import load_workbook
+
+    o, cid = org["org"], org["client"]
+    zoho.books = audit_books()
+    zoho.contacts.append({"contact_id": "V9", "contact_name": "Amazon Web Services Inc", "gst_treatment": "overseas", "currency_code": "USD",
+                          "status": "active"})
+    zoho.customers.append({"contact_id": "C8", "contact_name": "Globex LLC", "gst_treatment": "overseas", "currency_code": "USD",
+                           "status": "active"})
+    period = {"org_id": o, "area": "gst", "period_from": "2025-04-01", "period_to": "2026-03-31"}
+    # staff without Audit access can't run it; LUT format is checked
+    assert c.post(f"/api/clients/{cid}/audit-runs", headers=staff, json=period).status_code == 403
+    assert c.put(f"/api/orgs/{o}/audit-settings", headers=admin, json={"luts": [{"fy": "2025-26", "lut": "12345"}]}).status_code == 400
+    r = c.put(f"/api/orgs/{o}/audit-settings", headers=admin, json={"luts": [{"fy": "2025-26", "lut": "ad29 0325 000111A"}]})
+    assert r.status_code == 200 and r.json()["luts"][0]["lut"] == "AD290325000111A"
+    assert c.post(f"/api/clients/{cid}/audit-runs", headers=admin, json={**period, "period_to": "2027-06-30"}).status_code == 400
+    # Zoho's call limit: the run stops reading, says how much is left, and keeps what it read
+    from app.audit import fetch
+
+    fetch.MAX_CALLS = 8
+    try:
+        part = wait(c, admin, f"/api/audit-runs/{c.post(f'/api/clients/{cid}/audit-runs', headers=admin, json=period).json()['id']}")
+    finally:
+        fetch.MAX_CALLS = 1500
+    assert part["status"] == "partial" and part["stats"]["pending"] > 0 and part["stats"]["read"] > 0, part["stats"]
+
+    before = len(zoho.calls)
+    r = c.post(f"/api/clients/{cid}/audit-runs", headers=admin, json=period)
+    assert r.status_code == 200, r.text
+    run = wait(c, admin, f"/api/audit-runs/{r.json()['id']}")
+    assert run["status"] == "ready", run["stats"]
+    assert not [x for x in zoho.calls[before:] if x[0] != "GET"]  # read only
+    by: dict = {}
+    for f in run["findings"]:
+        by.setdefault(f["check"], {})[f["doc_no"]] = f
+    # Rule 37: never paid, paid late and an older unpaid bill; the bill paid in time and the void bill are not there
+    r37 = by["rule37"]
+    assert set(r37) == {"CH-1", "CH-3", "OLD-1"}
+    assert r37["CH-1"]["data"]["itc_reverse"] == 1800 and r37["CH-1"]["data"]["day180"] == "2025-11-28"
+    assert r37["CH-3"]["data"]["status"].startswith("Paid late on 2025-12-15")
+    # import of services: the AWS bill and the Figma expense, in rupees; the Zoom bill under RCM is fine
+    assert set(by["rcm_import"]) == {"AWS-1", "FIGMA-1"}
+    assert by["rcm_import"]["AWS-1"]["data"]["taxable"] == 8500 and by["rcm_import"]["AWS-1"]["data"]["igst"] == 1530
+    # exports: no LUT on EXP-2, last year's LUT on EXP-4; EXP-3 carries this year's, EXP-5 paid IGST
+    assert set(by["lut"]) == {"EXP-2", "EXP-4"}
+    assert by["lut"]["EXP-4"]["data"]["problem"] == "LUT on the invoice is not the LUT for FY 2025-26"
+    # blocked credit: meals by SAC, the car by HSN, gifts by the account name
+    bl = by["blocked"]
+    assert set(bl) == {"MEAL-1", "CAR-9", "GIFT-1"}
+    assert (bl["CAR-9"]["level"], bl["CAR-9"]["data"]["section"], bl["CAR-9"]["tax"]) == ("blocked", "17(5)(a)", "224000.00")
+    assert bl["GIFT-1"]["data"]["matched_by"].startswith("Account") and bl["MEAL-1"]["data"]["matched_by"] == "HSN/SAC 996331"
+    # nil / exempt lines, and zero-rated exports listed after them
+    cats = [(f["doc_no"], f["data"]["category"]) for f in run["findings"] if f["check"] == "nil_exempt"]
+    assert cats[:2] == [("INV-201", "Exempt"), ("INV-201", "No tax and no reason given")]
+    assert {d for d, k in cats if k.startswith("Zero rated")} == {"EXP-2", "EXP-3", "EXP-4"}
+    # Rule 96A: received after the year, and never received
+    r96 = by["r96a"]
+    assert set(r96) == {"EXP-1", "EXP-6"}
+    assert r96["EXP-1"]["data"]["days_late"] == 49 and r96["EXP-6"]["data"]["status"] == "Not received"
+    assert run["stats"]["rule42"]["exempt_turnover"] == 1000  # the line with no reason is listed, not counted
+    assert run["stats"]["zoho_url"].startswith("https://books.zoho.in/app/")
+
+    # a reviewer ticks an exception; Excel has a summary and a sheet per check
+    fid = r37["CH-1"]["id"]
+    assert c.put(f"/api/audit-findings/{fid}", headers=staff, json={"reviewed": True}).status_code == 403
+    assert c.put(f"/api/audit-findings/{fid}", headers=admin, json={"reviewed": True, "remark": "Vendor paid in Dec"}).json()["reviewed"]
+    x = c.get(f"/api/audit-runs/{run['id']}/excel", headers=admin)
+    assert x.status_code == 200 and "GST_audit_" in x.headers["content-disposition"]
+    wb = load_workbook(io.BytesIO(x.content))
+    assert wb.sheetnames == ["Summary", "Rule 37 - 180 days", "Import of services - RCM", "Export without LUT", "Blocked & restricted ITC",
+                             "Nil rated & exempt", "Rule 96A - export receipts"]
+    sh = wb["Rule 37 - 180 days"]
+    assert sh.max_row == 5 and sh["A2"].value == "CH-1" and "Vendor paid in Dec" in [c_.value for c_ in sh[2]]
+
+    # a second run reads nothing again (kept copies), carries the review over, and follows the firm's rule switches
+    assert c.put("/api/audit/itc-rules", headers=staff, json={"off": ["hsn-motor-car"]}).status_code == 403
+    rules = c.put("/api/audit/itc-rules", headers=admin, json={"off": ["hsn-motor-car"], "own": [
+        {"match": "account", "pattern": "software", "category": "Software (test rule)", "level": "restricted"}]}).json()
+    assert next(x for x in rules if x["code"] == "hsn-motor-car")["is_active"] is False
+    before = len(zoho.calls)
+    run2 = wait(c, admin, f"/api/audit-runs/{c.post(f'/api/clients/{cid}/audit-runs', headers=admin, json=period).json()['id']}")
+    detail_calls = [x for x in zoho.calls[before:] if x[1].count("/") > 3]
+    assert not detail_calls and run2["stats"]["read"] == 0 and run2["stats"]["cached"] > 10
+    f2 = {(f["check"], f["doc_no"]): f for f in run2["findings"]}
+    assert f2[("rule37", "CH-1")]["reviewed"] and f2[("rule37", "CH-1")]["remark"] == "Vendor paid in Dec"
+    # with the HSN rule off, the car is still caught by its account name, as restricted
+    assert f2[("blocked", "CAR-9")]["level"] == "restricted" and f2[("blocked", "CAR-9")]["data"]["matched_by"].startswith("Account")
+    c.put("/api/audit/itc-rules", headers=admin, json={"off": [], "own": []})
+    assert c.delete(f"/api/audit-runs/{run2['id']}", headers=admin).status_code == 200
+    zoho.books = None
 
 
 def test_second_zoho_account(c, admin, staff, org, zoho):

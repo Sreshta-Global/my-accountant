@@ -671,6 +671,102 @@ class SalesMemory(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+# ---- Audit (GST checks first) ------------------------------------------------------------
+class ZohoDoc(Base):
+    """A Zoho document read in full (a bill, invoice or expense with its lines and payments), kept for the audit checks.
+
+    Read again only when Zoho's last-modified time changes, so re-runs cost few Zoho calls.
+    """
+
+    __tablename__ = "zoho_docs"
+    __table_args__ = (UniqueConstraint("org_id", "kind", "zoho_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(12))  # bill | invoice | expense
+    zoho_id: Mapped[str] = mapped_column(String(40))
+    number: Mapped[str | None] = mapped_column(String(80))
+    date: Mapped[dt.date | None] = mapped_column(Date)
+    modified: Mapped[str | None] = mapped_column(String(40))  # Zoho's last_modified_time when read
+    data: Mapped[dict] = mapped_column(JSON)  # the document as the checks see it (see app.audit.fetch)
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AuditRun(Base):
+    """One run of an area's checks (GST first) for an org and a period, read from the org's Zoho books."""
+
+    __tablename__ = "audit_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    area: Mapped[str] = mapped_column(String(20), default="gst")  # gst | income_tax | labour | accounting
+    period_from: Mapped[dt.date] = mapped_column(Date)
+    period_to: Mapped[dt.date] = mapped_column(Date)
+    as_of: Mapped[dt.date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | ready | partial | failed
+    stats: Mapped[dict | None] = mapped_column(JSON)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AuditFinding(Base):
+    """One exception a check found: a document (or one line of it), its figures, and the reviewer's tick and remark."""
+
+    __tablename__ = "audit_findings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("audit_runs.id", ondelete="CASCADE"), index=True)
+    check: Mapped[str] = mapped_column(String(30))
+    key: Mapped[str] = mapped_column(String(160))  # the same document/line in a later run carries the review over
+    level: Mapped[str | None] = mapped_column(String(20))  # blocked | restricted (credit check)
+    doc_kind: Mapped[str] = mapped_column(String(12))
+    zoho_id: Mapped[str | None] = mapped_column(String(40))
+    doc_no: Mapped[str | None] = mapped_column(String(80))
+    doc_date: Mapped[dt.date | None] = mapped_column(Date)
+    party: Mapped[str | None] = mapped_column(String(200))
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(16, 2))
+    tax: Mapped[Decimal | None] = mapped_column(Numeric(16, 2))
+    data: Mapped[dict] = mapped_column(JSON)
+    reviewed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    remark: Mapped[str | None] = mapped_column(Text)
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditSetting(Base):
+    """Per org: the LUT numbers filed for each financial year, and whether the invoice template prints the LUT."""
+
+    __tablename__ = "audit_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), unique=True)
+    luts: Mapped[list | None] = mapped_column(JSON)  # [{"fy": "2026-27", "lut": "AD290326001234X", "filed_on": "2026-03-28"}]
+    lut_on_template: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ItcRule(Base):
+    """A firm's change to the blocked/restricted credit rules: a built-in rule switched off, or a rule of its own."""
+
+    __tablename__ = "itc_rules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    builtin: Mapped[str | None] = mapped_column(String(40))  # set: this row only switches that built-in rule on/off
+    match: Mapped[str] = mapped_column(String(10), default="account")  # hsn | account
+    pattern: Mapped[str] = mapped_column(String(120), default="")  # HSN/SAC prefix, or words in the account name
+    category: Mapped[str] = mapped_column(String(120), default="")
+    level: Mapped[str] = mapped_column(String(20), default="blocked")  # blocked | restricted
+    section: Mapped[str] = mapped_column(String(40), default="")
+    note: Mapped[str | None] = mapped_column(Text)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 # ---- Zoho Books connection -------------------------------------------------------------
 class ZohoApp(Base):
     """A firm's Zoho API client (api-console.zoho.in > Server-based Application). The secret is stored encrypted."""

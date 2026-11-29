@@ -3,6 +3,7 @@ import { Layout } from './components/Layout'
 import { getToken } from './lib/api'
 import { AdminPage } from './pages/Admin'
 import { AuditPage } from './pages/Audit'
+import { AuditChecksPage, AuditRunPage } from './pages/AuditChecks'
 import { BankingListPage } from './pages/BankingList'
 import { BankingReviewPage } from './pages/BankingReview'
 import { BillsListPage } from './pages/BillsList'
@@ -40,9 +41,11 @@ export default function App() {
         <Route path="/sales" element={<SalesListPage />} />
         <Route path="/sales/new" element={<NewSalesPage />} />
         <Route path="/sales/:id" element={<SalesReviewPage />} />
-        <Route path="/compliance" element={<ComingSoon title="Compliance" phase="Phase 4" text="TDS, GST RCM, Rule 37, blocked ITC and cash payment scans." />} />
+        <Route path="/compliance" element={<Navigate to="/audit" replace />} />
+        <Route path="/audit" element={<AuditChecksPage />} />
+        <Route path="/audit/runs/:id" element={<AuditRunPage />} />
         <Route path="/statements" element={<ComingSoon title="Financial statements" phase="Phase 5" text="Schedule III statements from the Trial Balance, and the Tally connector." />} />
-        <Route path="/audit" element={<AuditPage />} />
+        <Route path="/audit-log" element={<AuditPage />} />
         <Route path="/admin" element={<AdminPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

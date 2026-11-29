@@ -9,7 +9,7 @@ const NAV = [
   { to: '/banking', label: 'Banking', icon: Landmark },
   { to: '/bills', label: 'Bills', icon: Receipt },
   { to: '/sales', label: 'Sales', icon: ShoppingCart },
-  { to: '/compliance', label: 'Compliance', icon: ShieldCheck, soon: true },
+  { to: '/audit', label: 'Audit', icon: ShieldCheck },
   { to: '/statements', label: 'Statements', icon: BarChart3, soon: true },
 ]
 
@@ -46,7 +46,7 @@ export function Layout() {
             </NavLink>
           ))}
           <div className="my-2 border-t border-border" />
-          <NavLink to="/audit" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
+          <NavLink to="/audit-log" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
             <ScrollText className="h-4 w-4" /> Audit log
           </NavLink>
           {isAdmin && (

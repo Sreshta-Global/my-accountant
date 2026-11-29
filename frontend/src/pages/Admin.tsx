@@ -11,7 +11,7 @@ import { useAuth } from '@/lib/auth'
 import type { CoaPreviewT, DepositAccountT, ProfileT } from '@/lib/types'
 
 const ACTIONS = ['view', 'prepare', 'approve', 'post']
-const MODS = [['reco', 'Reco'], ['banking', 'Banking'], ['bills', 'Bills'], ['sales', 'Sales']] as const
+const MODS = [['reco', 'Reco'], ['banking', 'Banking'], ['bills', 'Bills'], ['sales', 'Sales'], ['compliance', 'Audit']] as const
 const ZOHO_BACK: Record<string, string> = {
   connected: 'Signed in to Zoho. Link each Zoho organization below to a company in the app; nothing is linked until you click Link.',
 }
