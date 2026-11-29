@@ -127,6 +127,7 @@ export function AdminPage() {
               <span className="font-medium">{c.name}</span>
               {c.gstin && <span className="ml-2 text-xs text-muted-foreground">GSTIN {c.gstin}</span>}
               <div className="text-xs text-muted-foreground">{c.orgs.map((o: any) => `${o.name} (${o.provider} ${o.external_org_id ?? ''})`).join(', ')}</div>
+              <DeleteClient client={c} onMsg={setMsg} />
             </div>
           ))}
           <div className="grid gap-3 border-t border-border pt-3 md:grid-cols-6">
@@ -242,6 +243,53 @@ function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: number; c
         </Select>
         <Button size="sm" disabled={!name.trim()} onClick={() => add.mutate()}>Add account</Button>
       </div>
+    </div>
+  )
+}
+
+const TABLE_LABEL: Record<string, string> = {
+  ledger_accounts: 'chart of accounts entries', vendors: 'vendors', deposit_accounts: 'Deposit To accounts', reco_sessions: 'reconciliations',
+  records: 'statement lines', matches: 'matches', bank_sessions: 'banking sessions', bank_lines: 'bank lines', bill_batches: 'bill batches',
+  bills: 'bills', uploads: 'uploaded files', bill_memory: 'remembered bill choices', bank_rules: 'bank rules', source_profiles: 'file layouts',
+  rule_sets: 'matching rule sets', grants: 'user permissions', export_batches: 'export sheets', bank_exports: 'banking sheets', bill_exports: 'bill sheets',
+}
+
+function DeleteClient({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [typed, setTyped] = useState('')
+  const { data: p } = useQuery<any>({ queryKey: ['delete-preview', client.id], queryFn: () => api(`/api/admin/clients/${client.id}/delete-preview`), enabled: open })
+  const del = useMutation({
+    mutationFn: () => api(`/api/admin/clients/${client.id}/delete`, { body: { confirm_name: typed } }),
+    onSuccess: (r: any) => {
+      onMsg(`${client.name} was deleted from the app (${r.files} file${r.files === 1 ? '' : 's'} removed). Nothing in Zoho changed.`)
+      setOpen(false)
+      setTyped('')
+      qc.invalidateQueries()
+    },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  if (!open) return <Button variant="danger" size="sm" className="mt-1" onClick={() => setOpen(true)}>Delete…</Button>
+  const counts = Object.entries(p?.counts ?? {}).filter(([t]) => TABLE_LABEL[t])
+  const ok = typed.trim().toLowerCase() === client.name.trim().toLowerCase()
+  return (
+    <div className="mt-2 space-y-2 rounded-md border border-danger/40 bg-danger/5 p-3">
+      <p className="font-medium text-danger">Delete {client.name} from the app?</p>
+      <p className="text-xs">This removes the company{p?.orgs?.length ? ` and ${p.orgs.join(', ')}` : ''} and everything kept for it in the app. It can't be undone. Nothing in Zoho is changed, and the audit trail is kept.</p>
+      {!p ? <p className="text-xs text-muted-foreground">Checking what it holds…</p> : (
+        <>
+          {counts.length > 0 && <ul className="list-disc pl-5 text-xs">{counts.map(([t, n]) => <li key={t}>{String(n)} {TABLE_LABEL[t]}</li>)}</ul>}
+          {p.blockers.length > 0
+            ? <p className="text-xs text-danger">Can't delete yet: {p.blockers.join(' ')}</p>
+            : (
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-64 flex-1"><Label>Type the company's name to confirm</Label><Input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={client.name} /></div>
+                <Button variant="danger" disabled={!ok || del.isPending} onClick={() => del.mutate()}>{del.isPending ? 'Deleting…' : 'Delete permanently'}</Button>
+              </div>
+            )}
+        </>
+      )}
+      <Button variant="ghost" size="sm" onClick={() => { setOpen(false); setTyped('') }}>Cancel</Button>
     </div>
   )
 }

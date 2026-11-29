@@ -4,9 +4,10 @@ platform admins (Sreshta) can create firms."""
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, has_permission, require, require_firm_admin
@@ -200,6 +201,101 @@ def create_org(client_id: int, body: OrgIn, ctx: Ctx = Depends(require_firm_admi
     ctx.db.flush()
     audit(ctx.db, ctx.user, "org.create", "org", o.id, client_id=c.id, org_id=o.id, after=body.model_dump())
     return {"id": o.id}
+
+
+# ---- deleting a client (app data only; nothing in Zoho changes) ----------------
+KEEP = {"audit_events", "clients", "orgs"}  # the audit trail stays; clients/orgs go last
+
+
+def _client_tables(org_ids: list[int]):
+    """(table, where) for every table holding this client's rows, children before parents."""
+    from app.core.db import Base
+
+    for t in reversed(Base.metadata.sorted_tables):
+        if t.name in KEEP:
+            continue
+        if "client_id" in t.c and t.c.client_id.foreign_keys:
+            yield t, lambda t, cid: t.c.client_id == cid
+        elif "org_id" in t.c and t.c.org_id.foreign_keys:
+            yield t, lambda t, cid, o=org_ids: t.c.org_id.in_(o or [0])
+
+
+def _client_for_delete(ctx: Ctx, client_id: int) -> tuple[Client, list[int]]:
+    c = ctx.db.get(Client, client_id)
+    if not c or c.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "Client not found")
+    return c, [o.id for o in c.orgs]
+
+
+def _delete_counts(ctx: Ctx, cid: int, org_ids: list[int]) -> dict[str, int]:
+    out = {}
+    for t, where in _client_tables(org_ids):
+        n = ctx.db.scalar(select(func.count()).select_from(t).where(where(t, cid))) or 0
+        if n:
+            out[t.name] = n
+    return out
+
+
+def _delete_blockers(ctx: Ctx, cid: int, org_ids: list[int]) -> list[str]:
+    from app.models import ZohoConnection, ZohoPost
+
+    out = []
+    if org_ids and ctx.db.scalar(select(ZohoConnection.id).where(ZohoConnection.org_id.in_(org_ids)).limit(1)):
+        out.append("It is linked to a Zoho organization. Unlink it in Admin › Zoho Books first.")
+    posted = ctx.db.scalar(select(func.count()).select_from(ZohoPost).where(ZohoPost.client_id == cid, ZohoPost.status.in_(("posting", "posted"))))
+    if posted:
+        out.append(f"{posted} entr{'ies were' if posted != 1 else 'y was'} posted to Zoho from it; the record of those posts must stay.")
+    return out
+
+
+@router.get("/clients/{client_id}/delete-preview")
+def delete_preview(client_id: int, ctx: Ctx = Depends(require_firm_admin)):
+    c, org_ids = _client_for_delete(ctx, client_id)
+    return {"id": c.id, "name": c.name, "orgs": [o.name for o in c.orgs], "counts": _delete_counts(ctx, c.id, org_ids),
+            "blockers": _delete_blockers(ctx, c.id, org_ids)}
+
+
+class DeleteClientIn(BaseModel):
+    confirm_name: str
+
+
+@router.post("/clients/{client_id}/delete")
+def delete_client(client_id: int, body: DeleteClientIn, background: BackgroundTasks, ctx: Ctx = Depends(require_firm_admin)):
+    """Deletes the client, its orgs and all their data in the app. Zoho is not touched; the audit trail is kept."""
+    c, org_ids = _client_for_delete(ctx, client_id)
+    if body.confirm_name.strip().lower() != c.name.strip().lower():
+        raise HTTPException(400, "Type the client's name exactly to confirm")
+    blockers = _delete_blockers(ctx, c.id, org_ids)
+    if blockers:
+        raise HTTPException(409, " ".join(blockers))
+    counts = _delete_counts(ctx, c.id, org_ids)
+    keys: list[str] = []
+    for t, where in _client_tables(org_ids):
+        if "storage_key" in t.c:
+            keys += [k for k in ctx.db.scalars(select(t.c.storage_key).where(where(t, c.id))) if k]
+    name, orgs = c.name, [o.name for o in c.orgs]
+    try:
+        with ctx.db.begin_nested():
+            for t, where in _client_tables(org_ids):
+                ctx.db.execute(delete(t).where(where(t, c.id)))
+            ctx.db.execute(delete(Org).where(Org.client_id == c.id))
+            ctx.db.execute(delete(Client).where(Client.id == c.id))
+    except IntegrityError:
+        raise HTTPException(409, "Another client still uses something of this one (for example a file layout); nothing was deleted")
+    ctx.db.expunge(c)
+    audit(ctx.db, ctx.user, "client.delete", "client", client_id, client_id=client_id,
+          before={"name": name, "orgs": orgs, "counts": counts, "files": len(keys)})
+    ctx.db.commit()  # files are removed only once the delete is saved
+    background.add_task(_remove_files, keys)  # after the response, so a failed delete keeps its files
+    return {"ok": True, "deleted": counts, "files": len(keys)}
+
+
+def _remove_files(keys: list[str]) -> None:
+    for k in keys:
+        try:
+            storage.path(k).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
 
 
 # ---- deposit accounts (Zoho "Deposit To") ---------------------------------------
