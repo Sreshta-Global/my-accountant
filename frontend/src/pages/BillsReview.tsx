@@ -97,6 +97,7 @@ export function BillsReviewPage() {
         <Stat label="In Zoho" value={(st.posted ?? 0) + (st.exported ?? 0)} sub={`${st.posted ?? 0} posted · ${st.exported ?? 0} on sheets`} />
       </div>
       {b.source === 'gstr2b' && <TwoBNote stats={st} />}
+      {tab === 'review' && <MissingVendors bid={id!} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
       {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setErr('') }} items={[
@@ -189,6 +190,118 @@ function TwoBDetails({ bill }: { bill: BillT }) {
         </table>
       </div>
     </Card>
+  )
+}
+
+type MissingT = { key: string; gstin: string | null; name: string | null; state: string | null; gst_treatment: string; treatment_label: string; bill_ids: number[]; total: number }
+type VendorResultT = { gstin: string | null; name: string; result: string; message: string | null; vendor_id?: number; bills?: number }
+
+function useCreateVendors(bid: string) {
+  const qc = useQueryClient()
+  return async (vendors: { gstin: string | null; name: string; bill_ids: number[] }[]) => {
+    try {
+      return await api<{ results: VendorResultT[]; created: number; found: number }>(`/api/bill-batches/${bid}/create-vendors`, { body: { vendors } })
+    } finally {
+      qc.invalidateQueries({ queryKey: ['bill-review', bid] })
+      qc.invalidateQueries({ queryKey: ['missing-vendors', bid] })
+    }
+  }
+}
+
+function MissingVendors({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string) => void; onErr: (m: string) => void }) {
+  const { can } = useAuth()
+  const { data } = useQuery<{ vendors: MissingT[]; linked: boolean }>({ queryKey: ['missing-vendors', bid], queryFn: () => api(`/api/bill-batches/${bid}/missing-vendors`) })
+  const createVendors = useCreateVendors(bid)
+  const [open, setOpen] = useState(false)
+  const [names, setNames] = useState<Record<string, string>>({})
+  const [picked, setPicked] = useState<Record<string, boolean>>({})
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [results, setResults] = useState<VendorResultT[]>([])
+  const rows = data?.vendors ?? []
+  if (!rows.length && !results.length) return null
+  const isPicked = (m: MissingT) => picked[m.key] ?? !!m.gstin
+  const chosen = rows.filter(isPicked)
+  async function go() {
+    setBusy(true)
+    try {
+      const r = await createVendors(chosen.map((m) => ({ gstin: m.gstin, name: (names[m.key] ?? m.name ?? '').trim(), bill_ids: m.bill_ids })))
+      setResults(r.results)
+      onMsg(`${r.created} vendor${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
+      setConfirm(false)
+    } catch (e: any) {
+      onErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const gst = rows.filter((m) => m.gstin).length
+  return (
+    <div className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+        <span className="flex-1">{rows.length ? `${rows.length} supplier${rows.length === 1 ? ' is' : 's are'} not in your Zoho vendor list (${gst} with a GSTIN).` : 'Vendors created.'}</span>
+        {rows.length > 0 && can('bills:post') && data?.linked && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Create in Zoho…'}</Button>}
+        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">Link this org to Zoho (Admin › Zoho Books) to create them.</span>}
+      </div>
+      {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={r.result === 'created' || r.result === 'found' ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
+      {open && rows.length > 0 && (
+        <div className="mt-2 space-y-2">
+          <table className="w-full">
+            <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">Name in Zoho</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Bills</th></tr></thead>
+            <tbody>
+              {rows.map((m) => (
+                <tr key={m.key} className="border-t border-border">
+                  <td><input type="checkbox" aria-label={`Create ${m.name}`} checked={isPicked(m)} onChange={(e) => setPicked({ ...picked, [m.key]: e.target.checked })} /></td>
+                  <td className="py-1 pr-2"><Input className="h-7 text-xs" value={names[m.key] ?? m.name ?? ''} aria-label="Vendor name" onChange={(e) => setNames({ ...names, [m.key]: e.target.value })} /></td>
+                  <td className="font-mono">{m.gstin ?? '—'}</td>
+                  <td>{m.treatment_label}</td>
+                  <td>{m.state ?? '—'}</td>
+                  <td className="text-right tabular-nums">{m.bill_ids.length} · {money(m.total)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="text-muted-foreground">Suppliers without a GSTIN are left unticked: tick one only if it should be a vendor (created as unregistered, so its bills carry no GST). Otherwise post those bills as expenses.</p>
+          {confirm ? (
+            <span className="flex items-center gap-1">This creates {chosen.length} vendor{chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a vendor already there is linked instead.
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
+              <Button size="sm" disabled={busy} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></span>
+          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} vendor{chosen.length === 1 ? '' : 's'} in Zoho</Button>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function NewVendor({ bill, bid, onMade, onErr }: { bill: BillT; bid: string; onMade: (id: number, m: string) => void; onErr: (m: string) => void }) {
+  const createVendors = useCreateVendors(bid)
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState(bill.supplier_name ?? '')
+  const [busy, setBusy] = useState(false)
+  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>Create this vendor in Zoho…</button>
+  async function go() {
+    setBusy(true)
+    try {
+      const r = await createVendors([{ gstin: bill.vendor_gstin, name: name.trim(), bill_ids: [bill.id] }])
+      const x = r.results[0]
+      if (x?.vendor_id && (x.result === 'created' || x.result === 'found')) onMade(x.vendor_id, `${x.name || x.gstin}: ${x.message}`)
+      else onErr(x?.message ?? 'Not created')
+      setOpen(false)
+    } catch (e: any) {
+      onErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mt-1 space-y-1 rounded-md border border-border p-2 text-xs">
+      <div className="flex items-center gap-2"><Label>Name in Zoho</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New vendor name" onChange={(e) => setName(e.target.value)} /></div>
+      <div className="text-muted-foreground">{bill.vendor_gstin ? <>GSTIN <span className="font-mono">{bill.vendor_gstin}</span> · Registered business</> : 'No GSTIN: created as an unregistered business, so the bill carries no GST'}</div>
+      <div className="flex items-center gap-1">Create it in Zoho Books?
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+        <Button size="sm" disabled={busy || !name.trim()} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></div>
+    </div>
   )
 }
 
@@ -295,6 +408,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
     total: bill.total ?? '', notes: bill.notes ?? '', duplicate_ok: bill.duplicate_ok,
   })
   const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p })
   const taxable = f.lines.reduce((s, l) => s + (Number(l.taxable) || 0), 0)
   const tax = f.lines.reduce((s, l) => s + r2((Number(l.taxable) || 0) * (Number(l.rate) || 0) / 100), 0)
@@ -380,7 +494,10 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
               <VendorPicker vendors={data.vendors} value={f.vendor_id} onChange={(v) => set({ vendor_id: v })} />
               {sv && <p className="mt-1 text-xs text-muted-foreground">Suggested: {vendorName(sv.id)} ({sv.score}) · {sv.reason}
                 {f.vendor_id !== sv.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ vendor_id: sv.id })}>use</button>}</p>}
-              {!sv && bill.vendor_gstin && !f.vendor_id && <p className="mt-1 text-xs text-muted-foreground">GSTIN {bill.vendor_gstin} is not in your vendor list. Add the vendor in Zoho and refresh the list, or post it as an expense.</p>}
+              {!sv && bill.vendor_gstin && !f.vendor_id && <p className="mt-1 text-xs text-muted-foreground">GSTIN {bill.vendor_gstin} is not in your vendor list. Create it in Zoho below, or post it as an expense.</p>}
+              {!f.vendor_id && editable && can('bills:post') && (bill.vendor_gstin || bill.supplier_name) && !data.vendors.some((v) => v.is_active && v.gstin && v.gstin === bill.vendor_gstin) &&
+                <NewVendor bill={bill} bid={bid} onMade={(vid, m) => { set({ vendor_id: vid, paid_through_id: null }); onErr(''); setNote(m) }} onErr={onErr} />}
+              {note && <p className="mt-1 text-xs text-success">{note}</p>}
             </div>
             {!f.vendor_id && (
               <div>

@@ -633,7 +633,7 @@ class ZohoPost(Base):
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
-    entity_type: Mapped[str] = mapped_column(String(30))  # bank_line | bank_match | bill
+    entity_type: Mapped[str] = mapped_column(String(30))  # bank_line | bank_match | bill | vendor (entity_id = org)
     entity_id: Mapped[int] = mapped_column(Integer)
     action: Mapped[str] = mapped_column(String(40))
     request: Mapped[dict | None] = mapped_column(JSON)

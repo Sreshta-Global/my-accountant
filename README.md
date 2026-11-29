@@ -94,6 +94,10 @@ connection in Phase 3. GSTR-2B vs purchase register is drafted on the
     invoices Zoho already has for that vendor and bill number are set aside; reverse charge
     (posted as reverse charge, bill = taxable value), ITC not available and totals that don't add
     up are flagged. Credit/debit notes are listed, not posted (Vendor Credits later).
+  - Vendors missing from Zoho: the review screen lists suppliers not in the vendor list (by GSTIN,
+    else name). On confirm (bills `post` permission) they're created in Zoho as vendors
+    (registered with GSTIN and state; without GSTIN only when ticked, as unregistered), after
+    re-reading Zoho's list so an existing vendor is linked instead; then picked on their bills.
   - Permissions: `bills` view / prepare / approve / post.
 - **Zoho Books API** (Admin › Zoho Books):
   - Each firm registers its own Server-based client in the Zoho API Console and saves the

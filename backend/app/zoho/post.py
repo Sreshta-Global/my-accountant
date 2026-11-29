@@ -248,7 +248,7 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
 # ---- executing -------------------------------------------------------------------------
 def _zoho_id(d: dict) -> str | None:
     for k, idk in (("customerpayment", "payment_id"), ("vendorpayment", "payment_id"), ("expense", "expense_id"),
-                   ("bill", "bill_id"), ("banktransaction", "transaction_id")):
+                   ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id")):
         if isinstance(d.get(k), dict) and d[k].get(idk):
             return str(d[k][idk])
     return None

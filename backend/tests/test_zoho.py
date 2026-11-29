@@ -45,6 +45,7 @@ class FakeZoho:
         self.refreshes = 0
         self.down = False
         self.zbills: list[dict] = []  # bills "in Zoho": what the app posted
+        self.contacts: list[dict] = []  # vendors the app created
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -103,7 +104,8 @@ class FakeZoho:
             assert q.get("contact_type") == "vendor"
             return ok(contacts=[{"contact_id": "V1", "contact_name": "Cloud Hosting Co", "gst_no": "27AAJCA1234B1Z9", "status": "active",
                                  "gst_treatment": "business_gst"},
-                                {"contact_id": "V2", "contact_name": "Shree Rentals", "status": "active", "gst_treatment": "business_none"}], page_context={"has_more_page": False})
+                                {"contact_id": "V2", "contact_name": "Shree Rentals", "status": "active", "gst_treatment": "business_none"},
+                                *self.contacts], page_context={"has_more_page": False})
         if p == "/banktransactions":
             assert q.get("account_id") == "B1" and q.get("filter_by") == "Status.Uncategorized"
             return ok(banktransactions=[
@@ -148,6 +150,11 @@ class FakeZoho:
             return ok(message="The bill has been created", bill={"bill_id": bid})
         if p == "/expenses":
             return ok(message="The expense has been recorded", expense={"expense_id": "EX1"})
+        if p == "/contacts":
+            assert body["contact_type"] == "vendor"
+            c = {"contact_id": f"VN{len(self.contacts) + 1}", "status": "active", **body}
+            self.contacts.append(c)
+            return ok(message="The contact has been added", contact=c)
         if p.endswith("/attachment") or p.endswith("/receipt"):
             return ok(message="The attachment has been added")
         return httpx.Response(404, json={"code": 5, "message": f"Invalid URL {p}"})
@@ -573,6 +580,26 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
     # a second upload of the same 2B finds them in Zoho now
     b2 = wait(c, staff, f"/api/bill-batches/{up('again.json', gstr2b_json()).json()['id']}")
     assert b2["stats"]["in_zoho"] == 3, b2["stats"]
+
+    # a supplier not in Zoho: listed, then created in Zoho on confirm and picked on its bills
+    mv = c.get(f"/api/bill-batches/{b2['id']}/missing-vendors", headers=staff).json()
+    (m,) = mv["vendors"]
+    assert (m["gstin"], m["name"], m["state"], m["gst_treatment"]) == ("29AAACB2222C1Z5", "Bengaluru Caterers", "KA", "business_gst")
+    ask = {"vendors": [{"gstin": m["gstin"], "name": "Bengaluru Caterers Pvt Ltd"}]}
+    assert c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=staff, json=ask).status_code == 403
+    r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin, json=ask).json()
+    assert r["created"] == 1 and r["results"][0]["bills"] == 1, r
+    (made,) = [x[3] for x in zoho.posts("/contacts")]
+    assert made == {"contact_name": "Bengaluru Caterers Pvt Ltd", "company_name": "Bengaluru Caterers Pvt Ltd", "contact_type": "vendor",
+                    "gst_treatment": "business_gst", "gst_no": "29AAACB2222C1Z5", "place_of_contact": "KA"}
+    rv2 = c.get(f"/api/bill-batches/{b2['id']}/review", headers=staff).json()
+    cat2 = next(x for x in rv2["bills"] if x["bill_no"] == "BC/77")
+    assert cat2["vendor_id"] == r["results"][0]["vendor_id"]
+    assert c.get(f"/api/bill-batches/{b2['id']}/missing-vendors", headers=staff).json()["vendors"] == []
+    # never twice: asked again it is found in Zoho, and a name Zoho already has is not created
+    r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin,
+               json={"vendors": [{"gstin": m["gstin"], "name": "x"}, {"name": "cloud hosting co"}]}).json()
+    assert [x["result"] for x in r["results"]] == ["found", "skipped"] and len(zoho.posts("/contacts")) == 1, r
 
 
 def test_gstr2b_excel(tmp_path):

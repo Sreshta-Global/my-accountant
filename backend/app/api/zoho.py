@@ -459,6 +459,47 @@ def bills_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
             "failed": sum(1 for r in results if r["result"] in ("failed", "unknown"))}
 
 
+# ---- vendors missing from Zoho -------------------------------------------------------------
+@router.get("/bill-batches/{bid}/missing-vendors")
+def missing_vendors(bid: int, ctx: Ctx = Depends(current_ctx)):
+    b = _batch(ctx, bid, "view")
+    from app.zoho import vendors as zv
+
+    return {"vendors": zv.missing(ctx.db, b), "linked": conn_for(ctx.db, b.org_id) is not None}
+
+
+class VendorAsk(BaseModel):
+    gstin: str | None = None
+    name: str
+    bill_ids: list[int] = []
+
+
+class VendorsIn(BaseModel):
+    vendors: list[VendorAsk]
+
+
+@router.post("/bill-batches/{bid}/create-vendors")
+def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
+    """Create the given vendors in Zoho (after re-reading Zoho's list), add them to the app and pick them on the batch's bills."""
+    b = _batch(ctx, bid, "post")
+    if b.status != "ready":
+        raise HTTPException(409, f"Batch is {b.status}")
+    if not body.vendors or len(body.vendors) > 200:
+        raise HTTPException(400, "Choose the vendors to create (at most 200 at a time)")
+    from app.bills import service
+    from app.zoho import vendors as zv
+
+    try:
+        z = client_for(ctx.db, b.org_id)
+        results = zv.create(ctx.db, z, b, [v.model_dump() for v in body.vendors], user=ctx.user, platform=ctx.is_platform_admin)
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    service.mark_duplicates(ctx.db, b)
+    service.stats(ctx.db, b)
+    return {"results": results, "created": sum(1 for r in results if r["result"] == "created"),
+            "found": sum(1 for r in results if r["result"] == "found")}
+
+
 # ---- the write log ------------------------------------------------------------------------
 @router.get("/orgs/{org_id}/zoho/posts")
 def posts(org_id: int, ctx: Ctx = Depends(current_ctx)):
