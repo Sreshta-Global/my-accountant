@@ -19,12 +19,14 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
   const { data: app } = useQuery<ZohoAppT>({ queryKey: ['zoho-app'], queryFn: () => api('/api/admin/zoho-app') })
   const { data: ov } = useQuery<ZohoOverviewT>({ queryKey: ['zoho-overview'], queryFn: () => api('/api/admin/zoho') })
   const [f, setF] = useState({ data_center: 'in', client_id: '', client_secret: '' })
+  const [note, setNote] = useState('')
   useEffect(() => { if (app) setF((x) => ({ ...x, data_center: app.data_center, client_id: app.client_id })) }, [app])
+  const dirty = !!app && (f.data_center !== app.data_center || f.client_id.trim() !== app.client_id || !!f.client_secret)
   const setOv = (o: ZohoOverviewT) => { qc.setQueryData(['zoho-overview'], o); qc.invalidateQueries({ queryKey: ['zoho'] }); qc.invalidateQueries({ queryKey: ['clients'] }); qc.invalidateQueries({ queryKey: ['me'] }) }
   const save = useMutation({
     mutationFn: () => api('/api/admin/zoho-app', { method: 'PUT', body: { ...f, client_secret: f.client_secret || null, redirect_uri: app?.redirect_uri } }),
-    onSuccess: () => { setF({ ...f, client_secret: '' }); onMsg('Zoho API client saved.'); qc.invalidateQueries({ queryKey: ['zoho-app'] }) },
-    onError: (e: Error) => onMsg(e.message),
+    onSuccess: () => { setF({ ...f, client_secret: '' }); setNote(`Saved. Sign-in will use ${DC_LABEL[f.data_center] ?? f.data_center}.`); qc.invalidateQueries({ queryKey: ['zoho-app'] }) },
+    onError: (e: Error) => setNote(e.message),
   })
   const connect = useMutation({
     mutationFn: () => api<{ url: string }>('/api/admin/zoho/connect', { method: 'POST' }),
@@ -58,8 +60,11 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
             <div><Label>Client ID</Label><Input value={f.client_id} onChange={(e) => setF({ ...f, client_id: e.target.value })} placeholder="1000.XXXX" /></div>
             <div><Label hint={app?.has_secret ? 'saved; type only to change' : 'required'}>Client Secret</Label>
               <Input type="password" autoComplete="off" value={f.client_secret} onChange={(e) => setF({ ...f, client_secret: e.target.value })} placeholder={app?.has_secret ? '••••••••' : ''} /></div>
-            <div className="flex items-end"><Button className="w-full" variant={app?.has_secret ? 'outline' : 'default'} disabled={!f.client_id.trim() || (!app?.has_secret && !f.client_secret) || save.isPending} onClick={() => save.mutate()}>Save</Button></div>
+            <div className="flex items-end"><Button className="w-full" variant={app?.has_secret && !dirty ? 'outline' : 'default'} disabled={!f.client_id.trim() || (!app?.has_secret && !f.client_secret) || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save'}</Button></div>
           </div>
+          {dirty && <p className="text-xs text-warning">Not saved yet: click Save before connecting.</p>}
+          {note && !dirty && <p className="text-xs text-success">{note}</p>}
+          <p className="text-xs text-muted-foreground">The Client ID only works in the data center where it was created (the console's address shows it: api-console.zoho.com is US, .in is India). To use one client everywhere, open it in the console › Settings and turn on multi data center support.</p>
         </div>
 
         <div className="space-y-2 rounded-lg border border-border p-3">
@@ -70,7 +75,8 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
             {!login && <Badge>Not signed in</Badge>}
             <span className="ml-auto flex gap-2">
               {login && <Button size="sm" variant="outline" disabled={refresh.isPending} onClick={() => refresh.mutate()}><RefreshCw className={refresh.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> Refresh list</Button>}
-              <Button size="sm" variant={login?.status === 'connected' ? 'outline' : 'default'} disabled={!app?.has_secret || connect.isPending} title={app?.has_secret ? '' : 'Save the API client first'} onClick={() => connect.mutate()}>
+              {app?.has_secret && <span className="self-center text-xs text-muted-foreground">signs in at {DC_LABEL[app.data_center] ?? app.data_center}</span>}
+              <Button size="sm" variant={login?.status === 'connected' ? 'outline' : 'default'} disabled={!app?.has_secret || dirty || connect.isPending} title={dirty ? 'Save the changes first' : app?.has_secret ? '' : 'Save the API client first'} onClick={() => connect.mutate()}>
                 {login ? 'Sign in again' : 'Connect to Zoho'}
               </Button>
               {login && <Button size="sm" variant="danger" onClick={() => signOut.mutate()} title="Sign out of Zoho"><Unplug className="h-3.5 w-3.5" /></Button>}
