@@ -9,7 +9,7 @@ import { useAuth } from '@/lib/auth'
 import type { CoaPreviewT, DepositAccountT, ProfileT } from '@/lib/types'
 
 const ACTIONS = ['view', 'prepare', 'approve', 'post']
-const MODS = [['reco', 'Reco'], ['banking', 'Banking']] as const
+const MODS = [['reco', 'Reco'], ['banking', 'Banking'], ['bills', 'Bills']] as const
 
 export function AdminPage() {
   const { me } = useAuth()

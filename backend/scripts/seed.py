@@ -58,8 +58,8 @@ def seed(db: Session) -> list[tuple[str, str]]:
     org = client.orgs[0] if client.orgs else db.scalar(select(Org).where(Org.client_id == client.id))
     _upsert_settings(db, firm, client, org)
 
-    # Staff can prepare and view reco and banking for Horizon, but not approve or export.
-    for module in ("reco", "banking"):
+    # Staff can prepare and view reco, banking and bills for Horizon, but not approve or export.
+    for module in ("reco", "banking", "bills"):
         for action in ("view", "prepare"):
             if not db.scalar(select(Grant).where(Grant.user_id == staff.id, Grant.client_id == client.id, Grant.module == module, Grant.action == action)):
                 db.add(Grant(firm_id=firm.id, user_id=staff.id, client_id=client.id, module=module, action=action))

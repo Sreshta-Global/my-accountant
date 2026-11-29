@@ -6,9 +6,10 @@ and logo; data is isolated firm → client → org (Zoho or Tally company).
 
 Phase 0 (login, permissions, audit log, tenancy) and Phase 1 (the reconciliation
 engine, review screen and Zoho Customer Payments sheet, piloted on Horizon Tech
-Trading LLP's Daily Billing vs Paytm data) are built. Phase 2 has started with
-Banking. GSTR-2B vs purchase register is drafted on the `wip/gstr2b` branch and
-paused.
+Trading LLP's Daily Billing vs Paytm data) are built. Phase 2 has Banking and
+Bills. Posting straight into Zoho (and attaching bill files) waits for the Zoho
+connection in Phase 3. GSTR-2B vs purchase register is drafted on the
+`wip/gstr2b` branch and paused.
 
 ## What works now
 
@@ -72,8 +73,25 @@ paused.
   - Approved lines become Zoho import sheets: Customer Payments, Vendor Payments, Expenses
     and Manual Journals, all against the bank account. Exported lines are frozen.
   - Permissions: `banking` view / prepare / approve / post.
+- **Bills** (Phase 2):
+  - Vendor list: Zoho's Vendors export, uploaded on the Bills page. Bills pick vendors from it,
+    never free text; vendors dropped from a newer export are marked inactive.
+  - Input: a folder (or several files, or a zip) of bills: PDF, photos and scans, Excel/CSV.
+  - Reading, all on our own server: PDF text layer; scanned PDFs and photos with Tesseract OCR.
+    When a PDF's text layer reads poorly (images inside, scanner OCR), the pages are OCR'd too
+    and the better reading is kept. Handwritten bills are left to be typed in beside the preview.
+  - Fields: seller GSTIN (check digit verified, common OCR slips repaired), bill number, date,
+    taxable value, CGST/SGST/IGST, cess, round off, total (also from the amount in words and the
+    Tally-style HSN tax summary), GST rate. Figures are cross-checked; differences are shown.
+  - Vendor: remembered supplier, then GSTIN, then PAN, then name. Account: remembered supplier,
+    then words on the bill, only accounts in the org's Chart of Accounts.
+  - With a vendor the bill goes to Zoho as a Bill; without one as an Expense, which needs Paid
+    Through. Duplicates (same file, or same supplier and bill number) are flagged.
+  - Outputs: Zoho Bills and Expenses import sheets, and a zip of the files renamed by entry with
+    an index, to attach. Exported bills are frozen.
+  - Permissions: `bills` view / prepare / approve / post.
 - **Chart of Accounts**: uploading Zoho's export in Admin fills the Deposit To list and keeps
-  the org's full ledger list for Banking.
+  the org's full ledger list for Banking and Bills.
 - **Background jobs**: matching runs as a job with progress; in-process locally,
   Celery + Redis when configured.
 
@@ -95,7 +113,9 @@ The rebuilt files contain real client data and are written to
 
 ## Run it locally
 
-Needs Python 3.12+, Node 22, PostgreSQL 16.
+Needs Python 3.12+, Node 22, PostgreSQL 16, and Tesseract for scanned bills
+(`brew install tesseract` on a Mac, `apt install tesseract-ocr` on Ubuntu). Without
+Tesseract, scans and photos are typed in by hand.
 
 ```bash
 # backend
@@ -134,9 +154,10 @@ backend/
   app/ingest/     file parser driven by source profiles; built-in profiles and rule sets
   app/reco/       engine (pure, no database) and session service
   app/banking/    narration reader, suggestions, banking session service
-  app/export/     Zoho Customer Payments sheet; banking sheets (payments, expenses, journals)
+  app/bills/      bill reader (PDF text, OCR), field extraction, vendor/account suggestions, checks
+  app/export/     Zoho Customer Payments sheet; banking sheets; Bills and Expenses sheets, files zip
   app/jobs/       job runner (thread locally, Celery in production)
-  app/api/        auth, admin, files/profiles/rules, reco, banking, audit
+  app/api/        auth, admin, files/profiles/rules, reco, banking, bills, audit
   alembic/        migrations (0001 creates schema, row-level security and role grants; 0002, 0003 add to it)
   scripts/        create_db.sh, seed.py, Horizon fixture builder and benchmark
 frontend/         React + TypeScript + Tailwind (shadcn-style components)
@@ -148,4 +169,5 @@ frontend/         React + TypeScript + Tailwind (shadcn-style components)
 - Run a real month with the raw Daily Billing, Paytm and Zoho invoice export files.
 - Profile builder screen (the API is there: `/api/uploads/{id}/columns`, `/api/profiles/test`).
 - Banking: test one import of each sheet in Zoho, and add layouts for the banks clients use.
-- Then Bills (OCR) to finish Phase 2, and Phase 3 (Zoho API posting).
+- Bills: one test import of each sheet in Zoho; more sample bills to tune the reader.
+- Phase 3: Zoho API, so bank lines and bills post directly and bill files are attached.

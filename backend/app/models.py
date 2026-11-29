@@ -454,6 +454,119 @@ class BankExport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+# ---- Bills --------------------------------------------------------------------------
+class Vendor(Base):
+    """An org's vendors, from Zoho's Vendors export (later the API). Bills pick vendors from here, never free text."""
+
+    __tablename__ = "vendors"
+    __table_args__ = (UniqueConstraint("org_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))  # Zoho display name, what the import sheet must carry
+    company_name: Mapped[str | None] = mapped_column(String(200))
+    gstin: Mapped[str | None] = mapped_column(String(15), index=True)
+    pan: Mapped[str | None] = mapped_column(String(10))
+    gst_treatment: Mapped[str | None] = mapped_column(String(60))
+    place: Mapped[str | None] = mapped_column(String(60))
+    external_contact_id: Mapped[str | None] = mapped_column(String(60))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+
+class BillBatch(Base):
+    """A folder of purchase bills read together, mapped, approved and sent to Zoho."""
+
+    __tablename__ = "bill_batches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | ready | failed
+    stats: Mapped[dict | None] = mapped_column(JSON)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BillExport(Base):
+    __tablename__ = "bill_exports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    batch_id: Mapped[int] = mapped_column(ForeignKey("bill_batches.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # bills | expenses | files
+    format: Mapped[str] = mapped_column(String(10))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    rows: Mapped[int] = mapped_column(Integer)
+    total: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Bill(Base):
+    """One purchase document. With a vendor it goes to Zoho as a Bill; without one, as an Expense.
+
+    lines holds what is posted: [{"taxable": "1000.00", "rate": "18"}]; Zoho computes the tax from the rate,
+    and adjustment carries the bill's round-off. What was read from the file is kept in extracted."""
+
+    __tablename__ = "bills"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("bill_batches.id", ondelete="CASCADE"), index=True)
+    upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
+    source: Mapped[str] = mapped_column(String(20), default="upload")  # upload | gstr2b (later)
+    filename: Mapped[str | None] = mapped_column(String(300))
+    file_sha256: Mapped[str | None] = mapped_column(String(64))
+    read_method: Mapped[str | None] = mapped_column(String(10))  # text | ocr | sheet | none
+    read_quality: Mapped[str | None] = mapped_column(String(10))  # good | partial | unread
+    raw_text: Mapped[str | None] = mapped_column(Text)
+    extracted: Mapped[dict | None] = mapped_column(JSON)
+    warnings: Mapped[list | None] = mapped_column(JSON)
+    supplier_name: Mapped[str | None] = mapped_column(String(200))  # as printed on the bill
+    vendor_gstin: Mapped[str | None] = mapped_column(String(15))
+    vendor_id: Mapped[int | None] = mapped_column(ForeignKey("vendors.id"))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
+    paid_through_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
+    bill_no: Mapped[str | None] = mapped_column(String(60))
+    bill_date: Mapped[dt.date | None] = mapped_column(Date)
+    due_date: Mapped[dt.date | None] = mapped_column(Date)
+    inter_state: Mapped[bool] = mapped_column(Boolean, default=False)
+    lines: Mapped[list | None] = mapped_column(JSON)
+    cess: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    adjustment: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    notes: Mapped[str | None] = mapped_column(Text)
+    suggestion: Mapped[dict | None] = mapped_column(JSON)
+    duplicate_of: Mapped[int | None] = mapped_column(Integer)  # another bill's id
+    duplicate_ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | approved | skipped | exported
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    export_id: Mapped[int | None] = mapped_column(ForeignKey("bill_exports.id"))
+    files_export_id: Mapped[int | None] = mapped_column(ForeignKey("bill_exports.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class BillMemory(Base):
+    """What was approved before for a supplier (by GSTIN, else by name): vendor, account, paid through."""
+
+    __tablename__ = "bill_memory"
+    __table_args__ = (UniqueConstraint("org_id", "key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    key: Mapped[str] = mapped_column(String(220))  # "gstin:29ABCDE1234F1Z5" or "name:acme traders"
+    vendor_id: Mapped[int | None] = mapped_column(ForeignKey("vendors.id"))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
+    paid_through_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 # Tables protected by row-level security on firm_id (see the initial migration).
 RLS_TABLES = (
     "clients",
@@ -475,6 +588,11 @@ RLS_TABLES = (
     "bank_lines",
     "bank_rules",
     "bank_exports",
+    "vendors",
+    "bill_batches",
+    "bill_exports",
+    "bills",
+    "bill_memory",
 )
 # Built-in rows (firm_id null) are readable by every firm.
 RLS_SHARED_TABLES = ("source_profiles", "rule_sets")

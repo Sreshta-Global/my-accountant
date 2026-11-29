@@ -1,0 +1,308 @@
+"""Bills workflow: read each file, propose vendor and account, check duplicates, validate, learn.
+
+Vendor proposal, strongest first:
+  approved before for this supplier (GSTIN, else name)   95
+  vendor list GSTIN equals the seller's GSTIN            95
+  vendor list PAN equals the seller's PAN (other state)  85
+  vendor list name close to the name on the bill         80 / 60
+Account proposal: approved before for this supplier 90, else keywords in the bill text 70.
+With a vendor the bill goes to Zoho as a Bill; without one it goes as an Expense and needs Paid Through.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from datetime import date, datetime, timezone
+from decimal import Decimal
+
+from rapidfuzz import fuzz
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.banking.narration import party_key
+from app.banking.suggest import KEYWORDS
+from app.bills.extract import GST_RATES, Extracted, extract, money, quality, to_dec
+from app.bills.reader import read_file, tesseract_cmd
+from app.core.storage import storage
+from app.models import Bill, BillBatch, BillMemory, Client, DepositAccount, LedgerAccount, Org, Upload, Vendor
+
+TOLERANCE = Decimal("1.00")
+# Words on a purchase bill and the accounts they usually mean (only accounts that exist in the org are proposed).
+BILL_KEYWORDS: list[tuple[str, list[str]]] = [
+    (r"REPAIR|MAINTENANCE|SERVICING|PLUMBING|CARPENT|AMC\b", ["Repairs and Maintenance"]),
+    (r"STATIONERY|PRINTING|XEROX|PHOTOCOPY|TONER|CARTRIDGE", ["Printing and Stationery", "Office Supplies"]),
+    (r"ADVERTIS|MARKETING|PROMOTION|HOARDING|BANNER|\bFLEX\b", ["Advertising And Marketing", "Advertising and Marketing"]),
+    (r"CONSULT|PROFESSIONAL\s+(?:FEE|CHARGE)|LEGAL\s+FEE|AUDIT\s+FEE|RETAINER", ["Consultant Expense", "Professional Fees", "Legal and Professional Fees"]),
+    (r"COURIER|POSTAGE|FREIGHT|LOGISTICS", ["Postage", "Freight and Forwarding", "Courier Charges"]),
+    (r"HOTEL|LODGING|\bTRAVEL|FLIGHT|AIRLINE|\bCAB\b|TAXI|\bUBER\b|\bOLA\b", ["Travel Expense", "Travel Expenses", "Lodging"]),
+    (r"RESTAURANT|CATERING|\bMEALS?\b|SNACKS|\bFOOD\b", ["Meals and Entertainment", "Staff Welfare"]),
+    (r"\bRENT\b|\bLEASE\b|LICEN[CS]E\s+FEE", ["Rent Expense", "Rent"]),
+    (r"HOSTING|\bCLOUD\b|DOMAIN|\bSERVER\b|SOFTWARE|SUBSCRIPTION|\bSAAS\b|\bPOS\b", ["IT and Internet Expenses", "Software Subscription", "Software Expenses"]),
+    (r"CCTV|CAMERA|COMPUTER|LAPTOP|PRINTER|HARD\s*DIS[KC]|MONITOR", ["Computer Equipment", "Office Equipment", "Furniture and Equipment"]),
+] + [(rx, names) for rx, _d, cat, names in KEYWORDS if cat == "expense" and "Bank Fees and Charges" not in names]
+
+
+# ---- reading ----------------------------------------------------------------------
+def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
+    bills = db.scalars(select(Bill).where(Bill.batch_id == b.id).order_by(Bill.id)).all()
+    results: list[tuple[Bill, Extracted]] = []
+    org, client = db.get(Org, b.org_id), db.get(Client, b.client_id)
+    buyer_names = [n for n in (org.name if org else None, client.name if client else None) if n]
+    for k, bill in enumerate(bills):
+        progress(5 + int(80 * k / max(len(bills), 1)), f"Reading {bill.filename} ({k + 1} of {len(bills)})")
+        up = db.get(Upload, bill.upload_id)
+        path = storage.path(up.storage_key)
+        rr = read_file(path, up.filename)
+        ex = extract(rr.text, buyer_names)
+        if rr.method == "text" and quality(ex, "text") != "good" and tesseract_cmd():
+            # the text layer may be partial (images inside) or a scanner's poor OCR: read the pages ourselves too
+            rr2 = read_file(path, up.filename, ocr=True)
+            ex2 = extract(rr2.text, buyer_names)
+            if rr2.method == "ocr" and _score(ex2) > _score(ex):
+                rr, ex = rr2, ex2
+        bill.read_method, bill.raw_text = rr.method, rr.text[:200_000]
+        bill.warnings = list(rr.warnings)
+        results.append((bill, ex))
+    buyer = buyer_gstins(db, b, [ex for _, ex in results])
+    vendors = db.scalars(select(Vendor).where(Vendor.org_id == b.org_id, Vendor.is_active)).all()
+    for bill, ex in results:
+        apply_extracted(bill, ex, buyer, vendors)
+    progress(90, "Proposing vendors and accounts")
+    db.flush()
+    suggest_all(db, b)
+    mark_duplicates(db, b)
+    return stats(db, b)
+
+
+def _score(ex: Extracted) -> int:
+    return (len(set(ex.found)) * 2 + (2 if ex.gstins else 0) + (1 if ex.rate is not None else 0) + (1 if ex.supplier_name else 0)
+            - 3 * sum(1 for c in ex.checks if "add up" in c or "largest amount" in c))
+
+
+def buyer_gstins(db: Session, b: BillBatch, exs: list[Extracted]) -> set[str]:
+    """The client's own GSTINs: learned from earlier batches, plus any GSTIN printed on most bills of this batch."""
+    known = set()
+    for prev in db.scalars(select(BillBatch).where(BillBatch.org_id == b.org_id, BillBatch.id != b.id)):
+        known.update((prev.stats or {}).get("buyer_gstins", []))
+    c = Counter(g for ex in exs for g in set(ex.gstins))
+    with_gstin = sum(1 for ex in exs if ex.gstins)
+    if with_gstin >= 3:
+        known.update(g for g, n in c.items() if n >= max(3, with_gstin * 0.6))
+    b.stats = {**(b.stats or {}), "buyer_gstins": sorted(known)}
+    return known
+
+
+def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Vendor]) -> None:
+    if bill.read_method == "ocr" and not ex.found:
+        # OCR found no labelled field (handwritten or unclear): a guess would only mislead, so leave it to be typed
+        ex = Extracted(gstins=ex.gstins, checks=["Couldn't read this bill clearly (handwritten or blurred); type the details from the preview"])
+    bill.warnings = (bill.warnings or []) + ex.checks
+    by_gstin = {v.gstin: v for v in vendors if v.gstin}
+    seller = next((g for g in ex.gstins if g in by_gstin and g not in buyer), None) or \
+        next((g for g in ex.gstins if g not in buyer), None)
+    bill.vendor_gstin = seller
+    bill.supplier_name = ex.supplier_name
+    bill.bill_no = (ex.bill_no or "")[:60] or None
+    bill.bill_date = date.fromisoformat(ex.bill_date) if ex.bill_date else None
+    bill.due_date = date.fromisoformat(ex.due_date) if ex.due_date else None
+    bill.inter_state = bool(ex.inter_state)
+    if ex.inter_state is None and seller and buyer:  # tax not split on the bill: compare states
+        bill.inter_state = all(seller[:2] != g[:2] for g in buyer)
+    bill.cess = to_dec(ex.cess) or Decimal(0)
+    bill.adjustment = to_dec(ex.round_off) or Decimal(0)
+    bill.total = to_dec(ex.total)
+    taxable = to_dec(ex.taxable)
+    bill.lines = [{"taxable": money(taxable), "rate": ex.rate}] if taxable is not None else []
+    bill.read_quality = quality(ex, bill.read_method or "none")
+    bill.extracted = ex.as_dict()
+
+
+# ---- suggestions ------------------------------------------------------------------
+def memory_keys(bill: Bill) -> list[str]:
+    keys = []
+    if bill.vendor_gstin:
+        keys.append(f"gstin:{bill.vendor_gstin}")
+    if party_key(bill.supplier_name):
+        keys.append(f"name:{party_key(bill.supplier_name).lower()}"[:220])
+    return keys
+
+
+def _accounts_by_name(accounts):
+    return {a.name.lower(): a for a in accounts if a.is_active}
+
+
+def suggest_vendor(bill: Bill, vendors: list[Vendor], mem: BillMemory | None) -> dict | None:
+    live = {v.id: v for v in vendors if v.is_active}
+    if mem and mem.vendor_id in live:
+        return {"id": mem.vendor_id, "score": 95, "reason": f"Approved for this supplier {mem.hits} time{'s' if mem.hits != 1 else ''} before"}
+    if bill.vendor_gstin:
+        same = [v for v in live.values() if v.gstin == bill.vendor_gstin]
+        if len(same) == 1:
+            return {"id": same[0].id, "score": 95, "reason": f"GSTIN {bill.vendor_gstin} is {same[0].name} in your vendor list"}
+        if same:  # e.g. a proprietor and the trade name: the name on the bill decides
+            key = party_key(bill.supplier_name)
+            v = max(same, key=lambda v: max(fuzz.token_sort_ratio(key, party_key(v.name)), fuzz.token_sort_ratio(key, party_key(v.company_name or ""))))
+            return {"id": v.id, "score": 85, "reason": f"{len(same)} vendors share GSTIN {bill.vendor_gstin}; {v.name} is closest to the name on the bill"}
+        pan = bill.vendor_gstin[2:12]
+        v = next((v for v in live.values() if v.pan == pan or (v.gstin and v.gstin[2:12] == pan)), None)
+        if v:
+            return {"id": v.id, "score": 85, "reason": f"Same PAN as {v.name}, but a different GSTIN ({v.gstin or 'none'} in Zoho): check the branch"}
+    key = party_key(bill.supplier_name)
+    if key:
+        best, score = None, 0.0
+        for v in live.values():
+            s = max(fuzz.token_sort_ratio(key, party_key(v.name)), fuzz.token_sort_ratio(key, party_key(v.company_name or "")))
+            if s > score:
+                best, score = v, s
+        if best and score >= 88:
+            return {"id": best.id, "score": 80, "reason": f"Name on the bill is close to {best.name}"}
+        if best and score >= 75:
+            return {"id": best.id, "score": 60, "reason": f"Name on the bill looks a bit like {best.name}; check"}
+    return None
+
+
+def suggest_account(bill: Bill, accounts: list[LedgerAccount], mem: BillMemory | None) -> dict | None:
+    live = {a.id: a for a in accounts if a.is_active}
+    if mem and mem.account_id in live:
+        return {"id": mem.account_id, "score": 90, "reason": f"Used for this supplier {mem.hits} time{'s' if mem.hits != 1 else ''} before"}
+    text = " ".join(filter(None, [bill.supplier_name, (bill.raw_text or "")[:4000]])).upper()
+    by_name = _accounts_by_name(accounts)
+    for rx, names in BILL_KEYWORDS:
+        if not re.search(rx, text):
+            continue
+        acc = next((by_name[n.lower()] for n in names if n.lower() in by_name), None)
+        if acc:
+            return {"id": acc.id, "score": 70, "reason": f"The bill mentions words that usually mean {acc.name}"}
+    return None
+
+
+def suggest_all(db: Session, b: BillBatch, only: list[Bill] | None = None) -> int:
+    vendors = db.scalars(select(Vendor).where(Vendor.org_id == b.org_id)).all()
+    accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == b.org_id)).all()
+    mems = {m.key: m for m in db.scalars(select(BillMemory).where(BillMemory.org_id == b.org_id))}
+    bills = only if only is not None else db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft")).all()
+    for bill in bills:
+        mem = next((mems[k] for k in memory_keys(bill) if k in mems), None)
+        sv, sa = suggest_vendor(bill, vendors, mem), suggest_account(bill, accounts, mem)
+        bill.suggestion = {"vendor": sv, "account": sa}
+        if sv and bill.vendor_id is None and sv["score"] >= 80:
+            bill.vendor_id = sv["id"]
+        if sa and bill.account_id is None:
+            bill.account_id = sa["id"]
+        if mem and mem.paid_through_id and bill.paid_through_id is None and bill.vendor_id is None:
+            bill.paid_through_id = mem.paid_through_id
+    db.flush()
+    return len(bills)
+
+
+# ---- duplicates -------------------------------------------------------------------
+def norm_no(s: str | None) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (s or "").upper()).lstrip("0")
+
+
+def mark_duplicates(db: Session, b: BillBatch) -> int:
+    """Same file, or same supplier + bill number, already in this org (any batch, not skipped)."""
+    others = db.scalars(select(Bill).where(Bill.org_id == b.org_id, Bill.status != "skipped")).all()
+    n = 0
+    for bill in [x for x in others if x.batch_id == b.id]:
+        bill.duplicate_of = None
+        for o in others:
+            if o.id >= bill.id:
+                continue
+            same_file = bill.file_sha256 and o.file_sha256 == bill.file_sha256
+            same_party = (bill.vendor_gstin and o.vendor_gstin == bill.vendor_gstin) or (bill.vendor_id and o.vendor_id == bill.vendor_id)
+            same_no = norm_no(bill.bill_no) and norm_no(o.bill_no) == norm_no(bill.bill_no)
+            if same_file or (same_party and same_no):
+                bill.duplicate_of = o.id
+                n += 1
+                break
+    db.flush()
+    return n
+
+
+# ---- validation and approval --------------------------------------------------------
+def computed(bill: Bill) -> tuple[Decimal, Decimal]:
+    """(taxable, tax) from the lines as Zoho will compute them."""
+    taxable = tax = Decimal(0)
+    for ln in bill.lines or []:
+        t, r = to_dec(ln.get("taxable")) or Decimal(0), to_dec(ln.get("rate")) or Decimal(0)
+        taxable += t
+        tax += (t * r / 100).quantize(Decimal("0.01"))
+    return taxable, tax
+
+
+def problems(db: Session, bill: Bill) -> list[str]:
+    out = []
+    if bill.vendor_id:
+        v = db.get(Vendor, bill.vendor_id)
+        if not v or v.org_id != bill.org_id or not v.is_active:
+            out.append("Pick the vendor from this org's vendor list")
+        if not bill.bill_no:
+            out.append("Bill number is needed for a Zoho bill")
+    else:
+        pt = db.get(DepositAccount, bill.paid_through_id) if bill.paid_through_id else None
+        if not pt or pt.org_id != bill.org_id or not pt.is_active:
+            out.append("No vendor picked, so this goes as an expense: pick Paid Through")
+        if len(bill.lines or []) > 1:
+            out.append("An expense carries one GST rate; pick a vendor to post a bill with several rates")
+    acc = db.get(LedgerAccount, bill.account_id) if bill.account_id else None
+    if not acc or acc.org_id != bill.org_id or not acc.is_active:
+        out.append("Pick the account from the Chart of Accounts")
+    if not bill.bill_date:
+        out.append("Bill date is missing")
+    if not bill.lines:
+        out.append("Taxable value is missing")
+    for ln in bill.lines or []:
+        r = to_dec(ln.get("rate"))
+        if r is None or r not in GST_RATES:
+            out.append("Each line needs a GST rate (0, 5, 12, 18, 28, 40 ...)")
+            break
+        if (to_dec(ln.get("taxable")) or 0) <= 0:
+            out.append("Taxable value must be more than zero")
+            break
+    if bill.total is None or bill.total <= 0:
+        out.append("Total is missing")
+    elif bill.lines:
+        taxable, tax = computed(bill)
+        diff = bill.total - (taxable + tax + (bill.cess or 0) + (bill.adjustment or 0))
+        if abs(diff) > TOLERANCE:
+            out.append(f"Amounts don't add up: taxable {money(taxable)} + tax {money(tax)} + cess + round off is "
+                       f"{money(taxable + tax + (bill.cess or 0) + (bill.adjustment or 0))}, the bill total is {money(bill.total)}")
+    if bill.duplicate_of and not bill.duplicate_ok:
+        out.append("Looks like a bill already entered; confirm it is not a duplicate")
+    return out
+
+
+def target(bill: Bill) -> str:
+    return "bill" if bill.vendor_id else "expense"
+
+
+def learn(db: Session, bill: Bill) -> None:
+    for key in memory_keys(bill):
+        m = db.scalar(select(BillMemory).where(BillMemory.org_id == bill.org_id, BillMemory.key == key))
+        if m is None:
+            m = BillMemory(firm_id=bill.firm_id, org_id=bill.org_id, key=key, hits=0)
+            db.add(m)
+        same = m.vendor_id == bill.vendor_id and m.account_id == bill.account_id
+        m.hits = (m.hits or 0) + 1 if same else 1
+        m.vendor_id, m.account_id = bill.vendor_id, bill.account_id
+        if bill.paid_through_id and not bill.vendor_id:
+            m.paid_through_id = bill.paid_through_id
+    db.flush()
+
+
+def stats(db: Session, b: BillBatch) -> dict:
+    bills = db.scalars(select(Bill).where(Bill.batch_id == b.id)).all()
+    st = Counter(x.status for x in bills)
+    q = Counter(x.read_quality for x in bills)
+    out = {"bills": len(bills), "draft": st["draft"], "approved": st["approved"], "skipped": st["skipped"], "exported": st["exported"],
+           "read_good": q["good"], "read_partial": q["partial"], "unread": q["unread"],
+           "duplicates": sum(1 for x in bills if x.duplicate_of and x.status != "skipped"),
+           "total": money(sum((x.total or Decimal(0)) for x in bills if x.status != "skipped"))}
+    b.stats = {**(b.stats or {}), **out}
+    return out
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)

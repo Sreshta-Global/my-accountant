@@ -5,9 +5,12 @@ import { AdminPage } from './pages/Admin'
 import { AuditPage } from './pages/Audit'
 import { BankingListPage } from './pages/BankingList'
 import { BankingReviewPage } from './pages/BankingReview'
+import { BillsListPage } from './pages/BillsList'
+import { BillsReviewPage } from './pages/BillsReview'
 import { ComingSoon } from './pages/ComingSoon'
 import { LoginPage } from './pages/Login'
 import { NewBankingPage } from './pages/NewBanking'
+import { NewBillsPage } from './pages/NewBills'
 import { NewRecoPage } from './pages/NewReco'
 import { RecoListPage } from './pages/RecoList'
 import { ReviewPage } from './pages/Review'
@@ -28,7 +31,9 @@ export default function App() {
         <Route path="/banking" element={<BankingListPage />} />
         <Route path="/banking/new" element={<NewBankingPage />} />
         <Route path="/banking/:id" element={<BankingReviewPage />} />
-        <Route path="/bills" element={<ComingSoon title="Bills" phase="Phase 2" text="Folder upload, OCR and classification into Zoho bill and expense import sheets." />} />
+        <Route path="/bills" element={<BillsListPage />} />
+        <Route path="/bills/new" element={<NewBillsPage />} />
+        <Route path="/bills/:id" element={<BillsReviewPage />} />
         <Route path="/compliance" element={<ComingSoon title="Compliance" phase="Phase 4" text="TDS, GST RCM, Rule 37, blocked ITC and cash payment scans." />} />
         <Route path="/statements" element={<ComingSoon title="Financial statements" phase="Phase 5" text="Schedule III statements from the Trial Balance, and the Tally connector." />} />
         <Route path="/audit" element={<AuditPage />} />

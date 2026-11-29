@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     storage_dir: Path = Path(__file__).resolve().parents[2] / "var" / "uploads"
     max_upload_mb: int = 25
 
+    # OCR for scanned and photographed bills (Tesseract). Found on PATH when not set.
+    tesseract_cmd: str | None = None
+    ocr_lang: str = "eng"
+
     # Background jobs. Locally they run inline unless a Redis broker is configured.
     redis_url: str | None = None
     jobs_eager: bool = True

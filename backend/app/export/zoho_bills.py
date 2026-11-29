@@ -1,0 +1,134 @@
+"""Zoho Books import sheets from approved bills, and the bill files to attach.
+
+  bills     bills with a vendor      Purchases > Bills > Import (one row per GST rate)
+  expenses  bills without a vendor   Purchases > Expenses > Import (amount is tax inclusive)
+  files     a zip of the bill files renamed by type, number and vendor, with an index,
+            to attach each file to its entry. Zoho's import sheet cannot carry files;
+            once Zoho is connected the app attaches them itself.
+
+Column headers and tax names (GST18 for CGST+SGST, IGST18 for inter-state) follow Zoho's
+India defaults and must be confirmed with one test import per org.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import zipfile
+from decimal import Decimal
+from pathlib import Path
+
+from app.bills.extract import money, to_dec
+
+COLUMNS = {
+    "bills": ["Bill Date", "Due Date", "Bill Number", "Vendor Name", "GST Treatment", "GST Identification Number (GSTIN)",
+              "Source of Supply", "Is Inclusive Tax", "Account", "Description", "Quantity", "Rate", "Tax Name", "Tax Percentage",
+              "Adjustment", "Notes"],
+    "expenses": ["Expense Date", "Expense Account", "Paid Through", "Amount", "Is Inclusive Tax", "Tax Name", "Tax Percentage",
+                 "GST Identification Number (GSTIN)", "Source of Supply", "Reference#", "Description"],
+}
+TITLES = {"bills": "Bills", "expenses": "Expenses", "files": "Bill files"}
+STATES = {"01": "JK", "02": "HP", "03": "PB", "04": "CH", "05": "UK", "06": "HR", "07": "DL", "08": "RJ", "09": "UP", "10": "BR",
+          "11": "SK", "12": "AR", "13": "NL", "14": "MN", "15": "MZ", "16": "TR", "17": "ML", "18": "AS", "19": "WB", "20": "JH",
+          "21": "OR", "22": "CG", "23": "MP", "24": "GJ", "26": "DN", "27": "MH", "29": "KA", "30": "GA", "31": "LD", "32": "KL",
+          "33": "TN", "34": "PY", "35": "AN", "36": "TS", "37": "AP", "38": "LA", "97": "OT"}
+
+
+def tax_name(rate: Decimal, inter_state: bool) -> str:
+    if rate is None:
+        return ""
+    r = format(rate.normalize(), "f")
+    return f"{'IGST' if inter_state else 'GST'}{r}"
+
+
+def _desc(bill) -> str:
+    return " ".join(filter(None, [bill.supplier_name, f"({bill.filename})" if bill.filename else None]))[:200]
+
+
+def bill_rows(bills, vendors: dict, accounts: dict, fmt="%Y-%m-%d") -> list[dict]:
+    rows = []
+    for b in bills:
+        v = vendors[b.vendor_id]
+        treatment = v.gst_treatment or ("Registered Business - Regular" if (v.gstin or b.vendor_gstin) else "Unregistered Business")
+        gstin = v.gstin or b.vendor_gstin or ""
+        for ln in b.lines:
+            rate = to_dec(ln.get("rate"))
+            rows.append({
+                "Bill Date": b.bill_date.strftime(fmt), "Due Date": (b.due_date or b.bill_date).strftime(fmt), "Bill Number": b.bill_no,
+                "Vendor Name": v.name, "GST Treatment": treatment, "GST Identification Number (GSTIN)": gstin,
+                "Source of Supply": STATES.get(gstin[:2], "") if gstin else "", "Is Inclusive Tax": "false",
+                "Account": accounts[b.account_id].name, "Description": _desc(b), "Quantity": 1, "Rate": money(to_dec(ln["taxable"])),
+                "Tax Name": tax_name(rate, b.inter_state), "Tax Percentage": format(rate.normalize(), "f"),
+                "Adjustment": money(b.adjustment or Decimal(0)), "Notes": b.notes or "",
+            })
+    return rows
+
+
+def expense_rows(bills, accounts: dict, paid: dict, fmt="%Y-%m-%d") -> list[dict]:
+    rows = []
+    for b in bills:
+        rate = to_dec((b.lines or [{}])[0].get("rate"))
+        rows.append({
+            "Expense Date": b.bill_date.strftime(fmt), "Expense Account": accounts[b.account_id].name,
+            "Paid Through": paid[b.paid_through_id].name, "Amount": money(b.total), "Is Inclusive Tax": "true",
+            "Tax Name": tax_name(rate, b.inter_state) if rate else "", "Tax Percentage": format(rate.normalize(), "f") if rate else "",
+            "GST Identification Number (GSTIN)": b.vendor_gstin or "",
+            "Source of Supply": STATES.get((b.vendor_gstin or "")[:2], ""), "Reference#": b.bill_no or "",
+            "Description": _desc(b),
+        })
+    return rows
+
+
+def to_csv(kind: str, rows: list[dict]) -> bytes:
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=COLUMNS[kind])
+    w.writeheader()
+    w.writerows(rows)
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def to_xlsx(kind: str, rows: list[dict]) -> bytes:
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = TITLES[kind]
+    ws.append(COLUMNS[kind])
+    for c in ws[1]:
+        c.font = Font(bold=True)
+        c.fill = PatternFill("solid", fgColor="E8EEF7")
+    for r in rows:
+        ws.append([r.get(c, "") for c in COLUMNS[kind]])
+    for col in ws.columns:
+        ws.column_dimensions[col[0].column_letter].width = min(40, max(12, *(len(str(c.value or "")) + 2 for c in col)))
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _safe(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", s or "").strip("-")[:60] or "bill"
+
+
+def files_zip(entries: list[tuple], read_bytes) -> bytes:
+    """entries: (bill, kind 'Bill'|'Expense', party name, storage_key). read_bytes(key) -> bytes."""
+    buf = io.BytesIO()
+    index = io.StringIO()
+    w = csv.writer(index)
+    w.writerow(["Zoho entry", "Number", "Date", "Vendor / Paid Through", "Total", "File to attach", "Original file"])
+    used: set[str] = set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for b, kind, party, key in entries:
+            ext = Path(b.filename or key).suffix.lower()
+            name = f"{kind}_{_safe(b.bill_no or f'id{b.id}')}_{_safe(party)}{ext}"
+            k = 2
+            while name in used:
+                name = f"{kind}_{_safe(b.bill_no or f'id{b.id}')}_{_safe(party)}_{k}{ext}"
+                k += 1
+            used.add(name)
+            z.writestr(name, read_bytes(key))
+            w.writerow([kind, b.bill_no or "", b.bill_date.isoformat() if b.bill_date else "", party, money(b.total or 0), name, b.filename])
+        z.writestr("index.csv", index.getvalue().encode("utf-8-sig"))
+    return buf.getvalue()

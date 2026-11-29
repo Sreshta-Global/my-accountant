@@ -56,3 +56,27 @@ def bank_run_failed(db, job_id: int, message: str) -> None:
     if s:
         s.status = "failed"
         s.stats = {**(s.stats or {}), "error": message}
+
+
+@task("bill_read")
+def bill_read(db, job_id: int, progress) -> dict:
+    from app.bills import service as bills
+    from app.models import BillBatch
+
+    job = db.get(Job, job_id)
+    b = db.scalar(select(BillBatch).where(BillBatch.job_id == job_id))
+    out = bills.read_batch(db, b, progress)
+    b.status = "ready"
+    actor = db.get(User, job.created_by) if job.created_by else None
+    audit(db, actor, "bills.read", "bill_batch", b.id, client_id=b.client_id, org_id=b.org_id, after=out)
+    return {"batch_id": b.id, **out}
+
+
+@task("bill_read:failed")
+def bill_read_failed(db, job_id: int, message: str) -> None:
+    from app.models import BillBatch
+
+    b = db.scalar(select(BillBatch).where(BillBatch.job_id == job_id))
+    if b:
+        b.status = "failed"
+        b.stats = {**(b.stats or {}), "error": message}

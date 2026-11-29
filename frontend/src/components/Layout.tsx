@@ -7,7 +7,7 @@ import { Select } from './ui/input'
 const NAV = [
   { to: '/reco', label: 'Reconciliation', icon: ClipboardCheck },
   { to: '/banking', label: 'Banking', icon: Landmark },
-  { to: '/bills', label: 'Bills', icon: Receipt, soon: true },
+  { to: '/bills', label: 'Bills', icon: Receipt },
   { to: '/compliance', label: 'Compliance', icon: ShieldCheck, soon: true },
   { to: '/statements', label: 'Statements', icon: BarChart3, soon: true },
 ]

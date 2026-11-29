@@ -86,3 +86,25 @@ export type BankMatchT = {
 }
 export type CategoryT = { key: string; dir: 'CR' | 'DR' | 'ANY'; label: string; sheet: string }
 export type BankReviewT = { session: BankSessionT; matches: BankMatchT[]; lines: BankLineT[]; open_items: BankItemT[]; accounts: LedgerT[]; categories: CategoryT[] }
+
+// ---- Bills ----
+export type VendorT = { id: number; name: string; company_name: string | null; gstin: string | null; is_active: boolean }
+export type BillBatchT = {
+  id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'
+  stats: Record<string, any>; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
+}
+export type BillLineT = { taxable: string; rate: string | null }
+export type BillSuggestT = { id: number; score: number; reason: string } | null
+export type BillT = {
+  id: number; filename: string | null; read_method: string | null; read_quality: 'good' | 'partial' | 'unread' | null
+  warnings: string[]; extracted: Record<string, any>; supplier_name: string | null; vendor_gstin: string | null
+  vendor_id: number | null; account_id: number | null; paid_through_id: number | null
+  bill_no: string | null; bill_date: string | null; due_date: string | null; inter_state: boolean
+  lines: BillLineT[]; cess: string; adjustment: string; total: string | null; computed: { taxable: string; tax: string }
+  notes: string | null; suggestion: { vendor?: BillSuggestT; account?: BillSuggestT }; duplicate_of: number | null; duplicate_ok: boolean
+  status: 'draft' | 'approved' | 'skipped' | 'exported'; target: 'bill' | 'expense'; problems: string[]; exported: boolean; files_exported: boolean
+}
+export type BillReviewT = {
+  batch: BillBatchT; bills: BillT[]; vendors: VendorT[]; accounts: LedgerT[]
+  paid_through: { id: number; name: string; account_type: string | null; is_active: boolean }[]; rates: string[]
+}

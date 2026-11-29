@@ -1,0 +1,480 @@
+"""Bills: a folder of purchase bills read, mapped to vendor and account, approved, then Zoho sheets and files."""
+
+from __future__ import annotations
+
+import io
+import mimetypes
+import zipfile
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from app.bills import service
+from app.bills.extract import GST_RATES, money, to_dec
+from app.bills.reader import SUPPORTED
+from app.core.audit import audit
+from app.core.config import get_settings
+from app.core.db import set_tenant
+from app.core.deps import Ctx, current_ctx, require
+from app.core.storage import scan_for_viruses, storage
+from app.export import zoho_bills as zb
+from app.ingest.parser import ProfileError
+from app.ingest.vendors import parse_vendors
+from app.jobs.runner import enqueue
+from app.models import Bill, BillBatch, BillExport, DepositAccount, Job, LedgerAccount, Org, Upload, Vendor
+
+router = APIRouter(prefix="/api", tags=["bills"])
+MOD = "bills"
+MAX_FILES = 500
+
+
+# ---- helpers -----------------------------------------------------------------------
+def _org(ctx: Ctx, org_id: int, action: str) -> Org:
+    o = ctx.db.get(Org, org_id)
+    if not o:
+        raise HTTPException(404, "Org not found")
+    require(ctx, o.client_id, MOD, action)
+    return o
+
+
+def _batch(ctx: Ctx, bid: int, action: str = "view") -> BillBatch:
+    b = ctx.db.get(BillBatch, bid)
+    if not b:
+        raise HTTPException(404, "Bill batch not found")
+    require(ctx, b.client_id, MOD, action)
+    return b
+
+
+def _bill(ctx: Ctx, bill_id: int, action: str) -> tuple[Bill, BillBatch]:
+    bill = ctx.db.get(Bill, bill_id)
+    if not bill:
+        raise HTTPException(404, "Bill not found")
+    b = _batch(ctx, bill.batch_id, action)
+    if b.status != "ready":
+        raise HTTPException(409, f"Batch is {b.status}")
+    return bill, b
+
+
+def _d(v):
+    return v.isoformat() if v else None
+
+
+def _bill_out(ctx: Ctx, bill: Bill) -> dict:
+    taxable, tax = service.computed(bill)
+    return {"id": bill.id, "filename": bill.filename, "read_method": bill.read_method, "read_quality": bill.read_quality,
+            "warnings": bill.warnings or [], "extracted": bill.extracted or {}, "supplier_name": bill.supplier_name,
+            "vendor_gstin": bill.vendor_gstin, "vendor_id": bill.vendor_id, "account_id": bill.account_id,
+            "paid_through_id": bill.paid_through_id, "bill_no": bill.bill_no, "bill_date": _d(bill.bill_date), "due_date": _d(bill.due_date),
+            "inter_state": bill.inter_state, "lines": bill.lines or [], "cess": str(bill.cess or 0), "adjustment": str(bill.adjustment or 0),
+            "total": str(bill.total) if bill.total is not None else None, "computed": {"taxable": money(taxable), "tax": money(tax)},
+            "notes": bill.notes, "suggestion": bill.suggestion or {}, "duplicate_of": bill.duplicate_of, "duplicate_ok": bill.duplicate_ok,
+            "status": bill.status, "target": service.target(bill), "problems": service.problems(ctx.db, bill) if bill.status == "draft" else [],
+            "exported": bool(bill.export_id), "files_exported": bool(bill.files_export_id)}
+
+
+def _batch_out(ctx: Ctx, b: BillBatch) -> dict:
+    job = ctx.db.get(Job, b.job_id) if b.job_id else None
+    org = ctx.db.get(Org, b.org_id)
+    return {"id": b.id, "name": b.name, "client_id": b.client_id, "org_id": b.org_id, "org_name": org.name if org else None,
+            "status": b.status, "stats": b.stats or {}, "created_at": b.created_at.isoformat(),
+            "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None}
+
+
+def _vendor_out(v: Vendor) -> dict:
+    return {"id": v.id, "name": v.name, "company_name": v.company_name, "gstin": v.gstin, "is_active": v.is_active}
+
+
+# ---- vendor list ------------------------------------------------------------------
+@router.post("/orgs/{org_id}/vendors/import")
+async def import_vendors(org_id: int, file: UploadFile = File(...), ctx: Ctx = Depends(current_ctx)):
+    """Zoho's Vendors export. Vendors missing from a newer export are marked inactive, never deleted."""
+    o = _org(ctx, org_id, "prepare")
+    data = await file.read()
+    name = Path(file.filename or "vendors.csv").name
+    if Path(name).suffix.lower() not in (".xlsx", ".xlsm", ".csv"):
+        raise HTTPException(400, "Upload Zoho's Vendors export as .xlsx or .csv")
+    key, sha = storage.save(ctx.user.firm_id or 0, name, data)
+    up = Upload(firm_id=ctx.user.firm_id, client_id=o.client_id, filename=name, storage_key=key, sha256=sha, size=len(data),
+                scan_status=scan_for_viruses(data), uploaded_by=ctx.user.id)
+    ctx.db.add(up)
+    try:
+        rows = parse_vendors(storage.path(key))
+    except ProfileError as e:
+        raise HTTPException(400, str(e)) from e
+    if not rows:
+        raise HTTPException(400, "No vendors found in the file")
+    have = {v.name: v for v in ctx.db.scalars(select(Vendor).where(Vendor.org_id == o.id))}
+    added = updated = 0
+    for r in rows:
+        v = have.get(r.name)
+        if v is None:
+            v = Vendor(firm_id=o.firm_id, org_id=o.id, name=r.name)
+            ctx.db.add(v)
+            added += 1
+        else:
+            updated += 1
+        v.company_name, v.gstin, v.pan, v.gst_treatment, v.place = r.company_name, r.gstin, r.pan, r.gst_treatment, r.place
+        v.external_contact_id, v.is_active = r.external_contact_id, r.active
+    names = {r.name for r in rows}
+    gone = [v for n, v in have.items() if n not in names and v.is_active]
+    for v in gone:
+        v.is_active = False
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "vendors.import", "org", o.id, client_id=o.client_id, org_id=o.id,
+          after={"file": name, "sha256": sha, "added": added, "updated": updated, "deactivated": len(gone)})
+    return {"added": added, "updated": updated, "deactivated": len(gone), "with_gstin": sum(1 for r in rows if r.gstin)}
+
+
+@router.get("/orgs/{org_id}/vendors")
+def list_vendors(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    o = _org(ctx, org_id, "view")
+    return [_vendor_out(v) for v in ctx.db.scalars(select(Vendor).where(Vendor.org_id == o.id).order_by(Vendor.name))]
+
+
+# ---- batches ----------------------------------------------------------------------
+def _expand(name: str, data: bytes) -> list[tuple[str, bytes]]:
+    if Path(name).suffix.lower() != ".zip":
+        return [(name, data)]
+    out = []
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for info in z.infolist():
+            n = Path(info.filename).name
+            if not info.is_dir() and not n.startswith(".") and "__MACOSX" not in info.filename and Path(n).suffix.lower() in SUPPORTED:
+                out.append((n, z.read(info)))
+    return out
+
+
+@router.post("/clients/{client_id}/bill-batches")
+async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form(""), files: list[UploadFile] = File(...),
+                       ctx: Ctx = Depends(current_ctx)):
+    """A folder (or several files, or a zip) of bills: PDF, photos, Excel/CSV. Each file is one bill."""
+    require(ctx, client_id, MOD, "prepare")
+    org = ctx.db.get(Org, org_id)
+    if not org or org.client_id != client_id:
+        raise HTTPException(400, "Org does not belong to this client")
+    limit = get_settings().max_upload_mb * 1024 * 1024
+    items: list[tuple[str, bytes]] = []
+    ignored: list[str] = []
+    for f in files:
+        data = await f.read()
+        fname = Path(f.filename or "file").name
+        if len(data) > limit:
+            raise HTTPException(413, f"{fname} is larger than {get_settings().max_upload_mb} MB")
+        if Path(fname).suffix.lower() not in SUPPORTED | {".zip"} or fname.startswith("."):
+            ignored.append(fname)
+            continue
+        items.extend(_expand(fname, data))
+    if not items:
+        raise HTTPException(400, "No bills found. Accepted: PDF, JPG, PNG, TIFF, WEBP, XLSX, CSV, or a zip of them")
+    if len(items) > MAX_FILES:
+        raise HTTPException(400, f"At most {MAX_FILES} bills in one batch")
+    job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="bill_read", created_by=ctx.user.id, message="Queued")
+    ctx.db.add(job)
+    ctx.db.flush()
+    b = BillBatch(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, name=name.strip() or f"Bills {date.today():%d %b %Y}",
+                  status="running", job_id=job.id, created_by=ctx.user.id, stats={"ignored": ignored})
+    ctx.db.add(b)
+    ctx.db.flush()
+    for fname, blob in items:
+        key, sha = storage.save(ctx.user.firm_id or 0, fname, blob)
+        u = Upload(firm_id=ctx.user.firm_id, client_id=client_id, filename=fname, storage_key=key, sha256=sha, size=len(blob),
+                   scan_status=scan_for_viruses(blob), uploaded_by=ctx.user.id)
+        ctx.db.add(u)
+        ctx.db.flush()
+        ctx.db.add(Bill(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, batch_id=b.id, upload_id=u.id, filename=fname,
+                        file_sha256=sha, lines=[]))
+    audit(ctx.db, ctx.user, "bills.create", "bill_batch", b.id, client_id=client_id, org_id=org.id,
+          after={"name": b.name, "files": [n for n, _ in items], "ignored": ignored})
+    ctx.db.commit()
+    set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
+    enqueue(job.id, ctx.user.firm_id)
+    ctx.db.refresh(b)
+    return _batch_out(ctx, b)
+
+
+@router.get("/clients/{client_id}/bill-batches")
+def list_batches(client_id: int, ctx: Ctx = Depends(current_ctx)):
+    require(ctx, client_id, MOD, "view")
+    return [_batch_out(ctx, b) for b in ctx.db.scalars(select(BillBatch).where(BillBatch.client_id == client_id).order_by(BillBatch.id.desc()))]
+
+
+@router.get("/bill-batches/{bid}")
+def get_batch(bid: int, ctx: Ctx = Depends(current_ctx)):
+    return _batch_out(ctx, _batch(ctx, bid))
+
+
+@router.get("/bill-batches/{bid}/review")
+def review(bid: int, ctx: Ctx = Depends(current_ctx)):
+    b = _batch(ctx, bid)
+    bills = ctx.db.scalars(select(Bill).where(Bill.batch_id == b.id).order_by(Bill.id)).all()
+    accounts = ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == b.org_id).order_by(LedgerAccount.account_type, LedgerAccount.name))
+    paid = ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == b.org_id).order_by(DepositAccount.name))
+    vendors = ctx.db.scalars(select(Vendor).where(Vendor.org_id == b.org_id).order_by(Vendor.name))
+    return {"batch": _batch_out(ctx, b), "bills": [_bill_out(ctx, x) for x in bills],
+            "vendors": [_vendor_out(v) for v in vendors],
+            "accounts": [{"id": a.id, "name": a.name, "account_type": a.account_type, "is_active": a.is_active} for a in accounts],
+            "paid_through": [{"id": d.id, "name": d.name, "account_type": d.account_type, "is_active": d.is_active} for d in paid],
+            "rates": [format(r.normalize(), "f") for r in GST_RATES]}
+
+
+@router.get("/bills/{bill_id}/file")
+def bill_file(bill_id: int, ctx: Ctx = Depends(current_ctx)):
+    bill = ctx.db.get(Bill, bill_id)
+    if not bill:
+        raise HTTPException(404, "Bill not found")
+    _batch(ctx, bill.batch_id)
+    up = ctx.db.get(Upload, bill.upload_id)
+    media = mimetypes.guess_type(up.filename)[0] or "application/octet-stream"
+    return Response(storage.path(up.storage_key).read_bytes(), media_type=media,
+                    headers={"Content-Disposition": f'inline; filename="{Path(up.filename).name}"', "X-Content-Type-Options": "nosniff"})
+
+
+# ---- editing --------------------------------------------------------------------------
+class LineIn(BaseModel):
+    taxable: str
+    rate: str | None = None
+
+
+class BillIn(BaseModel):
+    vendor_id: int | None = None
+    account_id: int | None = None
+    paid_through_id: int | None = None
+    bill_no: str | None = None
+    bill_date: date | None = None
+    due_date: date | None = None
+    inter_state: bool = False
+    lines: list[LineIn] = []
+    cess: str = "0"
+    adjustment: str = "0"
+    total: str | None = None
+    notes: str | None = None
+    duplicate_ok: bool = False
+
+
+def _amount(s: str | None, what: str) -> Decimal | None:
+    if s in (None, ""):
+        return None
+    v = to_dec(s)
+    if v is None:
+        raise HTTPException(400, f"{what} is not a number")
+    return v
+
+
+@router.put("/bills/{bill_id}")
+def update_bill(bill_id: int, body: BillIn, ctx: Ctx = Depends(current_ctx)):
+    bill, b = _bill(ctx, bill_id, "prepare")
+    if bill.status != "draft":
+        raise HTTPException(409, "Only draft bills can be changed; reopen it first")
+    if body.vendor_id is not None:
+        v = ctx.db.get(Vendor, body.vendor_id)
+        if not v or v.org_id != b.org_id:
+            raise HTTPException(400, "Pick the vendor from this org's vendor list")
+    if body.account_id is not None:
+        a = ctx.db.get(LedgerAccount, body.account_id)
+        if not a or a.org_id != b.org_id:
+            raise HTTPException(400, "Pick the account from this org's Chart of Accounts")
+    if body.paid_through_id is not None:
+        d = ctx.db.get(DepositAccount, body.paid_through_id)
+        if not d or d.org_id != b.org_id:
+            raise HTTPException(400, "Pick Paid Through from this org's account list")
+    before = _bill_out(ctx, bill)
+    bill.vendor_id, bill.account_id = body.vendor_id, body.account_id
+    bill.paid_through_id = None if body.vendor_id else body.paid_through_id
+    bill.bill_no = (body.bill_no or "").strip()[:60] or None
+    bill.bill_date, bill.due_date, bill.inter_state = body.bill_date, body.due_date, body.inter_state
+    bill.lines = [{"taxable": money(_amount(l.taxable, "Taxable value") or Decimal(0)), "rate": l.rate} for l in body.lines]
+    bill.cess = _amount(body.cess, "Cess") or Decimal(0)
+    bill.adjustment = _amount(body.adjustment, "Round off") or Decimal(0)
+    bill.total = _amount(body.total, "Total")
+    bill.notes, bill.duplicate_ok = body.notes, body.duplicate_ok
+    service.mark_duplicates(ctx.db, b)
+    out = _bill_out(ctx, bill)
+    audit(ctx.db, ctx.user, "bill.update", "bill", bill.id, client_id=b.client_id, org_id=b.org_id,
+          before={k: before[k] for k in BillIn.model_fields if k in before}, after={k: out[k] for k in BillIn.model_fields if k in out})
+    service.stats(ctx.db, b)
+    return out
+
+
+def _approve(ctx: Ctx, b: BillBatch, bill: Bill) -> None:
+    bill.status, bill.approved_by, bill.approved_at = "approved", ctx.user.id, service.now()
+    service.learn(ctx.db, bill)
+    audit(ctx.db, ctx.user, "bill.approve", "bill", bill.id, client_id=b.client_id, org_id=b.org_id,
+          after={"target": service.target(bill), "vendor_id": bill.vendor_id, "account_id": bill.account_id,
+                 "paid_through_id": bill.paid_through_id, "bill_no": bill.bill_no, "total": bill.total})
+
+
+@router.post("/bills/{bill_id}/approve")
+def approve(bill_id: int, ctx: Ctx = Depends(current_ctx)):
+    bill, b = _bill(ctx, bill_id, "approve")
+    if bill.status != "draft":
+        raise HTTPException(409, f"Bill is {bill.status}")
+    probs = service.problems(ctx.db, bill)
+    if probs:
+        raise HTTPException(400, "; ".join(probs))
+    _approve(ctx, b, bill)
+    # what was learned may help the other drafts from the same supplier
+    service.suggest_all(ctx.db, b)
+    service.stats(ctx.db, b)
+    return _bill_out(ctx, bill)
+
+
+class NoteIn(BaseModel):
+    note: str | None = None
+
+
+@router.post("/bills/{bill_id}/skip")
+def skip(bill_id: int, body: NoteIn | None = None, ctx: Ctx = Depends(current_ctx)):
+    bill, b = _bill(ctx, bill_id, "prepare")
+    if bill.status not in ("draft", "approved") or bill.export_id:
+        raise HTTPException(409, f"Bill is {bill.status}")
+    before = bill.status
+    bill.status = "skipped"
+    if body and body.note:
+        bill.notes = body.note
+    audit(ctx.db, ctx.user, "bill.skip", "bill", bill.id, client_id=b.client_id, org_id=b.org_id, before={"status": before},
+          after={"status": "skipped", "note": bill.notes})
+    service.mark_duplicates(ctx.db, b)
+    service.stats(ctx.db, b)
+    return _bill_out(ctx, bill)
+
+
+@router.post("/bills/{bill_id}/reopen")
+def reopen(bill_id: int, ctx: Ctx = Depends(current_ctx)):
+    bill, b = _bill(ctx, bill_id, "approve")
+    if bill.export_id:
+        raise HTTPException(409, "Already exported to a Zoho sheet; it can no longer change")
+    before = bill.status
+    bill.status, bill.approved_by, bill.approved_at = "draft", None, None
+    audit(ctx.db, ctx.user, "bill.reopen", "bill", bill.id, client_id=b.client_id, org_id=b.org_id, before={"status": before},
+          after={"status": "draft"})
+    service.mark_duplicates(ctx.db, b)
+    service.stats(ctx.db, b)
+    return _bill_out(ctx, bill)
+
+
+class BulkIn(BaseModel):
+    ids: list[int] = []
+
+
+@router.post("/bill-batches/{bid}/approve-ready")
+def approve_ready(bid: int, body: BulkIn, ctx: Ctx = Depends(current_ctx)):
+    """Approve the given drafts (or every draft) that have no problems left."""
+    b = _batch(ctx, bid, "approve")
+    q = select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft").order_by(Bill.id)
+    if body.ids:
+        q = q.where(Bill.id.in_(body.ids))
+    n = left = 0
+    for bill in ctx.db.scalars(q).all():
+        if service.problems(ctx.db, bill):
+            left += 1
+            continue
+        _approve(ctx, b, bill)
+        n += 1
+    service.suggest_all(ctx.db, b)
+    service.stats(ctx.db, b)
+    return {"approved": n, "need_fixing": left}
+
+
+# ---- export -------------------------------------------------------------------------------
+KINDS = ("bills", "expenses", "files")
+
+
+def _ready(ctx: Ctx, b: BillBatch, kind: str) -> list[Bill]:
+    q = select(Bill).where(Bill.batch_id == b.id).order_by(Bill.bill_date, Bill.id)
+    if kind == "files":
+        return [x for x in ctx.db.scalars(q.where(Bill.status.in_(("approved", "exported")), Bill.files_export_id.is_(None)))]
+    return [x for x in ctx.db.scalars(q.where(Bill.status == "approved", Bill.export_id.is_(None)))
+            if service.target(x) == ("bill" if kind == "bills" else "expense")]
+
+
+def _rows(ctx: Ctx, b: BillBatch, kind: str, bills: list[Bill]) -> list[dict]:
+    accounts = {a.id: a for a in ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == b.org_id))}
+    if kind == "bills":
+        vendors = {v.id: v for v in ctx.db.scalars(select(Vendor).where(Vendor.org_id == b.org_id))}
+        return zb.bill_rows(bills, vendors, accounts)
+    paid = {d.id: d for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == b.org_id))}
+    return zb.expense_rows(bills, accounts, paid)
+
+
+@router.get("/bill-batches/{bid}/export-preview")
+def export_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
+    b = _batch(ctx, bid)
+    out = {}
+    for k in ("bills", "expenses"):
+        bills = _ready(ctx, b, k)
+        out[k] = {"title": zb.TITLES[k], "columns": zb.COLUMNS[k], "rows": _rows(ctx, b, k, bills), "count": len(bills),
+                  "total": money(sum((x.total or Decimal(0)) for x in bills))}
+    files = _ready(ctx, b, "files")
+    out["files"] = {"title": zb.TITLES["files"], "count": len(files), "total": money(sum((x.total or Decimal(0)) for x in files)),
+                    "rows": [], "columns": []}
+    return {"sheets": out}
+
+
+class ExportIn(BaseModel):
+    kind: str
+    format: str = "xlsx"
+
+
+@router.post("/bill-batches/{bid}/export")
+def export(bid: int, body: ExportIn, ctx: Ctx = Depends(current_ctx)):
+    """A Zoho import sheet (bills or expenses) or the zip of files to attach. Exported bills are frozen."""
+    b = _batch(ctx, bid, "post")
+    if body.kind not in KINDS or (body.kind != "files" and body.format not in ("xlsx", "csv")):
+        raise HTTPException(400, "Unknown sheet or format")
+    bills = _ready(ctx, b, body.kind)
+    if not bills:
+        raise HTTPException(400, "Nothing to export here yet")
+    total = sum((x.total or Decimal(0)) for x in bills)
+    if body.kind == "files":
+        vendors = {v.id: v.name for v in ctx.db.scalars(select(Vendor).where(Vendor.org_id == b.org_id))}
+        paid = {d.id: d.name for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == b.org_id))}
+        entries = []
+        for x in bills:
+            up = ctx.db.get(Upload, x.upload_id)
+            kind = "Bill" if x.vendor_id else "Expense"
+            entries.append((x, kind, vendors.get(x.vendor_id) if x.vendor_id else paid.get(x.paid_through_id, ""), up.storage_key))
+        data = zb.files_zip(entries, lambda k: storage.path(k).read_bytes())
+        fmt, rows = "zip", len(bills)
+    else:
+        r = _rows(ctx, b, body.kind, bills)
+        data = zb.to_xlsx(body.kind, r) if body.format == "xlsx" else zb.to_csv(body.kind, r)
+        fmt, rows = body.format, len(r)
+    key, sha = storage.save(b.firm_id, f"zoho_{body.kind}.{fmt}", data)
+    e = BillExport(firm_id=b.firm_id, client_id=b.client_id, batch_id=b.id, kind=body.kind, format=fmt, storage_key=key, rows=rows,
+                   total=total, created_by=ctx.user.id)
+    ctx.db.add(e)
+    ctx.db.flush()
+    for x in bills:
+        if body.kind == "files":
+            x.files_export_id = e.id
+        else:
+            x.export_id, x.status = e.id, "exported"
+    audit(ctx.db, ctx.user, "bills.export", "bill_export", e.id, client_id=b.client_id, org_id=b.org_id,
+          after={"kind": body.kind, "rows": rows, "total": total, "bills": [x.id for x in bills], "sha256": sha})
+    service.stats(ctx.db, b)
+    return {"id": e.id, "rows": rows, "count": len(bills), "total": money(total)}
+
+
+@router.get("/bill-batches/{bid}/exports")
+def list_exports(bid: int, ctx: Ctx = Depends(current_ctx)):
+    b = _batch(ctx, bid)
+    return [{"id": e.id, "kind": e.kind, "title": zb.TITLES[e.kind], "format": e.format, "rows": e.rows, "total": str(e.total),
+             "created_at": e.created_at.isoformat()}
+            for e in ctx.db.scalars(select(BillExport).where(BillExport.batch_id == b.id).order_by(BillExport.id.desc()))]
+
+
+@router.get("/bill-exports/{eid}/download")
+def download(eid: int, ctx: Ctx = Depends(current_ctx)):
+    e = ctx.db.get(BillExport, eid)
+    if not e:
+        raise HTTPException(404, "Export not found")
+    b = _batch(ctx, e.batch_id)
+    audit(ctx.db, ctx.user, "bills.export_download", "bill_export", e.id, client_id=b.client_id)
+    media = {"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "csv": "text/csv", "zip": "application/zip"}[e.format]
+    return Response(storage.path(e.storage_key).read_bytes(), media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="zoho_{e.kind}_{b.id}_{e.id}.{e.format}"'})
