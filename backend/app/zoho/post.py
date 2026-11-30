@@ -32,7 +32,7 @@ from app.core.audit import audit
 from app.core.db import set_tenant
 from app.core.storage import storage
 from app.bills.extract import to_dec
-from app.bills.service import buyer_state, gst_problems, line_account, reverse_charge
+from app.bills.service import buyer_state, gst_cost, gst_problems, line_account, reverse_charge
 from app.export.zoho_banking import MODE
 from app.export.zoho_bills import STATES
 from app.models import (BankLine, BankMatch, BankOpenItem, BankSession, Bill, DepositAccount, LedgerAccount, TdsTax, Upload, User,
@@ -186,6 +186,7 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
     accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == org_id))}
     vendors = {v.id: v for v in db.scalars(select(Vendor).where(Vendor.org_id == org_id))}
     deps = {d.id: d for d in db.scalars(select(DepositAccount).where(DepositAccount.org_id == org_id))}
+    unreg = bool(bills) and gst_cost(db, bills[0])  # no GSTIN, no ITC: the GST is part of the cost
     tds = {t.id: t for t in db.scalars(select(TdsTax).where(TdsTax.org_id == org_id))}
     for b in bills:
         action = "bill" if b.vendor_id else "expense"
@@ -206,16 +207,16 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
             it.problem = "The vendor has no Zoho id; run Sync from Zoho"
         elif not v and not (deps.get(b.paid_through_id) and deps[b.paid_through_id].external_account_id):
             it.problem = "Paid Through has no Zoho id; run Sync from Zoho"
-        elif not it.done and (gp := gst_problems(db, b)):
+        elif not it.done and not unreg and (gp := gst_problems(db, b)):
             it.problem = gp[0] + ". Send it back to review to fix"
         out.append(it)
         if it.problem:
             continue
         lines = []
-        for ln, la in zip(b.lines or [], accs):
+        for k, (ln, la) in enumerate(zip(b.lines or [], accs)):
             rate = Decimal(str(ln.get("rate") or 0)).normalize()
             tid = None
-            if rate:
+            if rate and not unreg:
                 tid = (taxes or {}).get(("inter" if b.inter_state else "intra", rate))
                 if not tid:
                     it.problem = f"No Zoho tax found for {'IGST' if b.inter_state else 'GST'} {rate}% (Settings › Taxes)"
@@ -223,7 +224,11 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
             what = f"Bill {b.bill_no}" if b.bill_no else (b.filename or "")
             desc = (ln.get("description") or "").strip() or f"{what} · {v.name if v else (b.supplier_name or '')}".strip(" ·")
             taxable, qty, unit = Decimal(ln["taxable"]), to_dec(ln.get("qty")), to_dec(ln.get("unit_rate"))
-            if not (qty and unit and abs(qty * unit - taxable) <= Decimal("0.05")):
+            if unreg:  # the line's GST (and the bill's cess, on the last line) is booked with the expense
+                gst = (taxable * rate / 100).quantize(Decimal("0.01"))
+                taxable += gst + ((b.cess or Decimal(0)) if k == len(b.lines) - 1 else Decimal(0))
+                desc = f"{desc} (incl. GST {rate}%)" if rate else desc
+            if unreg or not (qty and unit and abs(qty * unit - taxable) <= Decimal("0.05")):
                 qty, unit = Decimal(1), taxable  # Zoho multiplies quantity by rate: keep the line's amount exact
             line = {"account_id": la.external_account_id, "description": desc[:2000], "rate": float(unit), "quantity": float(qty)}
             if qty == 1:
@@ -255,7 +260,7 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
             it.body = {"account_id": acc.external_account_id, "paid_through_account_id": deps[b.paid_through_id].external_account_id,
                        "date": b.bill_date.isoformat(), "amount": _f(b.total), "is_inclusive_tax": True,
                        "reference_number": b.bill_no or "", "description": (b.notes or b.supplier_name or b.filename or "")[:500]}
-            if lines and lines[0].get("tax_id"):
+            if lines and lines[0].get("tax_id") and not unreg:
                 it.body["tax_id"] = lines[0]["tax_id"]
             if b.vendor_gstin:
                 it.body["gst_no"] = b.vendor_gstin

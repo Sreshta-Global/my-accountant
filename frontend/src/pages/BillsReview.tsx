@@ -649,6 +649,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
             <div className={cn('rounded-md px-3 py-1.5 text-xs tabular-nums', Math.abs(diff) <= 1 ? 'bg-success/10' : 'bg-danger/10 text-danger')}>
               Taxable {money(taxable)} {rcm ? `(GST ${money(tax)} under reverse charge, paid by you)` : `+ GST ${money(tax)}`}{Number(f.cess) ? ` + cess ${money(f.cess)}` : ''}{Number(f.adjustment) ? ` + round off ${f.adjustment}` : ''} = {money(sum)}
               {Math.abs(diff) <= 1 ? ' · matches the bill total' : ` · differs from the bill total by ${money(diff)}`}
+              {bill.gst_cost && <span className="text-muted-foreground"> · not GST-registered, so the GST goes to Zoho as part of each line's cost</span>}
               {(Number(ex.cgst) > 0 || Number(ex.igst) > 0) && <span className="text-muted-foreground"> · {bill.source === 'gstr2b' ? 'in the 2B' : 'on the bill'}: {Number(ex.igst) > 0 ? `IGST ${money(ex.igst)}` : `CGST ${money(ex.cgst)} + SGST ${money(ex.sgst)}`}</span>}
             </div>}
             {bill.duplicate_of && (

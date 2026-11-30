@@ -354,6 +354,44 @@ def test_bill_naming_another_company(c, admin, staff, ctx):
     assert c.post(f"/api/bills/{x['id']}/skip", headers=staff, json={}).status_code == 200
 
 
+def test_company_not_registered_under_gst(c, admin, staff, ctx):
+    """No GSTIN of its own: bills are checked by the company's name, and GST is part of the cost."""
+    from types import SimpleNamespace
+    from app.export import zoho_bills as zb
+
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Small Shop Traders"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "Small Shop Traders (Zoho Books)"}).json()["id"]
+    sid = next(u["id"] for u in c.get("/api/admin/users", headers=admin).json() if u["email"] == "staff@sreshta.local")
+    c.put(f"/api/admin/users/{sid}/grants", headers=admin, json={"client_id": cid, "permissions": ["bills:view", "bills:prepare"]})
+    assert c.put(f"/api/clients/{cid}/gstin", headers=staff, json={"unregistered": True}).status_code == 403
+    r = c.put(f"/api/clients/{cid}/gstin", headers=admin, json={"unregistered": True}).json()
+    assert r["unregistered"] is True and c.get(f"/api/orgs/{oid}/company-gstin", headers=staff).json()["unregistered"] is True
+    ours = ELECTRICAL.replace(f"Bill To: Pilot Client LLP   GSTIN: {BUYER}", "Bill To: Small Shop Traders, Jayanagar").replace("SGE/245", "SGE/300")
+    files = [("files", ("horizons.pdf", text_pdf(ELECTRICAL), "application/pdf")), ("files", ("ours.pdf", text_pdf(ours), "application/pdf")),
+             ("files", ("receipt.pdf", text_pdf(ours.replace("Bill To: Small Shop Traders, Jayanagar", "Cash sale").replace("SGE/300", "SGE/301")), "application/pdf"))]
+    b = wait_ready(c, staff, c.post(f"/api/clients/{cid}/bill-batches", headers=staff, data={"org_id": str(oid)}, files=files).json()["id"])
+    by = _review(c, staff, b["id"])[1]
+    h, o, rc = by["horizons.pdf"], by["ours.pdf"], by["receipt.pdf"]
+    # made out to another company's GSTIN: held, naming it
+    assert h["company_check"]["buyer_gstin"] == BUYER and h["company_check"]["client_name"] == "Horizon Tech Trading LLP"
+    assert any("not registered under GST" in p for p in h["problems"])
+    # names this company: fine, and no GSTIN is asked for
+    assert o["company_check"] is None and not any("GSTIN" in p for p in o["problems"]) and o["gst_cost"] is True
+    # names no one: a note to check, not a hold
+    assert rc["company_check"] is None and any("isn't seen on this bill" in w for w in rc["warnings"])
+    assert not any("isn't seen" in p for p in rc["problems"])
+    # a GSTR-2B can't be uploaded for it
+    r = c.post(f"/api/clients/{cid}/bill-batches", headers=staff, data={"org_id": str(oid), "source": "gstr2b"},
+               files=[("files", ("x.json", b'{"data": {"gstin": "29AAKFH1234M1Z4"}}', "application/json"))])
+    assert r.status_code == 400 and "not registered under GST" in r.json()["detail"]
+    # the sheet carries each line with its GST in the amount, and no tax
+    bill = SimpleNamespace(vendor_id=1, bill_date=__import__("datetime").date(2026, 10, 14), due_date=None, bill_no="SGE/300", inter_state=False,
+                           lines=[{"taxable": "8500.00", "rate": "18", "account_id": 1}, {"taxable": "1500.00", "rate": "18"}],
+                           account_id=1, adjustment=0, cess=0, notes="", tds_tax_id=None, supplier_name="x", filename="x.pdf", vendor_gstin=None)
+    rows = zb.bill_rows([bill], {1: SimpleNamespace(name="V", gst_treatment=None, gstin=None)}, {1: SimpleNamespace(name="Repairs")}, gst_cost=True)
+    assert [(x["Rate"], x["Tax Name"]) for x in rows] == [("10030.00", ""), ("1770.00", "")]
+
+
 def test_export_sheets_and_files(c, admin, staff, batch):
     prev = c.get(f"/api/bill-batches/{batch}/export-preview", headers=admin).json()["sheets"]
     assert prev["bills"]["count"] == 2 and prev["expenses"]["count"] >= 1

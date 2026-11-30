@@ -112,7 +112,7 @@ export type BillT = {
   notes: string | null; duplicate_of: number | null; duplicate_ok: boolean
   suggestion: { vendor?: BillSuggestT; account?: BillSuggestT; lines?: BillSuggestT[]; tds?: (BillSuggestT & { auto?: boolean }) | null }
   tds_tax_id: number | null; tds: { id: number; name: string; rate: string; amount: string; payable: string } | null
-  company_check: CompanyCheckT | null
+  company_check: CompanyCheckT | null; gst_cost?: boolean
   status: 'draft' | 'approved' | 'skipped' | 'exported' | 'posted'; source: 'upload' | 'gstr2b'; reverse_charge: boolean; target: 'bill' | 'expense'; problems: string[]; exported: boolean; files_exported: boolean
 }
 export type BillReviewT = {

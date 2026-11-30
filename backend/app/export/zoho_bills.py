@@ -47,17 +47,20 @@ def _desc(bill) -> str:
     return " ".join(filter(None, [bill.supplier_name, f"({bill.filename})" if bill.filename else None]))[:200]
 
 
-def bill_rows(bills, vendors: dict, accounts: dict, fmt="%Y-%m-%d", tds: dict | None = None) -> list[dict]:
+def bill_rows(bills, vendors: dict, accounts: dict, fmt="%Y-%m-%d", tds: dict | None = None, gst_cost: bool = False) -> list[dict]:
+    """gst_cost: the company is not registered under GST, so each line carries its GST in the amount and no tax."""
     rows = []
     for b in bills:
         t = (tds or {}).get(b.tds_tax_id) if getattr(b, "tds_tax_id", None) else None
         v = vendors[b.vendor_id]
         treatment = v.gst_treatment or ("Registered Business - Regular" if (v.gstin or b.vendor_gstin) else "Unregistered Business")
         gstin = v.gstin or b.vendor_gstin or ""
-        for ln in b.lines:
+        for k, ln in enumerate(b.lines):
             rate = to_dec(ln.get("rate"))
             taxable, qty, unit = to_dec(ln["taxable"]), to_dec(ln.get("qty")), to_dec(ln.get("unit_rate"))
-            if not (qty and unit and abs(qty * unit - taxable) <= Decimal("0.05")):
+            if gst_cost:
+                taxable += (taxable * (rate or 0) / 100).quantize(Decimal("0.01")) + ((b.cess or Decimal(0)) if k == len(b.lines) - 1 else 0)
+            if gst_cost or not (qty and unit and abs(qty * unit - taxable) <= Decimal("0.05")):
                 qty, unit = Decimal(1), taxable
             rows.append({
                 "Bill Date": b.bill_date.strftime(fmt), "Due Date": (b.due_date or b.bill_date).strftime(fmt), "Bill Number": b.bill_no,
@@ -65,19 +68,20 @@ def bill_rows(bills, vendors: dict, accounts: dict, fmt="%Y-%m-%d", tds: dict | 
                 "Source of Supply": STATES.get(gstin[:2], "") if gstin else "", "Is Inclusive Tax": "false",
                 "Account": accounts[ln.get("account_id") or b.account_id].name, "Description": (ln.get("description") or _desc(b))[:2000],
                 "Quantity": 1 if qty == 1 else format(qty.normalize(), "f"), "Rate": money(unit),
-                "Tax Name": tax_name(rate, b.inter_state), "Tax Percentage": format(rate.normalize(), "f"), "HSN/SAC": ln.get("hsn") or "",
+                "Tax Name": "" if gst_cost else tax_name(rate, b.inter_state), "Tax Percentage": "" if gst_cost else format(rate.normalize(), "f"),
+                "HSN/SAC": ln.get("hsn") or "",
                 "Adjustment": money(b.adjustment or Decimal(0)), "TDS Name": t.name if t else "",
                 "TDS Percentage": format(Decimal(t.rate).normalize(), "f") if t else "", "Notes": b.notes or "",
             })
     return rows
 
 
-def expense_rows(bills, accounts: dict, paid: dict, fmt="%Y-%m-%d") -> list[dict]:
+def expense_rows(bills, accounts: dict, paid: dict, fmt="%Y-%m-%d", gst_cost: bool = False) -> list[dict]:
     rows = []
     for b in bills:
-        rate = to_dec((b.lines or [{}])[0].get("rate"))
+        rate = None if gst_cost else to_dec((b.lines or [{}])[0].get("rate"))
         rows.append({
-            "Expense Date": b.bill_date.strftime(fmt), "Expense Account": accounts[b.account_id].name,
+            "Expense Date": b.bill_date.strftime(fmt), "Expense Account": accounts[(b.lines or [{}])[0].get("account_id") or b.account_id].name,
             "Paid Through": paid[b.paid_through_id].name, "Amount": money(b.total), "Is Inclusive Tax": "true",
             "Tax Name": tax_name(rate, b.inter_state) if rate else "", "Tax Percentage": format(rate.normalize(), "f") if rate else "",
             "GST Identification Number (GSTIN)": b.vendor_gstin or "",

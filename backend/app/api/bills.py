@@ -90,7 +90,8 @@ def _tds_out(bill: Bill, t: TdsTax | None) -> dict | None:
 def _bill_out(ctx: Ctx, bill: Bill) -> dict:
     taxable, tax = service.computed(bill)
     return {"id": bill.id, "filename": bill.filename, "read_method": bill.read_method, "read_quality": bill.read_quality,
-            "warnings": bill.warnings or [], "extracted": bill.extracted or {}, "supplier_name": bill.supplier_name,
+            "warnings": (bill.warnings or []) + ([bill.extracted["company_note"]] if (bill.extracted or {}).get("company_note") else []),
+            "extracted": bill.extracted or {}, "gst_cost": service.gst_cost(ctx.db, bill), "supplier_name": bill.supplier_name,
             "vendor_gstin": bill.vendor_gstin, "vendor_id": bill.vendor_id, "account_id": bill.account_id,
             "paid_through_id": bill.paid_through_id, "bill_no": bill.bill_no, "bill_date": _d(bill.bill_date), "due_date": _d(bill.due_date),
             "inter_state": bill.inter_state, "lines": bill.lines or [], "cess": str(bill.cess or 0), "adjustment": str(bill.adjustment or 0),
@@ -189,6 +190,8 @@ async def _create_2b(ctx: Ctx, client_id: int, org: Org, name: str, files: list[
     client = ctx.db.get(Client, client_id)
     own = gstr2b.own_gstin(storage.path(key))
     mine = service.own_gstins(ctx.db, client_id)
+    if client.gst_unregistered and not mine:
+        raise HTTPException(400, f"{client.name} is set as not registered under GST, so it has no GSTR-2B. Upload the bills themselves")
     if own and not mine:
         raise HTTPException(400, f"{client.name} has no GSTIN entered yet. This GSTR-2B is for GSTIN {own}: enter the company's GSTIN "
                                  "at the top of the Bills page first, so a 2B of another company can't be taken for this one")
@@ -348,11 +351,13 @@ def company_gstin(org_id: int, ctx: Ctx = Depends(current_ctx)):
     for h in hints:
         if h["gstin"] in taken:
             h["warning"] = f"{taken[h['gstin']][1]} already has this GSTIN"
-    return {"client_id": c.id, "name": c.name, "gstin": c.gstin or None, "hints": hints, "can_edit": ctx.is_firm_admin}
+    return {"client_id": c.id, "name": c.name, "gstin": c.gstin or None, "unregistered": bool(c.gst_unregistered and not c.gstin),
+            "hints": hints, "can_edit": ctx.is_firm_admin}
 
 
 class GstinIn(BaseModel):
-    gstin: str
+    gstin: str | None = None
+    unregistered: bool = False  # not registered under GST: bills are checked by the company's name, and GST is part of the cost
 
 
 @router.put("/clients/{client_id}/gstin")
@@ -366,13 +371,21 @@ def set_company_gstin(client_id: int, body: GstinIn, ctx: Ctx = Depends(current_
     if not c:
         raise HTTPException(404, "Client not found")
     g = (body.gstin or "").strip().upper()
+    if body.unregistered and not g:
+        before = {"gstin": c.gstin, "gst_unregistered": c.gst_unregistered}
+        c.gstin, c.gst_unregistered = None, True
+        ctx.db.flush()
+        n = service.recheck_companies(ctx.db)
+        audit(ctx.db, ctx.user, "client.update", "client", c.id, client_id=c.id, before=before,
+              after={"gstin": None, "gst_unregistered": True, "bills_rechecked": n})
+        return {"client_id": c.id, "gstin": None, "unregistered": True, "rechecked": n}
     if not gstin_ok(g):
         raise HTTPException(400, f"{g or 'That'} is not a valid GSTIN (15 characters, with the check digit)")
     other = service.other_companies(ctx.db, c.id).get(g)
     if other:
         raise HTTPException(400, f"{other[1]} already has GSTIN {g}")
     before = c.gstin
-    c.gstin = g
+    c.gstin, c.gst_unregistered = g, False
     ctx.db.flush()
     n = service.recheck_companies(ctx.db)
     audit(ctx.db, ctx.user, "client.update", "client", c.id, client_id=c.id, before={"gstin": before}, after={"gstin": g, "bills_rechecked": n})
@@ -669,9 +682,9 @@ def _rows(ctx: Ctx, b: BillBatch, kind: str, bills: list[Bill]) -> list[dict]:
     if kind == "bills":
         vendors = {v.id: v for v in ctx.db.scalars(select(Vendor).where(Vendor.org_id == b.org_id))}
         tds = {t.id: t for t in ctx.db.scalars(select(TdsTax).where(TdsTax.org_id == b.org_id))}
-        return zb.bill_rows(bills, vendors, accounts, tds=tds)
+        return zb.bill_rows(bills, vendors, accounts, tds=tds, gst_cost=bool(bills) and service.gst_cost(ctx.db, bills[0]))
     paid = {d.id: d for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == b.org_id))}
-    return zb.expense_rows(bills, accounts, paid)
+    return zb.expense_rows(bills, accounts, paid, gst_cost=bool(bills) and service.gst_cost(ctx.db, bills[0]))
 
 
 @router.get("/bill-batches/{bid}/export-preview")

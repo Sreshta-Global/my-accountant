@@ -70,6 +70,7 @@ class Client(Base):
     gstin: Mapped[str | None] = mapped_column(String(20))
     pan: Mapped[str | None] = mapped_column(String(12))
     state: Mapped[str | None] = mapped_column(String(60))
+    gst_unregistered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # not registered under GST: no GSTIN, no ITC
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     orgs: Mapped[list["Org"]] = relationship(back_populates="client", order_by="Org.id")

@@ -85,9 +85,10 @@ def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
     own = own_gstins(db, b.client_id)
     others = other_companies(db, b.client_id)
     vendors = db.scalars(select(Vendor).where(Vendor.org_id == b.org_id, Vendor.is_active)).all()
+    unreg = company_ctx(db, b.client_id, org)[4]
     for bill, ex in results:
         apply_extracted(bill, ex, buyer, vendors, others)
-        set_company_check(bill, own, others, buyer_names, others_named)
+        set_company_check(bill, own, others, buyer_names, others_named, unreg)
     progress(90, "Proposing vendors and accounts")
     db.flush()
     suggest_all(db, b)
@@ -304,7 +305,7 @@ def _norm_name(s: str) -> str:
 def names_on(text: str, names: list[str]) -> bool:
     """Is one of these company names printed on the bill (ignoring Pvt Ltd, LLP and punctuation)?"""
     t = " " + _norm_name(text) + " "
-    return any(len(n.split()) >= 2 and f" {n} " in t for n in (_norm_name(x) for x in names))
+    return any((len(n.split()) >= 2 or len(n) >= 6) and f" {n} " in t for n in (_norm_name(x) for x in names))
 
 
 def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Vendor], others: dict | None = None) -> None:
@@ -346,51 +347,66 @@ def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Ve
 
 
 def set_company_check(bill: Bill, own: set[str], others: dict, own_names: list[str] | None = None,
-                      others_named: dict[int, list[str]] | None = None) -> None:
-    """Hold a bill that is made out to another company until someone decides: another buyer GSTIN than the company's,
-    or (with no buyer GSTIN to go by) another of the firm's companies named on it and not this one."""
+                      others_named: dict[int, list[str]] | None = None, unregistered: bool = False) -> None:
+    """Hold a bill that is made out to another company until someone decides:
+      - another buyer GSTIN than the company's;
+      - for a company not registered under GST (no GSTIN of its own), any buyer GSTIN, unless the bill names this company;
+      - with no buyer GSTIN to go by, another of the firm's companies named on it and not this one.
+    A company not registered under GST whose name isn't seen on the bill gets a note (not a hold): many receipts carry no buyer."""
     ext = dict(bill.extracted or {})
     kept = bool((ext.get("company_check") or {}).get("kept"))
     ext.pop("company_check", None)
+    ext.pop("company_note", None)
     if bill.source == "gstr2b":
         bill.extracted = ext
         return
     gstins = [g for g in ext.get("gstins") or [] if isinstance(g, str)]
     rest = [g for g in gstins if g != bill.vendor_gstin]
     own_g = sorted(own)[0] if own else None
+    text = (bill.raw_text or "")[:6000]
+    mine_named = bool(text) and names_on(text, own_names or [])
     cc = None
     if own and rest and not (set(gstins) & own):
         g = next((x for x in rest if x in others), rest[0])
         o = others.get(g)
         cc = {"buyer_gstin": g, "client_id": o[0] if o else None, "client_name": o[1] if o else None}
-    elif not (own and set(gstins) & own) and others_named and bill.raw_text:
-        text = bill.raw_text[:6000]
-        if not names_on(text, own_names or []):
-            seller = {cid for g, (cid, _) in others.items() if g == bill.vendor_gstin}  # a company of the firm selling to this one
-            hit = next((cid for cid, names in others_named.items() if cid not in seller and names_on(text, names)
-                        and not names_on(bill.supplier_name or "", names)), None)
-            if hit is not None:
-                gst = next((g for g, (cid, _) in others.items() if cid == hit and g in rest), None)
-                cc = {"buyer_gstin": gst, "client_id": hit, "client_name": others_named[hit][0] if others_named[hit] else None, "by_name": True}
-                name = next((n for n in others_named[hit] if names_on(text, [n])), None)
-                if name:
-                    cc["client_name"] = name
+    elif unregistered and rest and not mine_named:
+        g = next((x for x in rest if x in others), rest[0])
+        o = others.get(g)
+        cc = {"buyer_gstin": g, "client_id": o[0] if o else None, "client_name": o[1] if o else None, "unregistered": True}
+    elif not (own and set(gstins) & own) and others_named and text and not mine_named:
+        seller = {cid for g, (cid, _) in others.items() if g == bill.vendor_gstin}  # a company of the firm selling to this one
+        hit = next((cid for cid, names in others_named.items() if cid not in seller and names_on(text, names)
+                    and not names_on(bill.supplier_name or "", names)), None)
+        if hit is not None:
+            gst = next((g for g, (cid, _) in others.items() if cid == hit and g in rest), None)
+            cc = {"buyer_gstin": gst, "client_id": hit, "client_name": others_named[hit][0] if others_named[hit] else None, "by_name": True}
+            name = next((n for n in others_named[hit] if names_on(text, [n])), None)
+            if name:
+                cc["client_name"] = name
     if cc:
         ext["company_check"] = {**cc, "own_gstin": own_g, "kept": kept}
+    elif unregistered and text and not mine_named:
+        ext["company_note"] = (f"{(own_names or ['This company'])[0]}'s name isn't seen on this bill; check it is made out to "
+                               "this company before approving")
     bill.extracted = ext
+
+
+def company_ctx(db: Session, client_id: int, org: Org | None) -> tuple:
+    """(own GSTINs, other companies by GSTIN, own names, other companies' names, not registered under GST) for the company check."""
+    c = db.get(Client, client_id)
+    names = [n for n in (company_name(org.name) if org else None, c.name if c else None) if n]
+    return own_gstins(db, client_id), other_companies(db, client_id), names, other_company_names(db, client_id), \
+        bool(c and c.gst_unregistered and not own_gstins(db, client_id))
 
 
 def recheck_companies(db: Session) -> int:
     """After a company's GSTIN is entered: check every bill under review again (this company's and the others')."""
-    clients = {c.id: c for c in db.scalars(select(Client))}
     n = 0
     for b in db.scalars(select(BillBatch).where(BillBatch.status == "ready", BillBatch.source == "files")):
-        own, others = own_gstins(db, b.client_id), other_companies(db, b.client_id)
-        org, c = db.get(Org, b.org_id), clients.get(b.client_id)
-        names = [n for n in (company_name(org.name) if org else None, c.name if c else None) if n]
-        named = other_company_names(db, b.client_id)
+        own, others, names, named, unreg = company_ctx(db, b.client_id, db.get(Org, b.org_id))
         for bill in db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft")):
-            set_company_check(bill, own, others, names, named)
+            set_company_check(bill, own, others, names, named, unreg)
             n += 1
         b.stats = {**(b.stats or {}), "buyer_gstins": sorted(own)}
         stats(db, b)
@@ -743,9 +759,17 @@ def buyer_state(db: Session, bill: Bill) -> str | None:
     return states.pop() if len(states) == 1 else None
 
 
+def gst_cost(db: Session, bill: Bill) -> bool:
+    """The company is not registered under GST: it can't take the input tax, so GST is part of what the bill costs."""
+    c = db.get(Client, bill.client_id)
+    return bool(c and c.gst_unregistered and not (c.gstin or "").strip())
+
+
 def gst_problems(db: Session, bill: Bill) -> list[str]:
     """What Zoho would refuse: IGST within one state (or CGST+SGST across states), GST from an unregistered vendor."""
     out = []
+    if gst_cost(db, bill):
+        return out
     taxed = any((to_dec(ln.get("rate")) or 0) > 0 for ln in bill.lines or [])
     seller, buyer = (bill.vendor_gstin or "")[:2], buyer_state(db, bill)
     if taxed and seller and buyer and bool(bill.inter_state) != (seller != buyer):
@@ -781,14 +805,19 @@ def problems(db: Session, bill: Bill) -> list[str]:
     org = db.get(Org, bill.org_id)
     here = company_name(org.name) if org else "this company"
     if cc:
-        if cc.get("buyer_gstin"):
+        if cc.get("unregistered"):
+            who = f" ({cc['client_name']})" if cc.get("client_name") else ""
+            out.append(f"This bill is made out to GSTIN {cc['buyer_gstin']}{who}, but {here} is not registered under GST and its name "
+                       "isn't on the bill: move it to the right company, keep it here, or skip it")
+        elif cc.get("buyer_gstin"):
             who = f" ({cc['client_name']})" if cc.get("client_name") else ""
             mine = f" (GSTIN {cc['own_gstin']})" if cc.get("own_gstin") else ""
             out.append(f"This bill is made out to GSTIN {cc['buyer_gstin']}{who}, not to {here}{mine}: move it to the right company, "
                        "keep it here, or skip it")
         else:
             out.append(f"This bill names {cc.get('client_name')}, not {here}: move it to the right company, keep it here, or skip it")
-    if bill.source != "gstr2b" and not own_gstins(db, bill.client_id):
+    client = db.get(Client, bill.client_id)
+    if bill.source != "gstr2b" and not own_gstins(db, bill.client_id) and not (client and client.gst_unregistered):
         out.append(f"{here} has no GSTIN entered, so the app can't tell whether this bill is made out to it. "
                    "Enter the GSTIN at the top of this page")
     accs = {line_account(bill, ln) for ln in bill.lines or []} or {bill.account_id}
@@ -857,10 +886,8 @@ def move_bill(db: Session, bill: Bill, src: BillBatch, org: Org, user_id: int | 
     bill.extracted = {**(bill.extracted or {}), "moved_from": {"org_id": src.org_id, "org": src_org.name if src_org else None,
                                                                "batch_id": src.id, "batch": src.name}}
     bill.warnings = [w for w in bill.warnings or [] if "'s Zoho as bill" not in w] + [f"Moved here from {src_org.name if src_org else 'another company'}"]
-    own = own_gstins(db, org.client_id)
-    c = db.get(Client, org.client_id)
-    set_company_check(bill, own, other_companies(db, org.client_id), [n for n in (company_name(org.name), c.name if c else None) if n],
-                      other_company_names(db, org.client_id))
+    own, others, names, named, unreg = company_ctx(db, org.client_id, org)
+    set_company_check(bill, own, others, names, named, unreg)
     if bill.vendor_gstin and own:
         bill.inter_state = bill.vendor_gstin[:2] != sorted(own)[0][:2]
     db.flush()
