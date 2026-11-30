@@ -488,3 +488,11 @@ def test_ppe_schedule_movements():
     assert (car["label"], car["cur"]["add"], car["cur"]["ded"], car["cur"]["close"]) == ("Vehicles", 0, 500, 0)
     assert p["dep"]["cur"]["open"] == 200 and p["dep"]["cur"]["ded"] == 110 and p["dep"]["pri"]["add"] == 50
     assert p["net"]["cur"] == 60 and p["net"]["pri"] == 400 and p["prior_known"]
+
+
+def test_add_opening_keeps_ledgers_closed_during_the_year():
+    rows = [tbmod._row("Laptop", debit=Decimal(150))]
+    opening = [tbmod._row("Laptop", debit=Decimal(100)), tbmod._row("Old Car", debit=Decimal(500))]
+    tbmod.add_opening(rows, opening)
+    assert rows[0]["opening"] == "100.00"
+    assert rows[1]["name"] == "Old Car" and rows[1]["debit"] == "0.00" and rows[1]["opening"] == "500.00"

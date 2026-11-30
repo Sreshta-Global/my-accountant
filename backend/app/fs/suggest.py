@@ -61,7 +61,8 @@ WORDS: list[tuple[str, set[str] | None, str, str]] = [
     (r"copyright|patent|license|licence|franchise", {"fixed asset", "intangible asset"}, "int_gross", "intangible"),
     (r"\bland\b|\bplot\b|\bsite\b", {"fixed asset"}, "ppe_land", "land"),
     (r"building|flat|office premises|factory shed|\bshed\b", {"fixed asset"}, "ppe_building", "building"),
-    (r"computer|laptop|desktop|server|\bmac\b|macbook|ipad|tablet|monitor|printer|scanner|ups\b|\bcpu\b", {"fixed asset"},
+    (r"computer|laptop|desktop|server|\bmac\b|macbook|ipad|tablet|monitor|printer|scanner|ups\b|\bcpu\b|\bdell\b|lenovo|\bhp\b|"
+     r"thinkpad|optiplex|latitude|inspiron|vostro|router|\bvpn\b|firewall|switch|network|\bnas\b|hard ?disk|\bssd\b", {"fixed asset"},
      "ppe_computers", "computer"),
     (r"furniture|fixture|chair|table|desk|sofa|cupboard|almirah|cabinet|interior|partition|glass door|workstation|shelf|rack",
      {"fixed asset"}, "ppe_furniture", "furniture"),

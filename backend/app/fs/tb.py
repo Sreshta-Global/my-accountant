@@ -44,7 +44,7 @@ def amount(v: Any) -> Decimal | None:
 
 
 def _row(name, code=None, zoho_id=None, typ=None, group=None, debit=Decimal(0), credit=Decimal(0)) -> dict:
-    net = (debit or 0) - (credit or 0)
+    net = Decimal(debit or 0) - Decimal(credit or 0)
     return {"name": str(name).strip(), "code": (str(code).strip() or None) if code else None, "zoho_id": str(zoho_id) if zoho_id else None,
             "type": typ or None, "group": group or None,
             "debit": str(max(net, Decimal(0)).quantize(Q)), "credit": str(max(-net, Decimal(0)).quantize(Q))}
