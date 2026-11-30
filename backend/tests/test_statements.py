@@ -293,8 +293,10 @@ def test_excel_formulas_firm_t_in_lakhs(tmp_path):
     tr = [bs.cell(row=r, column=9).value for r in range(6, bs.max_row + 1) if bs.cell(row=r, column=7).value == "TOTAL"]
     assert tl and tr and round(tl[0], 4) == round(tr[0], 4)
     # capital schedule carries the profit from the P&L sheet
-    cap = wb["Sch 1"]
-    tot = [cap.cell(row=r, column=3).value for r in range(5, cap.max_row + 1) if cap.cell(row=r, column=1).value == "Total"]
+    cap = wb["Schedules"]  # all schedules stacked on one sheet
+    start = next(r for r in range(1, cap.max_row + 1) if str(cap.cell(row=r, column=1).value or "").startswith("Schedule 1:"))
+    tot = next(cap.cell(row=r, column=3).value for r in range(start, cap.max_row + 1)
+               if str(cap.cell(row=r, column=1).value or "").startswith("Total"))
     assert tot
 
 
@@ -396,7 +398,7 @@ def test_api_flow(c):
     x = c.get(f"/api/fs-sets/{sid}/excel", headers=admin)
     assert x.status_code == 200
     names = openpyxl.load_workbook(io.BytesIO(x.content)).sheetnames
-    assert names[:3] == ["Cover", "Balance Sheet", "Profit and Loss"] and "Trial Balance" in names and "Note 3" in names
+    assert names[:3] == ["Cover", "Balance Sheet", "Profit and Loss"] and "Trial Balance" in names and "Notes" in names
     # staff without Financial statements access sees nothing
     assert c.get(f"/api/fs-sets/{sid}", headers=staff).status_code == 403
     # settings and finalising

@@ -20,6 +20,7 @@ from decimal import Decimal
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.pagebreak import Break
 
 from app.fs.build import UNITS
 from app.fs.catalog import ENTITY_TYPES, SUBS, format_of
@@ -95,7 +96,7 @@ def _a4(ws) -> None:
     landscape only when the sheet is too wide to read in portrait, page numbers in the footer."""
     width = sum((ws.column_dimensions[get_column_letter(i)].width or 9) for i in range(1, ws.max_column + 1))
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
-    ws.page_setup.orientation = "landscape" if width > 140 else "portrait"
+    ws.page_setup.orientation = "landscape" if width > 100 else "portrait"
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
@@ -112,8 +113,29 @@ def _a4(ws) -> None:
     ws.oddFooter.right.text = "Page &P of &N"
 
 
-def _hdr(ws, row: int, values: list[str]) -> None:
-    for i, v in enumerate(values, start=1):
+PAGE_ROWS = 46  # rows of normal height on a portrait A4 page with these margins
+
+
+def _note_rows(sh: dict) -> int:
+    """About how many rows a note takes, to keep it on one page."""
+    n = 4
+    for hd in sh["heads"]:
+        n += 3 + len(hd["extras"])
+        for sb in hd["subs"]:
+            n += len(sb["ledgers"]) + (0 if len(sb["ledgers"]) == 1 else 2)
+    return n + len(sh["extras"])
+
+
+def _wrap(ws, *cols: int) -> None:
+    for col in cols:
+        for row in ws.iter_rows(min_col=col, max_col=col, min_row=4):
+            for c in row:
+                if isinstance(c.value, str):
+                    c.alignment = Alignment(wrap_text=True, vertical="bottom", horizontal=c.alignment.horizontal)
+
+
+def _hdr(ws, row: int, values: list[str], first_col: int = 1) -> None:
+    for i, v in enumerate(values, start=first_col):
         c = ws.cell(row=row, column=i, value=v)
         c.fill, c.font = HEAD, WHITE
         c.alignment = Alignment(wrap_text=True, vertical="center")
@@ -134,6 +156,8 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
     B = Book()
     note_word = "Schedule" if fmt == "firm" else "Note"
     sheet_of = {sh["code"]: f"{'Sch' if fmt == 'firm' else 'Note'} {sh['no']}" for sh in result["schedules"]}
+    notes_name = "Schedules" if fmt == "firm" else "Notes"
+    link_of: dict[str, str] = {}  # schedule code -> "#'Notes'!A12", filled as the notes are laid out
 
     # ---- cover ----
     cv = B.sheet("Cover", first=True)
@@ -151,11 +175,13 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         cv.cell(row=i, column=2, value=v)
     r0 = len(rows) + 4
     cv.cell(row=r0, column=1, value="Contents").font = BOLD
-    contents = ["Balance Sheet", "Profit and Loss"] + [sheet_of[sh["code"]] for sh in result["schedules"]] + ["Trial Balance", "Adjustments"]
-    titles = {sheet_of[sh["code"]]: sh["title"] for sh in result["schedules"]}
+    contents = ["Balance Sheet", "Profit and Loss"] + [sh["code"] for sh in result["schedules"]] + ["Trial Balance", "Adjustments"]
+    titles = {sh["code"]: sh["title"] for sh in result["schedules"]}
+    cover_links = []
     for i, name in enumerate(contents, start=r0 + 1):
-        c = cv.cell(row=i, column=1, value=name)
-        c.hyperlink, c.font = f"#{_q(name)}!A1", LINK
+        c = cv.cell(row=i, column=1, value=sheet_of.get(name, name))
+        c.font = LINK
+        cover_links.append((c, name))
         cv.cell(row=i, column=2, value=titles.get(name, ""))
     w = result.get("warnings") or []
     if w:
@@ -164,12 +190,15 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         for j, t in enumerate(w, start=r + 1):
             cv.cell(row=j, column=1, value="•")
             cv.cell(row=j, column=2, value=t).alignment = Alignment(wrap_text=True)
-    _widths(cv, [22, 100])
+    _widths(cv, [22, 66])
+    for row in cv.iter_rows(min_col=2, max_col=2):
+        for c in row:
+            c.alignment = Alignment(wrap_text=True, vertical="top")
 
     # sheet order: statements first, then notes, then the TB
     bs_ws = B.sheet("Balance Sheet")
     pl_ws = B.sheet("Profit and Loss")
-    note_ws = {code: B.sheet(name) for code, name in sheet_of.items()}
+    nws = B.sheet(notes_name)  # every note on one sheet, stacked, so several share an A4 page
     tb_ws = B.sheet("Trial Balance")
     adj_ws = B.sheet("Adjustments")
 
@@ -212,7 +241,8 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         c.number_format, c.font, c.border = NUM, BOLD, TOTAL
     tb_ws.freeze_panes = "B4"
     tb_ws.auto_filter.ref = f"A3:M{max(last, 4)}"
-    _widths(tb_ws, [44, 10, 22, 48, 36, 15, 15, 14, 14, 17, 15, 15, 17])
+    _widths(tb_ws, [36, 8, 14, 30, 24, 14, 14, 13, 13, 15, 14, 14, 15])
+    _wrap(tb_ws, 1, 4, 5)
 
     def ledger_formula(key: str, sign: int, col: str) -> str:
         rr = tb_row.get(key)
@@ -242,15 +272,31 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
     _widths(adj_ws, [8, 13, 60, 44, 15, 15])
 
     # ---- notes / schedules ----
+    ws = nws
+    ws["A1"] = client_name
+    ws["A1"].font = TITLE
+    ws["A2"] = f"{'Schedules' if fmt == 'firm' else 'Notes to the financial statements'} for the year ended {cur_label}"
+    ws["A2"].font = BOLD
+    ws["A3"] = f"(Amounts in {UNITS.get(unit, '₹')})"
+    r = 5
+    page_top = 1
     for sh in result["schedules"]:
-        ws = note_ws[sh["code"]]
-        ws["A1"] = f"{note_word} {sh['no']}: {sh['title']}"
-        ws["A1"].font = TITLE
-        back = ws.cell(row=2, column=1, value="Back to the statements")
+        size = _note_rows(sh)
+        if r > page_top and r - page_top + size > PAGE_ROWS and size <= PAGE_ROWS:
+            ws.row_breaks.append(Break(id=r - 1))  # start this note on a fresh page rather than split it
+            page_top = r
+        while r - page_top >= PAGE_ROWS:
+            page_top += PAGE_ROWS
+        top = r
+        link_of[sh["code"]] = f"#{_q(ws.title)}!A{top}"
+        ws.cell(row=r, column=1, value=f"{note_word} {sh['no']}: {sh['title']}").font = BOLD
+        back = ws.cell(row=r, column=3, value="Back to statement")
         back.hyperlink, back.font = f"#{_q('Balance Sheet' if sh.get('nature') == 'bs' else 'Profit and Loss')}!A1", LINK
-        _hdr(ws, 4, ["Particulars", "", f"As at {cur_label}" if sh.get("nature") == "bs" else pl_cur,
-                     f"As at {pri_label}" if sh.get("nature") == "bs" else pl_pri])
-        r = 5
+        ws.merge_cells(start_row=r, start_column=3, end_row=r, end_column=4)
+        back.alignment = Alignment(horizontal="right")
+        _hdr(ws, r + 1, ["Particulars", "", f"As at {cur_label}" if sh.get("nature") == "bs" else pl_cur,
+                         f"As at {pri_label}" if sh.get("nature") == "bs" else pl_pri], first_col=1)
+        r += 2
         head_cells = []
         multi = len([h for h in sh["heads"] if h["subs"] or h["extras"] or Decimal(h["cur"]) or Decimal(h["pri"])]) > 1 or sh["extras"]
         for hd in sh["heads"]:
@@ -321,8 +367,11 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         else:
             for col, ci in (("cur", 3), ("pri", 4)):
                 B.define(f"sched:{sh['code']}:{col}", ws, head_cells[-1], ci)
-        _widths(ws, [70, 5, 20, 20])
-        ws.freeze_panes = "A5"
+        r += 2  # a gap before the next note
+    _widths(ws, [54, 4, 16, 16])
+    _wrap(ws, 1)
+    for c, name in cover_links:
+        c.hyperlink = link_of.get(name) or f"#{_q(name)}!A1"
 
     # stock and profit symbols used by the notes and statements
     calc = result["calc"]
@@ -340,9 +389,9 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
 
     # ---- statements ----
     st = result["statements"]
-    _statement(B, bs_ws, st["bs"], client_name, "Balance Sheet", f"As at {cur_label}", f"As at {pri_label}", sheet_of, note_word, unit,
+    _statement(B, bs_ws, st["bs"], client_name, "Balance Sheet", f"As at {cur_label}", f"As at {pri_label}", link_of, note_word, unit,
                f"as at {cur_label}")
-    _statement(B, pl_ws, st["pl"], client_name, st["pl"]["title"], pl_cur, pl_pri, sheet_of, note_word, unit,
+    _statement(B, pl_ws, st["pl"], client_name, st["pl"]["title"], pl_cur, pl_pri, link_of, note_word, unit,
                f"for the year ended {cur_label}")
     return B.save()
 
@@ -357,14 +406,17 @@ def _statement(B: Book, ws, stmt: dict, client: str, title: str, cur_h: str, pri
     if stmt["layout"] == "vertical":
         _hdr(ws, 5, ["", "Particulars", note_word, cur_h, pri_h])
         _rows(B, ws, stmt["rows"], start=6, cols=(1, 2, 3, 4, 5), sheet_of=sheet_of, name=stmt.get("title", title))
-        _widths(ws, [7, 70, 10, 20, 20])
+        _widths(ws, [5, 50, 7, 16, 16])
+        _wrap(ws, 2)
     else:
         _hdr(ws, 5, [pri_h, stmt["left_title"], note_word[:3] + ".", cur_h, "", pri_h, stmt["right_title"], note_word[:3] + ".", cur_h])
         ws.cell(row=5, column=5).fill = PatternFill(fill_type=None)
         left, right = _align(stmt["left"], stmt["right"])
         _rows(B, ws, left, start=6, cols=(None, 2, 3, 4, 1), sheet_of=sheet_of, name="L", tform=True)
         _rows(B, ws, right, start=6, cols=(None, 7, 8, 9, 6), sheet_of=sheet_of, name="R", tform=True)
-        _widths(ws, [16, 48, 6, 16, 2, 16, 48, 6, 16])
+        _widths(ws, [13, 32, 5, 14, 1, 13, 32, 5, 14])
+        _wrap(ws, 2)
+        _wrap(ws, 7)
     ws.freeze_panes = "A6"
 
 
@@ -414,7 +466,7 @@ def _rows(B: Book, ws, rows: list, start: int, cols: tuple, sheet_of: dict, name
             continue
         if r.get("note") and r.get("sched") in sheet_of:
             n = ws.cell(row=rr, column=c_note, value=r["note"])
-            n.hyperlink, n.font = f"#{_q(sheet_of[r['sched']])}!A1", LINK
+            n.hyperlink, n.font = sheet_of[r["sched"]], LINK
             n.alignment = Alignment(horizontal="center")
         for col, ci in (("cur", c_cur), ("pri", c_pri)):
             L = get_column_letter(ci)
