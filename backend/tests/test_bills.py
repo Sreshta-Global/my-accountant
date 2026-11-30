@@ -304,6 +304,7 @@ def test_edit_validate_approve(c, admin, staff, ctx, batch):
     assert by["cafe.jpg"]["status"] == "approved" and by["hosting.csv"]["status"] == "approved"
 
 
+@pytest.mark.skipif(not HAS_OCR, reason="Tesseract not installed: the printer bill is a scan")
 def test_learning_proposes_next_time(c, staff, ctx, batch):
     # A new batch with the printer bill: once approved with a vendor-less mapping, the account is remembered by GSTIN
     _, by = _review(c, staff, batch)
