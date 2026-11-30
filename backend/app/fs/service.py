@@ -183,8 +183,9 @@ def pull_zoho(db: Session, org: Org, f: date, t: date) -> tuple[list[dict], list
         d = z.get("/reports/trialbalance", from_date=f.isoformat(), to_date=t.isoformat(), cash_based="false")
     except ZohoError as e:
         if e.status in (401, 403) or e.code in (57, 14):
-            raise ZohoError("Zoho did not let this sign-in read the Trial Balance report. Upload Zoho's Trial Balance export "
-                            "instead (Reports › Trial Balance › Export as XLSX).", e.status, e.code) from None
+            raise ZohoError("Zoho did not let this sign-in read the Trial Balance report. In Admin › Zoho Books click "
+                            "Sign in again for this Zoho account and Accept, so the app may read reports; or upload Zoho's "
+                            "Trial Balance export instead (Reports › Trial Balance › Export as XLSX).", e.status, e.code) from None
         if e.status == 404:
             raise ZohoError("Zoho's API did not offer the Trial Balance report for this organization. Upload Zoho's Trial "
                             "Balance export instead (Reports › Trial Balance › Export as XLSX).", e.status, e.code) from None

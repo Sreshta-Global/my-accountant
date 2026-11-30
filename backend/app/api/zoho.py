@@ -104,8 +104,10 @@ def _orgs_of(o: list[dict]) -> list[dict]:
 
 
 SCOPE_LABELS = {"ZohoBooks.contacts.CREATE": "create vendors and customers", "ZohoBooks.invoices.CREATE": "create sales invoices",
-                "ZohoBooks.creditnotes.READ": "read credit notes", "ZohoBooks.debitnotes.READ": "read vendor credits"}
-LATER = {"ZohoBooks.contacts.CREATE", "ZohoBooks.invoices.CREATE", "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ"}
+                "ZohoBooks.creditnotes.READ": "read credit notes", "ZohoBooks.debitnotes.READ": "read vendor credits",
+                "ZohoBooks.reports.READ": "read reports (the trial balance)"}
+LATER = {"ZohoBooks.contacts.CREATE", "ZohoBooks.invoices.CREATE", "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ",
+         "ZohoBooks.reports.READ"}
 
 
 def missing_scopes(login: ZohoLogin) -> list[str]:
