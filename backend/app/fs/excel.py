@@ -82,10 +82,34 @@ class Book:
 
     def save(self) -> bytes:
         self.resolve()
+        for ws in self.wb.worksheets:
+            _a4(ws)
         self.wb.calculation.fullCalcOnLoad = True
         buf = io.BytesIO()
         self.wb.save(buf)
         return buf.getvalue()
+
+
+def _a4(ws) -> None:
+    """Every sheet prints on A4: one page wide (as many pages tall as needed), heading rows repeated on each page,
+    landscape only when the sheet is too wide to read in portrait, page numbers in the footer."""
+    width = sum((ws.column_dimensions[get_column_letter(i)].width or 9) for i in range(1, ws.max_column + 1))
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.orientation = "landscape" if width > 140 else "portrait"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_options.horizontalCentered = True
+    ws.page_margins.left = ws.page_margins.right = 0.5
+    ws.page_margins.top = ws.page_margins.bottom = 0.6
+    ws.page_margins.header = ws.page_margins.footer = 0.3
+    if ws.freeze_panes:
+        top = int("".join(ch for ch in ws.freeze_panes if ch.isdigit()) or 1) - 1
+        if top >= 1:
+            ws.print_title_rows = f"1:{top}"
+    ws.print_area = f"A1:{get_column_letter(max(ws.max_column, 1))}{max(ws.max_row, 1)}"
+    ws.oddFooter.left.text = "&A"
+    ws.oddFooter.right.text = "Page &P of &N"
 
 
 def _hdr(ws, row: int, values: list[str]) -> None:

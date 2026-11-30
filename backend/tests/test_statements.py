@@ -250,6 +250,17 @@ def test_excel_formulas_llp(tmp_path):
     assert note.hyperlink and "Note" in note.hyperlink.location if note.hyperlink.location else "Note" in note.hyperlink.target
 
 
+def test_excel_prints_on_a4():
+    data, _ = _workbook("llp", "llp", "vertical")
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    for ws in wb.worksheets:
+        assert str(ws.page_setup.paperSize) == ws.PAPERSIZE_A4, ws.title
+        assert ws.page_setup.fitToWidth == 1 and ws.page_setup.fitToHeight == 0 and ws.sheet_properties.pageSetUpPr.fitToPage
+    assert wb["Balance Sheet"].page_setup.orientation == "portrait"
+    assert wb["Trial Balance"].page_setup.orientation == "landscape"
+    assert wb["Balance Sheet"].print_title_rows == "$1:$5"
+
+
 @pytest.mark.skipif(not shutil.which("soffice"), reason="LibreOffice not installed")
 def test_excel_formulas_firm_t_in_lakhs(tmp_path):
     data, res = _workbook("firm", "partnership", "t", unit=100000)
