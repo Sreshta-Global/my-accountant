@@ -71,7 +71,7 @@ def ledgers(db: Session, s: FsSet, fmt: str, entity_type: str | None) -> list[di
         if k not in out:
             a = chart.get(k)
             out[k] = {"key": k, "name": row_name.strip(), "code": (row or {}).get("code") or (a.code if a else None),
-                      "type": (row or {}).get("type") or (a.account_type if a else None), "group": (row or {}).get("group"),
+                      "type": (a.account_type if a else None) or (row or {}).get("type"), "group": (row or {}).get("group"),
                       "zoho_id": (row or {}).get("zoho_id") or (a.external_account_id if a else None),
                       "in_coa": (a is not None) if chart else None,
                       "tb": Z, "adj": Z, "cur": Z, "pri": Z, "tb_debit": Z, "tb_credit": Z, "pri_debit": Z, "pri_credit": Z}

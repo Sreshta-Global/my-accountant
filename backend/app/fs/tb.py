@@ -124,7 +124,7 @@ def read_export(path: Path) -> tuple[list[dict], list[str], dict]:
 # ---- the Zoho Trial Balance report (API) -------------------------------------------------------
 _NAME_KEYS = ("account_name", "name", "account")
 _ID_KEYS = ("account_id",)
-_PAIRS = (("net_debit", "net_credit"), ("closing_debit", "closing_credit"), ("debit_total", "credit_total"),
+_PAIRS = (("net_debit_total", "net_credit_total"), ("net_debit", "net_credit"), ("closing_debit", "closing_credit"), ("debit_total", "credit_total"),
           ("total_debit", "total_credit"), ("debit", "credit"), ("debit_amount", "credit_amount"))
 _BAL_KEYS = ("net_balance", "closing_balance", "balance")
 
@@ -167,9 +167,11 @@ def read_report(data: dict) -> tuple[list[dict], list[str]]:
         kids = _children(node)
         here_name = next((node.get(k) for k in _NAME_KEYS if isinstance(node.get(k), str) and node.get(k)), None)
         child_accounts = any(_is_account(k) or _children(k) for k in kids)
-        if _is_account(node) and not child_accounts:
+        if _is_account(node) and (node.get("account_id") or not child_accounts):
+            # a real ledger (Zoho gives it an id); its sub-accounts, if any, are walked below as ledgers of their own
             found.append((node, group, typ))
-            return
+            if not child_accounts:
+                return
         for v in node.values():
             if isinstance(v, (list, dict)):
                 walk(v, here_name or group, node.get("account_type") or typ)

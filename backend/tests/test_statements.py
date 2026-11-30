@@ -170,6 +170,24 @@ def test_read_report():
         ("11", "HDFC Bank", "1500.50", "0.00"), ("12", "Cash", "200.00", "0.00"), ("21", "Capital", "0.00", "1700.50")]
 
 
+
+def test_read_report_zoho_shape():
+    """The layout Zoho Books actually sends: a Total node, then groups, then ledgers with net_*_total and "" for nil."""
+    led = lambda i, n, dr, cr, **k: {"account_id": i, "name": n, "account_code": "", "depth": 1, "is_child_present": False,
+                                     "values": [{"value": 1}], "previous_values": [], "net_debit_total": dr,
+                                     "net_credit_total": cr, "net_debit_total_sub_account": dr, **k}
+    data = {"code": 0, "message": "success", "page_context": {"as_of_date": "2026-03-31"}, "trialbalance": [
+        {"name": "Total", "net_debit_total": 1700.5, "net_credit_total": 1700.5, "values": [{"value": 0}], "account_transactions": [
+            {"name": "Assets", "account_type": "asset", "net_debit_total": 1700.5, "net_credit_total": "", "account_transactions": [
+                led("11", "HDFC Bank", 1500.5, ""), led("12", "Cash", "200.00", "")]},
+            {"name": "Equities", "account_type": "equity", "net_debit_total": "", "net_credit_total": 1700.5,
+             "account_transactions": [led("21", "Capital", "", "1,700.50")]}]}]}
+    rows, warnings = tbmod.read_report(data)
+    assert not warnings
+    assert [(r["zoho_id"], r["name"], r["debit"], r["credit"], r["group"]) for r in rows] == [
+        ("11", "HDFC Bank", "1500.50", "0.00", "Assets"), ("12", "Cash", "200.00", "0.00", "Assets"),
+        ("21", "Capital", "0.00", "1700.50", "Equities")]
+
 # ---- the workbook: LibreOffice recalculates it, and every figure must match the screen -------------------------------
 def _recalc(data: bytes, tmp_path):
     src = tmp_path / "in.xlsx"
