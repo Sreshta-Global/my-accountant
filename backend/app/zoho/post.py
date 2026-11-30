@@ -310,6 +310,17 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
 
 
 # ---- executing -------------------------------------------------------------------------
+def plain_error(msg: str, it) -> str:
+    """Zoho's refusals that need a word of explanation."""
+    low = msg.lower()
+    if "already been created for this vendor" in low or ("already exists" in low and "bill" in low):
+        return ("Zoho already has a bill with this number for this vendor (entered there directly, or posted before). "
+                "Set this bill aside, or if it is a different bill, correct its number. Zoho said: " + msg)
+    if "invoice number already exists" in low or ("already exists" in low and "invoice" in low):
+        return "Zoho already has an invoice with this number. Set it aside, or correct the number. Zoho said: " + msg
+    return msg
+
+
 def _zoho_id(d: dict) -> str | None:
     for k, idk in (("customerpayment", "payment_id"), ("vendorpayment", "payment_id"), ("expense", "expense_id"),
                    ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id"), ("invoice", "invoice_id")):
@@ -344,6 +355,7 @@ def execute(db: Session, z: ZohoClient, items: list[Item], *, user: User, client
         try:
             d = z.post(it.path, it.body, params=it.params) if it.params else z.post(it.path, it.body)
         except ZohoError as e:
+            e = ZohoError(plain_error(str(e), it), e.status, e.code)
             rec.status, rec.error = "failed", str(e)[:2000]
             audit(db, user, "zoho.post_failed", it.entity_type, it.entity_id, client_id=client_id, org_id=org_id,
                   after={"action": it.action, "error": rec.error})

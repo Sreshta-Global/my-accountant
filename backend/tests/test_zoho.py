@@ -492,6 +492,21 @@ def test_bills_post_with_attachment(c, admin, staff, org, zoho):
     assert c.post(f"/api/bills/{h['id']}/reopen", headers=admin).status_code == 409
     assert c.post(f"/api/bills/{h['id']}/skip", headers=admin).status_code == 409
     assert c.post(f"/api/bill-batches/{b['id']}/export", headers=admin, json={"kind": "bills", "format": "csv"}).status_code == 400
+    # a bill Zoho already has is set aside when the files are read, not refused at posting
+    again = c.post(f"/api/clients/{cid}/bill-batches", headers=staff, data={"org_id": str(o), "name": "Again"},
+                   files=[("files", ("hosting copy.csv", SHEET_BILL.encode(), "text/csv"))])
+    b2 = wait(c, staff, f"/api/bill-batches/{again.json()['id']}")
+    (x,) = c.get(f"/api/bill-batches/{b2['id']}/review", headers=staff).json()["bills"]
+    assert x["status"] == "skipped" and any("Already in Zoho as bill CH-2026-889" in w for w in x["warnings"]), x
+    assert b2["stats"]["in_zoho"] == 1
+
+
+def test_plain_zoho_errors():
+    from app.zoho.post import plain_error
+
+    assert plain_error("A bill with this number has already been created for this vendor. Please check and try again.", None) \
+        .startswith("Zoho already has a bill with this number for this vendor")
+    assert plain_error("Something else", None) == "Something else"
 
 
 def test_delete_review_and_gst_checks(c, admin, staff, org, zoho):

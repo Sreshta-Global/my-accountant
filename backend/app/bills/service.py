@@ -76,6 +76,8 @@ def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
     suggest_all(db, b)
     _with_history(db, b)
     mark_duplicates(db, b)
+    progress(95, "Checking which bills Zoho already has")
+    in_zoho_check(db, b, [bill for bill, _ in results if bill.status != "skipped" and bill.bill_no])
     return stats(db, b)
 
 
@@ -176,7 +178,7 @@ def read_2b(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
 
 
 def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
-    """Set aside invoices Zoho already has a bill for (same vendor and bill number). They can be brought back."""
+    """Set aside bills Zoho already has (same vendor and bill number). They can be brought back."""
     from app.zoho.client import ZohoError
     from app.zoho.connection import client_for
 
@@ -185,7 +187,7 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
     try:
         zc = client_for(db, b.org_id)
     except ZohoError:
-        b.stats = {**b.stats, "zoho_check": "This org isn't linked to Zoho, so the 2B wasn't checked against Zoho's bills"}
+        b.stats = {**b.stats, "zoho_check": "This org isn't linked to Zoho, so the bills weren't checked against Zoho's bills"}
         return
     dates = [x.bill_date for x in bills if x.bill_date]
     params = {"date_start": min(dates).isoformat(), "date_end": max(dates).isoformat()} if dates else {}
@@ -201,13 +203,17 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
         by_no.setdefault(norm_no(z.get("bill_number")), []).append(z)
     vendors = db.scalars(select(Vendor).where(Vendor.org_id == b.org_id)).all()
     contact_ids: dict[str, set[str]] = {}
+    by_id = {v.id: v for v in vendors}
     for v in vendors:
         if v.gstin and v.external_contact_id:
             contact_ids.setdefault(v.gstin, set()).add(str(v.external_contact_id))
     n = 0
     for bill in bills:
         for z in by_no.get(norm_no(bill.bill_no), []) if norm_no(bill.bill_no) else []:
-            ids = contact_ids.get(bill.vendor_gstin or "", set())
+            ids = set(contact_ids.get(bill.vendor_gstin or "", set()))
+            v = by_id.get(bill.vendor_id) if bill.vendor_id else None
+            if v is not None and v.external_contact_id:
+                ids.add(str(v.external_contact_id))
             same_vendor = str(z.get("vendor_id") or "") in ids if ids else \
                 fuzz.token_sort_ratio(party_key(bill.supplier_name), party_key(z.get("vendor_name") or "")) >= 85
             if same_vendor:
