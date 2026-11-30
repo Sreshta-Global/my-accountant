@@ -551,7 +551,7 @@ def stats(db: Session, b: BillBatch) -> dict:
     out = {"bills": len(bills), "draft": st["draft"], "approved": st["approved"], "skipped": st["skipped"], "exported": st["exported"], "posted": st["posted"],
            "read_good": q["good"], "read_partial": q["partial"], "unread": q["unread"],
            "duplicates": sum(1 for x in bills if x.duplicate_of and x.status != "skipped"),
-           "total": money(sum((x.total or Decimal(0)) for x in bills if x.status != "skipped"))}
+           "total": money(sum(((x.total or Decimal(0)) for x in bills if x.status != "skipped"), Decimal(0)))}
     b.stats = {**(b.stats or {}), **out}
     return out
 

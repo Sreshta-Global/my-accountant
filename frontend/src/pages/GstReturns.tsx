@@ -31,6 +31,13 @@ const MON = ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan
 function fyNow() { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1 }
 const fyLabel = (y: number) => `${y}-${String(y + 1).slice(2)}`
 const months = (y: number) => MON.map((m, i) => ({ p: `${i >= 9 ? y + 1 : y}-${String(((i + 3) % 12) + 1).padStart(2, '0')}`, m }))
+function summary(added: FileT[]) {
+  const by: Record<string, number> = {}
+  for (const f of added) if (f.fy) { const k = `${f.fy}|${f.kind}`; by[k] = (by[k] ?? 0) + 1 }
+  const fys = [...new Set(Object.keys(by).map((k) => k.split('|')[0]))].sort().reverse()
+  if (!fys.length) return ''
+  return ': ' + fys.map((y) => KINDS.filter(([k]) => by[`${y}|${k}`]).map(([k, l]) => `${by[`${y}|${k}`]} month${by[`${y}|${k}`] === 1 ? '' : 's'} of ${l}`).join(', ') + ` for FY ${y}`).join('; ')
+}
 const num = (v: number | null | undefined) => (v === null || v === undefined ? '' : money(v))
 
 function Status({ r }: { r: RecoT }) {
@@ -45,7 +52,7 @@ export function GstReturnsHome() {
   const qc = useQueryClient()
   const nav = useNavigate()
   const folder = useRef<HTMLInputElement>(null)
-  const [fy, setFy] = useState(fyNow() - 1)
+  const [pick, setPick] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ added: FileT[]; skipped: { filename: string; reason: string }[] } | null>(null)
   const [err, setErr] = useState('')
   const files = useQuery<FileT[]>({ queryKey: ['gst-returns', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/gst-returns`), enabled: !!org })
@@ -60,7 +67,12 @@ export function GstReturnsHome() {
       list.forEach((f) => form.append('files', f))
       return api<{ added: FileT[]; skipped: { filename: string; reason: string }[] }>(`/api/clients/${client!.id}/gst-returns`, { form })
     },
-    onSuccess: (r) => { setMsg(r); qc.invalidateQueries({ queryKey: ['gst-returns', org?.id] }) },
+    onSuccess: (r) => {
+      setMsg(r)
+      const ys = r.added.map((f) => (f.fy ? Number(f.fy.slice(0, 4)) : 0)).filter(Boolean)
+      if (ys.length) setPick(Math.max(...ys))
+      qc.invalidateQueries({ queryKey: ['gst-returns', org?.id] })
+    },
     onError: (e: Error) => setErr(e.message),
   })
   const remove = useMutation({
@@ -83,7 +95,11 @@ export function GstReturnsHome() {
     for (const f of files.data ?? []) if (!f.replaced && f.period) g[`${f.kind}:${f.period}`] = f
     return g
   }, [files.data])
-  const years = Array.from({ length: 5 }, (_, i) => fyNow() - i)
+  const onFile = useMemo(() => new Set((files.data ?? []).filter((f) => !f.replaced && f.fy).map((f) => Number(f.fy!.slice(0, 4)))), [files.data])
+  const fy = pick ?? (onFile.size ? Math.max(...onFile) : fyNow() - 1)
+  const setFy = setPick
+  const years = [...new Set([...Array.from({ length: 5 }, (_, i) => fyNow() - i), ...onFile])].sort((a, b) => b - a)
+  const noneForFy = !!files.data && !onFile.has(fy)
   const ms = [...months(fy), ...months(fy + 1).slice(0, 8)]
   const unknown = (files.data ?? []).filter((f) => !f.period)
 
@@ -107,7 +123,7 @@ export function GstReturnsHome() {
           {err && <p className="text-sm text-danger">{err}</p>}
           {msg && (
             <div className="space-y-1 text-xs">
-              <div>Read {msg.added.length} return{msg.added.length === 1 ? '' : 's'}.</div>
+              <div>Read {msg.added.length} return{msg.added.length === 1 ? '' : 's'}{summary(msg.added)}.</div>
               {msg.added.filter((f) => f.warnings.length).map((f) => <div key={f.id} className="text-[oklch(0.45_0.1_70)]">{f.filename}: {f.warnings.join('; ')}</div>)}
               {msg.skipped.map((s) => <div key={s.filename} className="text-danger">{s.filename}: {s.reason}</div>)}
             </div>
@@ -119,7 +135,7 @@ export function GstReturnsHome() {
         <CardHeader>
           <CardTitle>Returns on file</CardTitle>
           <Select className="w-36" value={fy} onChange={(e) => setFy(Number(e.target.value))} aria-label="Financial year">
-            {years.map((y) => <option key={y} value={y}>FY {fyLabel(y)}</option>)}
+            {years.map((y) => <option key={y} value={y}>FY {fyLabel(y)}{onFile.has(y) ? ' ✓' : ''}</option>)}
           </Select>
         </CardHeader>
         <div className="overflow-x-auto">
@@ -150,9 +166,10 @@ export function GstReturnsHome() {
         </div>
         <CardContent className="space-y-2 pt-3">
           <p className="text-xs text-muted-foreground">The shaded months are April to November of the next year: their GSTR-2B shows this year's invoices claimed late (line 6 of the annual ITC statement).</p>
+          {noneForFy && <p className="text-xs text-danger">No returns uploaded for FY {fyLabel(fy)}.{onFile.size ? ` Returns on file are for FY ${[...onFile].sort((a, b) => b - a).map(fyLabel).join(', ')}: pick that year above.` : ' Upload them first.'}</p>}
           {unknown.length > 0 && <p className="text-xs text-danger">Month not known for: {unknown.map((f) => f.filename).join(', ')}. Put the month in the file name (e.g. GSTR3B_042025.pdf) and upload again.</p>}
           <div className="flex items-center gap-2">
-            <Button disabled={!org || !can('compliance:prepare') || start.isPending} onClick={() => { setErr(''); start.mutate() }}>
+            <Button disabled={!org || !can('compliance:prepare') || start.isPending || noneForFy} onClick={() => { setErr(''); start.mutate() }}>
               <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : `Reconcile FY ${fyLabel(fy)}`}</Button>
             <span className="text-xs text-muted-foreground">Reads the year's invoices, credit notes, bills, expenses and vendor credits from Zoho (read only).</span>
           </div>

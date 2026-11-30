@@ -107,3 +107,9 @@ def test_returns_excel(tmp_path):
     assert period_from_name("29AAKFH1234M1Z4_GSTR3B_032026.pdf") == "2026-03"
     assert period_from_name("GSTR1 Jan-26.json") == "2026-01"
     assert period_from_text("Financial Year 2025-26 Tax Period February") == "2026-02"
+
+
+def test_money_of_empty_sum():
+    from app.bills.extract import money
+
+    assert money(sum((), 0)) == "0.00"

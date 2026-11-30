@@ -89,8 +89,8 @@ def to_dec(s: str | None) -> Decimal | None:
         return None
 
 
-def money(d: Decimal) -> str:
-    return str(d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+def money(d: Decimal | int) -> str:
+    return str(Decimal(d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def amounts_in(line: str) -> list[Decimal]:

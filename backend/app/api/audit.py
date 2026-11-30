@@ -454,6 +454,12 @@ def start_reco(client_id: int, body: RecoIn, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(400, "Org does not belong to this client")
     if not re.fullmatch(r"\d{4}-\d{2}", body.fy) or int(body.fy[5:]) != (int(body.fy[:4]) + 1) % 100:
         raise HTTPException(400, "Financial year should look like 2025-26")
+    from app.models import ReturnFile
+
+    have = sorted({f for f in ctx.db.scalars(select(ReturnFile.fy).where(ReturnFile.org_id == org.id, ReturnFile.fy.is_not(None)).distinct())})
+    if body.fy not in have:
+        raise HTTPException(400, f"No GST returns are uploaded for FY {body.fy}. "
+                            + (f"The returns on file are for FY {', '.join(have)}: pick that year." if have else "Upload the returns first."))
     if not conn_for(ctx.db, org.id):
         raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books); the books are read from Zoho")
     if ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.status == "running")) or \
