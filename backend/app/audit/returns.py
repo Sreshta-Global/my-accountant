@@ -541,7 +541,7 @@ def _3b_pdf(text: str) -> dict:
 # GSTR-1 / GSTR-1A PDF from the portal: "4A - Taxable outward supplies ... - B2B Regular" and so on, each followed by its
 # total row(s). Table number -> our section.
 R1_SECTIONS = {"4a": "b2b", "4b": "b2b_rcm", "5": "b2cl", "5a": "b2cl", "6a": "exp", "6b": "sez", "6c": "b2b", "7": "b2cs", "8": "nil",
-               "9b": "notes"}
+               "9b": "notes", "9b_u": "notes"}  # 9B registered and 9B unregistered (CDNUR, export notes included)
 _R1_HEAD = re.compile(r"^(\d{1,2}[a-c]?)\s*(?:\([\w ]+\))?(?:\s*,\s*\d{1,2}[a-c]?\s*(?:\([\w ]+\))?)*\s*[-–]")
 _PAGE_BREAK = re.compile(r"^(ip address\b|description no\. of records|(filed|final|submitted|not filed|saved)$|page \d+ of \d+$)")
 _ROW_TAIL = re.compile(r"(?:\s+\d+)?(?:\s+(?:invoice|note|net value|na|document(?:/net)?(?: value)?|all documents|value))?\s*$", re.I)
@@ -558,7 +558,7 @@ def _r1_rows(text: str):
         a = _amounts(ln)
         m = _R1_HEAD.match(low)
         if m and not a:
-            sec, pending = m.group(1), []
+            sec, pending = m.group(1) + ("_u" if m.group(1) == "9b" and "unregistered" in low else ""), []
             yield sec, "", None  # a new table starts
             continue
         if not a:
@@ -629,7 +629,9 @@ def _r1_pdf(text: str) -> tuple[dict, list[str]]:
     warn = []
     if liability is not None:
         got = [sum(t.get(k, {}).get(h, 0.0) for k in ("b2b", "b2cl", "exp", "sez", "b2cs", "notes")) for h in HEADS]
-        if any(abs(g - x) > 1 for g, x in zip(got, liability)):
+        free = sum(t.get(k, {}).get("taxable", 0.0) for k in ("nil", "exempt", "nongst"))
+        with_free = [got[0] + free, *got[1:]]
+        if all(any(abs(g - x) > 1 for g, x in zip(v, liability)) for v in (got, with_free)):
             warn.append("The tables read don't add up to the return's Total Liability line (amendments or advances?); check this month")
     return t, warn
 

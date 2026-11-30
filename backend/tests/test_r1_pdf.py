@@ -27,9 +27,10 @@ PLAIN = "\n".join([
     "Credit / Debit notes issued to registered person for taxable outward supplies in table 4 other than table 6 - B2B Regular",
     "Net Total (Debit notes – Credit notes) 1 Note -500.00 0.00 -45.00 -45.00 0.00",
     "9B - Credit/Debit Notes (Unregistered) – CDNUR",
-    "Total - Net off debit/credit notes (Debit notes - Credit notes) 0 Note 0.00 0.00 0.00",
+    "Total - Net off debit/credit notes (Debit notes - Credit notes) 1 Note -1,000.00 0.00 0.00", "Unregistered Type ",
+    "-  B2CL 0 Note 0.00 0.00 0.00", "-  EXPWP 0 Note 0.00 0.00 0.00", "-  EXPWOP 1 Note -1,000.00",
     "12 - HSN-wise summary of outward supplies", "Total 7 NA 6,35,474.00 7,650.00 53,367.66 53,367.66 0.00",
-    "Total Liability (Outward supplies other than Reverse charge) 9,34,974.00 61,650.00 53,322.66 53,322.66 0.00",
+    "Total Liability (Outward supplies other than Reverse charge) 9,34,674.00 61,650.00 53,322.66 53,322.66 0.00",
 ])
 
 CONSOLIDATED = "\n".join([
@@ -82,7 +83,7 @@ def test_plain_gstr1_pdf():
     assert h(t["b2cs"]) == [15000.0, 2700.0, 0.0, 0.0, 0.0]  # after the page break
     assert h(t["b2cl"]) == [300000.0, 54000.0, 0.0, 0.0, 0.0]
     assert t["nil"]["taxable"] == 500.0 and t["exempt"]["taxable"] == 200.0
-    assert h(t["notes"]) == [-500.0, 0.0, -45.0, -45.0, 0.0]  # the "Total - Net off" row only, not its breakdown
+    assert h(t["notes"]) == [-1500.0, 0.0, -45.0, -45.0, 0.0]  # 9B registered and unregistered, totals only, not their breakdown
     assert t["b2b"]["taxable"] != 9999.0 and warn == []
 
 
