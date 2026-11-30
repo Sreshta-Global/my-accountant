@@ -296,11 +296,10 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
             stack[ws.title] = _Stack(ws, top + 3, PAGE_ROWS - (top + 1))
 
     def ledger_line(ws, r, label, lg, coef=1, indent="   "):
-        ws.cell(row=r, column=1, value=f"{indent}{label}")
+        c = ws.cell(row=r, column=1, value=f"{indent}{label}")
         link = tb_link(lg["key"])
-        if link:
-            ws.cell(row=r, column=2, value="TB").hyperlink = link
-            ws.cell(row=r, column=2).font = LINK
+        if link:  # clicking the name opens its Trial Balance row; nothing extra is printed
+            c.hyperlink = link
         for col, ci in (("cur", 3), ("pri", 4)):
             f = ledger_formula(lg["key"], int(lg["sign"]), col)
             B.formula(ws, r, ci, "=" + (f if coef == 1 else f"({f})*{coef}"))
@@ -317,10 +316,8 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         """The ledgers behind one line of a schedule, on the sub-schedule sheet; returns the link to them."""
         ws = sub_ws[k]
         r = stack[ws.title].place(len(sb["ledgers"]) + 3)
-        ws.cell(row=r, column=1, value=f"{sb['label']} ({note_word} {sh['no']})").font = BOLD
-        back = ws.cell(row=r, column=3, value=f"Back to {note_word.lower()} {sh['no']}")
-        back.hyperlink, back.font, back.alignment = link_of[sh["code"]], LINK, Alignment(horizontal="right")
-        ws.merge_cells(start_row=r, start_column=3, end_row=r, end_column=4)
+        t = ws.cell(row=r, column=1, value=f"{sb['label']} ({note_word} {sh['no']})")
+        t.font, t.hyperlink = BOLD, link_of[sh["code"]]
         start = r + 1
         for i, lg in enumerate(sb["ledgers"]):
             ledger_line(ws, start + i, lg["name"], lg, indent="")
@@ -339,11 +336,8 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         ws = sch_ws[k]
         r = stack[ws.title].place(_note_rows(sh, INLINE))
         link_of[sh["code"]] = f"#{_q(ws.title)}!A{r}"
-        ws.cell(row=r, column=1, value=f"{note_word.upper()} {sh['no']}: {sh['title']}").font = BOLD
-        back = ws.cell(row=r, column=3, value="Back to statement")
-        back.hyperlink, back.font = f"#{_q('Balance Sheet' if k == 'bs' else 'Profit and Loss')}!A1", LINK
-        ws.merge_cells(start_row=r, start_column=3, end_row=r, end_column=4)
-        back.alignment = Alignment(horizontal="right")
+        t = ws.cell(row=r, column=1, value=f"{note_word.upper()} {sh['no']}: {sh['title']}")
+        t.font, t.hyperlink = BOLD, f"#{_q('Balance Sheet' if k == 'bs' else 'Profit and Loss')}!A1"
         r += 1
         if sh.get("partners"):  # partners' current accounts, partner by partner
             block_cells = []
@@ -394,10 +388,7 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
                     lg = sb["ledgers"][0]
                     ledger_line(ws, r, f"{label}" + (f": {lg['name']}" if lg["name"].lower() != sb["label"].lower() else ""), lg, indent="")
                 else:
-                    ws.cell(row=r, column=1, value=label)
-                    link = sub_schedule(k, sh, sb)
-                    c = ws.cell(row=r, column=2, value="Sub")
-                    c.hyperlink, c.font = link, LINK
+                    ws.cell(row=r, column=1, value=label).hyperlink = sub_schedule(k, sh, sb)
                     for col, ci in (("cur", 3), ("pri", 4)):
                         B.formula(ws, r, ci, "={{subsch:" + sb["sub"] + ":" + col + "}}")
                 for col, ci in (("cur", 3), ("pri", 4)):
@@ -437,7 +428,7 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
                 B.define(f"sched:{sh['code']}:{col}", ws, r, ci)
         stack[ws.title].done(r + 2)
     for ws in (*sch_ws.values(), *sub_ws.values()):
-        _widths(ws, [54, 5, 16, 16])
+        _widths(ws, [58, 1, 16, 16])
         _wrap(ws, 1)
         ws.sheet_view.showGridLines = False
         if ws.max_row <= stack[ws.title].first:
@@ -643,7 +634,7 @@ def _rows(B: Book, ws, rows: list, start: int, cols: tuple, sheet_of: dict, name
         target = r.get("sched") or r.get("note_sched")
         if r.get("note") and target in sheet_of:
             n = ws.cell(row=rr, column=c_note, value=r["note"])
-            n.hyperlink, n.font = sheet_of[target], LINK
+            n.hyperlink = sheet_of[target]  # clickable, printed as a plain number
             n.alignment = Alignment(horizontal="center")
         for col, ci in (("cur", c_cur), ("pri", c_pri)):
             L = get_column_letter(ci)

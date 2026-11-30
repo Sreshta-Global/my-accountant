@@ -466,6 +466,9 @@ def test_sub_schedule_for_lines_with_many_ledgers():
     wb = openpyxl.load_workbook(io.BytesIO(workbook(_set(), "X LLP", "b", "llp", res, [_ledger_out(x) for x in led], [])))
     sch, sub = wb["BS Schedules"], wb["BS Sub Schedules"]
     line = next(r for r in range(1, sch.max_row + 1) if str(sch.cell(row=r, column=1).value or "").startswith("(b) Balances with banks"))
-    assert sch.cell(row=line, column=2).value == "Sub" and "BS Sub Schedules" in sch.cell(row=line, column=3).value
+    assert sch.cell(row=line, column=2).value is None and "BS Sub Schedules" in (sch.cell(row=line, column=1).hyperlink.location or sch.cell(row=line, column=1).hyperlink.target)
+    assert "BS Sub Schedules" in sch.cell(row=line, column=3).value
+    printed = {str(ws.cell(row=r, column=c).value) for ws in (sch, sub) for r in range(1, ws.max_row + 1) for c in (1, 2, 3, 4)}
+    assert not printed & {"TB", "Sub", "Back to statement"}
     names = [sub.cell(row=r, column=1).value for r in range(1, sub.max_row + 1)]
     assert "HDFC" in names and "ICICI" in names
