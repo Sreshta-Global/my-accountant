@@ -203,6 +203,42 @@ def read_report(data: dict) -> tuple[list[dict], list[str]]:
     return rows, warnings
 
 
+PL_TYPES = {"income", "other_income", "expense", "other_expense", "cost_of_goods_sold"}
+PL_GROUPS = {"income", "other income", "expense", "expenses", "other expense", "other expenses", "cost of goods sold"}
+
+
+def is_pl(row: dict, coa_type: str | None = None) -> bool:
+    """An income or expense ledger: by the Chart of Accounts type, else Zoho's type or group heading."""
+    t = (coa_type or row.get("type") or "").strip().lower().replace(" ", "_")
+    if t:
+        return t in PL_TYPES
+    return (row.get("group") or "").strip().lower() in PL_GROUPS
+
+
+def closing_tb(span: list[dict], year: list[dict], pl) -> tuple[list[dict], Decimal]:
+    """Zoho's Trial Balance screen, rebuilt from two period reports: balance sheet ledgers from `span` (books start
+    to year end, so closing balances), income and expense ledgers from `year` (this year only). Earlier years' profit
+    (in `span`'s income and expenses but not in `year`'s) is folded into Retained Earnings, as Zoho does.
+    `pl(row) -> bool` says whether a row is an income or expense ledger. Returns the rows and the earlier profit."""
+    def net(rows):
+        return sum((Decimal(r["debit"]) - Decimal(r["credit"]) for r in rows), Decimal(0))
+    span_pl = [r for r in span if pl(r)]
+    year_pl = [r for r in year if pl(r)]
+    earlier_profit = -(net(span_pl) - net(year_pl))  # credit balance = profit
+    out = [dict(r) for r in span if not pl(r)]
+    re_row = next((r for r in out if name_key(r["name"]) == "retained earnings"), None)
+    if earlier_profit:
+        if re_row is None:
+            re_row = _row("Retained Earnings", typ="equity", group="Equities")
+            out.append(re_row)
+        n = Decimal(re_row["debit"]) - Decimal(re_row["credit"]) - earlier_profit
+        re_row.update(_row(re_row["name"], re_row.get("code"), re_row.get("zoho_id"), re_row.get("type"), re_row.get("group"),
+                           max(n, Decimal(0)), max(-n, Decimal(0))))
+    out.extend(dict(r) for r in year_pl)
+    out = [r for r in out if Decimal(r["debit"]) or Decimal(r["credit"])]
+    return out, earlier_profit
+
+
 def totals(rows: list[dict]) -> dict:
     dr = sum((Decimal(r["debit"]) for r in rows), Decimal(0))
     cr = sum((Decimal(r["credit"]) for r in rows), Decimal(0))

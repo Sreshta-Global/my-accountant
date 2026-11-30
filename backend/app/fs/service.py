@@ -179,19 +179,47 @@ def pull_zoho(db: Session, org: Org, f: date, t: date) -> tuple[list[dict], list
         sync_accounts(db, org, z)  # names, types and Zoho ids of every ledger
     except ZohoError:
         pass
+    chart = coa(db, org.id)
+
+    def report(a: date, b: date) -> dict:
+        # without filter_by Zoho ignores the dates and answers as at today
+        try:
+            return z.get("/reports/trialbalance", filter_by="TransactionDate.CustomDate", from_date=a.isoformat(),
+                         to_date=b.isoformat(), cash_based="false")
+        except ZohoError as e:
+            if e.status in (401, 403) or e.code in (57, 14):
+                raise ZohoError("Zoho did not let this sign-in read the Trial Balance report. In Admin › Zoho Books click "
+                                "Sign in again for this Zoho account and Accept, so the app may read reports; or upload Zoho's "
+                                "Trial Balance export instead (Reports › Trial Balance › Export as XLSX).", e.status, e.code) from None
+            if e.status == 404:
+                raise ZohoError("Zoho's API did not offer the Trial Balance report for this organization. Upload Zoho's Trial "
+                                "Balance export instead (Reports › Trial Balance › Export as XLSX).", e.status, e.code) from None
+            raise
+
+    # Zoho's report gives movements within the dates. Balance sheet ledgers need everything up to the year end; Zoho
+    # allows at most 10 years in one report, so the span starts 9 years before this year's start.
+    start = _years_back(f, 9)
+    span_d, year_d = report(start, t), report(f, t)
+    span, w1 = tbmod.read_report(span_d)
+    year, w2 = tbmod.read_report(year_d)
+
+    def pl(r):
+        a = chart.get(tbmod.name_key(r["name"]))
+        return tbmod.is_pl(r, a.account_type if a else None)
+
+    rows, earlier = tbmod.closing_tb(span, year, pl)
+    warnings = list(dict.fromkeys(w1 + w2))
+    raw = {"calls": [{"from": start.isoformat(), "to": t.isoformat(), "for": "balance sheet ledgers (closing balances)"},
+                     {"from": f.isoformat(), "to": t.isoformat(), "for": "income and expense ledgers (this year)"}],
+           "earlier_years_profit_in_retained_earnings": str(earlier), "span": _trim(span_d), "year": _trim(year_d)}
+    return rows, warnings, raw
+
+
+def _years_back(d: date, n: int) -> date:
     try:
-        d = z.get("/reports/trialbalance", from_date=f.isoformat(), to_date=t.isoformat(), cash_based="false")
-    except ZohoError as e:
-        if e.status in (401, 403) or e.code in (57, 14):
-            raise ZohoError("Zoho did not let this sign-in read the Trial Balance report. In Admin › Zoho Books click "
-                            "Sign in again for this Zoho account and Accept, so the app may read reports; or upload Zoho's "
-                            "Trial Balance export instead (Reports › Trial Balance › Export as XLSX).", e.status, e.code) from None
-        if e.status == 404:
-            raise ZohoError("Zoho's API did not offer the Trial Balance report for this organization. Upload Zoho's Trial "
-                            "Balance export instead (Reports › Trial Balance › Export as XLSX).", e.status, e.code) from None
-        raise
-    rows, warnings = tbmod.read_report(d)
-    return rows, warnings, _trim(d)
+        return d.replace(year=d.year - n)
+    except ValueError:
+        return d.replace(year=d.year - n, day=28)
 
 
 def _trim(d, depth=0):

@@ -250,6 +250,23 @@ def test_excel_formulas_llp(tmp_path):
     assert note.hyperlink and "Note" in note.hyperlink.location if note.hyperlink.location else "Note" in note.hyperlink.target
 
 
+
+def test_closing_tb_from_two_zoho_reports():
+    """Balance sheet ledgers from the long span, income and expenses for the year, earlier profit into Retained Earnings."""
+    R = lambda n, dr, cr, g: tbmod._row(n, group=g, debit=Decimal(dr), credit=Decimal(cr))
+    span = [R("Bank", 500, 0, "Assets"), R("Capital", 0, 300, "Equities"), R("Retained Earnings", 150, 0, "Equities"),
+            R("Sales", 0, 900, "Income"), R("Rent", 550, 0, "Expense")]          # 3 years: profit 350
+    year = [R("Sales", 0, 400, "Income"), R("Rent", 300, 0, "Expense")]          # this year: profit 100
+    rows, earlier = tbmod.closing_tb(span, year, tbmod.is_pl)
+    assert earlier == 250
+    got = {r["name"]: (r["debit"], r["credit"]) for r in rows}
+    assert got == {"Bank": ("500.00", "0.00"), "Capital": ("0.00", "300.00"), "Retained Earnings": ("0.00", "100.00"),
+                   "Sales": ("0.00", "400.00"), "Rent": ("300.00", "0.00")}
+    t = tbmod.totals(rows)
+    assert Decimal(t["difference"]) == 0 and Decimal(t["debit"]) == 800
+    # the CoA type wins over the group heading
+    assert tbmod.is_pl({"name": "x", "group": "Assets"}, "other_expense") and not tbmod.is_pl({"name": "x", "group": "Income"}, "bank")
+
 def test_excel_prints_on_a4():
     data, _ = _workbook("llp", "llp", "vertical")
     wb = openpyxl.load_workbook(io.BytesIO(data))
