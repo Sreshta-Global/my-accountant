@@ -1064,7 +1064,7 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     assert not any(f["warnings"] for f in r.json()["added"]), r.json()["added"]
     assert len(c.get(f"/api/orgs/{o}/gst-returns", headers=admin).json()) == 8
     rr = c.post(f"/api/orgs/{o}/gst-returns/reread", headers=admin)
-    assert rr.status_code == 200 and rr.json() == {"changed": [], "failed": [], "details": []}, rr.text
+    assert rr.status_code == 200 and rr.json() == {"changed": [], "failed": [], "details": [], "quiet": 0}, rr.text
 
     assert c.post(f"/api/clients/{cid}/gst-recos", headers=admin, json={"org_id": o, "fy": "2025-2026"}).status_code == 400
     none = c.post(f"/api/clients/{cid}/gst-recos", headers=admin, json={"org_id": o, "fy": "2024-25"})

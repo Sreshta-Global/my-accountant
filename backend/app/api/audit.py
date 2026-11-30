@@ -525,6 +525,33 @@ def list_returns(org_id: int, ctx: Ctx = Depends(current_ctx)):
     return [{**_file_out(f), "replaced": latest.get((f.kind, f.period)) != f.id} for f in fs]
 
 
+def _nonzero(tables: dict | None) -> dict:
+    out = {}
+    for k, v in (tables or {}).items():
+        if isinstance(v, dict):
+            v = {h: round(float(x or 0), 2) for h, x in v.items() if isinstance(x, (int, float)) and abs(float(x or 0)) >= 0.005}
+            if v:
+                out[k] = v
+    return out
+
+
+SEC_LABEL = {"b2b": "B2B", "b2b_rcm": "B2B reverse charge", "b2cl": "B2CL", "b2cs": "B2CS", "exp": "exports", "sez": "SEZ", "nil": "nil",
+             "exempt": "exempt", "nongst": "non-GST", "notes": "credit/debit notes"}
+
+
+def _diff_text(old: dict, new: dict) -> str:
+    """'B2CS 0.00 → 15,000.00; 3.1(b) 0.00 → 11,75,368.04': the taxable value (or the first head) of each table that changed."""
+    parts = []
+    for k in sorted(set(old) | set(new)):
+        a, b = old.get(k, {}), new.get(k, {})
+        if a == b:
+            continue
+        h = "taxable" if ("taxable" in a or "taxable" in b) else next(iter(b or a), "taxable")
+        name = SEC_LABEL.get(k) or (f"3.1({k[-1]})" if re.fullmatch(r"3\.1[a-e]", k) else k)
+        parts.append(f"{name} {a.get(h, 0):,.2f} → {b.get(h, 0):,.2f}")
+    return "; ".join(parts[:6]) + ("; …" if len(parts) > 6 else "")
+
+
 @router.post("/orgs/{org_id}/gst-returns/reread")
 def reread_returns(org_id: int, apply: bool = True, ctx: Ctx = Depends(current_ctx)):
     """Read every stored return of the org again with the current readers (after a reader fix); the files are not uploaded again.
@@ -538,7 +565,7 @@ def reread_returns(org_id: int, apply: bool = True, ctx: Ctx = Depends(current_c
         raise HTTPException(404, "Org not found")
     require(ctx, org.client_id, MOD, "prepare")
     client = ctx.db.get(Client, org.client_id)
-    changed, failed, details = [], [], []
+    changed, failed, details, quiet = [], [], [], 0
     for rf in ctx.db.scalars(select(ReturnFile).where(ReturnFile.org_id == org.id).order_by(ReturnFile.id)):
         u = ctx.db.get(Upload, rf.upload_id) if rf.upload_id else None
         if u is None:
@@ -554,21 +581,24 @@ def reread_returns(org_id: int, apply: bool = True, ctx: Ctx = Depends(current_c
         data = _return_data(r)
         if (rf.kind, rf.period, rf.data, rf.warnings or []) == (r["kind"], r["period"], data, warn):
             continue
-        changed.append(rf.filename)
         what = []
         if (rf.kind, rf.period) != (r["kind"], r["period"]):
             what.append(f"was {_rlabel(rf.kind, rf.period)}, now {_rlabel(r['kind'], r['period'])}")
-        if (rf.data or {}).get("tables") != data["tables"]:
-            what.append("amounts read differently")
-        details.append({"id": rf.id, "filename": rf.filename, "label": _rlabel(r["kind"], r["period"]), "changes": what,
-                        "warnings": warn})
+        if _nonzero((rf.data or {}).get("tables")) != _nonzero(data["tables"]):
+            what.append("amounts read differently: " + _diff_text(_nonzero((rf.data or {}).get("tables")), _nonzero(data["tables"])))
+        if what or warn != (rf.warnings or []):  # else only empty tables were added: kept quietly
+            changed.append(rf.filename)
+            details.append({"id": rf.id, "filename": rf.filename, "label": _rlabel(r["kind"], r["period"]), "changes": what,
+                            "warnings": warn})
+        else:
+            quiet += 1
         if apply:
             rf.kind, rf.period, rf.gstin, rf.source, rf.data, rf.warnings = r["kind"], r["period"], r["gstin"], r["source"], data, warn
             rf.fy = fy_of_period(r["period"]) if r["period"] else None
     if apply:
         audit(ctx.db, ctx.user, "audit.returns_reread", "org", org.id, client_id=org.client_id, org_id=org.id,
               after={"changed": changed, "failed": failed})
-    return {"changed": changed, "failed": failed, "details": details}
+    return {"changed": changed, "failed": failed, "details": details, "quiet": quiet}
 
 
 @router.delete("/gst-returns/{fid}")

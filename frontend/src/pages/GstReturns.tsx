@@ -27,7 +27,7 @@ type RecoDetailT = RecoT & { result?: { months: { period: string; label: string 
 type IssueT = { level: 'warn' | 'info'; text: string }
 type CheckT = { upload_id: number; filename: string; kind: string; period: string | null; source: string; label: string; take: boolean; issues: IssueT[] }
 type CheckRes = { items: CheckT[]; skipped: { filename: string; reason: string }[] }
-type RereadRes = { changed: string[]; failed: { filename: string; reason: string }[]; details: { id: number; filename: string; label: string; changes: string[]; warnings: string[] }[] }
+type RereadRes = { quiet: number; changed: string[]; failed: { filename: string; reason: string }[]; details: { id: number; filename: string; label: string; changes: string[]; warnings: string[] }[] }
 
 function Modal({ title, children, onClose, actions }: { title: string; children: React.ReactNode; onClose: () => void; actions: React.ReactNode }) {
   return (
@@ -124,11 +124,12 @@ export function GstReturnsHome() {
       setErr(''); setMsg(null)
       if (!apply) {
         if (r.changed.length || r.failed.length) setRereadDry(r)
+        else if (r.quiet) reread.mutate(true)  // only bookkeeping, no amount or return changes: nothing to confirm
         else setReread('Read again: nothing changed.')
         return
       }
       setRereadDry(null)
-      setReread(`${r.changed.length} file${r.changed.length === 1 ? '' : 's'} updated. Run the reconciliation again.`)
+      setReread(r.changed.length ? `${r.changed.length} file${r.changed.length === 1 ? '' : 's'} updated. Run the reconciliation again.` : 'Read again: nothing changed.')
       qc.invalidateQueries({ queryKey: ['gst-returns', org?.id] })
     },
     onError: (e: Error) => setErr(e.message),
