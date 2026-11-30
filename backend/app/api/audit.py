@@ -373,7 +373,7 @@ async def upload_returns(client_id: int, org_id: int = Form(...), files: list[Up
         ctx.db.flush()
         rf = ReturnFile(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, kind=r["kind"], period=r["period"],
                         fy=fy_of_period(r["period"]) if r["period"] else None, gstin=r["gstin"], source=r["source"], filename=name[:255],
-                        upload_id=u.id, data={"tables": r["tables"], "docs": r["docs"]}, warnings=warn, uploaded_by=ctx.user.id)
+                        upload_id=u.id, data={"tables": r["tables"], "docs": r["docs"], **({"with_1a": True} if r.get("with_1a") else {})}, warnings=warn, uploaded_by=ctx.user.id)
         ctx.db.add(rf)
         ctx.db.flush()
         added.append(rf)
@@ -392,6 +392,47 @@ def list_returns(org_id: int, ctx: Ctx = Depends(current_ctx)):
     for f in fs:
         latest[(f.kind, f.period)] = f.id
     return [{**_file_out(f), "replaced": latest.get((f.kind, f.period)) != f.id} for f in fs]
+
+
+@router.post("/orgs/{org_id}/gst-returns/reread")
+def reread_returns(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    """Read every stored return of the org again, with the current readers (after a reader fix). The files are not uploaded again."""
+    from app.audit.recon import fy_of_period
+    from app.audit.returns import read_return
+    from app.core.storage import storage
+    from app.ingest.parser import ProfileError
+    from app.models import ReturnFile, Upload
+
+    org = ctx.db.get(Org, org_id)
+    if not org:
+        raise HTTPException(404, "Org not found")
+    require(ctx, org.client_id, MOD, "prepare")
+    client = ctx.db.get(Client, org.client_id)
+    changed, failed = [], []
+    for rf in ctx.db.scalars(select(ReturnFile).where(ReturnFile.org_id == org.id).order_by(ReturnFile.id)):
+        u = ctx.db.get(Upload, rf.upload_id) if rf.upload_id else None
+        if u is None:
+            continue
+        try:
+            r = read_return(storage.path(u.storage_key))
+        except ProfileError as e:
+            failed.append({"filename": rf.filename, "reason": str(e)})
+            continue
+        except Exception:  # noqa: BLE001
+            failed.append({"filename": rf.filename, "reason": "couldn't be read"})
+            continue
+        warn = list(r["warnings"])
+        if client and client.gstin and r["gstin"] and r["gstin"] != client.gstin:
+            warn.append(f"GSTIN {r['gstin']} is not {client.name}'s ({client.gstin})")
+        data = {"tables": r["tables"], "docs": r["docs"], **({"with_1a": True} if r.get("with_1a") else {})}
+        before = (rf.kind, rf.period, rf.data)
+        rf.kind, rf.period, rf.gstin, rf.source, rf.data, rf.warnings = r["kind"], r["period"], r["gstin"], r["source"], data, warn
+        rf.fy = fy_of_period(r["period"]) if r["period"] else None
+        if before != (rf.kind, rf.period, rf.data):
+            changed.append(rf.filename)
+    audit(ctx.db, ctx.user, "audit.returns_reread", "org", org.id, client_id=org.client_id, org_id=org.id,
+          after={"changed": changed, "failed": failed})
+    return {"changed": changed, "failed": failed}
 
 
 @router.delete("/gst-returns/{fid}")

@@ -1016,6 +1016,11 @@ def returns_folder() -> list[tuple[str, bytes]]:
                    "5 Values of exempt, nil-rated and non-GST inward supplies"])
     r1_oct = _pdf(["GSTR-1", f"GSTIN {BUYER}", "Tax Period: October 2025", "4A, 4B, 6B, 6C - B2B, SEZ, DE Invoices",
                    "Total 1 1,180.00 1,000.00 180.00 0.00 0.00 0.00", "7 - B2C (Others)", "Total 0.00 0.00 0.00 0.00 0.00"])
+    r1a_oct = _pdf(["FILED FORM GSTR-1A", "Amendment of outward supplies of goods or services for current tax period",
+                    "Financial year 2025-26", "Tax period October", f"1 GSTIN {BUYER}",
+                    "7- Taxable supplies (Net of debit and credit notes) to unregistered persons - B2CS (Others)",
+                    "IP Address: 1.2.3.4", "FILED", "Description No. of records Document Type Value (₹) Integrated Tax (₹)",
+                    "Total 1 Net Value 200.00 36.00 0.00 0.00 0.00"])
     b2b = lambda prd, rows: {"data": {"gstin": BUYER, "rtnprd": prd, "docdata": {"b2b": [  # noqa: E731
         {"ctin": "27AAJCA1234B1Z9", "trdnm": "Cloud Hosting Co", "inv": rows}], "cdnr": [
         {"ctin": "27AAJCA1234B1Z9", "trdnm": "Cloud Hosting Co", "nt": [{"ntnum": "VC-1", "typ": "C", "dt": "05-10-2025", "val": 118,
@@ -1030,7 +1035,7 @@ def returns_folder() -> list[tuple[str, bytes]]:
     two_a_sep = {"gstin": BUYER, "fp": "092025", "b2b": [{"ctin": "27AAJCA1234B1Z9", "cfs": "Y", "inv": [
         {"inum": "MEAL-1", "idt": "10-09-2025", "val": 1180, "pos": "29", "rchrg": "N", "itms": [itm(1000, rt=18, camt=90, samt=90)]}]}]}
     return [("GSTR1_092025.json", json.dumps(r1_sep).encode()), ("GSTR3B_092025.json", json.dumps(b3_sep).encode()),
-            ("GSTR3B October.pdf", b3_oct), ("GSTR1 Oct 2025.pdf", r1_oct), ("GSTR2B_102025.json", json.dumps(b2b_oct).encode()),
+            ("GSTR3B October.pdf", b3_oct), ("GSTR1 Oct 2025.pdf", r1_oct), ("GSTR1A Oct 2025.pdf", r1a_oct), ("GSTR2B_102025.json", json.dumps(b2b_oct).encode()),
             ("GSTR2B_042026.json", json.dumps(b2b_apr).encode()), ("GSTR2A_092025.json", json.dumps(two_a_sep).encode()),
             ("notes.txt", b"hello")]
 
@@ -1055,9 +1060,11 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     assert r.status_code == 200, r.text
     got = {(f["kind"], f["period"], f["source"]) for f in r.json()["added"]}
     assert got == {("GSTR1", "2025-09", "json"), ("GSTR3B", "2025-09", "json"), ("GSTR3B", "2025-10", "pdf"), ("GSTR1", "2025-10", "pdf"),
-                   ("GSTR2B", "2025-10", "json"), ("GSTR2B", "2026-04", "json"), ("GSTR2A", "2025-09", "json")}, got
+                   ("GSTR1A", "2025-10", "pdf"), ("GSTR2B", "2025-10", "json"), ("GSTR2B", "2026-04", "json"), ("GSTR2A", "2025-09", "json")}, got
     assert not any(f["warnings"] for f in r.json()["added"]), r.json()["added"]
-    assert len(c.get(f"/api/orgs/{o}/gst-returns", headers=admin).json()) == 7
+    assert len(c.get(f"/api/orgs/{o}/gst-returns", headers=admin).json()) == 8
+    rr = c.post(f"/api/orgs/{o}/gst-returns/reread", headers=admin)
+    assert rr.status_code == 200 and rr.json() == {"changed": [], "failed": []}, rr.text
 
     assert c.post(f"/api/clients/{cid}/gst-recos", headers=admin, json={"org_id": o, "fy": "2025-2026"}).status_code == 400
     none = c.post(f"/api/clients/{cid}/gst-recos", headers=admin, json={"org_id": o, "fy": "2024-25"})
@@ -1073,7 +1080,8 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     assert sep("r1_books")["cells"][0] == [11000, 9000, 2000]
     assert sep("r1_books")["cells"][1] == [1980, 1620, 360]
     assert sep("r1_3b")["cells"][0] == [11000, 11000, 0]
-    assert octo("r1_books")["cells"][0][0] == 1000  # from the PDF
+    assert octo("r1_books")["cells"][0][0] == 1200  # from the GSTR-1 PDF plus the GSTR-1A's B2CS
+    assert res["result"]["coverage"]["2025-10"]["GSTR1A"] == "pdf"
     assert next(r for r in t["r1_books"]["rows"] if r["period"] == "2025-11")["note"] == "GSTR-1 not uploaded"
     # nil / exempt
     secs = [m["key"] for m in t["r1_sections"]["measures"]]

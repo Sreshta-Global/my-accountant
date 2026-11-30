@@ -24,7 +24,7 @@ type LineT = { no: string; key: string; text: string; total: boolean; value: Hea
 type RecoDetailT = RecoT & { result?: { months: { period: string; label: string }[]; tables: TableT[]; details: DetailT[]; annual_rows: LineT[]
   coverage: Record<string, Record<string, string | null>>; warnings: string[]; annual: { source: string; share: number } } }
 
-const KINDS = [['GSTR1', 'GSTR-1'], ['GSTR3B', 'GSTR-3B'], ['GSTR2A', 'GSTR-2A'], ['GSTR2B', 'GSTR-2B']] as const
+const KINDS = [['GSTR1', 'GSTR-1'], ['GSTR1A', 'GSTR-1A'], ['GSTR3B', 'GSTR-3B'], ['GSTR2A', 'GSTR-2A'], ['GSTR2B', 'GSTR-2B']] as const
 const EXT = ['.json', '.xlsx', '.xlsm', '.pdf', '.zip']
 const MON = ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar']
 
@@ -55,6 +55,7 @@ export function GstReturnsHome() {
   const [pick, setPick] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ added: FileT[]; skipped: { filename: string; reason: string }[] } | null>(null)
   const [err, setErr] = useState('')
+  const [rereadMsg, setReread] = useState('')
   const files = useQuery<FileT[]>({ queryKey: ['gst-returns', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/gst-returns`), enabled: !!org })
   const recos = useQuery<RecoT[]>({
     queryKey: ['gst-recos', client?.id], queryFn: () => api(`/api/clients/${client!.id}/gst-recos`), enabled: !!client,
@@ -78,6 +79,17 @@ export function GstReturnsHome() {
   const remove = useMutation({
     mutationFn: (id: number) => api(`/api/gst-returns/${id}`, { method: 'DELETE' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['gst-returns', org?.id] }),
+  })
+  const reread = useMutation({
+    mutationFn: () => api<{ changed: string[]; failed: { filename: string; reason: string }[] }>(`/api/orgs/${org!.id}/gst-returns/reread`, { method: 'POST' }),
+    onSuccess: (r) => {
+      setErr(''); setMsg(null)
+      setReread(r.changed.length || r.failed.length
+        ? `${r.changed.length} file${r.changed.length === 1 ? '' : 's'} read differently now${r.failed.length ? `; couldn't read ${r.failed.map((f) => f.filename).join(', ')}` : ''}. Run the reconciliation again.`
+        : 'Read again: nothing changed.')
+      qc.invalidateQueries({ queryKey: ['gst-returns', org?.id] })
+    },
+    onError: (e: Error) => setErr(e.message),
   })
   const start = useMutation({
     mutationFn: () => api<RecoT>(`/api/clients/${client!.id}/gst-recos`, { body: { org_id: org!.id, fy: fyLabel(fy) } }),
@@ -166,11 +178,15 @@ export function GstReturnsHome() {
         </div>
         <CardContent className="space-y-2 pt-3">
           <p className="text-xs text-muted-foreground">The shaded months are April to November of the next year: their GSTR-2B shows this year's invoices claimed late (line 6 of the annual ITC statement).</p>
+          {rereadMsg && <p className="text-xs">{rereadMsg}</p>}
           {noneForFy && <p className="text-xs text-danger">No returns uploaded for FY {fyLabel(fy)}.{onFile.size ? ` Returns on file are for FY ${[...onFile].sort((a, b) => b - a).map(fyLabel).join(', ')}: pick that year above.` : ' Upload them first.'}</p>}
           {unknown.length > 0 && <p className="text-xs text-danger">Month not known for: {unknown.map((f) => f.filename).join(', ')}. Put the month in the file name (e.g. GSTR3B_042025.pdf) and upload again.</p>}
           <div className="flex items-center gap-2">
             <Button disabled={!org || !can('compliance:prepare') || start.isPending || noneForFy} onClick={() => { setErr(''); start.mutate() }}>
               <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : `Reconcile FY ${fyLabel(fy)}`}</Button>
+            {(files.data?.length ?? 0) > 0 && can('compliance:prepare') && (
+              <Button variant="outline" disabled={reread.isPending} onClick={() => reread.mutate()}
+                title="Read the uploaded files again with the latest reader, without uploading them again">{reread.isPending ? 'Reading…' : 'Read the files again'}</Button>)}
             <span className="text-xs text-muted-foreground">Reads the year's invoices, credit notes, bills, expenses and vendor credits from Zoho (read only).</span>
           </div>
         </CardContent>

@@ -70,7 +70,36 @@ def files_by_month(db: Session, org_id: int, periods: list[str]) -> dict[tuple[s
     q = select(ReturnFile).where(ReturnFile.org_id == org_id, ReturnFile.period.in_(periods)).order_by(ReturnFile.id)
     for f in db.scalars(q):
         out[(f.kind, f.period)] = f
+    for p in periods:
+        a = out.get(("GSTR1A", p))
+        if a is None:
+            continue
+        r1 = out.get(("GSTR1", p))
+        if r1 is not None and (r1.data or {}).get("with_1a"):
+            continue  # the consolidated GSTR-1 + GSTR-1A summary already holds the 1A
+        out[("GSTR1", p)] = _with_1a(r1, a)
     return out
+
+
+class _Merged:
+    """A month's GSTR-1 with its GSTR-1A added: read like a ReturnFile."""
+
+    def __init__(self, kind, period, gstin, source, filename, data):
+        self.kind, self.period, self.gstin, self.source, self.filename, self.data = kind, period, gstin, source, filename, data
+
+
+def _with_1a(r1: ReturnFile | None, a: ReturnFile) -> _Merged:
+    tabs: dict = {}
+    for f in (r1, a):
+        for k, v in ((f.data or {}).get("tables") or {}).items() if f is not None else ():
+            if isinstance(v, dict) and set(v) <= set(ALL):
+                acc(tabs.setdefault(k, zero()), v)
+            else:
+                tabs.setdefault(k, v)
+    docs = [*(((r1.data or {}).get("docs") or []) if r1 is not None else []), *((a.data or {}).get("docs") or [])]
+    src = "pdf" if "pdf" in (a.source, r1.source if r1 is not None else "") else a.source
+    name = f"{r1.filename} + {a.filename}" if r1 is not None else a.filename
+    return _Merged("GSTR1", a.period, (r1.gstin if r1 is not None else None) or a.gstin, src, name, {"tables": tabs, "docs": docs})
 
 
 def _t(f: ReturnFile | None, *keys) -> dict | None:
@@ -293,7 +322,7 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
     details = [invoice_diffs(files, months, books["invoice"], books["creditnote"], customers),
                supplier_diffs(files, months, books["bill"] + books["expense"] + books["vendorcredit"], vendors)]
     annual = annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end)
-    coverage = {p: {k: (files[(k, p)].source if (k, p) in files else None) for k in ("GSTR1", "GSTR3B", "GSTR2A", "GSTR2B")}
+    coverage = {p: {k: (files[(k, p)].source if (k, p) in files else None) for k in ("GSTR1", "GSTR1A", "GSTR3B", "GSTR2A", "GSTR2B")}
                 for p in months + nxt}
     stats = {"read": rd.read, "cached": rd.cached, "pending": rd.pending, "stopped": rd.stopped, "zoho_calls": rd.z.calls,
              "docs": {k: len(v) for k, v in books.items()}, "files": len(files)}

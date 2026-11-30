@@ -524,35 +524,100 @@ def _3b_pdf(text: str) -> dict:
     return t
 
 
-R1_PDF = [("b2b", r"b2b.*invoices|4a, 4b|taxable outward supplies made to registered"), ("b2cl", r"b2c ?\(?large\)?|^5 ?- ?b2c|5a"),
-          ("exp", r"exports? invoices|^6a"), ("b2cs", r"b2c ?\(?others\)?|^7 ?- ?b2c"),
-          ("nil", r"nil rated, exempted and non gst|^8 ?-"), ("notes_r", r"credit ?/ ?debit notes \(registered\)|^9b.*registered"),
-          ("notes_u", r"credit ?/ ?debit notes \(unregistered\)|unregistered\)")]
+# GSTR-1 / GSTR-1A PDF from the portal: "4A - Taxable outward supplies ... - B2B Regular" and so on, each followed by its
+# total row(s). Table number -> our section.
+R1_SECTIONS = {"4a": "b2b", "4b": "b2b_rcm", "5": "b2cl", "5a": "b2cl", "6a": "exp", "6b": "sez", "6c": "b2b", "7": "b2cs", "8": "nil",
+               "9b": "notes"}
+_R1_HEAD = re.compile(r"^(\d{1,2}[a-c]?)\s*(?:\([\w ]+\))?(?:\s*,\s*\d{1,2}[a-c]?\s*(?:\([\w ]+\))?)*\s*[-–]")
+_PAGE_BREAK = re.compile(r"^(ip address\b|description no\. of records|(filed|final|submitted|not filed|saved)$|page \d+ of \d+$)")
+_ROW_TAIL = re.compile(r"(?:\s+\d+)?(?:\s+(?:invoice|note|net value|na|document(?:/net)?(?: value)?|all documents|value))?\s*$", re.I)
 
 
-def _r1_pdf(text: str) -> dict:
-    """GSTR-1 summary PDF: each table's heading is followed by its total line (value, IGST, CGST, SGST, cess)."""
-    lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.splitlines() if ln.strip()]
-    low = [ln.lower() for ln in lines]
+def _r1_rows(text: str):
+    """(section number, label, amounts) for every row with amounts, page-break headers skipped and wrapped labels joined."""
+    sec, pending = None, []
+    for raw in text.splitlines():
+        ln = re.sub(r"\s+", " ", raw).strip()
+        low = ln.lower()
+        if not ln or _PAGE_BREAK.match(low):
+            continue
+        a = _amounts(ln)
+        m = _R1_HEAD.match(low)
+        if m and not a:
+            sec, pending = m.group(1), []
+            yield sec, "", None  # a new table starts
+            continue
+        if not a:
+            pending = (pending + [ln])[-3:]
+            continue
+        prefix = ln[: AMT.search(ln).start()]
+        own = _ROW_TAIL.sub("", prefix).strip(" -–")
+        label = own if re.search(r"[A-Za-z]{2}", own) else " ".join(pending + [prefix]).strip()
+        pending = []
+        yield sec, label, a
+
+
+def _heads(a: list[float]) -> tuple[float, ...]:
+    if len(a) >= 5:
+        return tuple(a[-5:])
+    if len(a) >= 3:  # B2CL, exports, SEZ: value, IGST, cess
+        return a[-3], a[-2], 0.0, 0.0, a[-1]
+    return a[0], 0.0, 0.0, 0.0, 0.0
+
+
+def _r1_pdf(text: str) -> tuple[dict, list[str]]:
+    """Each table's total. In the consolidated GSTR-1 + GSTR-1A summary the "Total (GSTR-1+GSTR-1A)" row is used; otherwise the
+    table's first "Total" row. Amendments (9A, 9C, 10), advances and HSN are not read."""
+    rows: dict[str, list] = {}
+    order: list[str] = []
+    liability = None
+    for sec, label, a in _r1_rows(text):
+        nl = re.sub(r"\s", "", label.lower())
+        if a and nl.startswith("totalliability") and liability is None:
+            liability = _heads(a)
+            continue
+        if sec not in R1_SECTIONS or a is None:
+            if sec in R1_SECTIONS and sec not in rows:
+                rows[sec] = []
+                order.append(sec)
+            continue
+        rows.setdefault(sec, []).append((nl, a))
     t: dict = {}
-    for i, ln in enumerate(low):
-        for key, rx in R1_PDF:
-            if not re.search(rx, ln) or key in t:
-                continue
-            for j in range(i + 1, min(i + 15, len(lines))):
-                if any(re.search(r2, low[j]) for k2, r2 in R1_PDF if k2 != key) and j > i + 1:
+    for sec in order:
+        rs = rows[sec]
+        if not rs:
+            continue
+        both = [i for i, (nl, _) in enumerate(rs) if nl.startswith("total") and "(gstr-1+gstr-1a)" in nl
+                and "amended" not in nl and "differential" not in nl]
+        plain = [i for i, (nl, _) in enumerate(rs) if (nl.startswith("total") or nl.startswith("nettotal")) and "gstr-1" not in nl]
+        i = both[0] if both else (plain[0] if plain else None)
+        if i is None:
+            continue
+        key = R1_SECTIONS[sec]
+        if key == "nil":
+            sub = {"nil": 0.0, "exempt": 0.0, "nongst": 0.0}
+            for nl, a in rs[i + 1:]:
+                if nl.startswith("total"):
                     break
-                if low[j].startswith("total") or low[j].startswith("net"):
-                    a = _amounts(lines[j])
-                    if key == "nil" and a:
-                        add(t, "nil", a[0])
-                    elif len(a) >= 5:
-                        sec = "notes" if key.startswith("notes") else key
-                        add(t, sec, *a[-5:])
-                    break
+                k = "nongst" if "non-gst" in nl or "nongst" in nl else "exempt" if "exempt" in nl else "nil" if "nil" in nl else None
+                if k:
+                    sub[k] += a[0]
+            if not any(sub.values()) and rs[i][1][0]:
+                sub["nil"] = rs[i][1][0]
+            for k, v in sub.items():
+                if v:
+                    add(t, k, v)
+            t.setdefault("nil", zero())
+            continue
+        add(t, key, *_heads(rs[i][1]))
     if not t:
         raise ProfileError("Couldn't find the GSTR-1 table totals in this PDF. Upload the JSON or Excel from the portal instead.")
-    return t
+    warn = []
+    if liability is not None:
+        got = [sum(t.get(k, {}).get(h, 0.0) for k in ("b2b", "b2cl", "exp", "sez", "b2cs", "notes")) for h in HEADS]
+        if any(abs(g - x) > 1 for g, x in zip(got, liability)):
+            warn.append("The tables read don't add up to the return's Total Liability line (amendments or advances?); check this month")
+    return t, warn
 
 
 def _pdf(path: Path) -> dict:
@@ -572,7 +637,12 @@ def _pdf(path: Path) -> dict:
     if "gstr3b" in compact:
         return _out("GSTR3B", gstin, period, "pdf", _3b_pdf(text))
     if "gstr1" in compact:
-        return _out("GSTR1", gstin, period, "pdf", _r1_pdf(text))
+        t, warn = _r1_pdf(text)
+        head = compact[:400]
+        if "consolidatedsummary" in head and "gstr1a" in head:
+            return {**_out("GSTR1", gstin, period, "pdf", t, warnings=warn), "with_1a": True}
+        kind = "GSTR1A" if "formgstr1a" in head else "GSTR1"
+        return _out(kind, gstin, period, "pdf", t, warnings=warn)
     raise ProfileError("This PDF doesn't look like a GSTR-1 or GSTR-3B from the GST portal")
 
 

@@ -165,13 +165,14 @@ def workbook(rec, client_name: str, org_name: str, gstin: str) -> bytes:
                    ("Run on", f"{rec.created_at:%d-%b-%Y %H:%M} UTC")]:
         ws.append([lab, v])
     ws.append([])
-    ws.append(["Month", "GSTR-1", "GSTR-3B", "GSTR-2A", "GSTR-2B"])
+    ws.append(["Month", "GSTR-1", "GSTR-1A", "GSTR-3B", "GSTR-2A", "GSTR-2B"])
     for c in ws[ws.max_row]:
         c.fill, c.font = HEAD, WHITE
     cov = res.get("coverage") or {}
     for m in res.get("months") or []:
         k = cov.get(m["period"]) or {}
-        ws.append([m["label"]] + [(k.get(x) or "not uploaded").upper() if k.get(x) else "not uploaded" for x in ("GSTR1", "GSTR3B", "GSTR2A", "GSTR2B")])
+        ws.append([m["label"]] + [k[x].upper() if k.get(x) else ("" if x == "GSTR1A" else "not uploaded")
+                                  for x in ("GSTR1", "GSTR1A", "GSTR3B", "GSTR2A", "GSTR2B")])
     ws.append([])
     ws.append(["Totals for the year", "", "", "Difference"])
     for c in ws[ws.max_row]:
@@ -185,7 +186,7 @@ def workbook(rec, client_name: str, org_name: str, gstin: str) -> bytes:
                     c.number_format = MONEY
     for w in (res.get("warnings") or []):
         ws.append(["Warning", w])
-    for col, w in zip("ABCDE", (52, 18, 18, 18, 16)):
+    for col, w in zip("ABCDEF", (52, 18, 18, 18, 16, 16)):
         ws.column_dimensions[col].width = w
     _annual_sheet(wb, rec, client_name, gstin, used)
     for t in res.get("tables") or []:
