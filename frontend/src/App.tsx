@@ -9,7 +9,6 @@ import { BankingListPage } from './pages/BankingList'
 import { BankingReviewPage } from './pages/BankingReview'
 import { BillsListPage } from './pages/BillsList'
 import { BillsReviewPage } from './pages/BillsReview'
-import { ComingSoon } from './pages/ComingSoon'
 import { LoginPage } from './pages/Login'
 import { NewBankingPage } from './pages/NewBanking'
 import { NewBillsPage } from './pages/NewBills'
@@ -19,6 +18,7 @@ import { RecoListPage } from './pages/RecoList'
 import { ReviewPage } from './pages/Review'
 import { SalesListPage } from './pages/SalesList'
 import { SalesReviewPage } from './pages/SalesReview'
+import { StatementSetPage, StatementsPage } from './pages/Statements'
 
 function Protected({ children }: { children: React.ReactNode }) {
   return getToken() ? <>{children}</> : <Navigate to="/login" replace />
@@ -46,7 +46,8 @@ export default function App() {
         <Route path="/audit" element={<AuditChecksPage />} />
         <Route path="/audit/runs/:id" element={<AuditRunPage />} />
         <Route path="/audit/returns/:id" element={<GstRecoPage />} />
-        <Route path="/statements" element={<ComingSoon title="Financial statements" phase="Phase 5" text="Schedule III statements from the Trial Balance, and the Tally connector." />} />
+        <Route path="/statements" element={<StatementsPage />} />
+        <Route path="/statements/:id" element={<StatementSetPage />} />
         <Route path="/audit-log" element={<AuditPage />} />
         <Route path="/admin" element={<AdminPage />} />
       </Route>
