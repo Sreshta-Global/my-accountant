@@ -468,11 +468,25 @@ def _amounts(line: str) -> list[float]:
     return out
 
 
+_DASH = re.compile(r"(?<!\S)[-–](?!\S)")
+
+
+def _amounts_3b(line: str) -> list[float]:
+    """Amounts of a GSTR-3B row, a lone "-" (a head that doesn't apply) counted as 0, in order."""
+    out = []
+    for m in re.finditer(AMT.pattern + r"|" + _DASH.pattern, line):
+        tok = m.group(0)
+        out.append(0.0 if tok in ("-", "–") else _amounts(tok)[0])
+    return out
+
+
 def _find(lines: list[str], i: int, need: int) -> list[float] | None:
-    """Amounts on the line, or on one of the next lines when the label wraps."""
+    """Amounts on the line, or on one of the next lines when the label wraps (never from the next labelled row)."""
     for j in range(i, min(i + 4, len(lines))):
-        a = _amounts(lines[j])
-        if len(a) >= need:
+        if j > i and re.match(r"^\(\s*[a-z0-9]\s*\)", lines[j].lower()):
+            return None
+        a = _amounts_3b(lines[j])
+        if len(a) >= need and AMT.search(lines[j]):
             return a
     return None
 
@@ -485,7 +499,7 @@ THREEB_4 = [("1", r"^\(?1\)?\s*import of goods"), ("2", r"^\(?2\)?\s*import of s
 
 
 def _3b_pdf(text: str) -> dict:
-    lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.splitlines() if ln.strip()]
+    lines = [re.sub(r"^\(\s*([A-Za-z0-9])\s*\)", r"(\1)", re.sub(r"\s+", " ", ln).strip()) for ln in text.splitlines() if ln.strip()]
     low = [ln.lower() for ln in lines]
     t: dict = {}
     block = None

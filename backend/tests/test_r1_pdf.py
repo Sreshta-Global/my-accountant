@@ -103,3 +103,22 @@ def test_gstr1a_pdf():
 def test_liability_mismatch_warns():
     _, warn = _r1_pdf(ONLY_1A.replace("Total 1 Net Value 1,20,000.00", "Total 1 Net Value 1,10,000.00"))
     assert warn
+
+
+def test_3b_pdf_rows_with_dashes():
+    from app.audit.returns import _3b_pdf
+
+    t = _3b_pdf("\n".join([
+        "3.1 Details of Outward supplies and inward supplies liable to reverse charge",
+        "Nature of Supplies Total Taxable value Integrated Tax Central Tax State/UT Tax Cess",
+        "(a) Outward taxable supplies (other than zero rated, nil rated and", "exempted)",
+        "372074.00 4500.00 31236.66 31236.66 0.00",
+        "(b) Outward taxable supplies (zero rated) 1175368.04 0.00 - - 0.00",
+        "(c ) Other outward supplies (nil rated, exempted) 25.00 - - - -",
+        "(d) Inward supplies (liable to reverse charge) 7500.00 1350.00 0.00 0.00 0.00",
+        "(e) Non-GST outward supplies 0.00 - - - -",
+    ]))
+    assert h(t["3.1a"]) == [372074.0, 4500.0, 31236.66, 31236.66, 0.0]
+    assert h(t["3.1b"]) == [1175368.04, 0.0, 0.0, 0.0, 0.0]
+    assert t["3.1c"]["taxable"] == 25.0
+    assert h(t["3.1d"]) == [7500.0, 1350.0, 0.0, 0.0, 0.0]
