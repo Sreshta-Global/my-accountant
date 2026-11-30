@@ -79,6 +79,7 @@ HEADS: dict[str, tuple[str, str]] = {
     "partner_interest": ("expense", "Interest on partners' capital"),
     "other_exp": ("expense", "Other expenses"),
     "exceptional": ("expense", "Exceptional items"),
+    "extraordinary": ("expense", "Extraordinary items"),
     "tax": ("expense", "Tax expense"),
 }
 SIGN = {"asset": 1, "expense": 1, "liability": -1, "equity": -1, "income": -1}
@@ -193,6 +194,7 @@ SUBS: dict[str, tuple[str, str]] = {
     "oe_bad_debts": ("other_exp", "Bad debts written off"),
     "oe_misc": ("other_exp", "Miscellaneous expenses"),
     "exceptional": ("exceptional", "Exceptional items"),
+    "extraordinary": ("extraordinary", "Extraordinary items"),
     "tax_current": ("tax", "Current tax"),
     "tax_deferred": ("tax", "Deferred tax"),
     "tax_earlier": ("tax", "Tax relating to earlier years"),
@@ -200,9 +202,9 @@ SUBS: dict[str, tuple[str, str]] = {
 
 # heads that make no sense for a kind of entity: the mapping screen hides their sub-schedules
 NOT_FOR = {
-    "schedule3": {"partner_current", "partner_remu", "partner_interest"},
+    "schedule3": {"partner_current", "partner_remu", "partner_interest", "extraordinary"},
     "llp": {"warrants", "share_app"},
-    "firm": {"warrants", "share_app"},
+    "firm": {"warrants", "share_app", "extraordinary"},
 }
 SUBS_NOT_FOR = {
     "schedule3": {"cap_partner", "cap_proprietor", "cap_drawings"},
@@ -246,14 +248,20 @@ _S3_BS = ["capital", "reserves", "warrants", "share_app", "lt_borrow", "dtl", "o
 _S3_PL = ["revenue", "other_income", "materials", "purchases", "inv_change", "employee", "finance", "depreciation", "other_exp",
           "exceptional", "tax"]
 _LLP_BS = ["capital", "partner_current", "reserves"] + _S3_BS[4:]
-_LLP_PL = ["revenue", "other_income", "materials", "purchases", "inv_change", "employee", "finance", "partner_interest",
-           "partner_remu", "depreciation", "other_exp", "exceptional", "tax"]
+# LLPs, as their accounts are usually drawn up: direct expenses on their own, partners' remuneration below the profit line
+_LLP_PL = ["revenue", "other_income", "materials", "purchases", "inv_change", "direct_exp", "employee", "finance", "depreciation",
+           "other_exp", "exceptional", "extraordinary", "partners", "tax"]
 
 
 def _one(heads: list[str]) -> list[tuple[str, list[str]]]:
     out = []
+    llp = "partners" in heads
     for h in heads:
-        if h == "other_exp":
+        if h == "partners":
+            out.append(("partners", ["partner_remu", "partner_interest"]))
+        elif h == "other_exp" and llp:
+            out.append(("other_exp", ["other_exp"]))
+        elif h == "other_exp":
             out.append(("other_exp", ["direct_exp", "other_exp"]))
         elif h == "purchases":
             out.append(("purchases", ["purchases", "cogs", "inv_change"]))  # stock booked in any form; see app.fs.build
@@ -291,6 +299,7 @@ SCHEDULES: dict[str, list[tuple[str, list[str]]]] = {
     ],
 }
 SCHEDULE_TITLES = {
+    "llp": {"partners": "Partners' remuneration and interest", "direct_exp": "Direct expenses"},
     "firm": {"loans": "Loan funds", "cl_prov": "Current liabilities and provisions", "fixed_assets": "Fixed assets",
              "investments": "Investments", "current_assets": "Current assets, loans and advances", "revenue": "Sales and operating income",
              "purchases": "Purchases", "employee": "Salaries and staff expenses", "other_exp": "Administrative, selling and other expenses",

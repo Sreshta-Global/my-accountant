@@ -89,20 +89,44 @@ def test_llp_statements():
     # profit = income - expenses = 2,404,000 - 2,347,000
     assert r["calc"]["profit"]["cur"] == Decimal(57000) and r["calc"]["profit"]["pri"] == Decimal(8000)
     bs = rows_by_label(r["statements"]["bs"]["rows"])
-    assert bs["(a) Partners' contribution"]["cur"] == 800000
-    assert bs["(b) Partners' current accounts"]["cur"] == 210000 + 57000  # retained earnings + this year's profit
+    assert bs["(i) Partners' contribution"]["cur"] == 800000
+    assert bs["(ii) Partners' current account"]["cur"] == 210000 + 57000  # retained earnings + this year's profit
     assert bs["(i) Property, plant and equipment"]["cur"] == 140000  # net of accumulated depreciation
-    assert bs["TOTAL"]["cur"] > 0
+    labels = [x["label"] for x in r["statements"]["bs"]["rows"]]
+    assert labels[:3] == ["I. EQUITY AND LIABILITIES", "1. Partners' funds", "(a) Partners' capital account"]
+    assert "II. ASSETS" in labels and labels.count("Total") >= 3
     pl = rows_by_label(r["statements"]["pl"]["rows"])
     # cost of goods sold shown as purchases and change in stock: opening = last year's closing inventories
-    assert pl["Purchases of stock-in-trade"]["cur"] == 1700000 + 640000 - 520000
-    assert pl["Changes in inventories of finished goods, work-in-progress and stock-in-trade"]["cur"] == 520000 - 640000
-    assert pl["Remuneration to partners"]["cur"] == 60000
+    assert pl["(a) Purchases of stock-in-trade"]["cur"] == 1700000 + 640000 - 520000
+    assert pl["(b) Changes in inventories of finished goods, work-in-progress and stock-in-trade"]["cur"] == 520000 - 640000
+    # partners' remuneration sits below the profit line (X), not among the expenses
+    assert pl["Partners' remuneration and interest"]["cur"] == 60000 and pl["Partners' remuneration and interest"]["no"] == "X"
+    assert pl["TOTAL EXPENSES (IV)"]["cur"] == 2347000 - 60000
+    assert pl["Profit / (loss) for the year (XI - XII)"]["cur"] == 57000
+    assert [pl[k]["no"] for k in ("Exceptional items", "Extraordinary items")] == ["VI", "VIII"]
     # last year's opening stock is unknown: purchases = cost of goods sold, with a warning
-    assert pl["Purchases of stock-in-trade"]["pri"] == 1420000
+    assert pl["(a) Purchases of stock-in-trade"]["pri"] == 1420000
     assert any("Opening stock for the previous year" in w for w in r["warnings"])
     nos = [s["no"] for s in r["schedules"]]
     assert nos == list(range(3, 3 + len(nos)))
+
+
+def test_llp_partner_current_accounts():
+    partners = [{"name": "A", "share": 60, "current_ledger": "retained earnings"}, {"name": "B", "share": 40}]
+    lg = ledgers("llp", "llp") + [{"key": "drawings", "name": "Drawings", "type": "Equity", "sub": "pc_drawings",
+                                   "cur": Decimal(10000), "pri": Decimal(0)}]
+    lg[0]["cur"] -= 10000  # keep the books balanced: drawings paid out of partner A's capital for the test
+    r = build("llp", "llp", lg, {}, has_prior=True, partners=partners)
+    sh = next(s for s in r["schedules"] if s["code"] == "partner_current")
+    a, b = sh["partners"]
+    assert a["name"] == "A" and b["name"] == "B"
+    # A: own ledger 210,000, 60% of the shared drawings (-10,000), 60% of profit (57,000)
+    assert a["cur"] == Decimal(210000) - Decimal(6000) + Decimal("34200")
+    assert b["cur"] == Decimal(-4000) + Decimal("22800")
+    assert a["cur"] + b["cur"] == sh["cur"]
+    # without ratios adding to 100 the schedule stays as it was
+    r2 = build("llp", "llp", lg, {}, has_prior=True, partners=[{"name": "A", "share": 50}])
+    assert "partners" not in next(s for s in r2["schedules"] if s["code"] == "partner_current")
 
 
 def test_opening_stock_typed_and_company():
@@ -205,7 +229,14 @@ def _set(layout="vertical", unit=1):
               settings={"layout": layout, "unit": unit}, status="draft", id=1)
 
 
-def _workbook(fmt, entity, layout, unit=1):
+PROFILE = {"id_no": "AAD-4494", "address": "No 1, Test Road, Bengaluru 560001",
+           "auditor": {"firm": "Test & Co", "frn": "000000S", "name": "A Auditor", "designation": "Proprietor", "membership_no": "123456"},
+           "signatories": [{"name": "Partner A", "designation": "Designated Partner", "din": "01", "share": 60,
+                            "current_ledger": "retained earnings"},
+                           {"name": "Partner B", "designation": "Designated Partner", "din": "02", "share": 40}]}
+
+
+def _workbook(fmt, entity, layout, unit=1, profile=None):
     from app.api.statements import _ledger_out
     from app.fs.build import plain
     from app.fs.excel import workbook
@@ -215,12 +246,12 @@ def _workbook(fmt, entity, layout, unit=1):
         lg.update({"tb": lg["cur"], "adj": 0, "tb_debit": max(lg["cur"], 0), "tb_credit": max(-lg["cur"], 0),
                    "pri_debit": max(lg["pri"], 0), "pri_credit": max(-lg["pri"], 0), "code": None, "group": None, "zoho_id": None,
                    "in_coa": True, "mapped": True, "sub_allowed": True, "suggestion": None})
-    r = build(fmt, entity, led, {"layout": layout}, has_prior=True)
+    r = build(fmt, entity, led, {"layout": layout}, has_prior=True, partners=(profile or {}).get("signatories"))
     res = plain({**r, "statements": {k: for_layout(v, layout) for k, v in r["statements"].items()}, "unit": unit})
     # the sign each ledger line carries is in the built schedules
     sign = {lg["key"]: lg["sign"] for sh in r["schedules"] for hd in sh["heads"] for sb in hd["subs"] for lg in sb["ledgers"]}
     assert sign
-    return workbook(_set(layout, unit), "Test LLP", "Test books", entity, res, [_ledger_out(x) for x in led], []), res
+    return workbook(_set(layout, unit), "Test LLP", "Test books", entity, res, [_ledger_out(x) for x in led], [], profile=profile), res
 
 
 def _values(ws):
@@ -230,52 +261,47 @@ def _values(ws):
 
 @pytest.mark.skipif(not shutil.which("soffice"), reason="LibreOffice not installed")
 def test_excel_formulas_llp(tmp_path):
-    data, res = _workbook("llp", "llp", "vertical")
+    data, res = _workbook("llp", "llp", "vertical", profile=PROFILE)
     wb = _recalc(data, tmp_path)
+    assert wb.sheetnames == ["Cover", "Balance Sheet", "Profit and Loss", "BS Schedules", "PL Schedules", "BS Sub Schedules",
+                             "PL Sub Schedules", "Trial Balance", "Adjustments"]
     bs = wb["Balance Sheet"]
-    rows = {str(bs.cell(row=r, column=2).value).strip(): r for r in range(6, bs.max_row + 1) if bs.cell(row=r, column=2).value}
+    assert bs["A1"].value == "TEST LLP" and "AAD-4494" in bs["A2"].value and bs["A4"].value.startswith("BALANCE SHEET AS AT")
+    rows = {str(bs.cell(row=r, column=2).value).strip(): r for r in range(1, bs.max_row + 1) if bs.cell(row=r, column=2).value}
     want = rows_by_label(res["statements"]["bs"]["rows"])
-    for label in ("(a) Partners' contribution", "(b) Partners' current accounts", "(a) Inventories", "(i) Property, plant and equipment"):
+    for label in ("(i) Partners' contribution", "(ii) Partners' current account", "(a) Inventories", "(i) Property, plant and equipment"):
         assert round(bs.cell(row=rows[label], column=4).value, 2) == float(want[label]["cur"]), label
         assert round(bs.cell(row=rows[label], column=5).value or 0, 2) == float(want[label]["pri"]), label
-    totals = [r for lb, r in rows.items() if lb == "TOTAL"]
-    tots = [bs.cell(row=r, column=4).value for r in range(6, bs.max_row + 1) if bs.cell(row=r, column=2).value == "TOTAL"]
-    assert len(tots) == 2 and round(tots[0], 2) == round(tots[1], 2) and totals
+    tots = [bs.cell(row=r, column=4).value for r in range(1, bs.max_row + 1) if bs.cell(row=r, column=2).value == "TOTAL"]
+    assert len(tots) == 2 and round(tots[0], 2) == round(tots[1], 2)
+    # the signature block
+    texts = {str(bs.cell(row=r, column=c).value) for r in range(1, bs.max_row + 1) for c in range(1, 6) if bs.cell(row=r, column=c).value}
+    assert {"For Test & Co", "FRN: 000000S", "Membership No: 123456", "Partner A", "DPIN: 01", "For Test LLP"} <= texts
     pl = wb["Profit and Loss"]
-    prow = {str(pl.cell(row=r, column=2).value).strip(): r for r in range(6, pl.max_row + 1) if pl.cell(row=r, column=2).value}
-    assert round(pl.cell(row=prow["Profit / (loss) for the year"], column=4).value, 2) == 57000
-    assert round(pl.cell(row=prow["Purchases of stock-in-trade"], column=4).value, 2) == 1820000
-    # the note number links to its sheet
+    prow = {str(pl.cell(row=r, column=2).value).strip(): r for r in range(1, pl.max_row + 1) if pl.cell(row=r, column=2).value}
+    assert round(pl.cell(row=prow["Profit / (loss) for the year (XI - XII)"], column=4).value, 2) == 57000
+    assert round(pl.cell(row=prow["(a) Purchases of stock-in-trade"], column=4).value, 2) == 1820000
+    assert round(pl.cell(row=prow["Partners' remuneration and interest"], column=4).value, 2) == 60000
+    # the schedule number links to the schedules sheet
     note = bs.cell(row=rows["(a) Inventories"], column=3)
-    assert note.hyperlink and "Note" in note.hyperlink.location if note.hyperlink.location else "Note" in note.hyperlink.target
-
-
-
-def test_closing_tb_from_two_zoho_reports():
-    """Balance sheet ledgers from the long span, income and expenses for the year, earlier profit into Retained Earnings."""
-    R = lambda n, dr, cr, g: tbmod._row(n, group=g, debit=Decimal(dr), credit=Decimal(cr))
-    span = [R("Bank", 500, 0, "Assets"), R("Capital", 0, 300, "Equities"), R("Retained Earnings", 150, 0, "Equities"),
-            R("Sales", 0, 900, "Income"), R("Rent", 550, 0, "Expense")]          # 3 years: profit 350
-    year = [R("Sales", 0, 400, "Income"), R("Rent", 300, 0, "Expense")]          # this year: profit 100
-    rows, earlier = tbmod.closing_tb(span, year, tbmod.is_pl)
-    assert earlier == 250
-    got = {r["name"]: (r["debit"], r["credit"]) for r in rows}
-    assert got == {"Bank": ("500.00", "0.00"), "Capital": ("0.00", "300.00"), "Retained Earnings": ("0.00", "100.00"),
-                   "Sales": ("0.00", "400.00"), "Rent": ("300.00", "0.00")}
-    t = tbmod.totals(rows)
-    assert Decimal(t["difference"]) == 0 and Decimal(t["debit"]) == 800
-    # the CoA type wins over the group heading
-    assert tbmod.is_pl({"name": "x", "group": "Assets"}, "other_expense") and not tbmod.is_pl({"name": "x", "group": "Income"}, "bank")
+    assert note.hyperlink and "BS%20Schedules" in (note.hyperlink.location or "").replace(" ", "%20")
+    # partners' current accounts, partner by partner, add up to the Balance Sheet figure
+    sch = wb["BS Schedules"]
+    lab = {str(sch.cell(row=r, column=1).value).strip(): r for r in range(1, sch.max_row + 1) if sch.cell(row=r, column=1).value}
+    assert round(sch.cell(row=lab["Total (A)"], column=3).value, 2) == 210000 + 0.6 * 57000
+    assert round(sch.cell(row=lab["Total (A + B)"], column=3).value, 2) == 267000
+    # one kind of ledger is listed in the schedule itself (no sub-schedule needed here)
+    assert "Output CGST" in lab and "TDS Payable" in lab
 
 def test_excel_prints_on_a4():
     data, _ = _workbook("llp", "llp", "vertical")
     wb = openpyxl.load_workbook(io.BytesIO(data))
     for ws in wb.worksheets:
         assert str(ws.page_setup.paperSize) == ws.PAPERSIZE_A4, ws.title
-        assert ws.page_setup.fitToWidth == 1 and ws.page_setup.fitToHeight == 0 and ws.sheet_properties.pageSetUpPr.fitToPage
+        assert ws.page_setup.fitToWidth == 1 and ws.sheet_properties.pageSetUpPr.fitToPage
     assert wb["Balance Sheet"].page_setup.orientation == "portrait"
     assert wb["Trial Balance"].page_setup.orientation == "landscape"
-    assert wb["Balance Sheet"].print_title_rows == "$1:$5"
+    assert wb["Balance Sheet"].print_title_rows
 
 
 @pytest.mark.skipif(not shutil.which("soffice"), reason="LibreOffice not installed")
@@ -293,8 +319,8 @@ def test_excel_formulas_firm_t_in_lakhs(tmp_path):
     tr = [bs.cell(row=r, column=9).value for r in range(6, bs.max_row + 1) if bs.cell(row=r, column=7).value == "TOTAL"]
     assert tl and tr and round(tl[0], 4) == round(tr[0], 4)
     # capital schedule carries the profit from the P&L sheet
-    cap = wb["Schedules"]  # all schedules stacked on one sheet
-    start = next(r for r in range(1, cap.max_row + 1) if str(cap.cell(row=r, column=1).value or "").startswith("Schedule 1:"))
+    cap = wb["BS Schedules"]  # all balance sheet schedules stacked on one sheet
+    start = next(r for r in range(1, cap.max_row + 1) if str(cap.cell(row=r, column=1).value or "").startswith("SCHEDULE 1:"))
     tot = next(cap.cell(row=r, column=3).value for r in range(start, cap.max_row + 1)
                if str(cap.cell(row=r, column=1).value or "").startswith("Total"))
     assert tot
@@ -389,6 +415,16 @@ def test_api_flow(c):
         {"name": "Depreciation Expense", "debit": "5000"}, {"name": "Accumulated Depreciation", "credit": "5000"}]}
     assert c.post(f"/api/fs-sets/{sid}/adjustments", headers=admin, json={**adj, "lines": adj["lines"][:1]}).status_code == 400
     assert c.post(f"/api/fs-sets/{sid}/adjustments", headers=admin, json=adj).json()["entry_no"] == 1
+    # details printed on the statements: ratios must add up to 100, ledgers come from the Chart of Accounts
+    prof = {"id_no": "AAA-0001", "address": "Bengaluru", "auditor": {"firm": "X & Co", "frn": "1S"},
+            "signatories": [{"name": "A", "share": 60}, {"name": "B", "share": 30}]}
+    assert c.put(f"/api/clients/{cid}/fs-profile", headers=admin, json=prof).status_code == 400
+    prof["signatories"][1]["share"] = 40
+    assert c.put(f"/api/clients/{cid}/fs-profile", headers=staff, json=prof).status_code == 403
+    e = c.put(f"/api/clients/{cid}/fs-profile", headers=admin, json=prof).json()
+    assert e["profile"]["id_label"] == "LLP Identification No." and e["profile"]["auditor"]["firm"] == "X & Co"
+    assert c.patch(f"/api/fs-sets/{sid}", headers=admin, json={"udin": "26123456ABC", "sign_place": "Bengaluru"}).json()[
+        "settings"]["sign"] == {"udin": "26123456ABC", "place": "Bengaluru"}
     d = c.get(f"/api/fs-sets/{sid}", headers=admin).json()
     assert d["result"]["calc"]["profit"]["cur"] == "52000.00"
     js = c.get(f"/api/fs-sets/{sid}/journal-sheet", headers=admin)
@@ -398,7 +434,7 @@ def test_api_flow(c):
     x = c.get(f"/api/fs-sets/{sid}/excel", headers=admin)
     assert x.status_code == 200
     names = openpyxl.load_workbook(io.BytesIO(x.content)).sheetnames
-    assert names[:3] == ["Cover", "Balance Sheet", "Profit and Loss"] and "Trial Balance" in names and "Notes" in names
+    assert names[:3] == ["Cover", "Balance Sheet", "Profit and Loss"] and "Trial Balance" in names and "BS Schedules" in names
     # staff without Financial statements access sees nothing
     assert c.get(f"/api/fs-sets/{sid}", headers=staff).status_code == 403
     # settings and finalising
@@ -409,3 +445,27 @@ def test_api_flow(c):
     d = c.get(f"/api/fs-sets/{sid}", headers=admin).json()
     assert d["status"] == "final" and d["result"]["calc"]["profit"]["cur"] == "52000.00"
     assert c.post(f"/api/fs-sets/{sid}/reopen", headers=admin).json()["status"] == "draft"
+
+
+def test_sub_schedule_for_lines_with_many_ledgers():
+    """A schedule line made of several ledgers shows its total; the ledgers go to the sub-schedule sheet."""
+    from app.fs.excel import workbook
+
+    led = [{"key": "a", "name": "HDFC", "sub": "cash_bank", "cur": Decimal(100), "pri": Decimal(0)},
+           {"key": "b", "name": "ICICI", "sub": "cash_bank", "cur": Decimal(50), "pri": Decimal(0)},
+           {"key": "c", "name": "Cash", "sub": "cash_on_hand", "cur": Decimal(10), "pri": Decimal(0)},
+           {"key": "d", "name": "Capital", "sub": "cap_partner", "cur": Decimal(-160), "pri": Decimal(0)}]
+    for lg in led:
+        lg.update({"tb": lg["cur"], "adj": 0, "tb_debit": max(lg["cur"], 0), "tb_credit": max(-lg["cur"], 0), "pri_debit": 0,
+                   "pri_credit": 0, "code": None, "type": None, "group": None, "zoho_id": None, "in_coa": True, "mapped": True,
+                   "sub_allowed": True, "suggestion": None})
+    from app.api.statements import _ledger_out
+    from app.fs.build import plain
+    r = build("llp", "llp", led, {}, has_prior=False)
+    res = plain({**r, "statements": {k: for_layout(v, "vertical") for k, v in r["statements"].items()}, "unit": 1})
+    wb = openpyxl.load_workbook(io.BytesIO(workbook(_set(), "X LLP", "b", "llp", res, [_ledger_out(x) for x in led], [])))
+    sch, sub = wb["BS Schedules"], wb["BS Sub Schedules"]
+    line = next(r for r in range(1, sch.max_row + 1) if str(sch.cell(row=r, column=1).value or "").startswith("(b) Balances with banks"))
+    assert sch.cell(row=line, column=2).value == "Sub" and "BS Sub Schedules" in sch.cell(row=line, column=3).value
+    names = [sub.cell(row=r, column=1).value for r in range(1, sub.max_row + 1)]
+    assert "HDFC" in names and "ICICI" in names

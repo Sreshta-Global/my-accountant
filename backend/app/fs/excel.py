@@ -98,7 +98,7 @@ def _a4(ws) -> None:
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
     ws.page_setup.orientation = "landscape" if width > 100 else "portrait"
     ws.page_setup.fitToWidth = 1
-    ws.page_setup.fitToHeight = 0
+    ws.page_setup.fitToHeight = 1 if ws.title in ("Balance Sheet", "Profit and Loss") else 0  # each statement on one page
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.print_options.horizontalCentered = True
     ws.page_margins.left = ws.page_margins.right = 0.5
@@ -116,13 +116,15 @@ def _a4(ws) -> None:
 PAGE_ROWS = 46  # rows of normal height on a portrait A4 page with these margins
 
 
-def _note_rows(sh: dict) -> int:
-    """About how many rows a note takes, to keep it on one page."""
-    n = 4
+def _note_rows(sh: dict, inline: int = 12) -> int:
+    """About how many rows a schedule takes on its sheet, to keep it on one page."""
+    if sh.get("partners"):
+        return 3 + sum(len(p["lines"]) + 3 for p in sh["partners"])
+    n = 3
     for hd in sh["heads"]:
-        n += 3 + len(hd["extras"])
-        for sb in hd["subs"]:
-            n += len(sb["ledgers"]) + (0 if len(sb["ledgers"]) == 1 else 2)
+        n += 2 + len(hd["extras"])
+        only = len(hd["subs"]) == 1 and len(hd["subs"][0]["ledgers"]) <= inline
+        n += len(hd["subs"][0]["ledgers"]) if only else len(hd["subs"])
     return n + len(sh["extras"])
 
 
@@ -146,7 +148,10 @@ def _widths(ws, widths: list[int]) -> None:
         ws.column_dimensions[get_column_letter(i)].width = w
 
 
-def workbook(s, client_name: str, org_name: str, entity_type: str | None, result: dict, ledgers: list[dict], adjustments) -> bytes:
+def workbook(s, client_name: str, org_name: str, entity_type: str | None, result: dict, ledgers: list[dict], adjustments,
+             profile: dict | None = None) -> bytes:
+    """profile: what the client's statements print (id number, address, auditor, signatories); the set's settings hold the
+    year's UDIN, place and date of signing under "sign"."""
     fmt = format_of(entity_type) or result.get("format")
     unit = int(result.get("unit") or (s.settings or {}).get("unit") or 1)
     cur_label = f"{s.period_to:%d-%b-%Y}"
@@ -155,9 +160,13 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
     pl_pri = f"Year ended {pri_label}"
     B = Book()
     note_word = "Schedule" if fmt == "firm" else "Note"
-    sheet_of = {sh["code"]: f"{'Sch' if fmt == 'firm' else 'Note'} {sh['no']}" for sh in result["schedules"]}
-    notes_name = "Schedules" if fmt == "firm" else "Notes"
-    link_of: dict[str, str] = {}  # schedule code -> "#'Notes'!A12", filled as the notes are laid out
+    if fmt == "llp":
+        note_word = "Schedule"
+    sheet_of = {sh["code"]: f"{note_word} {sh['no']}" for sh in result["schedules"]}
+    plural = "Schedules" if note_word == "Schedule" else "Notes"
+    link_of: dict[str, str] = {}  # schedule code -> "#'BS Schedules'!A12", filled as the schedules are laid out
+    prof = profile or {}
+    head = _Head(client_name, prof, fmt)
 
     # ---- cover ----
     cv = B.sheet("Cover", first=True)
@@ -195,10 +204,11 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         for c in row:
             c.alignment = Alignment(wrap_text=True, vertical="top")
 
-    # sheet order: statements first, then notes, then the TB
+    # sheet order: statements, schedules, sub-schedules, then the TB
     bs_ws = B.sheet("Balance Sheet")
     pl_ws = B.sheet("Profit and Loss")
-    nws = B.sheet(notes_name)  # every note on one sheet, stacked, so several share an A4 page
+    sch_ws = {"bs": B.sheet(f"BS {plural}"), "pl": B.sheet(f"PL {plural}")}
+    sub_ws = {"bs": B.sheet(f"BS Sub {plural}"), "pl": B.sheet(f"PL Sub {plural}")}
     tb_ws = B.sheet("Trial Balance")
     adj_ws = B.sheet("Adjustments")
 
@@ -271,67 +281,128 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         adj_ws.cell(row=4, column=1, value="No adjustments")
     _widths(adj_ws, [8, 13, 60, 44, 15, 15])
 
-    # ---- notes / schedules ----
-    ws = nws
-    ws["A1"] = client_name
-    ws["A1"].font = TITLE
-    ws["A2"] = f"{'Schedules' if fmt == 'firm' else 'Notes to the financial statements'} for the year ended {cur_label}"
-    ws["A2"].font = BOLD
-    ws["A3"] = f"(Amounts in {UNITS.get(unit, '₹')})"
-    r = 5
-    page_top = 1
+    # ---- schedules and sub-schedules: stacked, several to an A4 page ----
+    tb_link = lambda key: f"#{_q(tb_ws.title)}!A{tb_row[key]}" if key in tb_row else None  # noqa: E731
+    period = {"bs": (f"As at {cur_label}", f"As at {pri_label}"), "pl": (pl_cur, pl_pri)}
+    stack = {}
+    for k in ("bs", "pl"):
+        for ws, what in ((sch_ws[k], plural), (sub_ws[k], f"Sub-{plural.lower()}")):
+            top = head.put(ws, f"{what.upper()} FORMING PART OF THE {'BALANCE SHEET' if k == 'bs' else 'PROFIT AND LOSS ACCOUNT'}",
+                           cols=4)
+            _hdr(ws, top, ["Particulars", "", *period[k]])
+            ws.cell(row=top + 1, column=3, value=f"Amount in {UNITS.get(unit, '₹')}").alignment = Alignment(horizontal="right")
+            ws.cell(row=top + 1, column=4, value=f"Amount in {UNITS.get(unit, '₹')}").alignment = Alignment(horizontal="right")
+            ws.freeze_panes = f"A{top + 2}"
+            stack[ws.title] = _Stack(ws, top + 3, PAGE_ROWS - (top + 1))
+
+    def ledger_line(ws, r, label, lg, coef=1, indent="   "):
+        ws.cell(row=r, column=1, value=f"{indent}{label}")
+        link = tb_link(lg["key"])
+        if link:
+            ws.cell(row=r, column=2, value="TB").hyperlink = link
+            ws.cell(row=r, column=2).font = LINK
+        for col, ci in (("cur", 3), ("pri", 4)):
+            f = ledger_formula(lg["key"], int(lg["sign"]), col)
+            B.formula(ws, r, ci, "=" + (f if coef == 1 else f"({f})*{coef}"))
+
+    def total_line(ws, r, label, cells, border=TOTAL, extra=()):
+        ws.cell(row=r, column=1, value=label).font = BOLD
+        for ci in (3, 4):
+            L = get_column_letter(ci)
+            expr = "+".join(f"{L}{x}" for x in cells) or "0"
+            expr += "".join(f"{'+' if k > 0 else '-'}{L}{x}" for x, k in extra)
+            B.formula(ws, r, ci, "=" + expr, font=BOLD, border=border)
+
+    def sub_schedule(k, sh, sb):
+        """The ledgers behind one line of a schedule, on the sub-schedule sheet; returns the link to them."""
+        ws = sub_ws[k]
+        r = stack[ws.title].place(len(sb["ledgers"]) + 3)
+        ws.cell(row=r, column=1, value=f"{sb['label']} ({note_word} {sh['no']})").font = BOLD
+        back = ws.cell(row=r, column=3, value=f"Back to {note_word.lower()} {sh['no']}")
+        back.hyperlink, back.font, back.alignment = link_of[sh["code"]], LINK, Alignment(horizontal="right")
+        ws.merge_cells(start_row=r, start_column=3, end_row=r, end_column=4)
+        start = r + 1
+        for i, lg in enumerate(sb["ledgers"]):
+            ledger_line(ws, start + i, lg["name"], lg, indent="")
+        end = start + len(sb["ledgers"]) - 1
+        ws.cell(row=end + 1, column=1, value="Total").font = BOLD
+        for ci in (3, 4):
+            L = get_column_letter(ci)
+            B.formula(ws, end + 1, ci, f"=SUM({L}{start}:{L}{end})", font=BOLD, border=TOTAL)
+            B.define(f"subsch:{sb['sub']}:{'cur' if ci == 3 else 'pri'}", ws, end + 1, ci)
+        stack[ws.title].done(end + 3)
+        return f"#{_q(ws.title)}!A{r}"
+
+    INLINE = 12  # a schedule of one kind of ledger lists up to this many ledgers itself; more go to a sub-schedule
     for sh in result["schedules"]:
-        size = _note_rows(sh)
-        if r > page_top and r - page_top + size > PAGE_ROWS and size <= PAGE_ROWS:
-            ws.row_breaks.append(Break(id=r - 1))  # start this note on a fresh page rather than split it
-            page_top = r
-        while r - page_top >= PAGE_ROWS:
-            page_top += PAGE_ROWS
-        top = r
-        link_of[sh["code"]] = f"#{_q(ws.title)}!A{top}"
-        ws.cell(row=r, column=1, value=f"{note_word} {sh['no']}: {sh['title']}").font = BOLD
+        k = sh.get("nature", "bs")
+        ws = sch_ws[k]
+        r = stack[ws.title].place(_note_rows(sh, INLINE))
+        link_of[sh["code"]] = f"#{_q(ws.title)}!A{r}"
+        ws.cell(row=r, column=1, value=f"{note_word.upper()} {sh['no']}: {sh['title']}").font = BOLD
         back = ws.cell(row=r, column=3, value="Back to statement")
-        back.hyperlink, back.font = f"#{_q('Balance Sheet' if sh.get('nature') == 'bs' else 'Profit and Loss')}!A1", LINK
+        back.hyperlink, back.font = f"#{_q('Balance Sheet' if k == 'bs' else 'Profit and Loss')}!A1", LINK
         ws.merge_cells(start_row=r, start_column=3, end_row=r, end_column=4)
         back.alignment = Alignment(horizontal="right")
-        _hdr(ws, r + 1, ["Particulars", "", f"As at {cur_label}" if sh.get("nature") == "bs" else pl_cur,
-                         f"As at {pri_label}" if sh.get("nature") == "bs" else pl_pri], first_col=1)
-        r += 2
+        r += 1
+        if sh.get("partners"):  # partners' current accounts, partner by partner
+            block_cells = []
+            for i, pb in enumerate(sh["partners"]):
+                ws.cell(row=r, column=1, value=f"{pb['name']} ({D_(pb['share'])}%)").font = BOLD
+                r += 1
+                start = r
+                for ln in pb["lines"]:
+                    if ln.get("ledger"):
+                        ledger_line(ws, r, ln["label"], ln["ledger"], coef=_coef(ln["coef"]))
+                    else:
+                        ws.cell(row=r, column=1, value=f"   {ln['label']}")
+                        for col, ci in (("cur", 3), ("pri", 4)):
+                            B.formula(ws, r, ci, "=({{calc:" + ln["calc"] + ":" + col + "}})*" + _coef(ln["coef"]))
+                    r += 1
+                letter = chr(65 + i)
+                for ci in (3, 4):
+                    L = get_column_letter(ci)
+                    B.formula(ws, r, ci, f"=SUM({L}{start}:{L}{r - 1})" if r > start else "=0", font=BOLD, border=TOP)
+                ws.cell(row=r, column=1, value=f"Total ({letter})").font = BOLD
+                block_cells.append(r)
+                r += 2
+            total_line(ws, r, f"Total ({' + '.join(chr(65 + i) for i in range(len(block_cells)))})", block_cells)
+            for col, ci in (("cur", 3), ("pri", 4)):
+                B.define(f"head:partner_current:{col}", ws, r, ci)
+                B.define(f"sched:{sh['code']}:{col}", ws, r, ci)
+            stack[ws.title].done(r + 2)
+            continue
+        live = [h for h in sh["heads"] if h["subs"] or h["extras"] or Decimal(h["cur"]) or Decimal(h["pri"])]
+        multi = len(live) > 1 or bool(sh["extras"])
         head_cells = []
-        multi = len([h for h in sh["heads"] if h["subs"] or h["extras"] or Decimal(h["cur"]) or Decimal(h["pri"])]) > 1 or sh["extras"]
-        for hd in sh["heads"]:
-            if not (hd["subs"] or hd["extras"] or Decimal(hd["cur"]) or Decimal(hd["pri"])):
-                continue
+        for hd in live:
             if multi:
                 ws.cell(row=r, column=1, value=hd["title"]).font = BOLD
                 r += 1
-            sub_cells = []
-            for sb in hd["subs"]:
-                ws.cell(row=r, column=1, value=sb["label"]).font = Font(italic=True)
-                single = len(sb["ledgers"]) == 1
-                if not single:
-                    r += 1
-                start = r
-                for lg in sb["ledgers"]:
-                    ws.cell(row=r, column=1, value=f"   {lg['name']}")
-                    tr = tb_row.get(lg["key"])
-                    if tr:
-                        ws.cell(row=r, column=2, value="TB").hyperlink = f"#{_q(tb_ws.title)}!A{tr}"
-                        ws.cell(row=r, column=2).font = LINK
-                    for col, ci in (("cur", 3), ("pri", 4)):
-                        B.formula(ws, r, ci, "=" + ledger_formula(lg["key"], int(lg["sign"]), col))
-                    if single:  # one ledger: its line is the sub-schedule, named after both
-                        ws.cell(row=r, column=1, value=f"{sb['label']}: {lg['name']}" if lg["name"].lower() != sb["label"].lower()
-                                else sb["label"])
-                    r += 1
-                if single:
-                    sub_cells.append(r - 1)
+            line_cells = []
+            only = len(hd["subs"]) == 1 and len(hd["subs"][0]["ledgers"]) <= INLINE
+            for j, sb in enumerate(hd["subs"]):
+                n = len(sb["ledgers"])
+                if only:  # one kind of ledger: list them in the schedule itself
+                    for lg in sb["ledgers"]:
+                        ledger_line(ws, r, lg["name"], lg, indent="")
+                        line_cells.append(r)
+                        r += 1
                     continue
-                ws.cell(row=r, column=1, value=f"Total: {sb['label']}" if len(sb["ledgers"]) > 1 else "").font = BOLD
-                for ci in (3, 4):
-                    L = get_column_letter(ci)
-                    B.formula(ws, r, ci, f"=SUM({L}{start}:{L}{r - 1})", font=BOLD, border=TOP)
-                sub_cells.append(r)
+                label = f"({chr(97 + j)}) {sb['label']}"
+                if n == 1:
+                    lg = sb["ledgers"][0]
+                    ledger_line(ws, r, f"{label}" + (f": {lg['name']}" if lg["name"].lower() != sb["label"].lower() else ""), lg, indent="")
+                else:
+                    ws.cell(row=r, column=1, value=label)
+                    link = sub_schedule(k, sh, sb)
+                    c = ws.cell(row=r, column=2, value="Sub")
+                    c.hyperlink, c.font = link, LINK
+                    for col, ci in (("cur", 3), ("pri", 4)):
+                        B.formula(ws, r, ci, "={{subsch:" + sb["sub"] + ":" + col + "}}")
+                for col, ci in (("cur", 3), ("pri", 4)):
+                    B.define(f"sub:{sb['sub']}:{col}", ws, r, ci)
+                line_cells.append(r)
                 r += 1
             extra_cells = []
             for e in hd["extras"]:
@@ -340,12 +411,12 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
                     B.formula(ws, r, ci, "={{calc:" + e["calc"] + ":" + col + "}}")
                 extra_cells.append((r, e.get("coef", 1)))
                 r += 1
-            ws.cell(row=r, column=1, value=f"Total: {hd['title']}" if multi else "Total").font = BOLD
+            total_line(ws, r, f"Total: {hd['title']}" if multi else "Total", line_cells, border=TOP if multi else TOTAL,
+                       extra=extra_cells)
+            if only and hd["subs"]:
+                for col, ci in (("cur", 3), ("pri", 4)):
+                    B.define(f"sub:{hd['subs'][0]['sub']}:{col}", ws, r, ci)
             for col, ci in (("cur", 3), ("pri", 4)):
-                L = get_column_letter(ci)
-                parts = [f"{L}{x}" for x in sub_cells] + [f"{'+' if k > 0 else '-'}{L}{x}" for x, k in extra_cells]
-                expr = "+".join(parts[: len(sub_cells)]) + "".join(parts[len(sub_cells):]) if parts else "0"
-                B.formula(ws, r, ci, "=" + expr, font=BOLD, border=TOTAL if not multi else TOP)
                 B.define(f"head:{hd['head']}:{col}", ws, r, ci)
             head_cells.append(r)
             r += 2 if multi else 1
@@ -357,19 +428,20 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
             sched_extra.append((r, e.get("coef", 1)))
             r += 1
         if multi or not head_cells:
-            ws.cell(row=r, column=1, value=f"Total: {sh['title']}").font = BOLD
+            total_line(ws, r, f"Total: {sh['title']}", head_cells, extra=sched_extra)
             for col, ci in (("cur", 3), ("pri", 4)):
-                L = get_column_letter(ci)
-                expr = "+".join(f"{L}{x}" for x in head_cells) or "0"
-                expr += "".join(f"{'+' if k > 0 else '-'}{L}{x}" for x, k in sched_extra)
-                B.formula(ws, r, ci, "=" + expr, font=BOLD, border=TOTAL)
                 B.define(f"sched:{sh['code']}:{col}", ws, r, ci)
         else:
+            r = head_cells[-1]
             for col, ci in (("cur", 3), ("pri", 4)):
-                B.define(f"sched:{sh['code']}:{col}", ws, head_cells[-1], ci)
-        r += 2  # a gap before the next note
-    _widths(ws, [54, 4, 16, 16])
-    _wrap(ws, 1)
+                B.define(f"sched:{sh['code']}:{col}", ws, r, ci)
+        stack[ws.title].done(r + 2)
+    for ws in (*sch_ws.values(), *sub_ws.values()):
+        _widths(ws, [54, 5, 16, 16])
+        _wrap(ws, 1)
+        ws.sheet_view.showGridLines = False
+        if ws.max_row <= stack[ws.title].first:
+            ws.cell(row=stack[ws.title].first, column=1, value="Nothing to show")
     for c, name in cover_links:
         c.hyperlink = link_of.get(name) or f"#{_q(name)}!A1"
 
@@ -389,35 +461,139 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
 
     # ---- statements ----
     st = result["statements"]
-    _statement(B, bs_ws, st["bs"], client_name, "Balance Sheet", f"As at {cur_label}", f"As at {pri_label}", link_of, note_word, unit,
-               f"as at {cur_label}")
-    _statement(B, pl_ws, st["pl"], client_name, st["pl"]["title"], pl_cur, pl_pri, link_of, note_word, unit,
-               f"for the year ended {cur_label}")
+    sign = (s.settings or {}).get("sign") or {}
+    for ws, stmt, title, ch, ph in ((bs_ws, st["bs"], f"BALANCE SHEET AS AT {s.period_to:%d %B %Y}".upper(), f"As at {cur_label}",
+                                     f"As at {pri_label}"),
+                                    (pl_ws, st["pl"], f"{st['pl']['title']} for the year ended {s.period_to:%d %B %Y}".upper(), pl_cur,
+                                     pl_pri)):
+        end = _statement(B, ws, stmt, head, title, ch, ph, link_of, note_word, unit)
+        _signatures(ws, end + 1, fmt, client_name, prof, sign, note_word, wide=stmt["layout"] != "vertical")
     return B.save()
 
 
-def _statement(B: Book, ws, stmt: dict, client: str, title: str, cur_h: str, pri_h: str, sheet_of: dict, note_word: str, unit: int,
-               when: str) -> None:
-    ws["A1"] = client
-    ws["A1"].font = TITLE
-    ws["A2"] = f"{title} {when}"
-    ws["A2"].font = BOLD
-    ws["A3"] = f"(Amounts in {UNITS.get(unit, '₹')})"
+def D_(v) -> str:
+    return f"{Decimal(str(v)).normalize():f}"
+
+
+def _coef(v) -> str:
+    return f"{Decimal(str(v)).normalize():f}"
+
+
+class _Head:
+    """The heading every printed page carries: name, identification number, address, then the title."""
+
+    def __init__(self, client: str, prof: dict, fmt: str | None):
+        self.lines = [client.upper()]
+        if prof.get("id_no"):
+            what = {"llp": "A Limited Liability Partnership with LLP Identification No.", "schedule3": "CIN:"}.get(fmt or "", "Registration No.")
+            self.lines.append(f"({what} {prof['id_no']})")
+        if prof.get("address"):
+            self.lines.append(" ".join(str(prof["address"]).split()))
+
+    def put(self, ws, title: str, cols: int) -> int:
+        """Writes the heading; returns the row for the column headings."""
+        for i, t in enumerate([*self.lines, title], start=1):
+            c = ws.cell(row=i, column=1, value=t)
+            c.font = TITLE if i == 1 else BOLD if t == title else Font(italic=True)
+            c.alignment = Alignment(horizontal="center")
+            ws.merge_cells(start_row=i, start_column=1, end_row=i, end_column=cols)
+        return len(self.lines) + 3
+
+
+class _Stack:
+    """Lays blocks one after another on a sheet, starting a block on a fresh page when it would not fit on this one."""
+
+    def __init__(self, ws, first: int, page_rows: int):
+        self.ws, self.first, self.r, self.page_rows, self.page_top = ws, first, first, page_rows, first
+
+    def place(self, size: int) -> int:
+        while self.r - self.page_top >= self.page_rows:
+            self.page_top += self.page_rows
+        if self.r > self.page_top and self.r - self.page_top + size > self.page_rows and size <= self.page_rows:
+            self.ws.row_breaks.append(Break(id=self.r - 1))
+            self.page_top = self.r
+        return self.r
+
+    def done(self, next_row: int) -> None:
+        self.r = next_row
+
+
+def _signatures(ws, r: int, fmt: str | None, client: str, prof: dict, sign: dict, note_word: str, wide: bool) -> None:
+    """Accounting policies reference, "As per our report of even date", the auditor and the partners / directors."""
+    aud = prof.get("auditor") or {}
+    people = prof.get("signatories") or []
+    r += 1
+    if fmt in ("llp", "schedule3"):
+        ws.cell(row=r, column=2, value="Background and significant accounting policies" if fmt == "llp" else
+                "Corporate information and significant accounting policies")
+        ws.cell(row=r, column=3, value="1 & 2").alignment = Alignment(horizontal="center")
+        r += 2
+    if not (aud.get("firm") or people):
+        return
+    a_col, p_cols = (2, [7, 9]) if wide else (2, [4, 5])
+    if aud.get("firm"):
+        ws.cell(row=r, column=a_col, value="As per our report of even date")
+    ws.cell(row=r + 1, column=p_cols[0], value=f"For {client}").font = BOLD
+    r += 1
+    if aud.get("firm"):
+        for i, t in enumerate([f"For {aud['firm']}", "Chartered Accountants", f"FRN: {aud.get('frn') or ''}"]):
+            ws.cell(row=r + i, column=a_col, value=t).font = BOLD if i == 0 else Font()
+    r += 5  # room to sign
+    did = {"llp": "DPIN", "schedule3": "DIN"}.get(fmt or "")
+    a_lines = [aud.get("name") or "", aud.get("designation") or "", f"Membership No: {aud.get('membership_no') or ''}",
+               f"UDIN: {sign.get('udin') or ''}"] if aud.get("firm") else []
+    rows_used = len(a_lines)
+    for i, p in enumerate(people):
+        col = p_cols[i % 2]
+        base = r + (i // 2) * 7
+        lines = [p.get("name") or "", p.get("designation") or ("Designated Partner" if fmt == "llp" else "Director" if fmt == "schedule3" else "Partner")]
+        if did and p.get("din"):
+            lines.append(f"{did}: {p['din']}")
+        for j, t in enumerate(lines):
+            ws.cell(row=base + j, column=col, value=t).font = BOLD if j == 0 else Font()
+            ws.cell(row=base + j, column=col).alignment = Alignment(wrap_text=True, vertical="top")
+        rows_used = max(rows_used, (i // 2) * 7 + len(lines))
+    for j, t in enumerate(a_lines):
+        ws.cell(row=r + j, column=a_col, value=t).font = BOLD if j == 0 else Font()
+    r += rows_used + 1
+    for t in (f"Place: {sign.get('place') or ''}", f"Date: {sign.get('date') or ''}"):
+        ws.cell(row=r, column=a_col, value=t)
+        r += 1
+
+
+def _statement(B: Book, ws, stmt: dict, head: _Head, title: str, cur_h: str, pri_h: str, sheet_of: dict, note_word: str,
+               unit: int) -> int:
+    """Lays a statement out under the heading; returns its last row."""
+    amt = f"Amount in {UNITS.get(unit, '₹')}"
     if stmt["layout"] == "vertical":
-        _hdr(ws, 5, ["", "Particulars", note_word, cur_h, pri_h])
-        _rows(B, ws, stmt["rows"], start=6, cols=(1, 2, 3, 4, 5), sheet_of=sheet_of, name=stmt.get("title", title))
-        _widths(ws, [5, 50, 7, 16, 16])
+        h = head.put(ws, title, cols=5)
+        _hdr(ws, h, ["", "Particulars", note_word, cur_h, pri_h])
+        for ci in (4, 5):
+            ws.cell(row=h + 1, column=ci, value=amt).alignment = Alignment(horizontal="right")
+        rows = _shown_rows(stmt["rows"])
+        _rows(B, ws, rows, start=h + 2, cols=(1, 2, 3, 4, 5), sheet_of=sheet_of, name=stmt.get("title", title))
+        _widths(ws, [5, 50, 9, 16, 16])
         _wrap(ws, 2)
+        end = h + 1 + len(rows)
     else:
-        _hdr(ws, 5, [pri_h, stmt["left_title"], note_word[:3] + ".", cur_h, "", pri_h, stmt["right_title"], note_word[:3] + ".", cur_h])
-        ws.cell(row=5, column=5).fill = PatternFill(fill_type=None)
+        h = head.put(ws, title, cols=9)
+        _hdr(ws, h, [pri_h, stmt["left_title"], note_word[:3] + ".", cur_h, "", pri_h, stmt["right_title"], note_word[:3] + ".", cur_h])
+        ws.cell(row=h, column=5).fill = PatternFill(fill_type=None)
         left, right = _align(stmt["left"], stmt["right"])
-        _rows(B, ws, left, start=6, cols=(None, 2, 3, 4, 1), sheet_of=sheet_of, name="L", tform=True)
-        _rows(B, ws, right, start=6, cols=(None, 7, 8, 9, 6), sheet_of=sheet_of, name="R", tform=True)
+        _rows(B, ws, left, start=h + 1, cols=(None, 2, 3, 4, 1), sheet_of=sheet_of, name="L", tform=True)
+        _rows(B, ws, right, start=h + 1, cols=(None, 7, 8, 9, 6), sheet_of=sheet_of, name="R", tform=True)
         _widths(ws, [13, 32, 5, 14, 1, 13, 32, 5, 14])
         _wrap(ws, 2)
         _wrap(ws, 7)
-    ws.freeze_panes = "A6"
+        end = h + max(len(left), len(right))
+        h -= 1
+    ws.freeze_panes = f"A{h + 2}"
+    ws.sheet_view.showGridLines = False
+    return end
+
+
+def _shown_rows(rows):
+    return rows
 
 
 def _align(left: list[dict], right: list[dict]) -> tuple[list, list]:
@@ -460,18 +636,21 @@ def _rows(B: Book, ws, rows: list, start: int, cols: tuple, sheet_of: dict, name
         if c_no and r.get("no"):
             ws.cell(row=rr, column=c_no, value=r["no"])
         lab = ws.cell(row=rr, column=c_lab, value=("   " * int(r.get("level") or 0)) + (r.get("label") or ""))
-        if r["kind"] in ("section", "group", "total"):
+        if r["kind"] in ("section", "group", "total", "subtotal"):
             lab.font = BOLD
         if r["kind"] in ("section", "group", "blank"):
             continue
-        if r.get("note") and r.get("sched") in sheet_of:
+        target = r.get("sched") or r.get("note_sched")
+        if r.get("note") and target in sheet_of:
             n = ws.cell(row=rr, column=c_note, value=r["note"])
-            n.hyperlink, n.font = sheet_of[r["sched"]], LINK
+            n.hyperlink, n.font = sheet_of[target], LINK
             n.alignment = Alignment(horizontal="center")
         for col, ci in (("cur", c_cur), ("pri", c_pri)):
             L = get_column_letter(ci)
             if r.get("sched"):
                 t = "={{sched:" + r["sched"] + ":" + col + "}}"
+            elif r.get("subref"):
+                t = "={{sub:" + r["subref"] + ":" + col + "}}"
             elif r.get("calc"):
                 k = r.get("coef", 1)
                 t = ("=" if k > 0 else "=-") + "{{calc:" + r["calc"] + ":" + col + "}}"
@@ -498,7 +677,8 @@ def _rows(B: Book, ws, rows: list, start: int, cols: tuple, sheet_of: dict, name
                 t = "=" + _lin(r["expr"], at, L, B, col)
             else:
                 t = "=0"
-            B.formula(ws, rr, ci, t, font=BOLD if r["kind"] == "total" else None, border=TOTAL if r["kind"] == "total" else None)
+            B.formula(ws, rr, ci, t, font=BOLD if r["kind"] in ("total", "subtotal") else None,
+                      border=TOTAL if r["kind"] == "total" else TOP if r["kind"] == "subtotal" else None)
             B.define(f"row:{r['id']}:{col}", ws, rr, ci)
             if r.get("defines"):
                 B.define(f"calc:{r['defines']}:{col}", ws, rr, ci)

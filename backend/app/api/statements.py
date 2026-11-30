@@ -39,13 +39,77 @@ class EntityIn(BaseModel):
     small_company: bool = False
 
 
+class AuditorIn(BaseModel):
+    firm: str = ""
+    frn: str = ""
+    name: str = ""
+    designation: str = ""
+    membership_no: str = ""
+
+
+class SignatoryIn(BaseModel):
+    name: str
+    designation: str = ""
+    din: str = ""  # DIN for directors, DPIN for designated partners
+    share: Decimal | None = None  # profit-sharing ratio in per cent, for partners
+    current_ledger: str | None = None  # name key of the partner's current account ledger (from the Chart of Accounts)
+    drawings_ledger: str | None = None
+
+
+class ProfileIn(BaseModel):
+    id_no: str = ""  # LLPIN / CIN / registration number
+    address: str = ""
+    auditor: AuditorIn = AuditorIn()
+    signatories: list[SignatoryIn] = []
+
+
+ID_LABEL = {"llp": "LLP Identification No.", "schedule3": "CIN"}
+
+
+def profile_of(c: Client) -> dict:
+    p = dict(c.fs_profile or {})
+    p.setdefault("id_no", "")
+    p.setdefault("address", "")
+    p.setdefault("auditor", {})
+    p.setdefault("signatories", [])
+    p["id_label"] = ID_LABEL.get(format_of(c.entity_type) or "", "Registration No.")
+    return p
+
+
 @router.get("/clients/{client_id}/entity")
 def get_entity(client_id: int, ctx: Ctx = Depends(current_ctx)):
     require(ctx, client_id, MOD, "view")
     c = ctx.db.get(Client, client_id)
     return {"client_id": c.id, "name": c.name, "entity_type": c.entity_type, "small_company": c.small_company,
             "format": format_of(c.entity_type), "can_edit": has_permission(ctx, client_id, MOD, "prepare"),
-            "types": entity_types()}
+            "types": entity_types(), "profile": profile_of(c)}
+
+
+@router.put("/clients/{client_id}/fs-profile")
+def set_profile(client_id: int, body: ProfileIn, ctx: Ctx = Depends(current_ctx)):
+    """What the statements print about the company: its number, address, auditor and who signs (with partners' shares)."""
+    require(ctx, client_id, MOD, "prepare")
+    c = ctx.db.get(Client, client_id)
+    names = [x.name.strip() for x in body.signatories]
+    if any(not n for n in names):
+        raise HTTPException(400, "Give every partner or director a name")
+    shares = [x.share for x in body.signatories if x.share is not None]
+    if shares and (any(x < 0 for x in shares) or sum(shares) != 100):
+        raise HTTPException(400, f"Profit-sharing ratios must add up to 100% (they add up to {sum(shares)}%)")
+    chart: set[str] = set()
+    for oid in ctx.db.scalars(select(Org.id).where(Org.client_id == c.id)):
+        chart |= set(service.coa(ctx.db, oid))
+    for x in body.signatories:
+        for k in (x.current_ledger, x.drawings_ledger):
+            if k and chart and k not in chart:
+                raise HTTPException(400, f"Pick {x.name}'s ledgers from the Chart of Accounts")
+    data = body.model_dump(mode="json")
+    for x in data["signatories"]:
+        x["name"] = x["name"].strip()
+    before = c.fs_profile
+    c.fs_profile = data
+    audit(ctx.db, ctx.user, "client.fs_profile", "client", c.id, client_id=c.id, before=before, after=data)
+    return get_entity(client_id, ctx)
 
 
 @router.put("/clients/{client_id}/entity")
@@ -153,6 +217,9 @@ class SettingsIn(BaseModel):
     profit_to: str | None = None
     opening_stock_cur: str | None = None
     opening_stock_pri: str | None = None
+    udin: str | None = None
+    sign_place: str | None = None
+    sign_date: str | None = None  # as printed, e.g. 01-09-2026
 
 
 def _money(v: str | None, what: str) -> str | None:
@@ -188,6 +255,12 @@ def update_settings(sid: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
         if "opening_stock_pri" in data:
             os_["pri"] = _money(data["opening_stock_pri"], "Opening stock")
         st["opening_stock"] = os_
+    sign = dict(st.get("sign") or {})
+    for k, key in (("udin", "udin"), ("sign_place", "place"), ("sign_date", "date")):
+        if k in data:
+            sign[key] = (data[k] or "").strip()[:60]
+    if sign:
+        st["sign"] = sign
     audit(ctx.db, ctx.user, "fs.settings", "fs_set", s.id, client_id=s.client_id, org_id=s.org_id, before=s.settings, after=st)
     s.settings = st
     return _set_out(ctx, s)
@@ -609,7 +682,8 @@ def excel(sid: int, ctx: Ctx = Depends(current_ctx)):
             raise HTTPException(400, "Set the nature of the entity first")
         r, l_ = service.compute(ctx.db, s)
         result, lgs, entity = _presented(r, s), [_ledger_out(x) for x in l_], client.entity_type
-    data = workbook(s, client.name, org.name if org else "", entity, result, lgs, service.adjustments(ctx.db, s))
+    data = workbook(s, client.name, org.name if org else "", entity, result, lgs, service.adjustments(ctx.db, s),
+                    profile=client.fs_profile)
     audit(ctx.db, ctx.user, "fs.excel", "fs_set", s.id, client_id=s.client_id, org_id=s.org_id, after={"status": s.status})
     safe = "".join(ch for ch in client.name if ch.isalnum() or ch in " -_").strip().replace(" ", "-")[:40] or "company"
     return Response(data, media_type=XLSX,

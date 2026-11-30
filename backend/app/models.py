@@ -74,6 +74,7 @@ class Client(Base):
     # nature of the entity (app.fs.catalog.ENTITY_TYPES); sets the format of its financial statements. Never guessed.
     entity_type: Mapped[str | None] = mapped_column(String(20))
     small_company: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # Sec 2(85): no cash flow needed
+    fs_profile: Mapped[dict | None] = mapped_column(JSON)  # printed on the statements: id no., address, auditor, signatories
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     orgs: Mapped[list["Org"]] = relationship(back_populates="client", order_by="Org.id")

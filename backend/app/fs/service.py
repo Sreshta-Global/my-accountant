@@ -117,7 +117,8 @@ def compute(db: Session, s: FsSet) -> tuple[dict, list[dict]]:
     fmt = format_of(client.entity_type)
     lgs = ledgers(db, s, fmt, client.entity_type)
     has_prior = active_tb(db, s, "pri") is not None
-    result = build(fmt, client.entity_type, lgs, s.settings or {}, has_prior=has_prior)
+    result = build(fmt, client.entity_type, lgs, s.settings or {}, has_prior=has_prior,
+                   partners=(client.fs_profile or {}).get("signatories"))
     return result, lgs
 
 

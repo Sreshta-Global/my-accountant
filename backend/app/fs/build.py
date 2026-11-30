@@ -45,7 +45,9 @@ def _profit_head(fmt: str, entity_type: str | None, settings: dict, mapped_heads
     return "partner_current" if "partner_current" in mapped_heads else "capital"
 
 
-def build(fmt: str, entity_type: str | None, ledgers: list[dict], settings: dict | None = None, has_prior: bool = False) -> dict:
+def build(fmt: str, entity_type: str | None, ledgers: list[dict], settings: dict | None = None, has_prior: bool = False,
+          partners: list[dict] | None = None) -> dict:
+    """partners: the company's partners with their profit-sharing ratio and ledgers (see _partner_blocks)."""
     settings = settings or {}
     warnings: list[str] = []
     subs = {s: {"cur": Z, "pri": Z, "ledgers": []} for s in SUBS}
@@ -112,6 +114,10 @@ def build(fmt: str, entity_type: str | None, ledgers: list[dict], settings: dict
                 for c in COLS:
                     hd[c] += calc["profit"][c]
             sh["heads"].append(hd)
+        if code == "partner_current" and fmt != "schedule3":
+            blocks = _partner_blocks(partners or [], subs, calc["profit"] if profit_head == "partner_current" else None)
+            if blocks:
+                sh["partners"] = blocks
         if code == "purchases":
             sh["extras"] = [{"label": "Add: Closing stock", "calc": "closing_face", "coef": 1, **calc["closing_face"]},
                             {"label": "Less: Opening stock", "calc": "opening_stock", "coef": -1, **calc["opening_stock"]}]
@@ -148,7 +154,8 @@ def build(fmt: str, entity_type: str | None, ledgers: list[dict], settings: dict
                         f"{'company' if fmt == 'schedule3' else 'LLP' if fmt == 'llp' else 'firm'} does not use; map "
                         f"{'it' if len(names) == 1 else 'them'} again")
         unmapped.extend(lg["key"] for s, (hh, _) in SUBS.items() if hh == h for lg in subs[s]["ledgers"])
-    st = {k: _statement(fmt, entity_type, face[k], by_code, calc, profit_head, k) for k in ("bs", "pl")}
+    sub_vals = {k: {c: v[c] for c in COLS} for k, v in subs.items() if v["ledgers"]}
+    st = {k: _statement(fmt, entity_type, face[k], by_code, calc, profit_head, k, sub_vals) for k in ("bs", "pl")}
     tb_diff = {c: sum((D(lg["cur"] if c == "cur" else lg["pri"]) for lg in ledgers), Z) for c in COLS}
     bs = st["bs"]
     diff = {c: _bs_total(bs, "assets", c) - _bs_total(bs, "liabilities", c) for c in COLS}
@@ -170,6 +177,39 @@ def build(fmt: str, entity_type: str | None, ledgers: list[dict], settings: dict
             "heads": heads, "calc": calc, "schedules": [s for s in schedules if s["no"] is not None],
             "statements": st, "unmapped": unmapped, "profit_head": profit_head, "warnings": warnings,
             "checks": {"tb_difference": tb_diff, "bs_difference": diff, "unmapped": len(unmapped)}}
+
+
+def _partner_blocks(partners: list[dict], subs: dict, profit: dict | None) -> list[dict] | None:
+    """The partners' current accounts, partner by partner: each partner's own current account ledger (the balance in the
+    books), their drawings ledger, their share of any current account or drawings ledger not picked for a partner, and
+    their share of the profit. Only when every partner has a ratio and the ratios add up to 100."""
+    ps = [p for p in partners if p.get("name")]
+    if not ps or any(p.get("share") in (None, "") for p in ps) or sum(D(p["share"]) for p in ps) != 100:
+        return None
+    rows = [lg for s in ("pc_current", "pc_drawings") for lg in subs[s]["ledgers"]]
+    own = {}
+    for p in ps:
+        for k in ("current_ledger", "drawings_ledger"):
+            if p.get(k):
+                own[p[k]] = p["name"]
+    shared = [lg for lg in rows if lg["key"] not in own]
+    out = []
+    for p in ps:
+        share = D(p["share"]) / 100
+        lines = []
+        for k, label in (("current_ledger", "Balance as per books"), ("drawings_ledger", "Less: Drawings")):
+            lg = next((x for x in rows if x["key"] == p.get(k)), None)
+            if lg:
+                lines.append({"label": f"{label} ({lg['name']})", "ledger": lg, "coef": Decimal(1), "cur": lg["cur"], "pri": lg["pri"]})
+        for lg in shared:
+            lines.append({"label": f"Share of {lg['name']} ({D(p['share']).normalize():f}%)", "ledger": lg, "coef": share,
+                          "cur": lg["cur"] * share, "pri": lg["pri"] * share})
+        if profit is not None:
+            lines.append({"label": f"Add: Share of profit / (loss) for the year ({D(p['share']).normalize():f}%)", "calc": "profit",
+                          "coef": share, "cur": profit["cur"] * share, "pri": profit["pri"] * share})
+        out.append({"name": p["name"], "share": str(D(p["share"])), "lines": lines,
+                    "cur": sum((x["cur"] for x in lines), Z), "pri": sum((x["pri"] for x in lines), Z)})
+    return out
 
 
 def _bs_total(stmt: dict, side: str, c: str) -> Decimal:
@@ -208,7 +248,10 @@ def _scheds_in(face) -> list[str]:
         return ["capital", "partner_current", "reserves", "loans", "cl_prov", "fixed_assets", "investments", "current_assets",
                 "revenue", "materials", "purchases", "direct_exp", "other_income", "employee", "finance", "depreciation", "other_exp",
                 "partners", "exceptional", "tax"]
-    if face in ("s3", "llp"):
+    if face == "llp":
+        return ["revenue", "other_income", "materials", "purchases", "inv_change", "direct_exp", "employee", "finance", "depreciation",
+                "other_exp", "exceptional", "extraordinary", "partners", "tax"]
+    if face == "s3":
         return ["revenue", "other_income", "materials", "purchases", "inv_change", "employee", "finance", "partner_interest",
                 "partner_remu", "depreciation", "other_exp", "exceptional", "tax"]
     out = []
@@ -255,14 +298,109 @@ class _Rows:
         return self.add(kw.pop("kind", "line"), label, coef * calc[name]["cur"], coef * calc[name]["pri"], calc=name, coef=coef, **kw)
 
 
-def _statement(fmt, entity_type, face, by_code, calc, profit_head, which) -> dict:
+def _statement(fmt, entity_type, face, by_code, calc, profit_head, which, subs=None) -> dict:
     if which == "bs":
         if fmt == "firm":
             return _firm_bs(by_code, entity_type)
+        if fmt == "llp":
+            return _llp_bs(by_code)
         return _vertical_bs(face, by_code, fmt)
     if fmt == "firm":
         return _firm_pl(by_code, calc, entity_type, profit_head)
+    if fmt == "llp":
+        return _llp_pl(by_code, subs or {})
     return _vertical_pl(by_code, calc, fmt)
+
+
+# ---- LLPs, laid out as LLP accounts usually are ---------------------------------------------------
+def _llp_bs(by_code) -> dict:
+    """I. Equity and liabilities: 1. Partners' funds ((a) partners' capital account: (i) contribution, (ii) current account;
+    (b) reserves), 2. non-current and 3. current liabilities, each with its total; II. Assets likewise."""
+    R = _Rows(by_code)
+    has = lambda c: by_code.get(c, {}).get("no") is not None  # noqa: E731
+
+    def group(n, title, items, total_id):
+        present = [it for it in items if (isinstance(it, tuple) and any(has(c) for c in it[2])) or (not isinstance(it, tuple) and has(it))]
+        if not present:
+            return None
+        R.add("group", f"{n}. {title}", level=0)
+        ids, letter = [], 0
+        for it in present:
+            if isinstance(it, tuple):
+                R.add("group", f"({chr(97 + letter)}) {it[1]}", level=1)
+                for j, c in enumerate([c for c in it[2] if has(c)]):
+                    ids.append(R.sched(c, f"({['i', 'ii', 'iii', 'iv'][j]}) {it[3].get(c, by_code[c]['title'])}", level=2)["id"])
+            else:
+                ids.append(R.sched(it, f"({chr(97 + letter)}) {by_code[it]['title']}", level=1)["id"])
+            letter += 1
+        return R.total(total_id, "Total", [(i, 1) for i in ids], kind="subtotal")["id"]
+
+    R.add("section", "I. EQUITY AND LIABILITIES", level=0)
+    parts, n = [], 0
+    for title, items, tid in (
+        ("Partners' funds", [("sub", "Partners' capital account", ["capital", "partner_current"],
+                              {"capital": "Partners' contribution", "partner_current": "Partners' current account"}), "reserves"], "t_funds"),
+        ("Non-current liabilities", ["lt_borrow", "dtl", "other_ltl", "lt_prov"], "t_ncl"),
+        ("Current liabilities", ["st_borrow", "trade_pay", "other_cl", "st_prov"], "t_cl"),
+    ):
+        tid_ = group(n + 1, title, items, tid)
+        if tid_:
+            n += 1
+            parts.append(tid_)
+    R.total("total_liabilities", "TOTAL", [(i, 1) for i in parts])
+    R.add("blank", "")
+    R.add("section", "II. ASSETS", level=0)
+    parts, n = [], 0
+    for title, items, tid in (
+        ("Non-current assets", [("sub", "Property, plant and equipment and intangible assets", ["ppe", "intangible", "cwip"],
+                                 {"ppe": "Property, plant and equipment"}), "nc_inv", "dta", "lt_loans", "other_nca"], "t_nca"),
+        ("Current assets", ["c_inv", "inventories", "trade_rec", "cash", "st_loans", "other_ca"], "t_ca"),
+    ):
+        tid_ = group(n + 1, title, items, tid)
+        if tid_:
+            n += 1
+            parts.append(tid_)
+    R.total("total_assets", "TOTAL", [(i, 1) for i in parts])
+    return {"title": "Balance Sheet", "layout": "vertical", "rows": R.rows}
+
+
+def _llp_pl(by_code, subs) -> dict:
+    """Income I-III, expenses IV, then V-XIII: exceptional and extraordinary items and partners' remuneration come below
+    the profit line, then tax: current, earlier years, deferred."""
+    R = _Rows(by_code)
+    R.add("section", "INCOME", level=0)
+    R.sched("revenue", "Revenue from operations", no="I", force=True, level=0)
+    R.sched("other_income", "Other income", no="II", force=True, level=0)
+    R.total("total_income", "TOTAL INCOME (I + II)", [("s_revenue", 1), ("s_other_income", 1)], no="III")
+    R.add("group", "EXPENSES", no="IV", level=0)
+    ids, letter = [], 0
+    for c in ["materials", "purchases", "inv_change", "direct_exp", "employee", "finance", "depreciation", "other_exp"]:
+        if by_code.get(c, {}).get("no") is None:
+            continue
+        ids.append(R.sched(c, f"({chr(97 + letter)}) {by_code[c]['title']}", level=1)["id"])
+        letter += 1
+    R.total("total_expenses", "TOTAL EXPENSES (IV)", [(i, 1) for i in ids])
+    R.total("pbe", "Profit / (loss) before exceptional and extraordinary items, partners' remuneration and tax (III - IV)",
+            [("total_income", 1), ("total_expenses", -1)], no="V")
+    R.sched("exceptional", "Exceptional items", no="VI", level=0, force=True)
+    R.total("pbx", "Profit / (loss) before extraordinary items, partners' remuneration and tax (V - VI)",
+            [("pbe", 1), ("s_exceptional", -1)], no="VII")
+    R.sched("extraordinary", "Extraordinary items", no="VIII", level=0, force=True)
+    R.total("pbr", "Profit / (loss) before partners' remuneration and tax (VII - VIII)", [("pbx", 1), ("s_extraordinary", -1)], no="IX")
+    R.sched("partners", "Partners' remuneration and interest", no="X", level=0, force=True)
+    R.total("pbt", "Profit / (loss) before tax (IX - X)", [("pbr", 1), ("s_partners", -1)], no="XI")
+    R.add("group", "Tax expense", no="XII", level=0)
+    tax = by_code.get("tax") or {}
+    tids = []
+    for j, (sub, lb) in enumerate((("tax_current", "Current tax"), ("tax_earlier", "Excess / short provision of tax relating to earlier years"),
+                                   ("tax_deferred", "Deferred tax charge / (benefit)"))):
+        v = subs.get(sub) or {"cur": Z, "pri": Z}
+        r = R.add("line", f"({chr(97 + j)}) {lb}", v["cur"], v["pri"], subref=sub, level=1, keep=True,
+                  note=tax.get("no") if v["cur"] or v["pri"] else None, note_sched="tax" if v["cur"] or v["pri"] else None)
+        tids.append(r["id"])
+    R.total("total_tax", "Total tax expense (XII)", [(i, 1) for i in tids], kind="subtotal")
+    R.total("profit", "Profit / (loss) for the year (XI - XII)", [("pbt", 1), ("total_tax", -1)], no="XIII", defines="profit")
+    return {"title": "Profit and Loss Account", "layout": "vertical", "rows": R.rows}
 
 
 def _vertical_bs(face, by_code, fmt) -> dict:

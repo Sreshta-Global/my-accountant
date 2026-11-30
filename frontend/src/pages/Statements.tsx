@@ -13,23 +13,30 @@ import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 
 // ---- types ------------------------------------------------------------------------------------------
+type Signatory = { name: string; designation: string; din: string; share: string | number | null; current_ledger: string | null; drawings_ledger: string | null }
+type Profile = { id_no: string; id_label: string; address: string; auditor: { firm?: string; frn?: string; name?: string; designation?: string; membership_no?: string }
+  signatories: Signatory[] }
 type EntityT = { client_id: number; name: string; entity_type: string | null; small_company: boolean; format: string | null; can_edit: boolean
-  types: { value: string; label: string; format: string }[] }
+  types: { value: string; label: string; format: string }[]; profile: Profile }
 type Issue = { kind: string; text: string }
 type TbT = { id: number; which: 'cur' | 'pri'; status: 'pending' | 'active'; source: 'zoho' | 'upload'; filename: string | null; ledgers: number
   totals: { debit: string; credit: string; difference: string }; issues: Issue[]; created_at: string; period_to: string | null }
-type Settings = { layout?: 'vertical' | 't'; unit?: number; profit_to?: string | null; opening_stock?: { cur?: string | null; pri?: string | null } }
+type Settings = { layout?: 'vertical' | 't'; unit?: number; profit_to?: string | null; opening_stock?: { cur?: string | null; pri?: string | null }
+  sign?: { udin?: string; place?: string; date?: string } }
 type SetT = { id: number; client_id: number; org_id: number; org_name: string | null; period_from: string; period_to: string
   prior_from: string | null; prior_to: string | null; settings: Settings; status: 'draft' | 'final'; created_at: string
   finalised_at: string | null; tb: { cur: TbT | null; pri: TbT | null } }
-type Row = { id: string; kind: 'section' | 'group' | 'line' | 'total' | 'blank'; label: string; no?: string; sched?: string; note?: number
+type Row = { id: string; kind: 'section' | 'group' | 'line' | 'total' | 'subtotal' | 'blank'; label: string; no?: string; sched?: string; note?: number
+  note_sched?: string
   calc?: string; cur: string; pri: string; level?: number }
 type Stmt = { title: string; layout: 'vertical' | 't'; rows?: Row[]; left?: Row[]; right?: Row[]; left_title?: string; right_title?: string }
 type LedgerLine = { key: string; name: string; cur: string; pri: string }
 type Extra = { label: string; calc: string; coef: number; cur: string; pri: string }
 type Sub = { sub: string; label: string; ledgers: LedgerLine[]; cur: string; pri: string }
 type Head = { head: string; title: string; subs: Sub[]; extras: Extra[]; cur: string; pri: string }
-type Sched = { code: string; no: number; title: string; heads: Head[]; extras: Extra[]; cur: string; pri: string; nature: 'bs' | 'pl' }
+type PartnerBlock = { name: string; share: string; lines: { label: string; ledger?: LedgerLine; calc?: string; cur: string; pri: string }[]; cur: string; pri: string }
+type Sched = { code: string; no: number; title: string; heads: Head[]; extras: Extra[]; cur: string; pri: string; nature: 'bs' | 'pl'
+  partners?: PartnerBlock[] }
 type Result = { format: 'schedule3' | 'llp' | 'firm'; schedules: Sched[]; statements: { bs: Stmt; pl: Stmt }; unmapped: string[]
   warnings: string[]; checks: { tb_difference: Record<string, string>; bs_difference: Record<string, string>; unmapped: number }
   calc: Record<string, Record<string, any>>; unit: number; profit_head: string }
@@ -260,7 +267,7 @@ export function StatementSetPage() {
   const draft = d.status === 'draft'
   const edit = draft && d.can_prepare
   const unit = r?.unit ?? d.settings.unit ?? 1
-  const wordNote = r?.format === 'firm' ? 'Schedule' : 'Note'
+  const wordNote = r?.format === 'schedule3' ? 'Note' : 'Schedule'
   const openNote = (code: string) => { setNote(code); setTab('notes') }
   const act = async (what: 'final' | 'reopen' | 'delete') => {
     setMsg('')
@@ -291,13 +298,14 @@ export function StatementSetPage() {
       {!d.client.entity_type && <EntityCard clientId={d.client.id} />}
       {msg && <p className="text-sm text-danger">{msg}</p>}
       {r && <SettingsBar d={d} r={r} edit={edit} onSaved={refresh} onError={setMsg} />}
+      {r && d.client.entity_type && <ProfileCard d={d} fmt={r.format} edit={d.can_prepare} />}
       <Tabs value={tab} onChange={setTab} items={[
         { value: 'tb', label: 'Trial balance' },
         { value: 'map', label: 'Mapping', count: unmappedN || undefined },
         { value: 'adj', label: 'Adjustments', count: d.adjustments.length || undefined },
         { value: 'bs', label: 'Balance Sheet' },
         { value: 'pl', label: r?.format === 'firm' ? (d.settings.layout === 't' ? 'Trading and P&L' : 'Profit and Loss') : 'Profit and Loss' },
-        { value: 'notes', label: r?.format === 'firm' ? 'Schedules' : 'Notes' },
+        { value: 'notes', label: r?.format === 'schedule3' ? 'Notes' : 'Schedules' },
       ]} />
       {tab === 'tb' && <TbTab d={d} edit={edit} onDone={refresh} />}
       {tab === 'map' && r && <MapTab d={d} r={r} edit={edit} onDone={refresh} onLedger={(key) => setLedger({ key, which: 'cur' })} />}
@@ -326,6 +334,96 @@ export function StatementSetPage() {
   )
 }
 
+// ---- what the statements print about the company: number, address, auditor, partners / directors ----
+function ProfileCard({ d, fmt, edit }: { d: DetailT; fmt: Result['format']; edit: boolean }) {
+  const qc = useQueryClient()
+  const { data } = useQuery<EntityT>({ queryKey: ['fs-entity', d.client.id], queryFn: () => api(`/api/clients/${d.client.id}/entity`) })
+  const [open, setOpen] = useState(false)
+  const [p, setP] = useState<Profile | null>(null)
+  const [err, setErr] = useState('')
+  const [ok, setOk] = useState(false)
+  useEffect(() => { if (data && !p) setP(data.profile) }, [data, p])
+  if (!data || !p) return null
+  const partners = fmt !== 'schedule3'
+  const who = fmt === 'schedule3' ? 'Directors' : fmt === 'llp' ? 'Designated partners' : 'Partners / proprietor'
+  const didLabel = fmt === 'llp' ? 'DPIN' : fmt === 'schedule3' ? 'DIN' : ''
+  const chart = d.ledgers.filter((l) => l.in_coa !== false && (l.sub?.startsWith('pc_') || l.sub?.startsWith('cap_')))
+  const setS = (i: number, k: keyof Signatory, v: any) => setP({ ...p, signatories: p.signatories.map((x, j) => (j === i ? { ...x, [k]: v } : x)) })
+  const filled = !!(p.id_no || p.address || p.auditor.firm || p.signatories.length)
+  const save = async () => {
+    setErr(''); setOk(false)
+    try {
+      const body = { ...p, signatories: p.signatories.map((x) => ({ ...x, share: x.share === '' || x.share === null ? null : x.share })) }
+      await api(`/api/clients/${d.client.id}/fs-profile`, { method: 'PUT', body })
+      qc.invalidateQueries({ queryKey: ['fs-entity', d.client.id] }); qc.invalidateQueries({ queryKey: ['fs-set', d.id] }); setOk(true)
+    } catch (e: any) { setErr(e.message) }
+  }
+  if (!open) return (
+    <div className="flex items-center justify-between rounded-md border border-border bg-card px-3 py-2 text-sm">
+      <span className="text-muted-foreground">{filled ? `Printed on the statements: ${[p.id_no && `${p.id_label} ${p.id_no}`, p.auditor.firm, `${p.signatories.length} signator${p.signatories.length === 1 ? 'y' : 'ies'}`].filter(Boolean).join(' · ')}`
+        : `Add ${data.name}'s ${p.id_label}, address, auditor and ${who.toLowerCase()} to print them on the statements.`}</span>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>{filled ? 'Edit details' : 'Add details'}</Button>
+    </div>
+  )
+  return (
+    <Card>
+      <CardHeader><CardTitle>Details printed on the statements</CardTitle></CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div><Label>{p.id_label}</Label><Input disabled={!edit} value={p.id_no} onChange={(e) => setP({ ...p, id_no: e.target.value })} /></div>
+          <div className="sm:col-span-2"><Label>Registered address</Label><Input disabled={!edit} value={p.address} onChange={(e) => setP({ ...p, address: e.target.value })} /></div>
+        </div>
+        <div>
+          <p className="mb-1 font-medium">Auditor</p>
+          <div className="grid gap-3 sm:grid-cols-5">
+            {([['firm', 'Firm name'], ['frn', 'FRN'], ['name', 'Signing partner / proprietor'], ['designation', 'Partner or Proprietor'], ['membership_no', 'Membership No.']] as const).map(([k, l]) => (
+              <div key={k}><Label>{l}</Label><Input disabled={!edit} value={p.auditor[k] ?? ''} onChange={(e) => setP({ ...p, auditor: { ...p.auditor, [k]: e.target.value } })} /></div>
+            ))}
+          </div>
+        </div>
+        <div>
+          <p className="mb-1 font-medium">{who}</p>
+          {partners && <p className="mb-2 text-xs text-muted-foreground">With profit-sharing ratios that add up to 100%, the partners' current account schedule is drawn up partner by partner: each partner's own current account and drawings ledger, a share of any other, and their share of the profit. Ledgers come from the Chart of Accounts.</p>}
+          <table className="w-full text-xs">
+            <thead className="text-muted-foreground"><tr>
+              <th className="px-1 py-1 text-left font-medium">Name</th><th className="px-1 py-1 text-left font-medium">Designation</th>
+              {didLabel && <th className="px-1 py-1 text-left font-medium">{didLabel}</th>}
+              {partners && <><th className="px-1 py-1 text-left font-medium">Share %</th><th className="px-1 py-1 text-left font-medium">Current account ledger</th><th className="px-1 py-1 text-left font-medium">Drawings ledger</th></>}
+              <th /></tr></thead>
+            <tbody>
+              {p.signatories.map((x, i) => (
+                <tr key={i}>
+                  <td className="px-1 py-1"><Input className="h-8 text-xs" disabled={!edit} value={x.name} onChange={(e) => setS(i, 'name', e.target.value)} /></td>
+                  <td className="px-1 py-1"><Input className="h-8 text-xs" disabled={!edit} value={x.designation} onChange={(e) => setS(i, 'designation', e.target.value)} /></td>
+                  {didLabel && <td className="px-1 py-1"><Input className="h-8 w-28 text-xs" disabled={!edit} value={x.din} onChange={(e) => setS(i, 'din', e.target.value)} /></td>}
+                  {partners && <>
+                    <td className="px-1 py-1"><Input className="h-8 w-20 text-xs" disabled={!edit} value={x.share ?? ''} onChange={(e) => setS(i, 'share', e.target.value)} /></td>
+                    {(['current_ledger', 'drawings_ledger'] as const).map((k) => (
+                      <td key={k} className="px-1 py-1"><Select className="h-8 w-48 text-xs" disabled={!edit} value={x[k] ?? ''} onChange={(e) => setS(i, k, e.target.value || null)}>
+                        <option value="">None</option>
+                        {chart.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
+                      </Select></td>
+                    ))}
+                  </>}
+                  <td className="px-1 py-1">{edit && <Button size="icon" variant="ghost" aria-label="Remove" onClick={() => setP({ ...p, signatories: p.signatories.filter((_, j) => j !== i) })}><Trash2 className="h-4 w-4" /></Button>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {edit && <Button size="sm" variant="outline" className="mt-2" onClick={() => setP({ ...p, signatories: [...p.signatories, { name: '', designation: '', din: '', share: null, current_ledger: null, drawings_ledger: null }] })}>
+            <Plus className="h-4 w-4" /> Add</Button>}
+        </div>
+        {err && <p className="text-danger">{err}</p>}
+        {ok && <p className="text-success">Saved. The statements and the Excel use these details now.</p>}
+        <div className="flex gap-2">
+          {edit && <Button onClick={save}>Save details</Button>}
+          <Button variant="ghost" onClick={() => setOpen(false)}>Close</Button>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 function SettingsBar({ d, r, edit, onSaved, onError }: { d: DetailT; r: Result; edit: boolean; onSaved: () => void; onError: (m: string) => void }) {
   const cat = useQuery<CatalogT>({ queryKey: ['fs-catalog', r.format], queryFn: () => api(`/api/fs/catalog?fmt=${r.format}`) })
   const [os, setOs] = useState({ cur: d.settings.opening_stock?.cur ?? '', pri: d.settings.opening_stock?.pri ?? '' })
@@ -333,8 +431,15 @@ function SettingsBar({ d, r, edit, onSaved, onError }: { d: DetailT; r: Result; 
     try { await api(`/api/fs-sets/${d.id}`, { method: 'PATCH', body }); onSaved() } catch (e: any) { onError(e.message) }
   }
   const needsOpening = r.warnings.some((w) => w.startsWith('Opening stock')) || d.settings.opening_stock?.cur || d.settings.opening_stock?.pri
+  const [sg, setSg] = useState({ udin: d.settings.sign?.udin ?? '', place: d.settings.sign?.place ?? '', date: d.settings.sign?.date ?? '' })
   return (
     <div className="flex flex-wrap items-end gap-3 rounded-md border border-border bg-card px-3 py-2 text-xs">
+      <div><Label>UDIN</Label>
+        <Input className="h-8 w-48 text-xs" disabled={!edit} value={sg.udin} onChange={(e) => setSg({ ...sg, udin: e.target.value })} onBlur={() => save({ udin: sg.udin })} /></div>
+      <div><Label>Place of signing</Label>
+        <Input className="h-8 w-32 text-xs" disabled={!edit} value={sg.place} onChange={(e) => setSg({ ...sg, place: e.target.value })} onBlur={() => save({ sign_place: sg.place })} /></div>
+      <div><Label>Date of signing</Label>
+        <Input className="h-8 w-32 text-xs" disabled={!edit} placeholder="dd-mm-yyyy" value={sg.date} onChange={(e) => setSg({ ...sg, date: e.target.value })} onBlur={() => save({ sign_date: sg.date })} /></div>
       {r.format === 'firm' && (
         <div><Label>Layout</Label>
           <Select className="h-8 w-40 text-xs" disabled={!edit} value={d.settings.layout ?? 't'} onChange={(e) => save({ layout: e.target.value })}>
@@ -675,8 +780,9 @@ function StatementView({ s, unit, d, which, wordNote, onNote }: { s: Stmt; unit:
 }
 
 function NoteLink({ r, onNote }: { r: Row; onNote: (c: string) => void }) {
-  if (!r.note || !r.sched) return null
-  return <button className="cursor-pointer text-primary underline-offset-2 hover:underline" onClick={() => onNote(r.sched!)}>{r.note}</button>
+  const target = r.sched ?? r.note_sched
+  if (!r.note || !target) return null
+  return <button className="cursor-pointer text-primary underline-offset-2 hover:underline" onClick={() => onNote(target)}>{r.note}</button>
 }
 
 function Fig({ v, unit, r, onNote, muted }: { v: string; unit: number; r: Row; onNote: (c: string) => void; muted?: boolean }) {
@@ -687,11 +793,11 @@ function Fig({ v, unit, r, onNote, muted }: { v: string; unit: number; r: Row; o
 }
 
 function StmtRow({ r, unit, onNote }: { r: Row; unit: number; onNote: (c: string) => void }) {
-  const bold = r.kind === 'section' || r.kind === 'group' || r.kind === 'total'
+  const bold = r.kind === 'section' || r.kind === 'group' || r.kind === 'total' || r.kind === 'subtotal'
   if (r.kind === 'blank') return <tr><td colSpan={5} className="py-1" /></tr>
   const figs = r.kind !== 'section' && r.kind !== 'group'
   return (
-    <tr className={cn('border-t border-border/60', r.kind === 'section' && 'bg-muted/30', r.kind === 'total' && 'border-t-2 border-border')}>
+    <tr className={cn('border-t border-border/60', r.kind === 'section' && 'bg-muted/30', r.kind === 'total' && 'border-t-2 border-border', r.kind === 'subtotal' && 'border-t border-border')}>
       <td className="px-3 py-1.5 text-xs text-muted-foreground">{r.no}</td>
       <td className={cn('px-3 py-1.5', bold && 'font-semibold')} style={{ paddingLeft: `${0.75 + (r.level ?? 0) * 1.25}rem` }}>{r.label}</td>
       <td className="px-3 py-1.5 text-center text-xs"><NoteLink r={r} onNote={onNote} /></td>
@@ -725,7 +831,7 @@ function NotesView({ r, unit, d, wordNote, onLedger }: { r: Result; unit: number
             className={cn('cursor-pointer rounded px-3 py-1', only === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
         ))}
       </div>
-      {r.format !== 'firm' && <p className="text-xs text-muted-foreground">Notes 1 (corporate information) and 2 (significant accounting policies) come in the next step, with the rest of the notes to accounts text.</p>}
+      {r.format !== 'firm' && <p className="text-xs text-muted-foreground">{wordNote}s 1 and 2 (background and significant accounting policies) come in the next step, with the rest of the notes to accounts text.</p>}
       {list.map((s) => {
         const h = heads(d, s.nature)
         const shown = s.heads.filter((hd) => hd.subs.length || hd.extras.length || !ZERO(hd.cur) || !ZERO(hd.pri))
@@ -739,7 +845,25 @@ function NotesView({ r, unit, d, wordNote, onLedger }: { r: Result; unit: number
                   <th className="w-44 px-3 py-2 text-right font-medium">{h.pri}</th></tr>
               </thead>
               <tbody>
-                {shown.map((hd) => (
+                {s.partners && s.partners.map((pb, i) => (
+                  <Fragment key={pb.name}>
+                    <tr className="border-t border-border bg-muted/20"><td colSpan={3} className="px-3 py-1.5 font-semibold">{pb.name} ({pb.share}%)</td></tr>
+                    {pb.lines.map((ln) => (
+                      <tr key={ln.label} className="hover:bg-muted/30">
+                        <td className="py-1 pl-8 pr-3">{ln.ledger ? <button className="cursor-pointer text-left text-primary underline-offset-2 hover:underline" onClick={() => onLedger(ln.ledger!.key, 'cur')}>{ln.label}</button> : ln.label}</td>
+                        <td className="px-3 py-1 text-right tabular-nums">{amount(ln.cur, unit)}</td>
+                        <td className="px-3 py-1 text-right tabular-nums text-muted-foreground">{amount(ln.pri, unit)}</td>
+                      </tr>
+                    ))}
+                    <tr className="font-semibold"><td className="px-3 py-1.5">Total ({String.fromCharCode(65 + i)})</td>
+                      <td className="border-t border-border px-3 py-1.5 text-right tabular-nums">{amount(pb.cur, unit)}</td>
+                      <td className="border-t border-border px-3 py-1.5 text-right tabular-nums">{amount(pb.pri, unit)}</td></tr>
+                  </Fragment>
+                ))}
+                {s.partners && <tr className="bg-muted/30 font-semibold"><td className="px-3 py-2">Total</td>
+                  <td className="border-t-2 border-border px-3 py-2 text-right tabular-nums">{amount(s.cur, unit)}</td>
+                  <td className="border-t-2 border-border px-3 py-2 text-right tabular-nums">{amount(s.pri, unit)}</td></tr>}
+                {!s.partners && shown.map((hd) => (
                   <Fragment key={hd.head}>
                     {multi && <tr className="border-t border-border bg-muted/20"><td colSpan={3} className="px-3 py-1.5 font-semibold">{hd.title}</td></tr>}
                     {hd.subs.map((sb) => (
@@ -762,8 +886,8 @@ function NotesView({ r, unit, d, wordNote, onLedger }: { r: Result; unit: number
                       <td className="border-t-2 border-border px-3 py-1.5 text-right tabular-nums">{amount(hd.pri, unit)}</td></tr>
                   </Fragment>
                 ))}
-                {s.extras.map((e) => <ExtraRow key={e.label} e={e} unit={unit} />)}
-                {multi && <tr className="bg-muted/30 font-semibold"><td className="px-3 py-2">Total: {s.title}</td>
+                {!s.partners && s.extras.map((e) => <ExtraRow key={e.label} e={e} unit={unit} />)}
+                {!s.partners && multi && <tr className="bg-muted/30 font-semibold"><td className="px-3 py-2">Total: {s.title}</td>
                   <td className="border-t-2 border-border px-3 py-2 text-right tabular-nums">{amount(s.cur, unit)}</td>
                   <td className="border-t-2 border-border px-3 py-2 text-right tabular-nums">{amount(s.pri, unit)}</td></tr>}
               </tbody>
