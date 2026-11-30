@@ -51,6 +51,7 @@ class FakeZoho:
         self.zinvoices: list[dict] = [{"invoice_id": "SI0", "invoice_number": "S-099", "customer_name": "Acme Trading Pvt Ltd",
                                        "customer_id": "C1", "date": "2026-10-01", "total": 590, "status": "sent"}]
         self.books: dict | None = None  # {"bill": {id: doc}, "invoice": {...}, "expense": {...}}: served for date-range lists
+        self.tds: list[dict] = []  # TDS rates set up in Zoho (Settings > Taxes > TDS)
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -168,6 +169,8 @@ class FakeZoho:
             return ok(bill=bl) if bl else httpx.Response(404, json={"code": 1002, "message": "Bill does not exist"})
         if p == "/expenses":
             return ok(expenses=[], page_context={"has_more_page": False})
+        if p == "/settings/taxes" and q.get("is_tds_request") == "true":
+            return ok(taxes=self.tds, page_context={"has_more_page": False})
         if p == "/settings/taxes":
             return ok(taxes=[{"tax_id": "TG18", "tax_name": "GST18", "tax_percentage": 18, "tax_type": "tax_group"},
                              {"tax_id": "TG5", "tax_name": "GST5", "tax_percentage": 5, "tax_type": "tax_group"},
@@ -497,7 +500,7 @@ def test_bills_post_with_attachment(c, admin, staff, org, zoho):
                    files=[("files", ("hosting copy.csv", SHEET_BILL.encode(), "text/csv"))])
     b2 = wait(c, staff, f"/api/bill-batches/{again.json()['id']}")
     (x,) = c.get(f"/api/bill-batches/{b2['id']}/review", headers=staff).json()["bills"]
-    assert x["status"] == "skipped" and any("Already in Zoho as bill CH-2026-889" in w for w in x["warnings"]), x
+    assert x["status"] == "skipped" and any("'s Zoho as bill CH-2026-889" in w and w.startswith("Already in ") for w in x["warnings"]), x
     assert b2["stats"]["in_zoho"] == 1
 
 
@@ -732,6 +735,88 @@ def test_suggestions_catch_up_with_zoho(c, admin, staff, org, zoho):
     b3 = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")
     (t,) = c.get(f"/api/bill-batches/{b3['id']}/review", headers=staff).json()["bills"]
     assert t["account_id"] == ledgers["Rent Expense"] and t["suggestion"]["account"]["score"] == 88, t["suggestion"]
+
+
+def test_item_lines_tds_and_wrong_company(c, admin, staff, org, zoho):
+    """Every item line comes with its own account; TDS as set up in Zoho; a bill made out to another company is held."""
+    o, cid = org["org"], org["client"]
+    gst, other_gst, stranger = "29AAFCT4444P1ZN", "29AAACO1234K1ZH", "33AABCU9603R1ZU"
+    zoho.tds = [{"tax_id": "TDS10", "tax_name": "Fees for Professional Services", "tax_percentage": 10, "tax_type": "tds_tax",
+                 "tax_specific_type": "professional_fees"},
+                {"tax_id": "TDS2", "tax_name": "Payment to Contractors (Others)", "tax_percentage": 2, "tax_type": "tds_tax",
+                 "tax_specific_type": "contract_payments_other_individual_or_huf"},
+                {"tax_id": "TDS1", "tax_name": "Payment to Contractors (Individual/HUF)", "tax_percentage": 1, "tax_type": "tds_tax",
+                 "tax_specific_type": "contract_payments_individual_or_huf"}]
+    zoho.contacts.append({"contact_id": "VT1", "contact_name": "Talent Hunt Consultants", "gst_no": gst, "status": "active",
+                          "gst_treatment": "business_gst", "tds_tax_id": "TDS10"})
+    out = c.post(f"/api/orgs/{o}/zoho/sync", headers=staff).json()
+    assert out["tds"]["tds"] == 3
+
+    bill = (f"Talent Hunt Consultants Pvt Ltd,,\nGSTIN,{gst},\nBill to GSTIN,{BUYER},\nInvoice No,TH-501,\nInvoice Date,2026-11-02,\n"
+            "Description,SAC,Amount\nRecruitment fee - Sales Manager,998512,30000.00\nRecruitment fee - Accountant,998512,20000.00\n"
+            "Sub Total,50000.00,\nCGST 9%,4500.00,\nSGST 9%,4500.00,\nTotal,59000.00,\n")
+    # a second company of the firm, and a bill made out to it (and one to a GSTIN nobody knows)
+    other = c.post("/api/admin/clients", headers=admin, json={"name": "Other Co (app)", "gstin": other_gst, "state": "Karnataka"}).json()["id"]
+    other_org = c.post(f"/api/admin/clients/{other}/orgs", headers=admin, json={"name": "Other Co books"}).json()["id"]
+    files = [("files", ("th1.csv", bill.encode(), "text/csv")),
+             ("files", ("th2.csv", bill.replace(BUYER, other_gst).replace("TH-501", "TH-502").encode(), "text/csv")),
+             ("files", ("th3.csv", bill.replace(BUYER, stranger).replace("TH-501", "TH-503").encode(), "text/csv"))]
+    r = c.post(f"/api/clients/{cid}/bill-batches", headers=staff, data={"org_id": str(o), "name": "Recruitment"}, files=files)
+    b = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")
+    rv = c.get(f"/api/bill-batches/{b['id']}/review", headers=admin).json()
+    by = {x["filename"]: x for x in rv["bills"]}
+    t1, t2, t3 = by["th1.csv"], by["th2.csv"], by["th3.csv"]
+    assert [(x["description"], x["hsn"], x["taxable"]) for x in t1["lines"]] == [
+        ("Recruitment fee - Sales Manager", "998512", "30000.00"), ("Recruitment fee - Accountant", "998512", "20000.00")]
+    assert {t["name"] for t in rv["tds_taxes"]} >= {"Fees for Professional Services"}
+    # the vendor's TDS in Zoho is filled in, worked out on the taxable value
+    assert t1["tds"]["name"] == "Fees for Professional Services" and t1["tds"]["amount"] == "5000.00" and t1["tds"]["payable"] == "54000.00"
+    assert t1["suggestion"]["tds"]["score"] == 88 and t1["company_check"] is None
+    # made out to the other company: held, with that company offered first
+    assert t2["vendor_gstin"] == gst and t2["company_check"]["buyer_gstin"] == other_gst
+    assert t2["company_check"]["client_name"] == "Other Co (app)" and t2["company_check"]["move_to"][0]["org_id"] == other_org
+    assert any("made out to GSTIN" in p for p in t2["problems"])
+    assert c.post(f"/api/bills/{t2['id']}/approve", headers=admin).status_code == 400
+    assert t3["company_check"]["client_name"] is None and any("made out to GSTIN" in p for p in t3["problems"])
+    # staff can't move it to a company they have no rights on
+    assert c.post(f"/api/bills/{t2['id']}/move", headers=staff, json={"org_id": other_org}).status_code in (403, 404)
+    mv = c.post(f"/api/bills/{t2['id']}/move", headers=admin, json={"org_id": other_org}).json()
+    assert mv["batch"]["org_id"] == other_org and mv["batch"]["name"] == "Moved from Test Co books"
+    assert mv["bill"]["company_check"] is None and mv["bill"]["vendor_id"] is None and any("Moved here" in w for w in mv["bill"]["warnings"])
+    assert t2["id"] not in {x["id"] for x in c.get(f"/api/bill-batches/{b['id']}/review", headers=admin).json()["bills"]}
+    # the third is kept here on purpose
+    kept = c.post(f"/api/bills/{t3['id']}/keep-here", headers=staff).json()
+    assert kept["company_check"] is None and not any("made out to GSTIN" in p for p in kept["problems"])
+
+    # each line to its own account
+    ledgers = {a["name"]: a["id"] for a in c.get(f"/api/admin/orgs/{o}/ledger-accounts", headers=admin).json()}
+    keys = ("vendor_id", "account_id", "paid_through_id", "bill_no", "bill_date", "due_date", "inter_state", "lines", "cess", "adjustment",
+            "total", "notes", "duplicate_ok", "tds_tax_id")
+    lines = [{**t1["lines"][0], "account_id": ledgers["Staff Welfare"]}, {**t1["lines"][1], "account_id": ledgers["Rent Expense"]}]
+    r = c.put(f"/api/bills/{t1['id']}", headers=staff, json={**{k: t1[k] for k in keys}, "account_id": None, "lines": lines}).json()
+    assert r["problems"] == [], r["problems"]
+    assert [x["account_id"] for x in r["lines"]] == [ledgers["Staff Welfare"], ledgers["Rent Expense"]]
+    assert c.post(f"/api/bills/{t1['id']}/approve", headers=admin).status_code == 200
+    pv = c.get(f"/api/bill-batches/{b['id']}/zoho-preview", headers=admin).json()
+    ref = next(i["ref"] for i in pv["items"] if i["entity_id"] == t1["id"])
+    assert c.post(f"/api/bill-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [ref]}).json()["posted"] == 1
+    sent = [x[3] for x in zoho.posts("/bills") if x[1].endswith("/bills") and x[3]["bill_number"] == "TH-501"][-1]
+    assert sent["tds_tax_id"] == "TDS10"
+    assert [(li["account_id"], li["description"], li["rate"], li.get("hsn_or_sac")) for li in sent["line_items"]] == [
+        ("A4", "Recruitment fee - Sales Manager", 30000.0, "998512"), ("A6", "Recruitment fee - Accountant", 20000.0, "998512")]
+
+    # learned: the same supplier's lines go to the same accounts, with the TDS used
+    again = bill.replace("TH-501", "TH-510")
+    r = c.post(f"/api/clients/{cid}/bill-batches", headers=staff, data={"org_id": str(o), "name": "Recruitment 2"},
+               files=[("files", ("th10.csv", again.encode(), "text/csv"))])
+    b2 = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")
+    (n,) = c.get(f"/api/bill-batches/{b2['id']}/review", headers=staff).json()["bills"]
+    assert [x["account_id"] for x in n["lines"]] == [ledgers["Staff Welfare"], ledgers["Rent Expense"]]
+    assert [x["score"] for x in n["suggestion"]["lines"]] == [93, 93] and n["suggestion"]["tds"]["score"] == 92
+    assert n["tds_tax_id"] == t1["tds_tax_id"]
+    # the import sheet carries each line and the TDS
+    from app.export import zoho_bills as zb
+    assert {"HSN/SAC", "TDS Name", "TDS Percentage"} <= set(zb.COLUMNS["bills"])
 
 
 def test_sales_from_gstr1_and_post(c, admin, staff, org, zoho):

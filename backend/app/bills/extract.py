@@ -75,6 +75,8 @@ class Extracted:
     hsn: list[str] = field(default_factory=list)  # HSN / SAC codes on the bill
     checks: list[str] = field(default_factory=list)  # problems found while reading
     found: list[str] = field(default_factory=list)  # fields that were read, not derived
+    items: list[dict] | None = None  # the item table, one dict per row (see app.bills.items), when it adds up
+    items_note: str | None = None  # why the item table wasn't used
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -523,6 +525,17 @@ def extract(text: str, buyer_names: list[str] | None = None) -> Extracted:
         ex.rate = str(r.normalize()) if r is not None else None
         if r is not None and r == 0 and tax == 0:
             ex.rate = "0"
+    from app.bills.items import find_items
+
+    items, note = find_items(lines, taxable, total, ex.rate, ex.hsn)
+    if items:
+        line_tax = sum((Decimal(x["taxable"]) * Decimal(x["rate"] or 0) / 100 for x in items), Decimal(0))
+        if tax and abs(line_tax - tax) > Decimal("1") + Decimal("0.5") * len(items):
+            items, note = None, (f"The item lines' GST comes to {money(line_tax)}, the bill shows {money(tax)}; "
+                                 "one line per GST rate is used instead")
+        elif tax or line_tax == 0:
+            ex.checks = [c for c in ex.checks if "several rates" not in c]
+    ex.items, ex.items_note = items, note
     ex.taxable = money(taxable) if taxable is not None else None
     ex.total = money(total) if total is not None else None
     ex.cgst, ex.sgst, ex.igst = (money(v) if v else None for v in (cg, sg, ig))

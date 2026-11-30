@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, Download, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, Check, ChevronLeft, ChevronRight, Download, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
@@ -145,6 +145,7 @@ function BillList({ bills, sel, onSel, data }: { bills: BillT[]; sel: number | n
             {b.status === 'draft' ? (b.problems.length ? <Badge tone="medium">{b.problems.length} to fix</Badge> : <Badge tone="high">ready</Badge>)
               : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? 'in Zoho' : b.status}</Badge>}
             {b.duplicate_of && b.status === 'draft' && <Badge tone="low">duplicate?</Badge>}
+            {b.company_check && b.status === 'draft' && <Badge tone="low">other company?</Badge>}
           </div>
         </button>
       ))}
@@ -377,7 +378,9 @@ function VendorPicker({ vendors, value, onChange }: { vendors: VendorT[]; value:
   )
 }
 
-function AccountSelect({ accounts, value, onChange }: { accounts: LedgerT[]; value: number | null; onChange: (v: number | null) => void }) {
+function AccountSelect({ accounts, value, onChange, empty = 'Pick from the Chart of Accounts…', warn = true }: {
+  accounts: LedgerT[]; value: number | null; onChange: (v: number | null) => void; empty?: string; warn?: boolean
+}) {
   const groups = useMemo(() => {
     const g: Record<string, LedgerT[]> = {}
     accounts.filter((a) => a.is_active || a.id === value).forEach((a) => { (g[a.account_type ?? 'Other'] ??= []).push(a) })
@@ -385,14 +388,55 @@ function AccountSelect({ accounts, value, onChange }: { accounts: LedgerT[]; val
     return Object.entries(g).sort(([a], [b]) => first(a) - first(b) || a.localeCompare(b))
   }, [accounts, value])
   return (
-    <Select className={cn('h-8 text-xs', !value && 'border-warning')} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)} aria-label="Account">
-      <option value="">Pick from the Chart of Accounts…</option>
+    <Select className={cn('h-8 text-xs', !value && warn && 'border-warning')} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)} aria-label="Account">
+      <option value="">{empty}</option>
       {groups.map(([t, as]) => <optgroup key={t} label={t}>{as.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</optgroup>)}
     </Select>
   )
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100
+
+function CompanyCheck({ bill, busy, onMove, onKeep, onSkip }: {
+  bill: BillT; busy: boolean; onMove: (orgId: number, name: string) => void; onKeep: () => void; onSkip: () => void
+}) {
+  const cc = bill.company_check!
+  const [to, setTo] = useState<number | ''>(cc.move_to[0]?.match ? cc.move_to[0].org_id : '')
+  const [ask, setAsk] = useState<'' | 'move' | 'keep'>('')
+  const dest = cc.move_to.find((o) => o.org_id === to)
+  return (
+    <div className="space-y-2 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-xs">
+      <div className="flex items-start gap-1.5 font-medium"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span>This bill is made out to GSTIN <span className="font-mono">{cc.buyer_gstin}</span>{cc.client_name ? ` (${cc.client_name})` : ', which is not one of your companies'}, not to this company (GSTIN <span className="font-mono">{cc.own_gstin}</span>). Where does it belong?</span>
+      </div>
+      {ask === 'move' && dest ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span>Move it to {dest.name}{dest.client_name ? ` (${dest.client_name})` : ''}? Its vendor, accounts and TDS are picked again from that company's lists.</span>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => setAsk('')}>Cancel</Button>
+          <Button size="sm" disabled={busy} onClick={() => onMove(dest.org_id, dest.name)}>Yes, move it</Button>
+        </div>
+      ) : ask === 'keep' ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span>Keep it here, as this company's bill?</span>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => setAsk('')}>Cancel</Button>
+          <Button size="sm" disabled={busy} onClick={onKeep}>Yes, keep it here</Button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          {cc.move_to.length > 0 ? <>
+            <Select className="h-8 min-w-0 flex-1 text-xs" value={to} aria-label="Move to company" onChange={(e) => setTo(e.target.value ? Number(e.target.value) : '')}>
+              <option value="">Move to which company…</option>
+              {cc.move_to.map((o) => <option key={o.org_id} value={o.org_id}>{o.name}{o.client_name && o.client_name !== o.name ? ` (${o.client_name})` : ''}{o.match ? ' (this GSTIN)' : ''}</option>)}
+            </Select>
+            <Button size="sm" variant="outline" disabled={busy || !to} onClick={() => setAsk('move')}><ArrowRightLeft className="h-4 w-4" /> Move</Button>
+          </> : <span className="text-muted-foreground">No other company you can prepare bills for.</span>}
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => setAsk('keep')}>Keep here</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onSkip}><SkipForward className="h-4 w-4" /> Skip</Button>
+        </div>
+      )}
+    </div>
+  )
+}
 
 function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   bill: BillT; data: BillReviewT; bid: string; onDone: (m: string) => void; onErr: (m: string) => void
@@ -405,7 +449,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
     vendor_id: bill.vendor_id, account_id: bill.account_id, paid_through_id: bill.paid_through_id, bill_no: bill.bill_no ?? '',
     bill_date: bill.bill_date ?? '', due_date: bill.due_date ?? '', inter_state: bill.inter_state,
     lines: (bill.lines.length ? bill.lines : [{ taxable: '', rate: null }]) as BillLineT[], cess: bill.cess, adjustment: bill.adjustment,
-    total: bill.total ?? '', notes: bill.notes ?? '', duplicate_ok: bill.duplicate_ok,
+    total: bill.total ?? '', notes: bill.notes ?? '', duplicate_ok: bill.duplicate_ok, tds_tax_id: bill.tds_tax_id,
   })
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState('')
@@ -415,7 +459,17 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   const rcm = bill.reverse_charge
   const sum = r2(taxable + (rcm ? 0 : tax) + (Number(f.cess) || 0) + (Number(f.adjustment) || 0))
   const diff = r2((Number(f.total) || 0) - sum)
-  const sv = bill.suggestion?.vendor, sa = bill.suggestion?.account
+  const sv = bill.suggestion?.vendor, sa = bill.suggestion?.account, st = bill.suggestion?.tds
+  const lineSug = bill.suggestion?.lines ?? []
+  const many = f.lines.length > 1
+  const tdsT = data.tds_taxes.find((t) => t.id === f.tds_tax_id)
+  const tdsAmt = tdsT ? r2(taxable * Number(tdsT.rate) / 100) : 0
+  const setLine = (i: number, p: Partial<BillLineT>) => set({ lines: f.lines.map((x, j) => {
+    if (j !== i) return x
+    const n = { ...x, ...p }
+    if (('qty' in p || 'unit_rate' in p) && Number(n.qty) > 0 && Number(n.unit_rate) > 0) n.taxable = String(r2(Number(n.qty) * Number(n.unit_rate)))
+    return n
+  }) })
   const vendorName = (id?: number | null) => data.vendors.find((v) => v.id === id)?.name
   const accName = (id?: number | null) => data.accounts.find((a) => a.id === id)?.name
   const ex = bill.extracted ?? {}
@@ -424,7 +478,8 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
     setBusy(true)
     try {
       const body = { ...f, bill_no: f.bill_no || null, bill_date: f.bill_date || null, due_date: f.due_date || null, total: f.total || null,
-        paid_through_id: f.vendor_id ? null : f.paid_through_id, lines: f.lines.filter((l) => l.taxable !== '') }
+        paid_through_id: f.vendor_id ? null : f.paid_through_id, tds_tax_id: f.vendor_id ? f.tds_tax_id : null,
+        lines: f.lines.filter((l) => l.taxable !== '').map((l) => ({ ...l, qty: l.qty || null, unit_rate: l.unit_rate || null })) }
       const saved = await api<BillT>(`/api/bills/${bill.id}`, { method: 'PUT', body })
       if (then === 'approve') {
         await api(`/api/bills/${bill.id}/approve`, { body: {} })
@@ -455,10 +510,10 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
       <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirmDel(false)}>Cancel</Button>
       <Button size="sm" variant="danger" disabled={busy} onClick={remove}>Yes, delete</Button></span>
   ) : <Button size="sm" variant="ghost" className="ml-auto text-danger" disabled={busy} onClick={() => setConfirmDel(true)}><Trash2 className="h-4 w-4" /> Delete</Button>)
-  async function act(path: string, m: string) {
+  async function act(path: string, m: string, body: object = {}) {
     setBusy(true)
     try {
-      await api(`/api/bills/${bill.id}/${path}`, { body: {} })
+      await api(`/api/bills/${bill.id}/${path}`, { body })
       onDone(m)
       qc.invalidateQueries({ queryKey: ['bill-review', bid] })
     } catch (e: any) {
@@ -469,7 +524,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   }
 
   return (
-    <div className="grid gap-4 xl:grid-cols-2">
+    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <Preview bill={bill} />
       <Card>
         <CardHeader>
@@ -484,6 +539,9 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
+          {bill.company_check && editable && <CompanyCheck bill={bill} busy={busy}
+            onMove={(org, name) => act('move', `Moved ${bill.bill_no ?? bill.filename} to ${name}. It is in that company's “Moved from …” batch for review.`, { org_id: org })}
+            onKeep={() => act('keep-here', 'Kept here as this company\'s bill.')} onSkip={() => act('skip', 'Skipped.')} />}
           <fieldset disabled={!editable || busy} className="space-y-3">
             <div className="rounded-md bg-muted/50 px-3 py-2 text-xs">
               <div>{bill.source === 'gstr2b' ? 'In the 2B' : 'On the bill'}: <span className="font-medium">{bill.supplier_name ?? 'name not read'}</span>{bill.vendor_gstin && <> · GSTIN <span className="font-mono">{bill.vendor_gstin}</span></>}</div>
@@ -511,7 +569,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
               </div>
             )}
             <div>
-              <Label hint="from the Chart of Accounts">{f.vendor_id ? 'Account' : 'Expense account'}</Label>
+              <Label hint={many ? 'for lines without their own account' : 'from the Chart of Accounts'}>{f.vendor_id ? 'Account' : 'Expense account'}</Label>
               <AccountSelect accounts={data.accounts} value={f.account_id} onChange={(v) => set({ account_id: v })} />
               {sa && <p className="mt-1 text-xs text-muted-foreground">Suggested: {accName(sa.id)} ({sa.score}) · {sa.reason}
                 {f.account_id !== sa.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ account_id: sa.id })}>use</button>}</p>}
@@ -523,24 +581,61 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
             </div>
             <div>
               <div className="mb-1 flex items-center gap-3">
-                <Label>Taxable value and GST rate</Label>
+                <Label>Item lines</Label>
                 <label className="ml-auto flex items-center gap-1.5 text-xs"><input type="checkbox" checked={f.inter_state} onChange={(e) => set({ inter_state: e.target.checked })} /> Inter-state (IGST)</label>
               </div>
-              {f.lines.map((l, i) => (
-                <div key={i} className="mb-1.5 flex items-center gap-2">
-                  <Input className="h-8 text-right text-xs tabular-nums" inputMode="decimal" value={l.taxable} aria-label="Taxable value"
-                    onChange={(e) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, taxable: e.target.value } : x)) })} />
-                  <Select className={cn('h-8 w-32 text-xs', l.rate === null && 'border-warning')} value={l.rate ?? ''} aria-label="GST rate"
-                    onChange={(e) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, rate: e.target.value || null } : x)) })}>
-                    <option value="">Rate…</option>
-                    {data.rates.map((r) => <option key={r} value={r}>{r}% {f.inter_state ? 'IGST' : 'GST'}</option>)}
-                  </Select>
-                  <span className="w-24 text-right text-xs tabular-nums text-muted-foreground">+ {money(r2((Number(l.taxable) || 0) * (Number(l.rate) || 0) / 100))}</span>
-                  {f.lines.length > 1 && <button aria-label="Remove line" className="cursor-pointer text-muted-foreground hover:text-danger" onClick={() => set({ lines: f.lines.filter((_, j) => j !== i) })}><Trash2 className="h-3.5 w-3.5" /></button>}
-                </div>
-              ))}
-              {f.vendor_id && <button className="flex cursor-pointer items-center gap-1 text-xs text-primary hover:underline" onClick={() => set({ lines: [...f.lines, { taxable: '', rate: null }] })}><Plus className="h-3 w-3" /> another rate</button>}
+              {f.lines.map((l, i) => {
+                const ls = lineSug[i]
+                return (
+                  <div key={i} className="mb-2 space-y-1.5 rounded-md border border-border p-2">
+                    <div className="flex items-center gap-2">
+                      <Input className="h-8 flex-1 text-xs" placeholder="Description" value={l.description ?? ''} aria-label="Description"
+                        onChange={(e) => setLine(i, { description: e.target.value })} />
+                      <Input className="h-8 w-24 font-mono text-xs" placeholder="HSN/SAC" value={l.hsn ?? ''} aria-label="HSN/SAC"
+                        onChange={(e) => setLine(i, { hsn: e.target.value.replace(/[^0-9]/g, '') })} />
+                      {f.lines.length > 1 && <button aria-label="Remove line" className="cursor-pointer text-muted-foreground hover:text-danger" onClick={() => set({ lines: f.lines.filter((_, j) => j !== i) })}><Trash2 className="h-3.5 w-3.5" /></button>}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Input className="h-8 w-14 shrink-0 px-2 text-right text-xs tabular-nums" inputMode="decimal" placeholder="Qty" value={l.qty ?? ''} aria-label="Quantity"
+                        onChange={(e) => setLine(i, { qty: e.target.value })} />
+                      <span className="text-xs text-muted-foreground">×</span>
+                      <Input className="h-8 w-20 shrink-0 px-2 text-right text-xs tabular-nums" inputMode="decimal" placeholder="Rate" value={l.unit_rate ?? ''} aria-label="Unit rate"
+                        onChange={(e) => setLine(i, { unit_rate: e.target.value })} />
+                      <span className="text-xs text-muted-foreground">=</span>
+                      <Input className="h-8 w-24 shrink-0 px-2 text-right text-xs tabular-nums" inputMode="decimal" placeholder="Taxable" value={l.taxable} aria-label="Taxable value"
+                        onChange={(e) => setLine(i, { taxable: e.target.value })} />
+                      <Select className={cn('h-8 w-24 shrink-0 text-xs', l.rate === null && 'border-warning')} value={l.rate ?? ''} aria-label="GST rate"
+                        onChange={(e) => setLine(i, { rate: e.target.value || null })}>
+                        <option value="">Rate…</option>
+                        {data.rates.map((r) => <option key={r} value={r}>{r}% {f.inter_state ? 'IGST' : 'GST'}</option>)}
+                      </Select>
+                      <span className="ml-auto whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground">+ {money(r2((Number(l.taxable) || 0) * (Number(l.rate) || 0) / 100))}</span>
+                    </div>
+                    {many && <>
+                      <AccountSelect accounts={data.accounts} value={l.account_id ?? null} onChange={(v) => setLine(i, { account_id: v })}
+                        empty={f.account_id ? `Same as the bill: ${accName(f.account_id)}` : 'Pick the account…'} warn={!f.account_id} />
+                      {ls && <p className="text-xs text-muted-foreground">Suggested: {accName(ls.id)} ({ls.score}) · {ls.reason}
+                        {l.account_id !== ls.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => setLine(i, { account_id: ls.id })}>use</button>}</p>}
+                    </>}
+                  </div>
+                )
+              })}
+              <button className="flex cursor-pointer items-center gap-1 text-xs text-primary hover:underline" onClick={() => set({ lines: [...f.lines, { taxable: '', rate: f.lines[f.lines.length - 1]?.rate ?? null }] })}><Plus className="h-3 w-3" /> Add a line</button>
             </div>
+            {f.vendor_id && (
+              <div>
+                <Label hint="as set up in Zoho">TDS</Label>
+                {data.tds_taxes.length === 0 ? <p className="text-xs text-muted-foreground">No TDS rates from Zoho yet. If TDS is on in Zoho, run Sync from Zoho to bring them in.</p> : <>
+                  <Select className="h-8 text-xs" value={f.tds_tax_id ?? ''} aria-label="TDS" onChange={(e) => set({ tds_tax_id: e.target.value ? Number(e.target.value) : null })}>
+                    <option value="">No TDS</option>
+                    {data.tds_taxes.filter((t) => t.is_active || t.id === f.tds_tax_id).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.rate}%)</option>)}
+                  </Select>
+                  {tdsT && <p className="mt-1 text-xs tabular-nums">TDS {tdsT.rate}% on {money(taxable)} = {money(tdsAmt)} · payable to the vendor {money(r2((Number(f.total) || 0) - tdsAmt))}</p>}
+                  {st && <p className="mt-1 text-xs text-muted-foreground">Suggested: {data.tds_taxes.find((t) => t.id === st.id)?.name} ({st.score}) · {st.reason}
+                    {f.tds_tax_id !== st.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ tds_tax_id: st.id })}>use</button>}</p>}
+                </>}
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-2">
               <div><Label>Cess</Label><Input className="h-8 text-right text-xs tabular-nums" value={f.cess} onChange={(e) => set({ cess: e.target.value })} aria-label="Cess" /></div>
               <div><Label>Round off</Label><Input className="h-8 text-right text-xs tabular-nums" value={f.adjustment} onChange={(e) => set({ adjustment: e.target.value })} aria-label="Round off" /></div>

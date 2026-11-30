@@ -476,6 +476,7 @@ class Vendor(Base):
     external_contact_id: Mapped[str | None] = mapped_column(String(60))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     history: Mapped[dict | None] = mapped_column(JSON)  # the account on this vendor's recent Zoho bills/expenses, and when read
+    tds_external_id: Mapped[str | None] = mapped_column(String(60))  # the vendor's default TDS in Zoho (contact tds_tax_id)
 
 
 class BillBatch(Base):
@@ -547,6 +548,7 @@ class Bill(Base):
     total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     notes: Mapped[str | None] = mapped_column(Text)
     suggestion: Mapped[dict | None] = mapped_column(JSON)
+    tds_tax_id: Mapped[int | None] = mapped_column(ForeignKey("tds_taxes.id"))  # TDS deducted on the bill, as set up in Zoho
     duplicate_of: Mapped[int | None] = mapped_column(Integer)  # another bill's id
     duplicate_ok: Mapped[bool] = mapped_column(Boolean, default=False)
     edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # saved by a person: suggestions no longer fill it
@@ -571,8 +573,24 @@ class BillMemory(Base):
     vendor_id: Mapped[int | None] = mapped_column(ForeignKey("vendors.id"))
     account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
     paid_through_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
+    tds_tax_id: Mapped[int | None] = mapped_column(ForeignKey("tds_taxes.id"))
     hits: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class TdsTax(Base):
+    """An org's TDS rates as set up in Zoho (Settings > Taxes > TDS), synced from Zoho. Bills pick TDS from here only."""
+
+    __tablename__ = "tds_taxes"
+    __table_args__ = (UniqueConstraint("org_id", "external_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    external_id: Mapped[str] = mapped_column(String(60))
+    name: Mapped[str] = mapped_column(String(200))
+    rate: Mapped[Decimal] = mapped_column(Numeric(7, 4))
+    section: Mapped[str | None] = mapped_column(String(80))  # Zoho's tax_specific_type, e.g. professional_fees
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
 
 
 # ---- Sales ------------------------------------------------------------------------------

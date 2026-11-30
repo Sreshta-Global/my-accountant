@@ -3,7 +3,8 @@
   chart of accounts  -> ledger accounts (Banking and Bills pick from these)
   bank accounts      -> Deposit To / Paid Through list (bank and credit card accounts are added;
                         cash and clearing accounts stay the admin's choice, now with their Zoho ids)
-  vendors            -> vendor list for Bills
+  vendors            -> vendor list for Bills (with each vendor's default TDS)
+  TDS rates          -> the TDS a bill can carry (Settings > Taxes > TDS); none if TDS is off in Zoho
   uncategorized bank lines, open invoices, open bills -> a banking session
 """
 
@@ -16,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ingest.vendors import clean_gstin
-from app.models import BankLine, BankOpenItem, BankSession, DepositAccount, LedgerAccount, Org, Vendor
+from app.models import BankLine, BankOpenItem, BankSession, DepositAccount, LedgerAccount, Org, TdsTax, Vendor
 from app.zoho.client import ZohoClient, ZohoError
 
 
@@ -117,6 +118,8 @@ def sync_vendors(db: Session, org: Org, z: ZohoClient) -> dict:
         v.gstin, v.pan = gstin, (r.get("pan_no") or (gstin[2:12] if gstin else None))
         v.gst_treatment, v.place = r.get("gst_treatment") or None, r.get("place_of_contact") or None
         v.is_active = (r.get("status") or "active") == "active"
+        if "tds_tax_id" in r:
+            v.tds_external_id = str(r.get("tds_tax_id") or "") or None
     gone = 0
     for v in by_name.values():
         if v.external_contact_id and v.external_contact_id not in seen and v.is_active:
@@ -158,9 +161,40 @@ def sync_customers(db: Session, org: Org, z: ZohoClient) -> dict:
     return {"customers": len(seen), "added": added, "deactivated": gone, "with_gstin": sum(1 for r in rows if clean_gstin(r.get("gst_no")))}
 
 
+def sync_tds(db: Session, org: Org, z: ZohoClient) -> dict:
+    """The org's TDS rates (Zoho lists them under taxes with is_tds_request=true). Rates Zoho no longer has are marked inactive."""
+    try:
+        rows = z.get_all("/settings/taxes", "taxes", is_tds_request="true")
+    except ZohoError as e:  # TDS not enabled in this org
+        return {"tds": 0, "note": str(e)[:200]}
+    rows = [r for r in rows if "tds" in str(r.get("tax_type") or "").lower() and r.get("tax_id")]
+    have = {t.external_id: t for t in db.scalars(select(TdsTax).where(TdsTax.org_id == org.id))}
+    seen = set()
+    for r in rows:
+        ext = str(r["tax_id"])
+        seen.add(ext)
+        t = have.get(ext)
+        if t is None:
+            t = TdsTax(firm_id=org.firm_id, org_id=org.id, external_id=ext, name="", rate=Decimal(0))
+            db.add(t)
+            have[ext] = t
+        t.name = (r.get("tax_name") or "").strip()[:200] or ext
+        try:
+            t.rate = Decimal(str(r.get("tax_percentage") or 0))
+        except Exception:  # noqa: BLE001
+            t.rate = Decimal(0)
+        t.section = (r.get("tax_specific_type") or None)
+        t.is_active = not r.get("is_inactive") and str(r.get("status") or "active").lower() != "inactive"
+    for ext, t in have.items():
+        if ext not in seen:
+            t.is_active = False
+    db.flush()
+    return {"tds": len(seen)}
+
+
 def sync_all(db: Session, org: Org, z: ZohoClient, conn) -> dict:
     out = {"accounts": sync_accounts(db, org, z), "bank_accounts": sync_bank_accounts(db, org, z), "vendors": sync_vendors(db, org, z),
-           "customers": sync_customers(db, org, z)}
+           "customers": sync_customers(db, org, z), "tds": sync_tds(db, org, z)}
     conn.last_sync = {"at": datetime.now(timezone.utc).isoformat(), **{k: {kk: vv for kk, vv in v.items() if kk != "list"} for k, v in out.items()}}
     return out
 

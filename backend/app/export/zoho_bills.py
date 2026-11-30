@@ -1,6 +1,7 @@
 """Zoho Books import sheets from approved bills, and the bill files to attach.
 
-  bills     bills with a vendor      Purchases > Bills > Import (one row per GST rate)
+  bills     bills with a vendor      Purchases > Bills > Import (one row per item line, each with its account;
+                                     the bill's TDS, if any, on each of its rows)
   expenses  bills without a vendor   Purchases > Expenses > Import (amount is tax inclusive)
   files     a zip of the bill files renamed by type, number and vendor, with an index,
             to attach each file to its entry. Zoho's import sheet cannot carry files;
@@ -24,7 +25,7 @@ from app.bills.extract import money, to_dec
 COLUMNS = {
     "bills": ["Bill Date", "Due Date", "Bill Number", "Vendor Name", "GST Treatment", "GST Identification Number (GSTIN)",
               "Source of Supply", "Is Inclusive Tax", "Account", "Description", "Quantity", "Rate", "Tax Name", "Tax Percentage",
-              "Adjustment", "Notes"],
+              "HSN/SAC", "Adjustment", "TDS Name", "TDS Percentage", "Notes"],
     "expenses": ["Expense Date", "Expense Account", "Paid Through", "Amount", "Is Inclusive Tax", "Tax Name", "Tax Percentage",
                  "GST Identification Number (GSTIN)", "Source of Supply", "Reference#", "Description"],
 }
@@ -46,21 +47,27 @@ def _desc(bill) -> str:
     return " ".join(filter(None, [bill.supplier_name, f"({bill.filename})" if bill.filename else None]))[:200]
 
 
-def bill_rows(bills, vendors: dict, accounts: dict, fmt="%Y-%m-%d") -> list[dict]:
+def bill_rows(bills, vendors: dict, accounts: dict, fmt="%Y-%m-%d", tds: dict | None = None) -> list[dict]:
     rows = []
     for b in bills:
+        t = (tds or {}).get(b.tds_tax_id) if getattr(b, "tds_tax_id", None) else None
         v = vendors[b.vendor_id]
         treatment = v.gst_treatment or ("Registered Business - Regular" if (v.gstin or b.vendor_gstin) else "Unregistered Business")
         gstin = v.gstin or b.vendor_gstin or ""
         for ln in b.lines:
             rate = to_dec(ln.get("rate"))
+            taxable, qty, unit = to_dec(ln["taxable"]), to_dec(ln.get("qty")), to_dec(ln.get("unit_rate"))
+            if not (qty and unit and abs(qty * unit - taxable) <= Decimal("0.05")):
+                qty, unit = Decimal(1), taxable
             rows.append({
                 "Bill Date": b.bill_date.strftime(fmt), "Due Date": (b.due_date or b.bill_date).strftime(fmt), "Bill Number": b.bill_no,
                 "Vendor Name": v.name, "GST Treatment": treatment, "GST Identification Number (GSTIN)": gstin,
                 "Source of Supply": STATES.get(gstin[:2], "") if gstin else "", "Is Inclusive Tax": "false",
-                "Account": accounts[b.account_id].name, "Description": _desc(b), "Quantity": 1, "Rate": money(to_dec(ln["taxable"])),
-                "Tax Name": tax_name(rate, b.inter_state), "Tax Percentage": format(rate.normalize(), "f"),
-                "Adjustment": money(b.adjustment or Decimal(0)), "Notes": b.notes or "",
+                "Account": accounts[ln.get("account_id") or b.account_id].name, "Description": (ln.get("description") or _desc(b))[:2000],
+                "Quantity": 1 if qty == 1 else format(qty.normalize(), "f"), "Rate": money(unit),
+                "Tax Name": tax_name(rate, b.inter_state), "Tax Percentage": format(rate.normalize(), "f"), "HSN/SAC": ln.get("hsn") or "",
+                "Adjustment": money(b.adjustment or Decimal(0)), "TDS Name": t.name if t else "",
+                "TDS Percentage": format(Decimal(t.rate).normalize(), "f") if t else "", "Notes": b.notes or "",
             })
     return rows
 

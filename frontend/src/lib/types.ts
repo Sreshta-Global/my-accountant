@@ -93,7 +93,15 @@ export type BillBatchT = {
   id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr2b'
   stats: Record<string, any>; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
 }
-export type BillLineT = { taxable: string; rate: string | null }
+export type BillLineT = {
+  taxable: string; rate: string | null
+  description?: string | null; hsn?: string | null; qty?: string | null; unit_rate?: string | null; account_id?: number | null
+}
+export type TdsTaxT = { id: number; name: string; rate: string; section: string | null; is_active: boolean }
+export type CompanyCheckT = {
+  buyer_gstin: string; own_gstin: string; client_id: number | null; client_name: string | null
+  move_to: { org_id: number; name: string; client_name: string | null; match: boolean }[]
+}
 export type BillSuggestT = { id: number; score: number; reason: string } | null
 export type BillT = {
   id: number; filename: string | null; read_method: string | null; read_quality: 'good' | 'partial' | 'unread' | null
@@ -101,11 +109,14 @@ export type BillT = {
   vendor_id: number | null; account_id: number | null; paid_through_id: number | null
   bill_no: string | null; bill_date: string | null; due_date: string | null; inter_state: boolean
   lines: BillLineT[]; cess: string; adjustment: string; total: string | null; computed: { taxable: string; tax: string }
-  notes: string | null; suggestion: { vendor?: BillSuggestT; account?: BillSuggestT }; duplicate_of: number | null; duplicate_ok: boolean
+  notes: string | null; duplicate_of: number | null; duplicate_ok: boolean
+  suggestion: { vendor?: BillSuggestT; account?: BillSuggestT; lines?: BillSuggestT[]; tds?: (BillSuggestT & { auto?: boolean }) | null }
+  tds_tax_id: number | null; tds: { id: number; name: string; rate: string; amount: string; payable: string } | null
+  company_check: CompanyCheckT | null
   status: 'draft' | 'approved' | 'skipped' | 'exported' | 'posted'; source: 'upload' | 'gstr2b'; reverse_charge: boolean; target: 'bill' | 'expense'; problems: string[]; exported: boolean; files_exported: boolean
 }
 export type BillReviewT = {
-  batch: BillBatchT; bills: BillT[]; vendors: VendorT[]; accounts: LedgerT[]
+  batch: BillBatchT; bills: BillT[]; vendors: VendorT[]; accounts: LedgerT[]; tds_taxes: TdsTaxT[]
   paid_through: { id: number; name: string; account_type: string | null; is_active: boolean }[]; rates: string[]
 }
 

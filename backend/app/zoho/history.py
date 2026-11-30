@@ -29,16 +29,25 @@ def _fresh(v: Vendor) -> bool:
 
 
 def read_vendor(z: ZohoClient, v: Vendor, names: dict[str, str]) -> dict:
-    """{account_ext, account, label, docs}: the most used account on the vendor's latest bills and expenses, newest first on a tie."""
+    """{account_ext, account, label, docs, lines, tds_ext}: the most used account on the vendor's latest bills and expenses
+    (newest first on a tie), each bill line's description and account, and the TDS on the latest bill that had one."""
     seen: Counter = Counter()
+    lines: list[dict] = []
+    tds_ext, tds_label = None, None
     first: dict[str, int] = {}
     label: dict[str, str] = {}
     order = 0
     bills = z.get("/bills", vendor_id=v.external_contact_id, sort_column="date", sort_order="D", per_page=BILLS + 3).get("bills") or []
     for bl in [b for b in bills if str(b.get("status") or "").lower() != "void"][:BILLS]:
         d = z.get(f"/bills/{bl['bill_id']}").get("bill") or {}
+        if tds_ext is None and d.get("tds_tax_id"):
+            tds_ext = str(d["tds_tax_id"])
+            tds_label = f"bill {bl.get('bill_number') or ''} of {bl.get('date') or ''}".strip()
         for li in d.get("line_items") or []:
             a = str(li.get("account_id") or "")
+            text = " ".join(filter(None, [li.get("name"), li.get("description")])).strip()
+            if a and text:
+                lines.append({"text": text[:200], "account_ext": a, "hsn": li.get("hsn_or_sac") or None})
             if a:
                 seen[a] += 1
                 first.setdefault(a, order)
@@ -55,7 +64,9 @@ def read_vendor(z: ZohoClient, v: Vendor, names: dict[str, str]) -> dict:
             first.setdefault(a, order)
             label.setdefault(a, f"expense of {e.get('date') or ''}".strip())
         order += 1
-    out = {"at": datetime.now(timezone.utc).isoformat(), "docs": order}
+    out = {"at": datetime.now(timezone.utc).isoformat(), "docs": order, "lines": lines[:20]}
+    if tds_ext:
+        out.update(tds_ext=tds_ext, tds_label=tds_label)
     if seen:
         best = max(seen, key=lambda a: (seen[a], -first[a]))
         out.update(account_ext=best, account=names.get(best), label=label[best], uses=seen[best])

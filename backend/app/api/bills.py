@@ -20,13 +20,13 @@ from app.bills.reader import SUPPORTED
 from app.core.audit import audit
 from app.core.config import get_settings
 from app.core.db import set_tenant
-from app.core.deps import Ctx, current_ctx, require
+from app.core.deps import Ctx, current_ctx, has_permission, require
 from app.core.storage import scan_for_viruses, storage
 from app.export import zoho_bills as zb
 from app.ingest.parser import ProfileError
 from app.ingest.vendors import parse_vendors
 from app.jobs.runner import enqueue
-from app.models import Bill, BillBatch, BillExport, DepositAccount, Job, LedgerAccount, Org, Upload, Vendor
+from app.models import Bill, BillBatch, BillExport, Client, DepositAccount, Job, LedgerAccount, Org, TdsTax, Upload, Vendor
 
 router = APIRouter(prefix="/api", tags=["bills"])
 MOD = "bills"
@@ -64,6 +64,29 @@ def _d(v):
     return v.isoformat() if v else None
 
 
+def _company_out(ctx: Ctx, bill: Bill) -> dict | None:
+    """The company check, with the companies this person may move the bill to (the one with that GSTIN first)."""
+    cc = service.company_check(bill)
+    if not cc:
+        return None
+    orgs = []
+    for o in ctx.db.scalars(select(Org).where(Org.id != bill.org_id).order_by(Org.name)):
+        if not has_permission(ctx, o.client_id, MOD, "prepare"):
+            continue
+        c = ctx.db.get(Client, o.client_id)
+        orgs.append({"org_id": o.id, "name": o.name, "client_name": c.name if c else None, "match": o.client_id == cc.get("client_id")})
+    orgs.sort(key=lambda x: not x["match"])
+    return {**cc, "move_to": orgs}
+
+
+def _tds_out(bill: Bill, t: TdsTax | None) -> dict | None:
+    if not t:
+        return None
+    amt = service.tds_amount(bill, t)
+    return {"id": t.id, "name": t.name, "rate": format(Decimal(t.rate).normalize(), "f"), "amount": money(amt),
+            "payable": money((bill.total or Decimal(0)) - amt)}
+
+
 def _bill_out(ctx: Ctx, bill: Bill) -> dict:
     taxable, tax = service.computed(bill)
     return {"id": bill.id, "filename": bill.filename, "read_method": bill.read_method, "read_quality": bill.read_quality,
@@ -73,6 +96,8 @@ def _bill_out(ctx: Ctx, bill: Bill) -> dict:
             "inter_state": bill.inter_state, "lines": bill.lines or [], "cess": str(bill.cess or 0), "adjustment": str(bill.adjustment or 0),
             "total": str(bill.total) if bill.total is not None else None, "computed": {"taxable": money(taxable), "tax": money(tax)},
             "notes": bill.notes, "suggestion": bill.suggestion or {}, "duplicate_of": bill.duplicate_of, "duplicate_ok": bill.duplicate_ok,
+            "tds_tax_id": bill.tds_tax_id, "tds": _tds_out(bill, ctx.db.get(TdsTax, bill.tds_tax_id) if bill.tds_tax_id else None),
+            "company_check": _company_out(ctx, bill) if bill.status == "draft" else None,
             "status": bill.status, "source": bill.source, "reverse_charge": service.reverse_charge(bill), "target": service.target(bill), "problems": service.problems(ctx.db, bill) if bill.status == "draft" else [],
             "exported": bool(bill.export_id), "files_exported": bool(bill.files_export_id)}
 
@@ -260,7 +285,10 @@ def review(bid: int, ctx: Ctx = Depends(current_ctx)):
     accounts = ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == b.org_id).order_by(LedgerAccount.account_type, LedgerAccount.name))
     paid = ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == b.org_id).order_by(DepositAccount.name))
     vendors = ctx.db.scalars(select(Vendor).where(Vendor.org_id == b.org_id).order_by(Vendor.name))
+    tds = ctx.db.scalars(select(TdsTax).where(TdsTax.org_id == b.org_id).order_by(TdsTax.name))
     return {"batch": _batch_out(ctx, b), "bills": [_bill_out(ctx, x) for x in bills],
+            "tds_taxes": [{"id": t.id, "name": t.name, "rate": format(Decimal(t.rate).normalize(), "f"), "section": t.section,
+                           "is_active": t.is_active} for t in tds],
             "vendors": [_vendor_out(v) for v in vendors],
             "accounts": [{"id": a.id, "name": a.name, "account_type": a.account_type, "is_active": a.is_active} for a in accounts],
             "paid_through": [{"id": d.id, "name": d.name, "account_type": d.account_type, "is_active": d.is_active} for d in paid],
@@ -285,6 +313,11 @@ def bill_file(bill_id: int, ctx: Ctx = Depends(current_ctx)):
 class LineIn(BaseModel):
     taxable: str
     rate: str | None = None
+    description: str | None = None
+    hsn: str | None = None
+    qty: str | None = None
+    unit_rate: str | None = None
+    account_id: int | None = None  # none: the bill's account
 
 
 class BillIn(BaseModel):
@@ -301,6 +334,7 @@ class BillIn(BaseModel):
     total: str | None = None
     notes: str | None = None
     duplicate_ok: bool = False
+    tds_tax_id: int | None = None
 
 
 def _amount(s: str | None, what: str) -> Decimal | None:
@@ -310,6 +344,23 @@ def _amount(s: str | None, what: str) -> Decimal | None:
     if v is None:
         raise HTTPException(400, f"{what} is not a number")
     return v
+
+
+def _line(l: LineIn) -> dict:
+    out = {"taxable": money(_amount(l.taxable, "Taxable value") or Decimal(0)), "rate": l.rate}
+    desc = (l.description or "").strip()[:300]
+    if desc:
+        out["description"] = desc
+    if (l.hsn or "").strip():
+        out["hsn"] = l.hsn.strip()[:10]
+    q, u = _amount(l.qty, "Quantity"), _amount(l.unit_rate, "Rate")
+    if q:
+        out["qty"] = format(q.normalize(), "f")
+    if u:
+        out["unit_rate"] = money(u)
+    if l.account_id:
+        out["account_id"] = l.account_id
+    return out
 
 
 @router.put("/bills/{bill_id}")
@@ -329,12 +380,22 @@ def update_bill(bill_id: int, body: BillIn, ctx: Ctx = Depends(current_ctx)):
         d = ctx.db.get(DepositAccount, body.paid_through_id)
         if not d or d.org_id != b.org_id:
             raise HTTPException(400, "Pick Paid Through from this org's account list")
+    for l in body.lines:
+        if l.account_id is not None:
+            a = ctx.db.get(LedgerAccount, l.account_id)
+            if not a or a.org_id != b.org_id:
+                raise HTTPException(400, "Pick each line's account from this org's Chart of Accounts")
+    if body.tds_tax_id is not None:
+        t = ctx.db.get(TdsTax, body.tds_tax_id)
+        if not t or t.org_id != b.org_id:
+            raise HTTPException(400, "Pick the TDS from this org's Zoho TDS list")
     before = _bill_out(ctx, bill)
     bill.vendor_id, bill.account_id = body.vendor_id, body.account_id
     bill.paid_through_id = None if body.vendor_id else body.paid_through_id
     bill.bill_no = (body.bill_no or "").strip()[:60] or None
     bill.bill_date, bill.due_date, bill.inter_state = body.bill_date, body.due_date, body.inter_state
-    bill.lines = [{"taxable": money(_amount(l.taxable, "Taxable value") or Decimal(0)), "rate": l.rate} for l in body.lines]
+    bill.lines = [_line(l) for l in body.lines]
+    bill.tds_tax_id = body.tds_tax_id if body.vendor_id else None
     bill.cess = _amount(body.cess, "Cess") or Decimal(0)
     bill.adjustment = _amount(body.adjustment, "Round off") or Decimal(0)
     bill.total = _amount(body.total, "Total")
@@ -344,7 +405,7 @@ def update_bill(bill_id: int, body: BillIn, ctx: Ctx = Depends(current_ctx)):
         from app.zoho import history
 
         history.fill_for_bills(ctx.db, b.org_id, [bill])
-        service.suggest_all(ctx.db, b, only=[bill])
+    service.suggest_all(ctx.db, b, only=[bill])  # reasons for the lines as they are now; a saved bill's picks stay
     service.mark_duplicates(ctx.db, b)
     out = _bill_out(ctx, bill)
     audit(ctx.db, ctx.user, "bill.update", "bill", bill.id, client_id=b.client_id, org_id=b.org_id,
@@ -372,6 +433,43 @@ def approve(bill_id: int, ctx: Ctx = Depends(current_ctx)):
     _approve(ctx, b, bill)
     # what was learned may help the other drafts from the same supplier
     service.suggest_all(ctx.db, b)
+    service.stats(ctx.db, b)
+    return _bill_out(ctx, bill)
+
+
+class MoveIn(BaseModel):
+    org_id: int
+
+
+@router.post("/bills/{bill_id}/move")
+def move(bill_id: int, body: MoveIn, ctx: Ctx = Depends(current_ctx)):
+    """Move a draft bill made out to another company into that company's org (needs bills:prepare on both)."""
+    bill, b = _bill(ctx, bill_id, "prepare")
+    if bill.status != "draft":
+        raise HTTPException(409, "Only a bill under review can be moved")
+    if bill.source == "gstr2b":
+        raise HTTPException(409, "A GSTR-2B invoice belongs to the company whose 2B it is")
+    o = ctx.db.get(Org, body.org_id)
+    if not o or o.id == b.org_id:
+        raise HTTPException(400, "Pick another company to move the bill to")
+    require(ctx, o.client_id, MOD, "prepare")
+    before = {"org_id": b.org_id, "batch_id": b.id}
+    dest = service.move_bill(ctx.db, bill, b, o, ctx.user.id)
+    audit(ctx.db, ctx.user, "bill.move", "bill", bill.id, client_id=b.client_id, org_id=b.org_id, before=before,
+          after={"org_id": o.id, "client_id": o.client_id, "batch_id": dest.id})
+    return {"bill": _bill_out(ctx, bill), "batch": _batch_out(ctx, dest)}
+
+
+@router.post("/bills/{bill_id}/keep-here")
+def keep_here(bill_id: int, ctx: Ctx = Depends(current_ctx)):
+    """Confirm a bill made out to another GSTIN belongs to this company after all."""
+    bill, b = _bill(ctx, bill_id, "prepare")
+    cc = (bill.extracted or {}).get("company_check")
+    if bill.status != "draft" or not cc:
+        raise HTTPException(409, "Nothing to confirm on this bill")
+    bill.extracted = {**bill.extracted, "company_check": {**cc, "kept": True}}
+    audit(ctx.db, ctx.user, "bill.keep_here", "bill", bill.id, client_id=b.client_id, org_id=b.org_id,
+          after={"buyer_gstin": cc.get("buyer_gstin")})
     service.stats(ctx.db, b)
     return _bill_out(ctx, bill)
 
@@ -500,7 +598,8 @@ def _rows(ctx: Ctx, b: BillBatch, kind: str, bills: list[Bill]) -> list[dict]:
     accounts = {a.id: a for a in ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == b.org_id))}
     if kind == "bills":
         vendors = {v.id: v for v in ctx.db.scalars(select(Vendor).where(Vendor.org_id == b.org_id))}
-        return zb.bill_rows(bills, vendors, accounts)
+        tds = {t.id: t for t in ctx.db.scalars(select(TdsTax).where(TdsTax.org_id == b.org_id))}
+        return zb.bill_rows(bills, vendors, accounts, tds=tds)
     paid = {d.id: d for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == b.org_id))}
     return zb.expense_rows(bills, accounts, paid)
 

@@ -5,7 +5,19 @@ Vendor proposal, strongest first:
   vendor list GSTIN equals the seller's GSTIN            95
   vendor list PAN equals the seller's PAN (other state)  85
   vendor list name close to the name on the bill         80 / 60
-Account proposal: approved before for this supplier 90, else keywords in the bill text 70.
+Account proposal, per item line, strongest first:
+  this supplier's line with a close description, approved before        93
+  the vendor's bill line in Zoho with a close description                  91
+  approved before for this supplier                                        90
+  approved before for this HSN/SAC                                         88
+  the account most used on the vendor's recent Zoho bills                  85
+  any supplier's line with a close description, approved before          80
+  the HSN/SAC map                                                          75
+  words on the line (or the bill)                                          70
+A line without its own account uses the bill's account.
+TDS: as deducted before for this supplier, on the vendor's last Zoho bill, or the vendor's default in Zoho. Only the
+org's own TDS rates (synced from Zoho) are used; a guess from the nature of the bill is shown but never filled in.
+A bill made out to a GSTIN other than the company's is held until someone moves it, keeps it here, or skips it.
 With a vendor the bill goes to Zoho as a Bill; without one it goes as an Expense and needs Paid Through.
 """
 
@@ -26,7 +38,7 @@ from app.bills.extract import GST_RATES, Extracted, extract, money, quality, to_
 from app.bills import gstr2b, hsn
 from app.bills.reader import read_file, tesseract_cmd
 from app.core.storage import storage
-from app.models import Bill, BillBatch, BillMemory, Client, DepositAccount, LedgerAccount, Org, Upload, Vendor
+from app.models import Bill, BillBatch, BillMemory, Client, DepositAccount, LedgerAccount, Org, TdsTax, Upload, Vendor
 
 TOLERANCE = Decimal("1.00")
 # Words on a purchase bill and the accounts they usually mean (only accounts that exist in the org are proposed).
@@ -68,9 +80,12 @@ def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
         bill.warnings = list(rr.warnings)
         results.append((bill, ex))
     buyer = buyer_gstins(db, b, [ex for _, ex in results])
+    own = own_gstins(db, b.client_id)
+    others = other_companies(db, b.client_id)
     vendors = db.scalars(select(Vendor).where(Vendor.org_id == b.org_id, Vendor.is_active)).all()
     for bill, ex in results:
-        apply_extracted(bill, ex, buyer, vendors)
+        apply_extracted(bill, ex, buyer, vendors, others)
+        set_company_check(bill, own, others)
     progress(90, "Proposing vendors and accounts")
     db.flush()
     suggest_all(db, b)
@@ -207,6 +222,8 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
     for v in vendors:
         if v.gstin and v.external_contact_id:
             contact_ids.setdefault(v.gstin, set()).add(str(v.external_contact_id))
+    org = db.get(Org, b.org_id)
+    company = org.name if org else "this company"
     n = 0
     for bill in bills:
         for z in by_no.get(norm_no(bill.bill_no), []) if norm_no(bill.bill_no) else []:
@@ -220,7 +237,8 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
                 bill.status = "skipped"
                 bill.extracted = {**(bill.extracted or {}), "in_zoho": {"bill_id": z.get("bill_id"), "bill_number": z.get("bill_number"),
                                                                          "date": z.get("date"), "total": z.get("total"), "vendor": z.get("vendor_name")}}
-                bill.warnings = (bill.warnings or []) + [f"Already in Zoho as bill {z.get('bill_number')} ({z.get('vendor_name')}, {z.get('date')}); set aside"]
+                bill.warnings = (bill.warnings or []) + [
+                    f"Already in {company}'s Zoho as bill {z.get('bill_number')} ({z.get('vendor_name')}, {z.get('date')}); set aside"]
                 n += 1
                 break
     b.stats = {**b.stats, "zoho_check": f"Checked against {len(zbills)} bills in Zoho", "in_zoho": n}
@@ -240,8 +258,30 @@ def _with_history(db: Session, b: BillBatch) -> None:
         suggest_all(db, b, only=[x for x in drafts if not x.edited or x.account_id is None])
 
 
+def own_gstins(db: Session, client_id: int) -> set[str]:
+    """The company's own GSTIN, as entered for the client."""
+    c = db.get(Client, client_id)
+    g = (c.gstin or "").strip().upper() if c else ""
+    return {g} if len(g) == 15 else set()
+
+
+def other_companies(db: Session, client_id: int) -> dict[str, tuple[int, str]]:
+    """GSTIN -> (client id, name) of the firm's other clients, to tell where a misplaced bill belongs."""
+    out = {}
+    for c in db.scalars(select(Client).where(Client.id != client_id)):
+        g = (c.gstin or "").strip().upper()
+        if len(g) == 15:
+            out[g] = (c.id, c.name)
+    return out
+
+
 def buyer_gstins(db: Session, b: BillBatch, exs: list[Extracted]) -> set[str]:
-    """The client's own GSTINs: learned from earlier batches, plus any GSTIN printed on most bills of this batch."""
+    """The company's own GSTIN. Only when the client has none entered: learned from earlier batches, plus any GSTIN
+    printed on most bills of this batch (which could be a regular supplier's, so the client's GSTIN is preferred)."""
+    own = own_gstins(db, b.client_id)
+    if own:
+        b.stats = {**(b.stats or {}), "buyer_gstins": sorted(own)}
+        return own
     known = set()
     for prev in db.scalars(select(BillBatch).where(BillBatch.org_id == b.org_id, BillBatch.id != b.id)):
         known.update((prev.stats or {}).get("buyer_gstins", []))
@@ -253,13 +293,16 @@ def buyer_gstins(db: Session, b: BillBatch, exs: list[Extracted]) -> set[str]:
     return known
 
 
-def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Vendor]) -> None:
+def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Vendor], others: dict | None = None) -> None:
     if bill.read_method == "ocr" and not ex.found:
         # OCR found no labelled field (handwritten or unclear): a guess would only mislead, so leave it to be typed
         ex = Extracted(gstins=ex.gstins, checks=["Couldn't read this bill clearly (handwritten or blurred); type the details from the preview"])
     bill.warnings = (bill.warnings or []) + ex.checks
     by_gstin = {v.gstin: v for v in vendors if v.gstin}
+    others = others or {}
+    # the seller: a GSTIN in the vendor list, else the first that is neither ours nor another client's (a bill to them), else the first
     seller = next((g for g in ex.gstins if g in by_gstin and g not in buyer), None) or \
+        next((g for g in ex.gstins if g not in buyer and g not in others), None) or \
         next((g for g in ex.gstins if g not in buyer), None)
     bill.vendor_gstin = seller
     bill.supplier_name = ex.supplier_name
@@ -278,9 +321,34 @@ def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Ve
     bill.adjustment = to_dec(ex.round_off) or Decimal(0)
     bill.total = to_dec(ex.total)
     taxable = to_dec(ex.taxable)
-    bill.lines = [{"taxable": money(taxable), "rate": ex.rate}] if taxable is not None else []
+    if ex.items:
+        bill.lines = [dict(x) for x in ex.items]
+    else:
+        bill.lines = [{"taxable": money(taxable), "rate": ex.rate}] if taxable is not None else []
+        if ex.items_note:
+            bill.warnings = (bill.warnings or []) + [ex.items_note]
     bill.read_quality = quality(ex, bill.read_method or "none")
     bill.extracted = ex.as_dict()
+
+
+def set_company_check(bill: Bill, own: set[str], others: dict) -> None:
+    """When the company's GSTIN is known and the bill names another buyer GSTIN instead, hold the bill until someone decides."""
+    ext = dict(bill.extracted or {})
+    ext.pop("company_check", None)
+    gstins = [g for g in ext.get("gstins") or [] if isinstance(g, str)]
+    if own and bill.source != "gstr2b" and gstins and not (set(gstins) & own):
+        rest = [g for g in gstins if g != bill.vendor_gstin]
+        if rest:
+            g = next((x for x in rest if x in others), rest[0])
+            o = others.get(g)
+            ext["company_check"] = {"buyer_gstin": g, "own_gstin": sorted(own)[0], "client_id": o[0] if o else None,
+                                    "client_name": o[1] if o else None, "kept": False}
+    bill.extracted = ext
+
+
+def company_check(bill: Bill) -> dict | None:
+    cc = (bill.extracted or {}).get("company_check")
+    return cc if cc and not cc.get("kept") else None
 
 
 # ---- suggestions ------------------------------------------------------------------
@@ -365,10 +433,156 @@ def suggest_account(bill: Bill, accounts: list[LedgerAccount], mem: BillMemory |
     return None
 
 
+# ---- per line ----------------------------------------------------------------------
+def norm_text(s: str | None) -> str:
+    """A line's description for matching: lower case words, no numbers or punctuation."""
+    t = re.sub(r"[^a-z ]+", " ", (s or "").lower())
+    return re.sub(r"\s+", " ", t).strip()[:150]
+
+
+def supplier_key(bill: Bill) -> str | None:
+    return bill.vendor_gstin or (party_key(bill.supplier_name).lower()[:60] if party_key(bill.supplier_name) else None)
+
+
+def line_keys(bill: Bill, ln: dict) -> list[str]:
+    text, sup = norm_text(ln.get("description")), supplier_key(bill)
+    if len(text) < 3:
+        return []
+    return ([f"line:{sup}|{text}"[:220]] if sup else []) + [f"text:{text}"[:220]]
+
+
+def _closest(text: str, cands, min_score: int):
+    """(item, score) of the candidate (text, item) closest to text, if at least min_score."""
+    best, score = None, 0.0
+    for t, item in cands:
+        sc = fuzz.token_set_ratio(text, t) if t else 0
+        if sc > score:
+            best, score = item, sc
+    return (best, score) if best is not None and score >= min_score else (None, 0)
+
+
+def line_account(bill: Bill, ln: dict) -> int | None:
+    """The account a line goes to: its own, else the bill's."""
+    return ln.get("account_id") or bill.account_id
+
+
+def suggest_line(bill: Bill, ln: dict, live: dict, mems: dict, mem: BillMemory | None, vendor: Vendor | None,
+                 accounts: list[LedgerAccount]) -> dict | None:
+    """The account for one item line, strongest first (see the module notes)."""
+    text, sup, code = norm_text(ln.get("description")), supplier_key(bill), (ln.get("hsn") or "").strip()
+    desc = (ln.get("description") or "").strip()[:60]
+
+    def ok(acc_id):
+        return acc_id in live
+
+    if text and sup:
+        pre = f"line:{sup}|"
+        m, sc = _closest(text, ((k[len(pre):], m) for k, m in mems.items() if k.startswith(pre) and ok(m.account_id)), 85)
+        if m:
+            return {"id": m.account_id, "score": 93, "reason": f"“{desc}” from this supplier went to {live[m.account_id].name} before"}
+    h = (vendor.history or {}) if vendor else {}
+    if text and h.get("lines"):
+        by_ext = {a.external_account_id: a for a in live.values() if a.external_account_id}
+        x, sc = _closest(text, ((norm_text(l.get("text")), l) for l in h["lines"] if l.get("account_ext") in by_ext), 80)
+        if x:
+            acc = by_ext[x["account_ext"]]
+            return {"id": acc.id, "score": 91, "reason": f"In Zoho, {vendor.name}'s line “{(x.get('text') or '')[:50]}” is booked to {acc.name}"}
+    if mem and ok(mem.account_id):
+        return {"id": mem.account_id, "score": 90, "reason": f"Used for this supplier {mem.hits} time{'s' if mem.hits != 1 else ''} before"}
+    for k in ([code, code[:4]] if code else []):
+        m = mems.get(f"hsn:{k}")
+        if m and ok(m.account_id):
+            return {"id": m.account_id, "score": 88, "reason": f"You used {live[m.account_id].name} for HSN/SAC {k} before"}
+    if h.get("account_ext"):
+        acc = next((a for a in live.values() if a.external_account_id == h["account_ext"]), None)
+        if acc:
+            return {"id": acc.id, "score": 85, "reason": f"{vendor.name}'s {h.get('label') or 'last bill'} in Zoho was booked to {acc.name}"}
+    if text:
+        m, sc = _closest(text, ((k[5:], m) for k, m in mems.items() if k.startswith("text:") and ok(m.account_id)), 88)
+        if m:
+            return {"id": m.account_id, "score": 80, "reason": f"A line like “{desc}” went to {live[m.account_id].name} on another bill"}
+    if code:
+        hit = hsn.suggest([code], accounts)
+        if hit:
+            acc, c = hit
+            what = hsn.describe(c)
+            return {"id": acc.id, "score": 75, "reason": f"HSN/SAC {c}{f' ({what})' if what else ''} usually means {acc.name}"}
+    if desc:
+        by_name = _accounts_by_name(accounts)
+        for rx, names in BILL_KEYWORDS:
+            if re.search(rx, desc.upper()):
+                acc = next((by_name[n.lower()] for n in names if n.lower() in by_name), None)
+                if acc:
+                    return {"id": acc.id, "score": 70, "reason": f"“{desc}” usually means {acc.name}"}
+    return None
+
+
+# ---- TDS -------------------------------------------------------------------------------
+# (words on the bill or its accounts, Zoho section words, the nature in plain words)
+TDS_NATURE: list[tuple[str, tuple[str, ...], str]] = [
+    (r"PROFESSIONAL|CONSULT|LEGAL|AUDIT\s+FEE|ADVISORY|RECRUIT|RETAINER|DESIGN\s+FEE|ARCHITECT", ("professional",), "professional or consultancy fees (194J)"),
+    (r"TECHNICAL\s+SERVICE|TECHNICAL\s+FEE", ("technical", "professional"), "fees for technical services (194J)"),
+    (r"COMMISSION|BROKERAGE", ("commission",), "commission or brokerage (194H)"),
+    (r"\bRENT\b|LEASE\s+RENT|LICEN[CS]E\s+FEE", ("rent",), "rent (194-I)"),
+    (r"CONTRACT|LABOU?R|\bWORKS?\b|INSTALLATION|REPAIR|MAINTENANCE|PRINTING|ADVERTIS|CATERING|TRANSPORT|FREIGHT|MANPOWER|"
+     r"SECURITY\s+SERVICE|HOUSEKEEPING|JOB\s+WORK|CIVIL", ("contract",), "a contract or works (194C)"),
+]
+
+
+def tds_amount(bill: Bill, t: TdsTax | None) -> Decimal:
+    """TDS on the taxable value (GST shown separately is left out), as Zoho works it out on the bill."""
+    if t is None:
+        return Decimal(0)
+    taxable, _ = computed(bill)
+    return (taxable * Decimal(t.rate) / 100).quantize(Decimal("0.01"))
+
+
+def _tds_by_nature(bill: Bill, vendor: Vendor | None, live: dict[int, TdsTax], accounts: dict) -> dict | None:
+    names = " ".join(filter(None, [accounts[a].name for a in {line_account(bill, ln) for ln in bill.lines or []} if a in accounts]))
+    text = " ".join(filter(None, [names, *[ln.get("description") or "" for ln in bill.lines or []], (bill.raw_text or "")[:3000]])).upper()
+    pan = (vendor.pan if vendor and vendor.pan else (bill.vendor_gstin or "")[2:12]) or ""
+    person = len(pan) == 10 and pan[3] in "PH"
+    for rx, words, nature in TDS_NATURE:
+        if not re.search(rx, text):
+            continue
+        cands = [t for t in live.values() if any(w in (t.section or t.name or "").lower() for w in words)]
+        if words == ("contract",):
+            cands = [t for t in cands if ("other" in (t.section or "").lower()) != person] or cands
+        if words == ("rent",):
+            cands = sorted(cands, key=lambda t: ("building" not in (t.section or "").lower() and "land" not in (t.section or "").lower()))
+        if words[0] == "professional":
+            cands = sorted(cands, key=lambda t: abs(Decimal(t.rate) - 10))
+        if cands:
+            t = cands[0]
+            return {"id": t.id, "score": 60, "auto": False,
+                    "reason": f"Looks like {nature}: {t.name} applies once this year's payments to the vendor cross the TDS limit. Check, then pick it"}
+    return None
+
+
+def suggest_tds(bill: Bill, vendor: Vendor | None, mem: BillMemory | None, tds: list[TdsTax], accounts: dict) -> dict | None:
+    live = {t.id: t for t in tds if t.is_active}
+    if not live or vendor is None:
+        return None
+    by_ext = {t.external_id: t for t in live.values()}
+    if mem and mem.tds_tax_id in live:
+        return {"id": mem.tds_tax_id, "score": 92, "auto": True, "reason": f"{live[mem.tds_tax_id].name} was deducted for this supplier before"}
+    h = vendor.history or {}
+    if h.get("tds_ext") in by_ext:
+        t = by_ext[h["tds_ext"]]
+        return {"id": t.id, "score": 90, "auto": True, "reason": f"{vendor.name}'s {h.get('tds_label') or 'last bill'} in Zoho has {t.name}"}
+    if vendor.tds_external_id in by_ext:
+        t = by_ext[vendor.tds_external_id]
+        return {"id": t.id, "score": 88, "auto": True, "reason": f"{t.name} is {vendor.name}'s TDS in Zoho"}
+    return _tds_by_nature(bill, vendor, live, accounts)
+
+
 def suggest_all(db: Session, b: BillBatch, only: list[Bill] | None = None) -> int:
     vendors = db.scalars(select(Vendor).where(Vendor.org_id == b.org_id)).all()
     by_id = {v.id: v for v in vendors}
     accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == b.org_id)).all()
+    acc_by_id = {a.id: a for a in accounts}
+    live = {a.id: a for a in accounts if a.is_active}
+    tds = db.scalars(select(TdsTax).where(TdsTax.org_id == b.org_id)).all()
     mems = {m.key: m for m in db.scalars(select(BillMemory).where(BillMemory.org_id == b.org_id))}
     bills = only if only is not None else db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft")).all()
     for bill in bills:
@@ -377,10 +591,24 @@ def suggest_all(db: Session, b: BillBatch, only: list[Bill] | None = None) -> in
         sv = suggest_vendor(bill, vendors, mem)
         if sv and sv["score"] >= 80 and not bill.edited:
             bill.vendor_id = sv["id"]
-        sa = suggest_account(bill, accounts, mem, mems, by_id.get(bill.vendor_id) if bill.vendor_id else None)
-        bill.suggestion = {"vendor": sv, "account": sa}
-        if sa and not bill.edited:
-            bill.account_id = sa["id"]
+        vendor = by_id.get(bill.vendor_id) if bill.vendor_id else None
+        sa = suggest_account(bill, accounts, mem, mems, vendor)
+        lines = [dict(ln) for ln in bill.lines or []]
+        per_line = [suggest_line(bill, ln, live, mems, mem, vendor, accounts) if (ln.get("description") or ln.get("hsn")) else None
+                    for ln in lines]
+        if len(lines) == 1 and per_line[0] and (not sa or per_line[0]["score"] > sa["score"]):
+            sa = per_line[0]  # one line: its own description is the best clue for the bill
+        if not bill.edited:
+            if sa:
+                bill.account_id = sa["id"]
+            if len(lines) > 1:
+                for ln, sl in zip(lines, per_line):
+                    ln["account_id"] = sl["id"] if sl else None
+                bill.lines = lines
+        st = suggest_tds(bill, vendor, mem, tds, acc_by_id)
+        if not bill.edited:
+            bill.tds_tax_id = st["id"] if st and st.get("auto") else None
+        bill.suggestion = {"vendor": sv, "account": sa, "lines": per_line if len(lines) > 1 else [], "tds": st}
         if mem and mem.paid_through_id and bill.paid_through_id is None and bill.vendor_id is None and not bill.edited:
             bill.paid_through_id = mem.paid_through_id
     db.flush()
@@ -490,13 +718,29 @@ def problems(db: Session, bill: Bill) -> list[str]:
         pt = db.get(DepositAccount, bill.paid_through_id) if bill.paid_through_id else None
         if not pt or pt.org_id != bill.org_id or not pt.is_active:
             out.append("No vendor picked, so this goes as an expense: pick Paid Through")
-        if len(bill.lines or []) > 1:
-            out.append("An expense carries one GST rate; pick a vendor to post a bill with several rates")
+        lines = bill.lines or []
+        if len({str(to_dec(ln.get("rate"))) for ln in lines}) > 1 or len({line_account(bill, ln) for ln in lines}) > 1:
+            out.append("An expense carries one GST rate and one account; pick a vendor to post a bill with several")
         if reverse_charge(bill):
             out.append("A reverse charge invoice goes to Zoho as a bill: pick the vendor")
-    acc = db.get(LedgerAccount, bill.account_id) if bill.account_id else None
-    if not acc or acc.org_id != bill.org_id or not acc.is_active:
-        out.append("Pick the account from the Chart of Accounts")
+        if bill.tds_tax_id:
+            out.append("TDS goes on a bill: pick the vendor, or remove the TDS")
+    cc = company_check(bill)
+    if cc:
+        org = db.get(Org, bill.org_id)
+        who = f" ({cc['client_name']})" if cc.get("client_name") else ""
+        out.append(f"This bill is made out to GSTIN {cc['buyer_gstin']}{who}, not to {org.name if org else 'this company'} "
+                   f"(GSTIN {cc['own_gstin']}): move it to the right company, keep it here, or skip it")
+    accs = {line_account(bill, ln) for ln in bill.lines or []} or {bill.account_id}
+    for a in accs:
+        acc = db.get(LedgerAccount, a) if a else None
+        if not acc or acc.org_id != bill.org_id or not acc.is_active:
+            out.append("Pick the account from the Chart of Accounts" + (" for each line" if len(bill.lines or []) > 1 else ""))
+            break
+    if bill.tds_tax_id:
+        t = db.get(TdsTax, bill.tds_tax_id)
+        if not t or t.org_id != bill.org_id or not t.is_active:
+            out.append("Pick the TDS from this company's Zoho TDS list (Sync from Zoho)")
     if not bill.bill_date:
         out.append("Bill date is missing")
     if not bill.lines:
@@ -520,23 +764,84 @@ def problems(db: Session, bill: Bill) -> list[str]:
             out.append(f"Amounts don't add up: taxable {money(taxable)} + tax {money(tax)} + cess + round off is "
                        f"{money(taxable + tax + (bill.cess or 0) + (bill.adjustment or 0))}, the bill total is {money(bill.total)}")
     if bill.duplicate_of and not bill.duplicate_ok:
-        out.append("Looks like a bill already entered; confirm it is not a duplicate")
+        o = db.get(Bill, bill.duplicate_of)
+        ob = db.get(BillBatch, o.batch_id) if o else None
+        org = db.get(Org, bill.org_id)
+        where = f" in batch “{ob.name}”" if ob else ""
+        what = "The same file" if o and o.file_sha256 and o.file_sha256 == bill.file_sha256 else f"Bill {bill.bill_no or ''} from this supplier".replace("  ", " ")
+        out.append(f"{what} is already entered for {org.name if org else 'this company'}{where}; confirm it is not a duplicate")
     return out + gst_problems(db, bill)
+
+
+def move_bill(db: Session, bill: Bill, src: BillBatch, org: Org, user_id: int | None) -> BillBatch:
+    """Move a draft bill to another company's org, into its "Moved from ..." batch. What was picked for the old
+    company (vendor, accounts, TDS, Paid Through) belongs to that company's Zoho, so it is proposed afresh."""
+    src_org = db.get(Org, src.org_id)
+    name = f"Moved from {src_org.name if src_org else 'another company'}"[:200]
+    dest = db.scalar(select(BillBatch).where(BillBatch.org_id == org.id, BillBatch.status == "ready", BillBatch.source == "files",
+                                             BillBatch.name == name).order_by(BillBatch.id.desc()).limit(1))
+    if dest is None:
+        dest = BillBatch(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, name=name, status="ready", source="files",
+                         created_by=user_id, stats={})
+        db.add(dest)
+        db.flush()
+    for other in db.scalars(select(Bill).where(Bill.duplicate_of == bill.id)):
+        other.duplicate_of = None
+    bill.batch_id, bill.org_id, bill.client_id = dest.id, org.id, org.client_id
+    up = db.get(Upload, bill.upload_id) if bill.upload_id else None
+    if up:
+        up.client_id = org.client_id
+    bill.vendor_id = bill.account_id = bill.paid_through_id = bill.tds_tax_id = bill.duplicate_of = None
+    bill.edited, bill.duplicate_ok, bill.suggestion = False, False, {}
+    bill.lines = [{k: v for k, v in ln.items() if k != "account_id"} for ln in bill.lines or []]
+    bill.extracted = {**(bill.extracted or {}), "moved_from": {"org_id": src.org_id, "org": src_org.name if src_org else None,
+                                                               "batch_id": src.id, "batch": src.name}}
+    bill.warnings = [w for w in bill.warnings or [] if "'s Zoho as bill" not in w] + [f"Moved here from {src_org.name if src_org else 'another company'}"]
+    own = own_gstins(db, org.client_id)
+    set_company_check(bill, own, other_companies(db, org.client_id))
+    if bill.vendor_gstin and own:
+        bill.inter_state = bill.vendor_gstin[:2] != sorted(own)[0][:2]
+    db.flush()
+    from app.zoho import history
+
+    history.fill_for_bills(db, org.id, [bill])
+    suggest_all(db, dest, only=[bill])
+    if bill.bill_no:
+        in_zoho_check(db, dest, [bill])
+    mark_duplicates(db, dest)
+    mark_duplicates(db, src)
+    stats(db, dest)
+    stats(db, src)
+    return dest
 
 
 def target(bill: Bill) -> str:
     return "bill" if bill.vendor_id else "expense"
 
 
+def _remember(db: Session, bill: Bill, key: str, account_id: int) -> None:
+    m = db.scalar(select(BillMemory).where(BillMemory.org_id == bill.org_id, BillMemory.key == key))
+    if m is None:
+        m = BillMemory(firm_id=bill.firm_id, org_id=bill.org_id, key=key, hits=0)
+        db.add(m)
+        db.flush()
+    m.hits = (m.hits or 0) + 1 if m.account_id == account_id else 1
+    m.account_id = account_id
+
+
 def learn(db: Session, bill: Bill) -> None:
-    for code in hsn_codes(bill)[:5] if bill.account_id else []:  # HSN/SAC -> account only
-        key = f"hsn:{code}"
-        m = db.scalar(select(BillMemory).where(BillMemory.org_id == bill.org_id, BillMemory.key == key))
-        if m is None:
-            m = BillMemory(firm_id=bill.firm_id, org_id=bill.org_id, key=key, hits=0)
-            db.add(m)
-        m.hits = (m.hits or 0) + 1 if m.account_id == bill.account_id else 1
-        m.account_id = bill.account_id
+    lines = bill.lines or []
+    by_line = any(ln.get("hsn") for ln in lines)
+    for code in ([] if by_line else hsn_codes(bill)[:5]) if bill.account_id else []:  # HSN/SAC -> account only
+        _remember(db, bill, f"hsn:{code}", bill.account_id)
+    for ln in lines[:30]:  # each line: its description (for this supplier, and for any) and its HSN/SAC
+        acc = line_account(bill, ln)
+        if not acc:
+            continue
+        for key in line_keys(bill, ln):
+            _remember(db, bill, key, acc)
+        if ln.get("hsn"):
+            _remember(db, bill, f"hsn:{ln['hsn']}", acc)
     for key in memory_keys(bill):
         m = db.scalar(select(BillMemory).where(BillMemory.org_id == bill.org_id, BillMemory.key == key))
         if m is None:
@@ -547,6 +852,8 @@ def learn(db: Session, bill: Bill) -> None:
         m.vendor_id, m.account_id = bill.vendor_id, bill.account_id
         if bill.paid_through_id and not bill.vendor_id:
             m.paid_through_id = bill.paid_through_id
+        if bill.vendor_id:
+            m.tds_tax_id = bill.tds_tax_id
     db.flush()
 
 
@@ -557,6 +864,7 @@ def stats(db: Session, b: BillBatch) -> dict:
     out = {"bills": len(bills), "draft": st["draft"], "approved": st["approved"], "skipped": st["skipped"], "exported": st["exported"], "posted": st["posted"],
            "read_good": q["good"], "read_partial": q["partial"], "unread": q["unread"],
            "duplicates": sum(1 for x in bills if x.duplicate_of and x.status != "skipped"),
+           "other_company": sum(1 for x in bills if x.status == "draft" and company_check(x)),
            "total": money(sum(((x.total or Decimal(0)) for x in bills if x.status != "skipped"), Decimal(0)))}
     b.stats = {**(b.stats or {}), **out}
     return out

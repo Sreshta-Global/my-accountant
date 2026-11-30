@@ -238,7 +238,12 @@ def test_read_and_propose(c, staff, ctx, batch):
     g = by["ganesh.pdf"]
     assert g["read_method"] == "text" and g["read_quality"] == "good"
     assert (g["bill_no"], g["bill_date"], g["total"], g["vendor_gstin"]) == ("SGE/245/25-26", "2026-10-14", "11800.00", "29ABCDE1234F1ZW")
-    assert g["lines"] == [{"taxable": "10000.00", "rate": "18"}] and g["inter_state"] is False
+    # every item line comes, with its own description, HSN/SAC and account
+    assert [(x["taxable"], x["rate"], x["description"], x["hsn"]) for x in g["lines"]] == [
+        ("8500.00", "18", "Repair of electrical fittings", "9987"), ("1500.00", "18", "Wiring labour", "9954")]
+    assert g["inter_state"] is False
+    assert {x["account_id"] for x in g["lines"]} == {ctx["ledgers"]["Repairs and Maintenance"]}
+    assert len(g["suggestion"]["lines"]) == 2 and all("HSN/SAC" in x["reason"] for x in g["suggestion"]["lines"])
     assert g["vendor_id"] == vendors["Sri Ganesh Electricals"] and g["suggestion"]["vendor"]["score"] == 95
     assert g["account_id"] == ctx["ledgers"]["Repairs and Maintenance"] and g["target"] == "bill"
     assert g["problems"] == []
@@ -319,9 +324,10 @@ def test_export_sheets_and_files(c, admin, staff, batch):
     assert r.status_code == 200 and r.json()["count"] == 2
     data = c.get(f"/api/bill-exports/{r.json()['id']}/download", headers=admin).content.decode("utf-8-sig")
     rows = list(csv.DictReader(io.StringIO(data)))
-    g = next(x for x in rows if x["Bill Number"] == "SGE/245/25-26")
+    g, g2 = [x for x in rows if x["Bill Number"] == "SGE/245/25-26"]  # one row per item line
     assert (g["Vendor Name"], g["Account"], g["Rate"], g["Tax Name"], g["Source of Supply"]) == (
-        "Sri Ganesh Electricals", "Repairs and Maintenance", "10000.00", "GST18", "KA")
+        "Sri Ganesh Electricals", "Repairs and Maintenance", "8500.00", "GST18", "KA")
+    assert (g["Description"], g["HSN/SAC"], g2["Description"], g2["Rate"]) == ("Repair of electrical fittings", "9987", "Wiring labour", "1500.00")
     h = next(x for x in rows if x["Bill Number"] == "CH-2026-889")
     assert h["Tax Name"] == "IGST18" and h["Source of Supply"] == "MH"
     # nothing goes twice

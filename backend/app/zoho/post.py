@@ -31,11 +31,12 @@ from sqlalchemy.orm import Session
 from app.core.audit import audit
 from app.core.db import set_tenant
 from app.core.storage import storage
-from app.bills.service import buyer_state, gst_problems, reverse_charge
+from app.bills.extract import to_dec
+from app.bills.service import buyer_state, gst_problems, line_account, reverse_charge
 from app.export.zoho_banking import MODE
 from app.export.zoho_bills import STATES
-from app.models import (BankLine, BankMatch, BankOpenItem, BankSession, Bill, DepositAccount, LedgerAccount, Upload, User, Vendor,
-                        ZohoPost)
+from app.models import (BankLine, BankMatch, BankOpenItem, BankSession, Bill, DepositAccount, LedgerAccount, TdsTax, Upload, User,
+                        Vendor, ZohoPost)
 from app.zoho.client import ZohoClient, ZohoError
 
 CATEGORIZE = {  # category -> (Zoho transaction_type, money flows from the other account into the bank?)
@@ -185,17 +186,22 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
     accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == org_id))}
     vendors = {v.id: v for v in db.scalars(select(Vendor).where(Vendor.org_id == org_id))}
     deps = {d.id: d for d in db.scalars(select(DepositAccount).where(DepositAccount.org_id == org_id))}
+    tds = {t.id: t for t in db.scalars(select(TdsTax).where(TdsTax.org_id == org_id))}
     for b in bills:
         action = "bill" if b.vendor_id else "expense"
         v = vendors.get(b.vendor_id) if b.vendor_id else None
         it = Item(f"bill:{b.id}", "bill", b.id, action, f"{b.bill_no or b.filename} · {v.name if v else 'expense'}", b.total or Decimal(0))
         it.done = _existing(db, "bill", b.id)
         it.last_error = None if it.done else _last_error(db, "bill", b.id)
-        acc = accounts.get(b.account_id)
+        accs = [accounts.get(line_account(b, ln)) for ln in b.lines or []] or [accounts.get(b.account_id)]
+        acc = accs[0]
+        t = tds.get(b.tds_tax_id) if b.tds_tax_id else None
         if b.status not in ("approved", "posted") or b.export_id:
             it.problem = "Approve it first" if b.status == "draft" else "Already in an import sheet"
-        elif not acc or not acc.external_account_id:
+        elif any(not a or not a.external_account_id for a in accs):
             it.problem = "The account has no Zoho id; run Sync from Zoho"
+        elif b.tds_tax_id and not (t and t.external_id):
+            it.problem = "The TDS has no Zoho id; run Sync from Zoho"
         elif v and not v.external_contact_id:
             it.problem = "The vendor has no Zoho id; run Sync from Zoho"
         elif not v and not (deps.get(b.paid_through_id) and deps[b.paid_through_id].external_account_id):
@@ -206,7 +212,7 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
         if it.problem:
             continue
         lines = []
-        for ln in b.lines or []:
+        for ln, la in zip(b.lines or [], accs):
             rate = Decimal(str(ln.get("rate") or 0)).normalize()
             tid = None
             if rate:
@@ -215,10 +221,17 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
                     it.problem = f"No Zoho tax found for {'IGST' if b.inter_state else 'GST'} {rate}% (Settings › Taxes)"
                     break
             what = f"Bill {b.bill_no}" if b.bill_no else (b.filename or "")
-            line = {"account_id": acc.external_account_id, "description": f"{what} · {v.name if v else (b.supplier_name or '')}"[:200].strip(" ·"),
-                    "rate": float(Decimal(ln["taxable"])), "quantity": 1}
+            desc = (ln.get("description") or "").strip() or f"{what} · {v.name if v else (b.supplier_name or '')}".strip(" ·")
+            taxable, qty, unit = Decimal(ln["taxable"]), to_dec(ln.get("qty")), to_dec(ln.get("unit_rate"))
+            if not (qty and unit and abs(qty * unit - taxable) <= Decimal("0.05")):
+                qty, unit = Decimal(1), taxable  # Zoho multiplies quantity by rate: keep the line's amount exact
+            line = {"account_id": la.external_account_id, "description": desc[:2000], "rate": float(unit), "quantity": float(qty)}
+            if qty == 1:
+                line["quantity"] = 1
             if tid:
                 line["tax_id"] = tid
+            if ln.get("hsn"):
+                line["hsn_or_sac"] = str(ln["hsn"])
             lines.append(line)
         if it.problem:
             continue
@@ -234,6 +247,8 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
                 it.body["destination_of_supply"] = dst
             if reverse_charge(b):
                 it.body["is_reverse_charge_applied"] = True
+            if t:
+                it.body["tds_tax_id"] = t.external_id  # Zoho works out the TDS on the bill and books it to its TDS account
             it.attach = ("/bills/{id}/attachment", "attachment", b.upload_id) if b.upload_id else None
         else:
             it.path = "/expenses"
