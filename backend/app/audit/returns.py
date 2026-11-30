@@ -662,7 +662,9 @@ def _pdf(path: Path) -> dict:
     raise ProfileError("This PDF doesn't look like a GSTR-1 or GSTR-3B from the GST portal")
 
 
-def read_return(path: Path) -> dict:
+def read_return(path: Path, name: str | None = None) -> dict:
+    """name: the file's name as uploaded (the stored file has a random one); its month is the fallback and is checked against."""
+    name = name or path.name
     s = path.suffix.lower()
     if s == ".json":
         r = _json(path)
@@ -672,8 +674,9 @@ def read_return(path: Path) -> dict:
         r = _pdf(path)
     else:
         raise ProfileError("Upload the returns as JSON, Excel or PDF from the GST portal")
+    r["name_period"] = period_from_name(name)
     if not r["period"]:
-        r["period"] = period_from_name(path.name)
+        r["period"] = r["name_period"]
     if not r["period"]:
         r["warnings"].append("Couldn't tell which month this return is for; put the month in the file name, e.g. GSTR3B_042025.pdf")
     return r

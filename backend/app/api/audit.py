@@ -321,17 +321,50 @@ def _expand_returns(name: str, data: bytes) -> list[tuple[str, bytes]]:
     return out
 
 
-@router.post("/clients/{client_id}/gst-returns")
-async def upload_returns(client_id: int, org_id: int = Form(...), files: list[UploadFile] = File(...), ctx: Ctx = Depends(current_ctx)):
-    """A folder (or files, or a zip) of GSTR-1, GSTR-3B, GSTR-2A and GSTR-2B returns, any months: each is read and kept."""
+KIND_LABEL = {"GSTR1": "GSTR-1", "GSTR1A": "GSTR-1A", "GSTR3B": "GSTR-3B", "GSTR2A": "GSTR-2A", "GSTR2B": "GSTR-2B"}
+
+
+def _rlabel(kind: str, period: str | None) -> str:
+    from app.audit.recon import label
+
+    return f"{KIND_LABEL.get(kind, kind)} {label(period) if period else '(month not known)'}"
+
+
+def _read_stored(client, key: str, name: str) -> tuple[dict, list[str]]:
+    from app.audit.returns import read_return
+    from app.core.storage import storage
+
+    r = read_return(storage.path(key), name)
+    warn = list(r["warnings"])
+    if client and client.gstin and r["gstin"] and r["gstin"] != client.gstin:
+        warn.append(f"GSTIN {r['gstin']} is not {client.name}'s ({client.gstin})")
+    return r, warn
+
+
+def _return_data(r: dict) -> dict:
+    return {"tables": r["tables"], "docs": r["docs"], **({"with_1a": True} if r.get("with_1a") else {})}
+
+
+def _new_return(ctx: Ctx, client_id: int, org: Org, u, r: dict, warn: list[str]):
+    from app.audit.recon import fy_of_period
+    from app.models import ReturnFile
+
+    rf = ReturnFile(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, kind=r["kind"], period=r["period"],
+                    fy=fy_of_period(r["period"]) if r["period"] else None, gstin=r["gstin"], source=r["source"], filename=u.filename[:255],
+                    upload_id=u.id, data=_return_data(r), warnings=warn, uploaded_by=ctx.user.id)
+    ctx.db.add(rf)
+    ctx.db.flush()
+    return rf
+
+
+async def _received(ctx: Ctx, client_id: int, org_id: int, files: list[UploadFile]):
+    """The org, the client and the returns sent (zips expanded), each saved as an Upload and read; or why one was left out."""
     from pathlib import Path
 
-    from app.audit.recon import fy_of_period
-    from app.audit.returns import read_return
     from app.core.config import get_settings as app_settings
     from app.core.storage import scan_for_viruses, storage
     from app.ingest.parser import ProfileError
-    from app.models import ReturnFile, Upload
+    from app.models import Upload
 
     require(ctx, client_id, MOD, "prepare")
     org = ctx.db.get(Org, org_id)
@@ -353,30 +386,128 @@ async def upload_returns(client_id: int, org_id: int = Form(...), files: list[Up
         items.extend(_expand_returns(name, data))
     if len(items) > MAX_RETURNS:
         raise HTTPException(400, f"At most {MAX_RETURNS} returns at a time")
-    added = []
+    read = []
     for name, data in items:
         key, sha = storage.save(ctx.user.firm_id or 0, name, data)
         try:
-            r = read_return(storage.path(key))
+            r, warn = _read_stored(client, key, name)
         except ProfileError as e:
             skipped.append({"filename": name, "reason": str(e)})
             continue
         except Exception:  # noqa: BLE001 - a damaged or renamed file
             skipped.append({"filename": name, "reason": "couldn't be read; download it again from the GST portal"})
             continue
-        warn = list(r["warnings"])
-        if client and client.gstin and r["gstin"] and r["gstin"] != client.gstin:
-            warn.append(f"GSTIN {r['gstin']} is not {client.name}'s ({client.gstin})")
         u = Upload(firm_id=ctx.user.firm_id, client_id=client_id, filename=name, storage_key=key, sha256=sha, size=len(data),
                    scan_status=scan_for_viruses(data), uploaded_by=ctx.user.id)
         ctx.db.add(u)
         ctx.db.flush()
-        rf = ReturnFile(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, kind=r["kind"], period=r["period"],
-                        fy=fy_of_period(r["period"]) if r["period"] else None, gstin=r["gstin"], source=r["source"], filename=name[:255],
-                        upload_id=u.id, data={"tables": r["tables"], "docs": r["docs"], **({"with_1a": True} if r.get("with_1a") else {})}, warnings=warn, uploaded_by=ctx.user.id)
-        ctx.db.add(rf)
-        ctx.db.flush()
-        added.append(rf)
+        read.append((u, r, warn))
+    return org, client, read, skipped
+
+
+@router.post("/clients/{client_id}/gst-returns")
+async def upload_returns(client_id: int, org_id: int = Form(...), files: list[UploadFile] = File(...), ctx: Ctx = Depends(current_ctx)):
+    """A folder (or files, or a zip) of GSTR-1, GSTR-3B, GSTR-2A and GSTR-2B returns, any months: each is read and kept at once.
+    The screen uses check + confirm instead, so the user sees what was read first."""
+    org, _, read, skipped = await _received(ctx, client_id, org_id, files)
+    added = [_new_return(ctx, client_id, org, u, r, warn) for u, r, warn in read]
+    audit(ctx.db, ctx.user, "audit.returns_upload", "org", org.id, client_id=client_id, org_id=org.id,
+          after={"added": [{"file": f.filename, "kind": f.kind, "period": f.period} for f in added], "skipped": skipped})
+    return {"added": [_file_out(f) for f in added], "skipped": skipped}
+
+
+def _issues(ctx: Ctx, org: Org, props: list[dict]) -> None:
+    """Points the user should see before the returns are kept: each prop gets issues [{level, text}] and take (ticked or not)."""
+    from app.models import ReturnFile, Upload
+
+    on_file = list(ctx.db.execute(select(ReturnFile, Upload.sha256).join(Upload, Upload.id == ReturnFile.upload_id, isouter=True)
+                                  .where(ReturnFile.org_id == org.id).order_by(ReturnFile.id)))
+    latest: dict = {}
+    same: dict = {}
+    for f, sha in on_file:
+        latest[(f.kind, f.period)] = f
+        if sha:
+            same.setdefault((sha, f.kind, f.period), f)
+    for i, p in enumerate(props):
+        iss, take = [], True
+        lab = _rlabel(p["kind"], p["period"])
+        for w in p["warnings"]:
+            iss.append({"level": "warn", "text": w})
+        if not p["period"]:
+            take = False
+        if p["name_period"] and p["period"] and p["name_period"] != p["period"]:
+            iss.append({"level": "warn", "text": f"The file name says {_rlabel(p['kind'], p['name_period']).split(' ', 1)[1]}, but the return "
+                                                 f"inside is for {lab.split(' ', 1)[1]}. It will be kept as {lab}."})
+        dup = same.get((p["sha"], p["kind"], p["period"]))
+        twin = next((q for q in props[:i] if q["sha"] == p["sha"]), None)
+        if dup is not None:
+            iss.append({"level": "info", "text": f"Already on file: the same file as {dup.filename}."})
+            take = False
+        elif twin is not None:
+            iss.append({"level": "info", "text": f"The same file as {twin['filename']} in this upload."})
+            take = False
+        else:
+            old = latest.get((p["kind"], p["period"]))
+            if old is not None and p["period"]:
+                iss.append({"level": "warn", "text": f"Replaces {old.filename}, the {lab} on file (uploaded {old.created_at:%d-%b-%Y})."})
+            later = [q for q in props[i + 1:] if (q["kind"], q["period"]) == (p["kind"], p["period"]) and q["sha"] != p["sha"]]
+            if later and p["period"]:
+                iss.append({"level": "warn", "text": f"{later[-1]['filename']} in this upload is also the {lab}; the one lower in the "
+                                                     "list is used. Untick the one you don't want."})
+        if p["kind"] == "GSTR1A" and p["period"]:
+            cons = any(q.get("with_1a") and q["period"] == p["period"] for q in props) or \
+                (latest.get(("GSTR1", p["period"])) is not None and (latest[("GSTR1", p["period"])].data or {}).get("with_1a"))
+            iss.append({"level": "info", "text": (f"A GSTR-1A. The consolidated GSTR-1 + GSTR-1A summary for {lab.split(' ', 1)[1]} already "
+                                                  "includes it, so it won't be added again.") if cons else
+                        f"A GSTR-1A: it will be added to the GSTR-1 for {lab.split(' ', 1)[1]}."})
+        if p.get("with_1a"):
+            iss.append({"level": "info", "text": "The consolidated GSTR-1 + GSTR-1A summary: the month's GSTR-1A is already in it."})
+        p["issues"], p["take"] = iss, take
+
+
+@router.post("/clients/{client_id}/gst-returns/check")
+async def check_returns(client_id: int, org_id: int = Form(...), files: list[UploadFile] = File(...), ctx: Ctx = Depends(current_ctx)):
+    """Read the returns sent and say what was found, without keeping them: the user confirms (gst-returns/confirm)."""
+    org, _, read, skipped = await _received(ctx, client_id, org_id, files)
+    props = [{"upload_id": u.id, "filename": u.filename, "sha": u.sha256, "kind": r["kind"], "period": r["period"],
+              "name_period": r.get("name_period"), "source": r["source"], "with_1a": bool(r.get("with_1a")), "warnings": warn,
+              "label": _rlabel(r["kind"], r["period"])} for u, r, warn in read]
+    _issues(ctx, org, props)
+    for p in props:
+        p.pop("sha")
+    return {"items": props, "skipped": skipped}
+
+
+class ConfirmIn(BaseModel):
+    org_id: int
+    upload_ids: list[int]
+
+
+@router.post("/clients/{client_id}/gst-returns/confirm")
+def confirm_returns(client_id: int, body: ConfirmIn, ctx: Ctx = Depends(current_ctx)):
+    """Keep the checked returns the user ticked, in the order given (for a month, the last one kept is used)."""
+    from app.ingest.parser import ProfileError
+    from app.models import ReturnFile, Upload
+
+    require(ctx, client_id, MOD, "prepare")
+    org = ctx.db.get(Org, body.org_id)
+    if not org or org.client_id != client_id:
+        raise HTTPException(400, "Org does not belong to this client")
+    client = ctx.db.get(Client, client_id)
+    added, skipped = [], []
+    for uid in body.upload_ids:
+        u = ctx.db.get(Upload, uid)
+        if not u or u.client_id != client_id:
+            raise HTTPException(400, "That upload is not this client's")
+        if ctx.db.scalar(select(ReturnFile.id).where(ReturnFile.upload_id == u.id)):
+            skipped.append({"filename": u.filename, "reason": "already kept"})
+            continue
+        try:
+            r, warn = _read_stored(client, u.storage_key, u.filename)
+        except (ProfileError, Exception):  # noqa: BLE001
+            skipped.append({"filename": u.filename, "reason": "couldn't be read"})
+            continue
+        added.append(_new_return(ctx, client_id, org, u, r, warn))
     audit(ctx.db, ctx.user, "audit.returns_upload", "org", org.id, client_id=client_id, org_id=org.id,
           after={"added": [{"file": f.filename, "kind": f.kind, "period": f.period} for f in added], "skipped": skipped})
     return {"added": [_file_out(f) for f in added], "skipped": skipped}
@@ -395,11 +526,10 @@ def list_returns(org_id: int, ctx: Ctx = Depends(current_ctx)):
 
 
 @router.post("/orgs/{org_id}/gst-returns/reread")
-def reread_returns(org_id: int, ctx: Ctx = Depends(current_ctx)):
-    """Read every stored return of the org again, with the current readers (after a reader fix). The files are not uploaded again."""
+def reread_returns(org_id: int, apply: bool = True, ctx: Ctx = Depends(current_ctx)):
+    """Read every stored return of the org again with the current readers (after a reader fix); the files are not uploaded again.
+    apply=false only says what would change, for the user to confirm."""
     from app.audit.recon import fy_of_period
-    from app.audit.returns import read_return
-    from app.core.storage import storage
     from app.ingest.parser import ProfileError
     from app.models import ReturnFile, Upload
 
@@ -408,31 +538,37 @@ def reread_returns(org_id: int, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(404, "Org not found")
     require(ctx, org.client_id, MOD, "prepare")
     client = ctx.db.get(Client, org.client_id)
-    changed, failed = [], []
+    changed, failed, details = [], [], []
     for rf in ctx.db.scalars(select(ReturnFile).where(ReturnFile.org_id == org.id).order_by(ReturnFile.id)):
         u = ctx.db.get(Upload, rf.upload_id) if rf.upload_id else None
         if u is None:
             continue
         try:
-            r = read_return(storage.path(u.storage_key))
+            r, warn = _read_stored(client, u.storage_key, rf.filename)
         except ProfileError as e:
             failed.append({"filename": rf.filename, "reason": str(e)})
             continue
         except Exception:  # noqa: BLE001
             failed.append({"filename": rf.filename, "reason": "couldn't be read"})
             continue
-        warn = list(r["warnings"])
-        if client and client.gstin and r["gstin"] and r["gstin"] != client.gstin:
-            warn.append(f"GSTIN {r['gstin']} is not {client.name}'s ({client.gstin})")
-        data = {"tables": r["tables"], "docs": r["docs"], **({"with_1a": True} if r.get("with_1a") else {})}
-        before = (rf.kind, rf.period, rf.data)
-        rf.kind, rf.period, rf.gstin, rf.source, rf.data, rf.warnings = r["kind"], r["period"], r["gstin"], r["source"], data, warn
-        rf.fy = fy_of_period(r["period"]) if r["period"] else None
-        if before != (rf.kind, rf.period, rf.data):
-            changed.append(rf.filename)
-    audit(ctx.db, ctx.user, "audit.returns_reread", "org", org.id, client_id=org.client_id, org_id=org.id,
-          after={"changed": changed, "failed": failed})
-    return {"changed": changed, "failed": failed}
+        data = _return_data(r)
+        if (rf.kind, rf.period, rf.data, rf.warnings or []) == (r["kind"], r["period"], data, warn):
+            continue
+        changed.append(rf.filename)
+        what = []
+        if (rf.kind, rf.period) != (r["kind"], r["period"]):
+            what.append(f"was {_rlabel(rf.kind, rf.period)}, now {_rlabel(r['kind'], r['period'])}")
+        if (rf.data or {}).get("tables") != data["tables"]:
+            what.append("amounts read differently")
+        details.append({"id": rf.id, "filename": rf.filename, "label": _rlabel(r["kind"], r["period"]), "changes": what,
+                        "warnings": warn})
+        if apply:
+            rf.kind, rf.period, rf.gstin, rf.source, rf.data, rf.warnings = r["kind"], r["period"], r["gstin"], r["source"], data, warn
+            rf.fy = fy_of_period(r["period"]) if r["period"] else None
+    if apply:
+        audit(ctx.db, ctx.user, "audit.returns_reread", "org", org.id, client_id=org.client_id, org_id=org.id,
+              after={"changed": changed, "failed": failed})
+    return {"changed": changed, "failed": failed, "details": details}
 
 
 @router.delete("/gst-returns/{fid}")

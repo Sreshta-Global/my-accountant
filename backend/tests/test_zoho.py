@@ -1064,7 +1064,7 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     assert not any(f["warnings"] for f in r.json()["added"]), r.json()["added"]
     assert len(c.get(f"/api/orgs/{o}/gst-returns", headers=admin).json()) == 8
     rr = c.post(f"/api/orgs/{o}/gst-returns/reread", headers=admin)
-    assert rr.status_code == 200 and rr.json() == {"changed": [], "failed": []}, rr.text
+    assert rr.status_code == 200 and rr.json() == {"changed": [], "failed": [], "details": []}, rr.text
 
     assert c.post(f"/api/clients/{cid}/gst-recos", headers=admin, json={"org_id": o, "fy": "2025-2026"}).status_code == 400
     none = c.post(f"/api/clients/{cid}/gst-recos", headers=admin, json={"org_id": o, "fy": "2024-25"})
@@ -1126,6 +1126,31 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     # a re-run keeps the hand-changed line
     rec2 = wait(c, admin, f"/api/gst-recos/{c.post(f'/api/clients/{cid}/gst-recos', headers=admin, json={'org_id': o, 'fy': '2025-26'}).json()['id']}")
     assert next(r for r in rec2["result"]["annual_rows"] if r["key"] == "5")["changed"]
+    # check first, then keep what the user ticked
+    folder = {n.split("/")[-1]: zipfile.ZipFile(zip_buf).read(n) for n in zipfile.ZipFile(zip_buf).namelist()}
+    nov_named_dec = _pdf(["FORM GSTR-1", f"GSTIN {BUYER}", "Tax period November", "Financial year 2025-26", "Tax Period: November 2025",
+                          "7- Taxable supplies to unregistered persons - B2CS (Others)", "Total 1 Net Value 100.00 18.00 0.00 0.00 0.00"])
+    other_oct = _pdf(["FORM GSTR-1", f"GSTIN {BUYER}", "Tax Period: October 2025",
+                      "7- Taxable supplies to unregistered persons - B2CS (Others)", "Total 1 Net Value 50.00 9.00 0.00 0.00 0.00"])
+    files = [("files", ("GSTR1A Oct 2025.pdf", folder["GSTR1A Oct 2025.pdf"])), ("files", ("GSTR1 Dec 2025.pdf", nov_named_dec)),
+             ("files", ("GSTR1 Oct again.pdf", other_oct)), ("files", ("copy.pdf", other_oct))]
+    before = len(c.get(f"/api/orgs/{o}/gst-returns", headers=admin).json())
+    chk = c.post(f"/api/clients/{cid}/gst-returns/check", headers=admin, data={"org_id": o}, files=files)
+    assert chk.status_code == 200, chk.text
+    it = {x["filename"]: x for x in chk.json()["items"]}
+    assert len(c.get(f"/api/orgs/{o}/gst-returns", headers=admin).json()) == before  # nothing kept yet
+    assert not it["GSTR1A Oct 2025.pdf"]["take"] and "Already on file" in it["GSTR1A Oct 2025.pdf"]["issues"][0]["text"]
+    dec = it["GSTR1 Dec 2025.pdf"]
+    assert dec["take"] and dec["period"] == "2025-11" and any("file name says Dec-25" in x["text"] for x in dec["issues"])
+    assert any(x["text"].startswith("Replaces GSTR1 Oct 2025.pdf") for x in it["GSTR1 Oct again.pdf"]["issues"])
+    assert not it["copy.pdf"]["take"] and "same file as GSTR1 Oct again.pdf" in it["copy.pdf"]["issues"][0]["text"]
+    keep = [x["upload_id"] for x in chk.json()["items"] if x["take"]]
+    cf = c.post(f"/api/clients/{cid}/gst-returns/confirm", headers=admin, json={"org_id": o, "upload_ids": keep})
+    assert cf.status_code == 200 and {f["filename"] for f in cf.json()["added"]} == {"GSTR1 Dec 2025.pdf", "GSTR1 Oct again.pdf"}
+    assert c.post(f"/api/clients/{cid}/gst-returns/confirm", headers=admin, json={"org_id": o, "upload_ids": keep}).json()["added"] == []
+    assert len(c.get(f"/api/orgs/{o}/gst-returns", headers=admin).json()) == before + 2
+    dry = c.post(f"/api/orgs/{o}/gst-returns/reread?apply=false", headers=admin).json()
+    assert dry["changed"] == []
     zoho.books = None
 
 

@@ -24,6 +24,31 @@ type LineT = { no: string; key: string; text: string; total: boolean; value: Hea
 type RecoDetailT = RecoT & { result?: { months: { period: string; label: string }[]; tables: TableT[]; details: DetailT[]; annual_rows: LineT[]
   coverage: Record<string, Record<string, string | null>>; warnings: string[]; annual: { source: string; share: number } } }
 
+type IssueT = { level: 'warn' | 'info'; text: string }
+type CheckT = { upload_id: number; filename: string; kind: string; period: string | null; source: string; label: string; take: boolean; issues: IssueT[] }
+type CheckRes = { items: CheckT[]; skipped: { filename: string; reason: string }[] }
+type RereadRes = { changed: string[]; failed: { filename: string; reason: string }[]; details: { id: number; filename: string; label: string; changes: string[]; warnings: string[] }[] }
+
+function Modal({ title, children, onClose, actions }: { title: string; children: React.ReactNode; onClose: () => void; actions: React.ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-lg border border-border bg-card shadow-xl">
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-base font-semibold">{title}</h2>
+          <button className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label="Close" onClick={onClose}><X className="h-4 w-4" /></button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-4 py-3 text-sm">{children}</div>
+        <div className="flex justify-end gap-2 border-t border-border px-4 py-3">{actions}</div>
+      </div>
+    </div>
+  )
+}
+
+function Issue({ i }: { i: IssueT }) {
+  return <div className={cn('flex items-start gap-1 text-xs', i.level === 'warn' ? 'text-[oklch(0.45_0.12_60)]' : 'text-muted-foreground')}>
+    {i.level === 'warn' && <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />}<span>{i.text}</span></div>
+}
+
 const KINDS = [['GSTR1', 'GSTR-1'], ['GSTR1A', 'GSTR-1A'], ['GSTR3B', 'GSTR-3B'], ['GSTR2A', 'GSTR-2A'], ['GSTR2B', 'GSTR-2B']] as const
 const EXT = ['.json', '.xlsx', '.xlsm', '.pdf', '.zip']
 const MON = ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar']
@@ -56,6 +81,10 @@ export function GstReturnsHome() {
   const [msg, setMsg] = useState<{ added: FileT[]; skipped: { filename: string; reason: string }[] } | null>(null)
   const [err, setErr] = useState('')
   const [rereadMsg, setReread] = useState('')
+  const [review, setReview] = useState<CheckRes | null>(null)
+  const [ticks, setTicks] = useState<Set<number>>(new Set())
+  const [rereadDry, setRereadDry] = useState<RereadRes | null>(null)
+  const [gaps, setGaps] = useState<{ missing: string[]; warned: string[] } | null>(null)
   const files = useQuery<FileT[]>({ queryKey: ['gst-returns', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/gst-returns`), enabled: !!org })
   const recos = useQuery<RecoT[]>({
     queryKey: ['gst-recos', client?.id], queryFn: () => api(`/api/clients/${client!.id}/gst-recos`), enabled: !!client,
@@ -66,10 +95,19 @@ export function GstReturnsHome() {
       const form = new FormData()
       form.append('org_id', String(org!.id))
       list.forEach((f) => form.append('files', f))
-      return api<{ added: FileT[]; skipped: { filename: string; reason: string }[] }>(`/api/clients/${client!.id}/gst-returns`, { form })
+      return api<CheckRes>(`/api/clients/${client!.id}/gst-returns/check`, { form })
     },
     onSuccess: (r) => {
-      setMsg(r)
+      if (!r.items.length) { setMsg({ added: [], skipped: r.skipped }); return }
+      setReview(r); setTicks(new Set(r.items.filter((x) => x.take).map((x) => x.upload_id)))
+    },
+    onError: (e: Error) => setErr(e.message),
+  })
+  const confirm = useMutation({
+    mutationFn: () => api<{ added: FileT[]; skipped: { filename: string; reason: string }[] }>(`/api/clients/${client!.id}/gst-returns/confirm`,
+      { body: { org_id: org!.id, upload_ids: review!.items.filter((x) => ticks.has(x.upload_id)).map((x) => x.upload_id) } }),
+    onSuccess: (r) => {
+      setMsg({ added: r.added, skipped: [...(review?.skipped ?? []), ...r.skipped] }); setReview(null)
       const ys = r.added.map((f) => (f.fy ? Number(f.fy.slice(0, 4)) : 0)).filter(Boolean)
       if (ys.length) setPick(Math.max(...ys))
       qc.invalidateQueries({ queryKey: ['gst-returns', org?.id] })
@@ -81,12 +119,16 @@ export function GstReturnsHome() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['gst-returns', org?.id] }),
   })
   const reread = useMutation({
-    mutationFn: () => api<{ changed: string[]; failed: { filename: string; reason: string }[] }>(`/api/orgs/${org!.id}/gst-returns/reread`, { method: 'POST' }),
-    onSuccess: (r) => {
+    mutationFn: (apply: boolean) => api<RereadRes>(`/api/orgs/${org!.id}/gst-returns/reread?apply=${apply}`, { method: 'POST' }),
+    onSuccess: (r, apply) => {
       setErr(''); setMsg(null)
-      setReread(r.changed.length || r.failed.length
-        ? `${r.changed.length} file${r.changed.length === 1 ? '' : 's'} read differently now${r.failed.length ? `; couldn't read ${r.failed.map((f) => f.filename).join(', ')}` : ''}. Run the reconciliation again.`
-        : 'Read again: nothing changed.')
+      if (!apply) {
+        if (r.changed.length || r.failed.length) setRereadDry(r)
+        else setReread('Read again: nothing changed.')
+        return
+      }
+      setRereadDry(null)
+      setReread(`${r.changed.length} file${r.changed.length === 1 ? '' : 's'} updated. Run the reconciliation again.`)
       qc.invalidateQueries({ queryKey: ['gst-returns', org?.id] })
     },
     onError: (e: Error) => setErr(e.message),
@@ -108,12 +150,26 @@ export function GstReturnsHome() {
     return g
   }, [files.data])
   const onFile = useMemo(() => new Set((files.data ?? []).filter((f) => !f.replaced && f.fy).map((f) => Number(f.fy!.slice(0, 4)))), [files.data])
-  const fy = pick ?? (onFile.size ? Math.max(...onFile) : fyNow() - 1)
+  const main = useMemo(() => new Set((files.data ?? []).filter((f) => !f.replaced && f.fy && ['GSTR1', 'GSTR1A', 'GSTR3B'].includes(f.kind))
+    .map((f) => Number(f.fy!.slice(0, 4)))), [files.data])
+  // default: the latest year with a GSTR-1 or GSTR-3B (a GSTR-2B alone may be next year's, for late claims)
+  const fy = pick ?? (main.size ? Math.max(...main) : onFile.size ? Math.max(...onFile) : fyNow() - 1)
   const setFy = setPick
   const years = [...new Set([...Array.from({ length: 5 }, (_, i) => fyNow() - i), ...onFile])].sort((a, b) => b - a)
   const noneForFy = !!files.data && !onFile.has(fy)
   const ms = [...months(fy), ...months(fy + 1).slice(0, 8)]
   const unknown = (files.data ?? []).filter((f) => !f.period)
+  const askStart = () => {
+    const missing: string[] = []
+    for (const { p, m } of months(fy)) {
+      const no = [['GSTR1', 'GSTR-1'], ['GSTR3B', 'GSTR-3B']].filter(([k]) => !grid[`${k}:${p}`]).map(([, l]) => l)
+      if (!grid[`GSTR2B:${p}`] && !grid[`GSTR2A:${p}`]) no.push('GSTR-2A/2B')
+      if (no.length) missing.push(`${m}-${p.slice(2, 4)}: ${no.join(', ')}`)
+    }
+    const warned = Object.values(grid).filter((f) => f.fy === fyLabel(fy) && f.warnings.length).map((f) => `${f.filename}: ${f.warnings.join('; ')}`)
+    if (missing.length || warned.length) setGaps({ missing, warned })
+    else start.mutate()
+  }
 
   return (
     <div className="space-y-4">
@@ -182,10 +238,10 @@ export function GstReturnsHome() {
           {noneForFy && <p className="text-xs text-danger">No returns uploaded for FY {fyLabel(fy)}.{onFile.size ? ` Returns on file are for FY ${[...onFile].sort((a, b) => b - a).map(fyLabel).join(', ')}: pick that year above.` : ' Upload them first.'}</p>}
           {unknown.length > 0 && <p className="text-xs text-danger">Month not known for: {unknown.map((f) => f.filename).join(', ')}. Put the month in the file name (e.g. GSTR3B_042025.pdf) and upload again.</p>}
           <div className="flex items-center gap-2">
-            <Button disabled={!org || !can('compliance:prepare') || start.isPending || noneForFy} onClick={() => { setErr(''); start.mutate() }}>
+            <Button disabled={!org || !can('compliance:prepare') || start.isPending || noneForFy} onClick={() => { setErr(''); askStart() }}>
               <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : `Reconcile FY ${fyLabel(fy)}`}</Button>
             {(files.data?.length ?? 0) > 0 && can('compliance:prepare') && (
-              <Button variant="outline" disabled={reread.isPending} onClick={() => reread.mutate()}
+              <Button variant="outline" disabled={reread.isPending} onClick={() => reread.mutate(false)}
                 title="Read the uploaded files again with the latest reader, without uploading them again">{reread.isPending ? 'Reading…' : 'Read the files again'}</Button>)}
             <span className="text-xs text-muted-foreground">Reads the year's invoices, credit notes, bills, expenses and vendor credits from Zoho (read only).</span>
           </div>
@@ -209,6 +265,65 @@ export function GstReturnsHome() {
           </tbody>
         </table>
       </Card>
+
+      {review && (
+        <Modal title="Check the returns before they are kept" onClose={() => setReview(null)} actions={<>
+          <Button variant="outline" onClick={() => setReview(null)}>Cancel</Button>
+          <Button disabled={!ticks.size || confirm.isPending} onClick={() => confirm.mutate()}>{confirm.isPending ? 'Keeping…' : `Keep ${ticks.size} ticked`}</Button>
+        </>}>
+          <p className="mb-2 text-xs text-muted-foreground">Read {review.items.length} file{review.items.length === 1 ? '' : 's'}
+            {review.items.some((x) => x.issues.some((i) => i.level === 'warn')) ? '. Some need a look (marked ⚠); untick any you don\'t want kept.' : '.'} Nothing is kept until you confirm.</p>
+          <table className="w-full text-sm">
+            <tbody>
+              {review.items.map((x) => (
+                <tr key={x.upload_id} className={cn('border-t border-border align-top', x.issues.some((i) => i.level === 'warn') && 'bg-warning/10')}>
+                  <td className="w-8 py-2 pl-1"><input type="checkbox" aria-label={`Keep ${x.filename}`} checked={ticks.has(x.upload_id)}
+                    onChange={(e) => { const t = new Set(ticks); if (e.target.checked) t.add(x.upload_id); else t.delete(x.upload_id); setTicks(t) }} /></td>
+                  <td className="py-2 pr-3"><div className="font-medium">{x.label}</div><div className="text-xs text-muted-foreground">{x.filename} · {x.source.toUpperCase()}</div></td>
+                  <td className="space-y-0.5 py-2">{x.issues.length ? x.issues.map((i, k) => <Issue key={k} i={i} />) : <span className="text-xs text-muted-foreground">No issues</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {review.skipped.length > 0 && <div className="mt-3 space-y-0.5 text-xs text-danger">{review.skipped.map((s) => <div key={s.filename}>Not read: {s.filename}: {s.reason}</div>)}</div>}
+        </Modal>
+      )}
+
+      {rereadDry && (
+        <Modal title="Read the files again?" onClose={() => setRereadDry(null)} actions={<>
+          <Button variant="outline" onClick={() => setRereadDry(null)}>Cancel</Button>
+          <Button disabled={reread.isPending} onClick={() => reread.mutate(true)}>{reread.isPending ? 'Updating…' : `Update ${rereadDry.changed.length} file${rereadDry.changed.length === 1 ? '' : 's'}`}</Button>
+        </>}>
+          <p className="mb-2 text-xs text-muted-foreground">With the latest reader these files read differently. Nothing changes until you confirm.</p>
+          <table className="w-full text-sm"><tbody>
+            {rereadDry.details.map((d) => (
+              <tr key={d.id} className="border-t border-border align-top">
+                <td className="py-2 pr-3"><div className="font-medium">{d.label}</div><div className="text-xs text-muted-foreground">{d.filename}</div></td>
+                <td className="space-y-0.5 py-2">{d.changes.map((c) => <Issue key={c} i={{ level: c.startsWith('was ') ? 'warn' : 'info', text: c }} />)}
+                  {d.warnings.map((w) => <Issue key={w} i={{ level: 'warn', text: w }} />)}</td>
+              </tr>
+            ))}
+          </tbody></table>
+          {rereadDry.failed.length > 0 && <div className="mt-3 space-y-0.5 text-xs text-danger">{rereadDry.failed.map((s) => <div key={s.filename}>Couldn't read {s.filename}: {s.reason}</div>)}</div>}
+        </Modal>
+      )}
+
+      {gaps && (
+        <Modal title={`Reconcile FY ${fyLabel(fy)}?`} onClose={() => setGaps(null)} actions={<>
+          <Button variant="outline" onClick={() => setGaps(null)}>Cancel</Button>
+          <Button disabled={start.isPending} onClick={() => { setGaps(null); start.mutate() }}>Reconcile anyway</Button>
+        </>}>
+          {gaps.missing.length > 0 && <>
+            <p className="mb-1 font-medium">Not uploaded for these months</p>
+            <p className="mb-1 text-xs text-muted-foreground">Those months show the books only, and every amount in them will appear as a difference.</p>
+            <ul className="mb-3 list-disc space-y-0.5 pl-5 text-xs">{gaps.missing.map((m) => <li key={m}>{m}</li>)}</ul>
+          </>}
+          {gaps.warned.length > 0 && <>
+            <p className="mb-1 font-medium">Returns with a warning</p>
+            <ul className="list-disc space-y-0.5 pl-5 text-xs text-[oklch(0.45_0.12_60)]">{gaps.warned.map((m) => <li key={m}>{m}</li>)}</ul>
+          </>}
+        </Modal>
+      )}
     </div>
   )
 }
