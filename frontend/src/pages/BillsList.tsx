@@ -8,6 +8,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { BillBatchT, VendorT } from '@/lib/types'
+import { CompanyGstin } from '@/components/CompanyGstin'
 import { fmtDateTime, money } from '@/lib/utils'
 
 export function BillsListPage() {
@@ -30,6 +31,7 @@ export function BillsListPage() {
         </div>
         {can('bills:prepare') && <Link to="/bills/new"><Button><Plus className="h-4 w-4" /> New bills batch</Button></Link>}
       </div>
+      {org && <CompanyGstin orgId={org.id} />}
       {org && <VendorList orgId={org.id} />}
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">

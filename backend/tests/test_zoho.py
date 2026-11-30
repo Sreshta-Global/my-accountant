@@ -602,6 +602,9 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
                                          data={"org_id": str(o), "name": "2B Oct", "source": "gstr2b", **kw}, files=[("files", (name, data, "application/json"))])
     assert up("bad.json", b"not json").status_code == 400
     assert up("bill.pdf", b"%PDF").status_code == 400
+    # a 2B of another GSTIN is refused, naming whose it is
+    wrong = up("other_R2B.json", gstr2b_json().replace(BUYER.encode(), b"29AAACO1234K1ZH"))
+    assert wrong.status_code == 400 and "29AAACO1234K1ZH" in wrong.json()["detail"] and "Test Co (app)" in wrong.json()["detail"]
     r = up("returns_R2B_102026.json", gstr2b_json())
     assert r.status_code == 200, r.text
     b = wait(c, staff, f"/api/bill-batches/{r.json()['id']}")

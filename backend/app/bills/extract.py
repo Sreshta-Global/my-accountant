@@ -392,7 +392,23 @@ def _clean_name(t: str) -> str:
     return t.strip(" ,.-|")[:120]
 
 
-def _supplier_name(lines: list[str], buyer_words: set[str] = frozenset()) -> str | None:
+LABEL_ONLY = re.compile(r"^\W*(?:(?:billing|shipping|delivery|registered|office)\s+address|address|bill(?:ed)?\s+to|ship(?:ped)?\s+to|"
+                        r"sold\s+to|buyer|customer|details?)\b", re.I)
+
+
+def _cut_names(t: str, names: list[str]) -> str:
+    """Two-column invoices print the seller and the buyer side by side: cut a known company's name off the seller's."""
+    for n in names:
+        if n and len(n) >= 6:
+            i = t.lower().find(n.lower())
+            if i > 0:
+                t = t[:i]
+    return t.strip(" ,.-|")
+
+
+def _supplier_name(lines: list[str], buyer_words: set[str] = frozenset(), names: list[str] | None = None) -> str | None:
+    names = names or []
+
     def is_buyer(t):
         w = set(re.findall(r"[a-z]{4,}", t.lower()))
         return bool(buyer_words) and len(w & buyer_words) >= 2
@@ -401,9 +417,9 @@ def _supplier_name(lines: list[str], buyer_words: set[str] = frozenset()) -> str
         m = re.search(r"(?:sold\s+by|supplier|seller|from)\s*:\s*(.*)$", line, re.I)
         if m:
             first = _clean_name(m.group(1))
-            if re.search(r"sold\s+to|bill(?:ed)?\s+to|buyer|ship(?:ped)?\s+to|customer", first, re.I):
-                first = ""
-            cand = first or (_clean_name(lines[i + 1]) if i + 1 < len(lines) else "")
+            if re.search(r"sold\s+to|bill(?:ed)?\s+to|buyer|ship(?:ped)?\s+to|customer", first, re.I) or LABEL_ONLY.match(first):
+                first = ""  # "Sold By : Billing Address :" - the labels of two columns, the names are on the next line
+            cand = first or (_cut_names(_clean_name(lines[i + 1]), names) if i + 1 < len(lines) else "")
             if len(re.sub(r"[^A-Za-z]", "", cand)) >= 3 and not is_buyer(cand):
                 return cand
     for line in lines:  # "For ACME TRADERS" above the signature
@@ -417,7 +433,8 @@ def _supplier_name(lines: list[str], buyer_words: set[str] = frozenset()) -> str
     return next((t for t in ok if COMPANY.search(t)), ok[0] if ok else None)
 
 
-def extract(text: str, buyer_names: list[str] | None = None) -> Extracted:
+def extract(text: str, buyer_names: list[str] | None = None, company_names: list[str] | None = None) -> Extracted:
+    """buyer_names: this company's names. company_names: every company of the firm, cut off a seller's name printed beside them."""
     ex = Extracted()
     ex.gstins = find_gstins(text)
     text = fix_ocr_digits(text or "")
@@ -440,7 +457,7 @@ def extract(text: str, buyer_names: list[str] | None = None) -> Extracted:
         ex.found.append("bill_no")
     stop = {"private", "limited", "india", "business", "services", "solutions", "trading", "company"}
     buyer_words = {w for n in buyer_names or [] for w in re.findall(r"[a-z]{4,}", n.lower())} - stop
-    ex.supplier_name = _supplier_name(lines, buyer_words)
+    ex.supplier_name = _supplier_name(lines, buyer_words, [*(buyer_names or []), *(company_names or [])])
 
     total = _labelled_amount(lines, TOTAL_LABEL, NOT_TOTAL)
     taxable = _labelled_amount(lines, TAXABLE_LABEL, re.compile(r"\b(?:c|s|i|u)\.?\s?gst\b", re.I))

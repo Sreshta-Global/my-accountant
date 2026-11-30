@@ -186,6 +186,16 @@ async def _create_2b(ctx: Ctx, client_id: int, org: Org, name: str, files: list[
     if Path(fname).suffix.lower() not in (".xlsx", ".xlsm", ".json"):
         raise HTTPException(400, "Upload the GSTR-2B as downloaded from the GST portal: the Excel (.xlsx) or the JSON")
     key, sha = storage.save(ctx.user.firm_id or 0, fname, data)
+    client = ctx.db.get(Client, client_id)
+    own = gstr2b.own_gstin(storage.path(key))
+    mine = service.own_gstins(ctx.db, client_id)
+    if own and not mine:
+        raise HTTPException(400, f"{client.name} has no GSTIN entered yet. This GSTR-2B is for GSTIN {own}: enter the company's GSTIN "
+                                 "at the top of the Bills page first, so a 2B of another company can't be taken for this one")
+    if own and own not in mine:
+        who = service.other_companies(ctx.db, client_id).get(own)
+        raise HTTPException(400, f"This GSTR-2B is for GSTIN {own}{f' ({who[1]})' if who else ''}, not {client.name} ({sorted(mine)[0]}). "
+                                 "Upload it under the company it belongs to")
     try:
         docs = gstr2b.parse_gstr2b(storage.path(key))
     except ProfileError as e:
@@ -307,6 +317,66 @@ def bill_file(bill_id: int, ctx: Ctx = Depends(current_ctx)):
     media = mimetypes.guess_type(up.filename)[0] or "application/octet-stream"
     return Response(storage.path(up.storage_key).read_bytes(), media_type=media,
                     headers={"Content-Disposition": f'inline; filename="{Path(up.filename).name}"', "X-Content-Type-Options": "nosniff"})
+
+
+# ---- the company's own GSTIN ------------------------------------------------------------
+@router.get("/orgs/{org_id}/company-gstin")
+def company_gstin(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    """The company's GSTIN, and where else one was seen (Zoho's organization, GST returns uploaded here) to offer when it is blank."""
+    o = _org(ctx, org_id, "view")
+    c = ctx.db.get(Client, o.client_id)
+    hints: list[dict] = []
+    if not (c.gstin or "").strip() and o.external_org_id:
+        from app.zoho import history
+
+        z = history.zoho_for(ctx.db, o.id)
+        if z is not None:
+            try:  # read only
+                for x in z.get("/organizations").get("organizations") or []:
+                    if str(x.get("organization_id")) == str(o.external_org_id) and x.get("gst_no"):
+                        hints.append({"gstin": str(x["gst_no"]).strip().upper(), "source": "Zoho Books organization profile"})
+            except Exception:  # noqa: BLE001 - only a hint
+                pass
+    if not (c.gstin or "").strip():
+        from app.models import ReturnFile
+
+        seen = {r for r in ctx.db.scalars(select(ReturnFile.gstin).where(ReturnFile.org_id == o.id)) if r}
+        for g in sorted(seen):
+            if g not in {h["gstin"] for h in hints}:
+                hints.append({"gstin": g, "source": "GST returns uploaded for this company (check they are its own)"})
+    taken = service.other_companies(ctx.db, c.id)
+    for h in hints:
+        if h["gstin"] in taken:
+            h["warning"] = f"{taken[h['gstin']][1]} already has this GSTIN"
+    return {"client_id": c.id, "name": c.name, "gstin": c.gstin or None, "hints": hints, "can_edit": ctx.is_firm_admin}
+
+
+class GstinIn(BaseModel):
+    gstin: str
+
+
+@router.put("/clients/{client_id}/gstin")
+def set_company_gstin(client_id: int, body: GstinIn, ctx: Ctx = Depends(current_ctx)):
+    """Enter the company's GSTIN (firm admin). Every bill under review is then checked again."""
+    from app.bills.extract import gstin_ok
+
+    if not ctx.is_firm_admin:
+        raise HTTPException(403, "Only a firm admin can enter the company's GSTIN")
+    c = ctx.db.get(Client, client_id)
+    if not c:
+        raise HTTPException(404, "Client not found")
+    g = (body.gstin or "").strip().upper()
+    if not gstin_ok(g):
+        raise HTTPException(400, f"{g or 'That'} is not a valid GSTIN (15 characters, with the check digit)")
+    other = service.other_companies(ctx.db, c.id).get(g)
+    if other:
+        raise HTTPException(400, f"{other[1]} already has GSTIN {g}")
+    before = c.gstin
+    c.gstin = g
+    ctx.db.flush()
+    n = service.recheck_companies(ctx.db)
+    audit(ctx.db, ctx.user, "client.update", "client", c.id, client_id=c.id, before={"gstin": before}, after={"gstin": g, "bills_rechecked": n})
+    return {"client_id": c.id, "gstin": g, "rechecked": n}
 
 
 # ---- editing --------------------------------------------------------------------------

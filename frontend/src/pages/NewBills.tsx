@@ -16,6 +16,8 @@ const ok = (f: File) => EXT.some((e) => f.name.toLowerCase().endsWith(e)) && !f.
 const TWOB = ['.xlsx', '.xlsm', '.json']
 const kb = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
 
+import { CompanyGstin } from '@/components/CompanyGstin'
+
 export function NewBillsPage() {
   const { client, org, can, me } = useAuth()
   const nav = useNavigate()
@@ -73,6 +75,7 @@ export function NewBillsPage() {
         <h1 className="text-xl font-semibold">New bills batch</h1>
         <p className="text-sm text-muted-foreground">{client?.name} · {org?.name}</p>
       </div>
+      {org && <CompanyGstin orgId={org.id} />}
       {(vendors.length === 0 || ledgers.length === 0) && (
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

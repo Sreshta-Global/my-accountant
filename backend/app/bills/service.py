@@ -63,17 +63,19 @@ def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
     bills = db.scalars(select(Bill).where(Bill.batch_id == b.id).order_by(Bill.id)).all()
     results: list[tuple[Bill, Extracted]] = []
     org, client = db.get(Org, b.org_id), db.get(Client, b.client_id)
-    buyer_names = [n for n in (org.name if org else None, client.name if client else None) if n]
+    buyer_names = [n for n in (company_name(org.name) if org else None, client.name if client else None) if n]
+    others_named = other_company_names(db, b.client_id)
+    company_names = [n for names in others_named.values() for n in names]
     for k, bill in enumerate(bills):
         progress(5 + int(80 * k / max(len(bills), 1)), f"Reading {bill.filename} ({k + 1} of {len(bills)})")
         up = db.get(Upload, bill.upload_id)
         path = storage.path(up.storage_key)
         rr = read_file(path, up.filename)
-        ex = extract(rr.text, buyer_names)
+        ex = extract(rr.text, buyer_names, company_names)
         if rr.method == "text" and quality(ex, "text") != "good" and tesseract_cmd():
             # the text layer may be partial (images inside) or a scanner's poor OCR: read the pages ourselves too
             rr2 = read_file(path, up.filename, ocr=True)
-            ex2 = extract(rr2.text, buyer_names)
+            ex2 = extract(rr2.text, buyer_names, company_names)
             if rr2.method == "ocr" and _score(ex2) > _score(ex):
                 rr, ex = rr2, ex2
         bill.read_method, bill.raw_text = rr.method, rr.text[:200_000]
@@ -85,7 +87,7 @@ def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
     vendors = db.scalars(select(Vendor).where(Vendor.org_id == b.org_id, Vendor.is_active)).all()
     for bill, ex in results:
         apply_extracted(bill, ex, buyer, vendors, others)
-        set_company_check(bill, own, others)
+        set_company_check(bill, own, others, buyer_names, others_named)
     progress(90, "Proposing vendors and accounts")
     db.flush()
     suggest_all(db, b)
@@ -119,11 +121,7 @@ def read_2b(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
     progress(10, f"Reading {up.filename}")
     docs = gstr2b.parse_gstr2b(path)
     own = gstr2b.own_gstin(path)
-    known = set()
-    for prev in db.scalars(select(BillBatch).where(BillBatch.org_id == b.org_id, BillBatch.id != b.id)):
-        known.update((prev.stats or {}).get("buyer_gstins", []))
-    if own:
-        known = {own}
+    known = own_gstins(db, b.client_id) or ({own} if own else set())  # the upload already refused a 2B of another GSTIN
     b.stats = {**(b.stats or {}), "buyer_gstins": sorted(known), "source": "gstr2b", "own_gstin": own}
     buyer = known
     notes, made = [], []
@@ -276,21 +274,37 @@ def other_companies(db: Session, client_id: int) -> dict[str, tuple[int, str]]:
 
 
 def buyer_gstins(db: Session, b: BillBatch, exs: list[Extracted]) -> set[str]:
-    """The company's own GSTIN. Only when the client has none entered: learned from earlier batches, plus any GSTIN
-    printed on most bills of this batch (which could be a regular supplier's, so the client's GSTIN is preferred)."""
+    """The company's own GSTIN, as entered for the client. It is never guessed from uploads: a file of another company
+    (a 2B, or bills made out to someone else) would teach the wrong one, and every later bill would look right."""
     own = own_gstins(db, b.client_id)
-    if own:
-        b.stats = {**(b.stats or {}), "buyer_gstins": sorted(own)}
-        return own
-    known = set()
-    for prev in db.scalars(select(BillBatch).where(BillBatch.org_id == b.org_id, BillBatch.id != b.id)):
-        known.update((prev.stats or {}).get("buyer_gstins", []))
-    c = Counter(g for ex in exs for g in set(ex.gstins))
-    with_gstin = sum(1 for ex in exs if ex.gstins)
-    if with_gstin >= 3:
-        known.update(g for g, n in c.items() if n >= max(3, with_gstin * 0.6))
-    b.stats = {**(b.stats or {}), "buyer_gstins": sorted(known)}
-    return known
+    b.stats = {**(b.stats or {}), "buyer_gstins": sorted(own)}
+    return own
+
+
+def company_name(name: str | None) -> str:
+    """An org's name without the " (Zoho Books)" that Zoho adds."""
+    return re.sub(r"\s*\((?:zoho[^)]*|tally[^)]*)\)\s*$", "", name or "", flags=re.I).strip()
+
+
+def other_company_names(db: Session, client_id: int) -> dict[int, list[str]]:
+    """client id -> the names of the firm's other companies (client name and its org names)."""
+    out: dict[int, list[str]] = {}
+    for c in db.scalars(select(Client).where(Client.id != client_id)):
+        out[c.id] = sorted({n for n in [c.name, *[company_name(o.name) for o in c.orgs]] if n})
+    return out
+
+
+_NAME_NOISE = re.compile(r"\b(?:pvt|private|ltd|limited|llp|the|and|co|company|india)\b|[^a-z0-9 ]", re.I)
+
+
+def _norm_name(s: str) -> str:
+    return re.sub(r"\s+", " ", _NAME_NOISE.sub(" ", (s or "").lower())).strip()
+
+
+def names_on(text: str, names: list[str]) -> bool:
+    """Is one of these company names printed on the bill (ignoring Pvt Ltd, LLP and punctuation)?"""
+    t = " " + _norm_name(text) + " "
+    return any(len(n.split()) >= 2 and f" {n} " in t for n in (_norm_name(x) for x in names))
 
 
 def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Vendor], others: dict | None = None) -> None:
@@ -331,19 +345,57 @@ def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Ve
     bill.extracted = ex.as_dict()
 
 
-def set_company_check(bill: Bill, own: set[str], others: dict) -> None:
-    """When the company's GSTIN is known and the bill names another buyer GSTIN instead, hold the bill until someone decides."""
+def set_company_check(bill: Bill, own: set[str], others: dict, own_names: list[str] | None = None,
+                      others_named: dict[int, list[str]] | None = None) -> None:
+    """Hold a bill that is made out to another company until someone decides: another buyer GSTIN than the company's,
+    or (with no buyer GSTIN to go by) another of the firm's companies named on it and not this one."""
     ext = dict(bill.extracted or {})
+    kept = bool((ext.get("company_check") or {}).get("kept"))
     ext.pop("company_check", None)
+    if bill.source == "gstr2b":
+        bill.extracted = ext
+        return
     gstins = [g for g in ext.get("gstins") or [] if isinstance(g, str)]
-    if own and bill.source != "gstr2b" and gstins and not (set(gstins) & own):
-        rest = [g for g in gstins if g != bill.vendor_gstin]
-        if rest:
-            g = next((x for x in rest if x in others), rest[0])
-            o = others.get(g)
-            ext["company_check"] = {"buyer_gstin": g, "own_gstin": sorted(own)[0], "client_id": o[0] if o else None,
-                                    "client_name": o[1] if o else None, "kept": False}
+    rest = [g for g in gstins if g != bill.vendor_gstin]
+    own_g = sorted(own)[0] if own else None
+    cc = None
+    if own and rest and not (set(gstins) & own):
+        g = next((x for x in rest if x in others), rest[0])
+        o = others.get(g)
+        cc = {"buyer_gstin": g, "client_id": o[0] if o else None, "client_name": o[1] if o else None}
+    elif not (own and set(gstins) & own) and others_named and bill.raw_text:
+        text = bill.raw_text[:6000]
+        if not names_on(text, own_names or []):
+            seller = {cid for g, (cid, _) in others.items() if g == bill.vendor_gstin}  # a company of the firm selling to this one
+            hit = next((cid for cid, names in others_named.items() if cid not in seller and names_on(text, names)
+                        and not names_on(bill.supplier_name or "", names)), None)
+            if hit is not None:
+                gst = next((g for g, (cid, _) in others.items() if cid == hit and g in rest), None)
+                cc = {"buyer_gstin": gst, "client_id": hit, "client_name": others_named[hit][0] if others_named[hit] else None, "by_name": True}
+                name = next((n for n in others_named[hit] if names_on(text, [n])), None)
+                if name:
+                    cc["client_name"] = name
+    if cc:
+        ext["company_check"] = {**cc, "own_gstin": own_g, "kept": kept}
     bill.extracted = ext
+
+
+def recheck_companies(db: Session) -> int:
+    """After a company's GSTIN is entered: check every bill under review again (this company's and the others')."""
+    clients = {c.id: c for c in db.scalars(select(Client))}
+    n = 0
+    for b in db.scalars(select(BillBatch).where(BillBatch.status == "ready", BillBatch.source == "files")):
+        own, others = own_gstins(db, b.client_id), other_companies(db, b.client_id)
+        org, c = db.get(Org, b.org_id), clients.get(b.client_id)
+        names = [n for n in (company_name(org.name) if org else None, c.name if c else None) if n]
+        named = other_company_names(db, b.client_id)
+        for bill in db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft")):
+            set_company_check(bill, own, others, names, named)
+            n += 1
+        b.stats = {**(b.stats or {}), "buyer_gstins": sorted(own)}
+        stats(db, b)
+    db.flush()
+    return n
 
 
 def company_check(bill: Bill) -> dict | None:
@@ -726,11 +778,19 @@ def problems(db: Session, bill: Bill) -> list[str]:
         if bill.tds_tax_id:
             out.append("TDS goes on a bill: pick the vendor, or remove the TDS")
     cc = company_check(bill)
+    org = db.get(Org, bill.org_id)
+    here = company_name(org.name) if org else "this company"
     if cc:
-        org = db.get(Org, bill.org_id)
-        who = f" ({cc['client_name']})" if cc.get("client_name") else ""
-        out.append(f"This bill is made out to GSTIN {cc['buyer_gstin']}{who}, not to {org.name if org else 'this company'} "
-                   f"(GSTIN {cc['own_gstin']}): move it to the right company, keep it here, or skip it")
+        if cc.get("buyer_gstin"):
+            who = f" ({cc['client_name']})" if cc.get("client_name") else ""
+            mine = f" (GSTIN {cc['own_gstin']})" if cc.get("own_gstin") else ""
+            out.append(f"This bill is made out to GSTIN {cc['buyer_gstin']}{who}, not to {here}{mine}: move it to the right company, "
+                       "keep it here, or skip it")
+        else:
+            out.append(f"This bill names {cc.get('client_name')}, not {here}: move it to the right company, keep it here, or skip it")
+    if bill.source != "gstr2b" and not own_gstins(db, bill.client_id):
+        out.append(f"{here} has no GSTIN entered, so the app can't tell whether this bill is made out to it. "
+                   "Enter the GSTIN at the top of this page")
     accs = {line_account(bill, ln) for ln in bill.lines or []} or {bill.account_id}
     for a in accs:
         acc = db.get(LedgerAccount, a) if a else None
@@ -798,7 +858,9 @@ def move_bill(db: Session, bill: Bill, src: BillBatch, org: Org, user_id: int | 
                                                                "batch_id": src.id, "batch": src.name}}
     bill.warnings = [w for w in bill.warnings or [] if "'s Zoho as bill" not in w] + [f"Moved here from {src_org.name if src_org else 'another company'}"]
     own = own_gstins(db, org.client_id)
-    set_company_check(bill, own, other_companies(db, org.client_id))
+    c = db.get(Client, org.client_id)
+    set_company_check(bill, own, other_companies(db, org.client_id), [n for n in (company_name(org.name), c.name if c else None) if n],
+                      other_company_names(db, org.client_id))
     if bill.vendor_gstin and own:
         bill.inter_state = bill.vendor_gstin[:2] != sorted(own)[0][:2]
     db.flush()

@@ -338,6 +338,9 @@ def _read_stored(client, key: str, name: str) -> tuple[dict, list[str]]:
     warn = list(r["warnings"])
     if client and client.gstin and r["gstin"] and r["gstin"] != client.gstin:
         warn.append(f"GSTIN {r['gstin']} is not {client.name}'s ({client.gstin})")
+    elif client and not client.gstin and r["gstin"]:
+        warn.append(f"{client.name} has no GSTIN entered, so the app can't check this return is its own (it is for GSTIN {r['gstin']}). "
+                    "Enter the GSTIN on the Bills page or in Admin")
     return r, warn
 
 

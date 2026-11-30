@@ -99,7 +99,7 @@ export type BillLineT = {
 }
 export type TdsTaxT = { id: number; name: string; rate: string; section: string | null; is_active: boolean }
 export type CompanyCheckT = {
-  buyer_gstin: string; own_gstin: string; client_id: number | null; client_name: string | null
+  buyer_gstin: string | null; own_gstin: string | null; client_id: number | null; client_name: string | null; by_name?: boolean
   move_to: { org_id: number; name: string; client_name: string | null; match: boolean }[]
 }
 export type BillSuggestT = { id: number; score: number; reason: string } | null

@@ -14,7 +14,7 @@ from app.main import app
 
 PW = "ChangeMe-2026!"
 HAS_OCR = shutil.which("tesseract") is not None
-BUYER = "29AAKFH1234M1Z4"
+BUYER = "29AAHFH4321K1Z9"  # Horizon (test_zoho uses its own company GSTIN)
 
 ELECTRICAL = f"""TAX INVOICE
 SRI GANESH ELECTRICALS
@@ -179,6 +179,13 @@ def ctx(c, admin):
     assert c.post(f"{url}/import", headers=admin, json={"upload_id": prev["upload_id"], "names": ["HDFC Current A/c", "Petty Cash"]}).status_code == 200
     deps = {d["name"]: d["id"] for d in c.get(url, headers=admin).json()}
     ledgers = {a["name"]: a["id"] for a in c.get(f"/api/admin/orgs/{org_id}/ledger-accounts", headers=admin).json()}
+    # the company's own GSTIN is entered once (never guessed from uploads)
+    g = c.get(f"/api/orgs/{org_id}/company-gstin", headers=admin).json()
+    assert g["gstin"] is None and g["can_edit"]
+    staff = login(c, "staff@sreshta.local")
+    assert c.put(f"/api/clients/{cl['id']}/gstin", headers=staff, json={"gstin": BUYER}).status_code == 403
+    assert c.put(f"/api/clients/{cl['id']}/gstin", headers=admin, json={"gstin": "29AAHFH4321K1Z0"}).status_code == 400  # check digit
+    assert c.put(f"/api/clients/{cl['id']}/gstin", headers=admin, json={"gstin": BUYER.lower()}).json()["gstin"] == BUYER
     return {"client": cl["id"], "org": org_id, "deps": deps, "ledgers": ledgers}
 
 
@@ -314,6 +321,37 @@ def test_learning_proposes_next_time(c, staff, ctx, batch):
     nxt = by2["qp-1150.pdf"]
     assert nxt["account_id"] == ctx["ledgers"]["Printing and Stationery"] and nxt["suggestion"]["account"]["score"] == 90
     assert nxt["paid_through_id"] == ctx["deps"]["HDFC Current A/c"] and nxt["duplicate_of"] is None
+
+
+AMAZON = """Tax Invoice/Bill of Supply/Cash Memo
+(Original for Recipient)
+Sold By : Billing Address :
+CLICKTECH RETAIL PRIVATE LIMITED   Sreshta Business Finance Advisory LLP
+GMR Airport City, Survey No. 99/1, Hyderabad
+GST Registration No: 29ABCDE1234F1ZW
+Invoice Number : HYD8-1670704
+Invoice Date : 12.11.2026
+Sl  Description                    HSN     Amount
+1   USB keyboard                   8471    2,608.47
+                         Taxable Value     2,608.47
+                         CGST @ 9%           234.76
+                         SGST @ 9%           234.77
+                         Grand Total       3,078.00"""
+
+
+def test_bill_naming_another_company(c, admin, staff, ctx):
+    """No buyer GSTIN on the bill, but another of the firm's companies is named on it, and not this one."""
+    other = c.post("/api/admin/clients", headers=admin, json={"name": "Sreshta Business Finance Advisory LLP"}).json()["id"]
+    c.post(f"/api/admin/clients/{other}/orgs", headers=admin, json={"name": "Sreshta Business Finance Advisory LLP (Zoho Books)"})
+    r = c.post(f"/api/clients/{ctx['client']}/bill-batches", headers=staff, data={"org_id": str(ctx["org"]), "name": "Amazon"},
+               files=[("files", ("invoice Amazon.pdf", text_pdf(AMAZON), "application/pdf"))])
+    b = wait_ready(c, staff, r.json()["id"])
+    (x,) = _review(c, admin, b["id"])[0]["bills"]
+    assert x["supplier_name"] == "CLICKTECH RETAIL PRIVATE LIMITED"  # not the "Billing Address" label, nor the buyer beside it
+    cc = x["company_check"]
+    assert cc and cc["client_name"] == "Sreshta Business Finance Advisory LLP" and cc["buyer_gstin"] is None
+    assert any("names Sreshta Business Finance Advisory LLP" in p for p in x["problems"])
+    assert c.post(f"/api/bills/{x['id']}/skip", headers=staff, json={}).status_code == 200
 
 
 def test_export_sheets_and_files(c, admin, staff, batch):

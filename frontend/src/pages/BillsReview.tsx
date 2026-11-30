@@ -13,6 +13,7 @@ import type { BillLineT, BillReviewT, BillT, LedgerT, VendorT } from '@/lib/type
 import { cn, fmtDateTime, money } from '@/lib/utils'
 import { Stat } from './Review'
 import { PostToZoho } from '@/components/Zoho'
+import { CompanyGstin } from '@/components/CompanyGstin'
 
 type Tab = 'review' | 'done' | 'zoho' | 'export'
 
@@ -96,6 +97,7 @@ export function BillsReviewPage() {
         <Stat label="Possible duplicates" value={st.duplicates ?? 0} tone={st.duplicates ? 'low' : undefined} />
         <Stat label="In Zoho" value={(st.posted ?? 0) + (st.exported ?? 0)} sub={`${st.posted ?? 0} posted · ${st.exported ?? 0} on sheets`} />
       </div>
+      <CompanyGstin orgId={b.org_id} />
       {b.source === 'gstr2b' && <TwoBNote stats={st} />}
       {tab === 'review' && <MissingVendors bid={id!} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
@@ -407,7 +409,9 @@ function CompanyCheck({ bill, busy, onMove, onKeep, onSkip }: {
   return (
     <div className="space-y-2 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-xs">
       <div className="flex items-start gap-1.5 font-medium"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <span>This bill is made out to GSTIN <span className="font-mono">{cc.buyer_gstin}</span>{cc.client_name ? ` (${cc.client_name})` : ', which is not one of your companies'}, not to this company (GSTIN <span className="font-mono">{cc.own_gstin}</span>). Where does it belong?</span>
+        {cc.buyer_gstin
+          ? <span>This bill is made out to GSTIN <span className="font-mono">{cc.buyer_gstin}</span>{cc.client_name ? ` (${cc.client_name})` : ', which is not one of your companies'}, not to this company{cc.own_gstin && <> (GSTIN <span className="font-mono">{cc.own_gstin}</span>)</>}. Where does it belong?</span>
+          : <span>This bill names {cc.client_name}, and not this company. Where does it belong?</span>}
       </div>
       {ask === 'move' && dest ? (
         <div className="flex flex-wrap items-center gap-2">
