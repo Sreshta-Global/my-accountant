@@ -264,7 +264,7 @@ def test_excel_formulas_llp(tmp_path):
     data, res = _workbook("llp", "llp", "vertical", profile=PROFILE)
     wb = _recalc(data, tmp_path)
     assert wb.sheetnames == ["Cover", "Balance Sheet", "Profit and Loss", "BS Schedules", "PL Schedules", "BS Sub Schedules",
-                             "PL Sub Schedules", "Trial Balance", "Adjustments"]
+                             "PL Sub Schedules", "PPE Schedule", "Trial Balance", "Adjustments"]
     bs = wb["Balance Sheet"]
     assert bs["A1"].value == "TEST LLP" and "AAD-4494" in bs["A2"].value and bs["A4"].value.startswith("BALANCE SHEET AS AT")
     rows = {str(bs.cell(row=r, column=2).value).strip(): r for r in range(1, bs.max_row + 1) if bs.cell(row=r, column=2).value}
@@ -472,3 +472,19 @@ def test_sub_schedule_for_lines_with_many_ledgers():
     assert not printed & {"TB", "Sub", "Back to statement"}
     names = [sub.cell(row=r, column=1).value for r in range(1, sub.max_row + 1)]
     assert "HDFC" in names and "ICICI" in names
+
+
+def test_ppe_schedule_movements():
+    led = [{"key": "laptop", "name": "Laptop", "sub": "ppe_computers", "cur": Decimal(150), "pri": Decimal(100), "open": Decimal(100),
+            "pri_open": Decimal(60)},
+           {"key": "car", "name": "Car", "sub": "ppe_vehicles", "cur": Decimal(0), "pri": Decimal(500), "open": Decimal(500),
+            "pri_open": Decimal(500)},
+           {"key": "acc", "name": "Accumulated Depreciation", "sub": "ppe_acc_dep", "cur": Decimal(-90), "pri": Decimal(-200),
+            "open": Decimal(-200), "pri_open": Decimal(-150)},
+           {"key": "cap", "name": "Capital", "sub": "cap_partner", "cur": Decimal(-60), "pri": Decimal(-400)}]
+    p = build("llp", "llp", led, {}, has_prior=True)["ppe"]["ppe"]
+    comp, car = p["classes"]
+    assert (comp["label"], comp["cur"]["add"], comp["cur"]["ded"], comp["pri"]["add"]) == ("Computers", 50, 0, 40)
+    assert (car["label"], car["cur"]["add"], car["cur"]["ded"], car["cur"]["close"]) == ("Vehicles", 0, 500, 0)
+    assert p["dep"]["cur"]["open"] == 200 and p["dep"]["cur"]["ded"] == 110 and p["dep"]["pri"]["add"] == 50
+    assert p["net"]["cur"] == 60 and p["net"]["pri"] == 400 and p["prior_known"]

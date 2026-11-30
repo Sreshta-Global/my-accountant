@@ -12,11 +12,12 @@ from sqlalchemy.orm import Session
 
 from app.fs import tb as tbmod
 from app.fs.build import build
-from app.fs.catalog import format_of, subs_for
+from app.fs.catalog import SUBS, format_of, subs_for
 from app.fs.suggest import suggest
 from app.models import Client, FsAdjustment, FsMapping, FsSet, FsTrialBalance, LedgerAccount, Org
 
 Z = Decimal(0)
+REFINE = {"ppe_gross", "int_gross"}  # "Others" asset classes, which a more specific class may replace
 
 
 def prior_period(f: date, t: date) -> tuple[date, date]:
@@ -74,7 +75,8 @@ def ledgers(db: Session, s: FsSet, fmt: str, entity_type: str | None) -> list[di
                       "type": (a.account_type if a else None) or (row or {}).get("type"), "group": (row or {}).get("group"),
                       "zoho_id": (row or {}).get("zoho_id") or (a.external_account_id if a else None),
                       "in_coa": (a is not None) if chart else None,
-                      "tb": Z, "adj": Z, "cur": Z, "pri": Z, "tb_debit": Z, "tb_credit": Z, "pri_debit": Z, "pri_credit": Z}
+                      "tb": Z, "adj": Z, "cur": Z, "pri": Z, "tb_debit": Z, "tb_credit": Z, "pri_debit": Z, "pri_credit": Z,
+                      "open": None, "pri_open": None}
         elif row:
             o = out[k]
             o["type"] = o["type"] or row.get("type")
@@ -88,11 +90,15 @@ def ledgers(db: Session, s: FsSet, fmt: str, entity_type: str | None) -> list[di
         o["tb_debit"] += Decimal(r["debit"])
         o["tb_credit"] += Decimal(r["credit"])
         o["tb"] += Decimal(r["debit"]) - Decimal(r["credit"])
+        if r.get("opening") is not None:
+            o["open"] = (o["open"] or Z) + Decimal(r["opening"])
     for r in (pri.rows if pri else []):
         o = get(r["name"], r)
         o["pri_debit"] += Decimal(r["debit"])
         o["pri_credit"] += Decimal(r["credit"])
         o["pri"] += Decimal(r["debit"]) - Decimal(r["credit"])
+        if r.get("opening") is not None:
+            o["pri_open"] = (o["pri_open"] or Z) + Decimal(r["opening"])
     for a in adjustments(db, s):
         for ln in a.lines:
             o = get(ln["name"])
@@ -105,6 +111,10 @@ def ledgers(db: Session, s: FsSet, fmt: str, entity_type: str | None) -> list[di
         o["mapped"] = m is not None
         o["sub_allowed"] = (m.sub in allowed) if m else None
         o["suggestion"] = None if m else suggest(o["name"], o["type"], o["group"], fmt, entity_type, memory)
+        if m and m.sub in REFINE:  # mapped before asset classes existed: suggest the class
+            sg = suggest(o["name"], o["type"], o["group"], fmt, entity_type, memory)
+            if sg and sg["sub"] != m.sub and SUBS.get(sg["sub"], ("",))[0] == SUBS[m.sub][0]:
+                o["suggestion"] = {**sg, "why": f"asset class: {sg['why']}"}
     return sorted(out.values(), key=lambda o: (o["code"] or "~", o["name"].lower()))
 
 
@@ -209,10 +219,15 @@ def pull_zoho(db: Session, org: Org, f: date, t: date) -> tuple[list[dict], list
         return tbmod.is_pl(r, a.account_type if a else None)
 
     rows, earlier = tbmod.closing_tb(span, year, pl)
+    # balances at the start of the year, for the movement columns of the fixed asset schedule
+    open_d = report(start, f - timedelta(days=1)) if f > start else {}
+    opening, _ = tbmod.read_report(open_d) if open_d else ([], [])
+    tbmod.add_opening(rows, [r for r in opening if not pl(r)])
     warnings = list(dict.fromkeys(w1 + w2))
     raw = {"calls": [{"from": start.isoformat(), "to": t.isoformat(), "for": "balance sheet ledgers (closing balances)"},
                      {"from": f.isoformat(), "to": t.isoformat(), "for": "income and expense ledgers (this year)"}],
-           "earlier_years_profit_in_retained_earnings": str(earlier), "span": _trim(span_d), "year": _trim(year_d)}
+           "earlier_years_profit_in_retained_earnings": str(earlier), "span": _trim(span_d), "year": _trim(year_d),
+           "opening_call": {"from": start.isoformat(), "to": (f - timedelta(days=1)).isoformat()}}
     return rows, warnings, raw
 
 

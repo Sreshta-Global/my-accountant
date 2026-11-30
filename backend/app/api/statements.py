@@ -502,7 +502,7 @@ def accept_suggestions(sid: int, body: AcceptIn, ctx: Ctx = Depends(current_ctx)
     known, _ = _known(ctx, s)
     want = set(body.keys) if body.keys is not None else None
     pairs = [(lg, lg["suggestion"]["sub"]) for k, lg in known.items()
-             if not lg["mapped"] and lg["suggestion"] and (want is None or k in want)]
+             if (not lg["mapped"] or lg["sub"] in service.REFINE) and lg["suggestion"] and (want is None or k in want)]
     return {"saved": _save_maps(ctx, s, pairs)}
 
 

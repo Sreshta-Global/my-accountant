@@ -579,7 +579,7 @@ function MapTab({ d, r, edit, onDone, onLedger }: { d: DetailT; r: Result; edit:
   }, [cat.data])
   const todo = new Set(r.unmapped)
   const rows = d.ledgers.filter((l) => (show === 'all' || todo.has(l.key) || (l.mapped && l.sub_allowed === false)) && (!q || l.name.toLowerCase().includes(q.toLowerCase())))
-  const suggested = d.ledgers.filter((l) => !l.mapped && l.suggestion)
+  const suggested = d.ledgers.filter((l) => (!l.mapped || l.sub === 'ppe_gross' || l.sub === 'int_gross') && l.suggestion)
   const save = async (key: string, sub: string | null) => {
     setErr('')
     try { await api(`/api/fs-sets/${d.id}/mappings`, { method: 'PUT', body: { items: [{ key, sub }] } }); onDone() } catch (e: any) { setErr(e.message) }
@@ -626,7 +626,7 @@ function MapTab({ d, r, edit, onDone, onLedger }: { d: DetailT; r: Result; edit:
                     ))}
                   </Select>
                   {l.mapped && l.sub_allowed === false && <div className="mt-1 text-xs text-danger">This line isn't used for a {d.client.entity_label.toLowerCase()}; map it again.</div>}
-                  {!l.mapped && l.suggestion && (
+                  {l.suggestion && (!l.mapped || l.sub === 'ppe_gross' || l.sub === 'int_gross') && (
                     <div className="mt-1 flex items-center gap-2 text-xs">
                       <span className="text-muted-foreground">Suggested: <span className="text-foreground">{label[l.suggestion.sub] ?? l.suggestion.sub}</span> ({l.suggestion.why})</span>
                       {edit && <Button size="sm" variant="outline" className="h-6 px-2" onClick={() => save(l.key, l.suggestion!.sub)}>Accept</Button>}

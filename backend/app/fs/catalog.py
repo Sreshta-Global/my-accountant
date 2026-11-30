@@ -124,9 +124,19 @@ SUBS: dict[str, tuple[str, str]] = {
     "stp_tax": ("st_prov", "Provision for income tax (net of advance tax and TDS)"),
     "stp_employee": ("st_prov", "Provision for employee benefits"),
     "stp_other": ("st_prov", "Other provisions"),
-    "ppe_gross": ("ppe", "Gross block"),
+    "ppe_land": ("ppe", "Gross block: Freehold land"),
+    "ppe_building": ("ppe", "Gross block: Buildings"),
+    "ppe_plant": ("ppe", "Gross block: Plant and equipment"),
+    "ppe_office": ("ppe", "Gross block: Office equipment"),
+    "ppe_computers": ("ppe", "Gross block: Computers"),
+    "ppe_furniture": ("ppe", "Gross block: Furniture and fixtures"),
+    "ppe_vehicles": ("ppe", "Gross block: Vehicles"),
+    "ppe_gross": ("ppe", "Gross block: Others"),
     "ppe_acc_dep": ("ppe", "Less: Accumulated depreciation"),
-    "int_gross": ("intangible", "Gross block"),
+    "int_software": ("intangible", "Gross block: Computer software"),
+    "int_goodwill": ("intangible", "Gross block: Goodwill"),
+    "int_brands": ("intangible", "Gross block: Brands / trademarks"),
+    "int_gross": ("intangible", "Gross block: Other intangible assets"),
     "int_amort": ("intangible", "Less: Accumulated amortisation"),
     "cwip": ("cwip", "Capital work-in-progress"),
     "nci": ("nc_inv", "Non-current investments"),
@@ -211,6 +221,15 @@ SUBS_NOT_FOR = {
     "llp": {"cap_equity", "cap_pref", "cap_proprietor"},
     "firm": {"cap_equity", "cap_pref"},
 }
+
+
+# the asset classes of the PPE schedule: sub-schedule -> column heading, in the order the format prints them
+PPE_CLASSES = {"ppe": [("ppe_land", "Freehold land"), ("ppe_building", "Buildings"), ("ppe_plant", "Plant and equipment"),
+                       ("ppe_office", "Office equipment"), ("ppe_computers", "Computers"), ("ppe_furniture", "Furniture & fixtures"),
+                       ("ppe_vehicles", "Vehicles"), ("ppe_gross", "Others")],
+               "intangible": [("int_goodwill", "Goodwill"), ("int_brands", "Brands / trademarks"), ("int_software", "Computer software"),
+                              ("int_gross", "Others")]}
+ACC_DEP = {"ppe": "ppe_acc_dep", "intangible": "int_amort"}
 
 
 def subs_for(fmt: str) -> list[str]:

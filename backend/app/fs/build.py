@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from app.fs.catalog import BS_NATURES, HEADS, SCHEDULES, SIGN, SUBS, head_title, schedule_of_head, schedule_title
+from app.fs.catalog import ACC_DEP, BS_NATURES, HEADS, PPE_CLASSES, SCHEDULES, SIGN, SUBS, head_title, schedule_of_head, schedule_title
 
 Z = Decimal(0)
 COLS = ("cur", "pri")
@@ -61,7 +61,10 @@ def build(fmt: str, entity_type: str | None, ledgers: list[dict], settings: dict
         sign = SIGN[HEADS[SUBS[sub][0]][0]]
         row = {"key": lg["key"], "name": lg["name"], "code": lg.get("code"), "sign": sign,
                "cur": sign * D(lg["cur"]), "pri": sign * D(lg["pri"])}
-        if row["cur"] == 0 and row["pri"] == 0:
+        if SUBS[sub][0] in PPE_CLASSES:  # balances at the start of each year, for the fixed asset schedule
+            row["open"] = sign * D(lg["open"]) if lg.get("open") is not None else None
+            row["pri_open"] = sign * D(lg["pri_open"]) if lg.get("pri_open") is not None else None
+        if row["cur"] == 0 and row["pri"] == 0 and not row.get("open") and not row.get("pri_open"):
             continue
         subs[sub]["ledgers"].append(row)
         for c in COLS:
@@ -173,10 +176,43 @@ def build(fmt: str, entity_type: str | None, ledgers: list[dict], settings: dict
                 if lg["cur"] < 0 and h == "trade_pay":
                     warnings.append(f"{lg['name']} has a debit balance of {-lg['cur']:,.2f} under Trade payables; "
                                     "show it as an advance to suppliers")
-    return {"format": fmt, "subs": {k: {c: v[c] for c in COLS} for k, v in subs.items() if v["ledgers"]},
+    ppe = {h: _ppe(h, subs, has_prior) for h in PPE_CLASSES}
+    ppe = {h: v for h, v in ppe.items() if v}
+    return {"format": fmt, "ppe": ppe, "subs": {k: {c: v[c] for c in COLS} for k, v in subs.items() if v["ledgers"]},
             "heads": heads, "calc": calc, "schedules": [s for s in schedules if s["no"] is not None],
             "statements": st, "unmapped": unmapped, "profit_head": profit_head, "warnings": warnings,
             "checks": {"tb_difference": tb_diff, "bs_difference": diff, "unmapped": len(unmapped)}}
+
+
+def _ppe(head: str, subs: dict, has_prior: bool) -> dict | None:
+    """The fixed asset schedule for a head (PPE or intangibles): asset classes as columns; gross block, depreciation and
+    net block over two years. Additions and deductions are each ledger's increase or decrease over the year; opening
+    balances come from Zoho (the balance the day before the year starts) or, failing that, last year's closing."""
+    def mv(rows, open_key, close_key, fallback=None):
+        o = sum(((r[open_key] if r.get(open_key) is not None else (r[fallback] if fallback else Z)) for r in rows), Z)
+        c = sum((r[close_key] for r in rows), Z)
+        add = sum((max(r[close_key] - (r[open_key] if r.get(open_key) is not None else (r[fallback] if fallback else Z)), Z) for r in rows), Z)
+        return {"open": o, "add": add, "ded": add - (c - o), "close": c}
+
+    classes = []
+    for sub, label in PPE_CLASSES[head]:
+        rows = subs[sub]["ledgers"]
+        if not rows:
+            continue
+        cur = mv(rows, "open", "cur", fallback="pri")
+        pri = mv(rows, "pri_open", "pri")
+        classes.append({"sub": sub, "label": label, "cur": cur, "pri": pri,
+                        "ledgers": [{"key": r["key"], "name": r["name"], "sign": r["sign"]} for r in rows]})
+    acc = [dict(r, cur=-r["cur"], pri=-r["pri"], open=-r["open"] if r.get("open") is not None else None,
+                pri_open=-r["pri_open"] if r.get("pri_open") is not None else None) for r in subs[ACC_DEP[head]]["ledgers"]]
+    if not classes and not acc:
+        return None
+    dep = {"cur": mv(acc, "open", "cur", fallback="pri"), "pri": mv(acc, "pri_open", "pri"),
+           "ledgers": [{"key": r["key"], "name": r["name"], "sign": r["sign"]} for r in subs[ACC_DEP[head]]["ledgers"]]}
+    tot = {c: {k: sum((x[c][k] for x in classes), Z) for k in ("open", "add", "ded", "close")} for c in COLS}
+    prior_known = has_prior and any(r.get("pri_open") is not None for sub, _ in PPE_CLASSES[head] for r in subs[sub]["ledgers"])
+    return {"head": head, "classes": classes, "total": tot, "dep": dep, "prior_known": prior_known,
+            "net": {c: tot[c]["close"] - dep[c]["close"] for c in COLS}}
 
 
 def _partner_blocks(partners: list[dict], subs: dict, profit: dict | None) -> list[dict] | None:

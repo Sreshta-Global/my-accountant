@@ -209,6 +209,8 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
     pl_ws = B.sheet("Profit and Loss")
     sch_ws = {"bs": B.sheet(f"BS {plural}"), "pl": B.sheet(f"PL {plural}")}
     sub_ws = {"bs": B.sheet(f"BS Sub {plural}"), "pl": B.sheet(f"PL Sub {plural}")}
+    ppe_res = result.get("ppe") or {}
+    ppe_ws = B.sheet("PPE Schedule") if ppe_res else None
     tb_ws = B.sheet("Trial Balance")
     adj_ws = B.sheet("Adjustments")
 
@@ -331,7 +333,12 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         return f"#{_q(ws.title)}!A{r}"
 
     INLINE = 12  # a schedule of one kind of ledger lists up to this many ledgers itself; more go to a sub-schedule
+    ppe_row = 1
     for sh in result["schedules"]:
+        if sh["code"] in ppe_res:  # fixed assets: the columnar schedule on its own (landscape) sheet
+            link_of[sh["code"]] = f"#{_q(ppe_ws.title)}!A{ppe_row}"
+            ppe_row = _ppe_table(B, ppe_ws, ppe_row, ppe_res[sh["code"]], sh, head, note_word, s, ledger_formula, unit)
+            continue
         k = sh.get("nature", "bs")
         ws = sch_ws[k]
         r = stack[ws.title].place(_note_rows(sh, INLINE))
@@ -433,6 +440,8 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         ws.sheet_view.showGridLines = False
         if ws.max_row <= stack[ws.title].first:
             ws.cell(row=stack[ws.title].first, column=1, value="Nothing to show")
+    if ppe_ws is not None:
+        ppe_ws.sheet_view.showGridLines = False
     for c, name in cover_links:
         c.hyperlink = link_of.get(name) or f"#{_q(name)}!A1"
 
@@ -460,6 +469,118 @@ def workbook(s, client_name: str, org_name: str, entity_type: str | None, result
         end = _statement(B, ws, stmt, head, title, ch, ph, link_of, note_word, unit)
         _signatures(ws, end + 1, fmt, client_name, prof, sign, note_word, wide=stmt["layout"] != "vertical")
     return B.save()
+
+
+def _ppe_table(B: Book, ws, r: int, p: dict, sh: dict, head, note_word: str, s, ledger_formula, unit: int) -> int:
+    """Property, plant and equipment (or intangible assets) in the columnar form: asset classes across, gross block,
+    depreciation and net block down, over both years. Returns the next free row."""
+    classes = p["classes"]
+    n = len(classes)
+    tcol = 2 + n  # the Total column
+    last = get_column_letter(tcol)
+    if r == 1:
+        r = head.put(ws, f"{note_word.upper()} {sh['no']}: {sh['title']}".upper(), cols=tcol) - 1
+    else:
+        r += 1
+        ws.cell(row=r, column=1, value=f"{note_word.upper()} {sh['no']}: {sh['title']}".upper()).font = BOLD
+        r += 1
+    ws.cell(row=r, column=tcol, value=f"(Amount in {UNITS.get(unit, '₹')})").alignment = Alignment(horizontal="right")
+    r += 1
+    _hdr(ws, r, ["Particulars", *[c["label"] for c in classes], "Total"])
+    r += 1
+    pf = f"{s.prior_from:%-d %B %Y}" if s.prior_from else "the start of last year"
+    pt = f"{s.prior_to:%-d %B %Y}" if s.prior_to else "the end of last year"
+    ct = f"{s.period_to:%-d %B %Y}"
+    known = p["prior_known"]
+
+    def tb_sum(ledgers, col, neg=False):
+        parts = [ledger_formula(lg["key"], int(lg["sign"]), col) for lg in ledgers]
+        f = "+".join(parts) or "0"
+        return f"=-({f})" if neg else f"={f}"
+
+    def num(v):
+        return float(Decimal(str(v)) / unit)
+
+    def put(row, ci, value=None, formula=None, bold=False, border=None):
+        c = ws.cell(row=row, column=ci)
+        if formula is not None:
+            B.formula(ws, row, ci, formula, font=BOLD if bold else None, border=border)
+        elif value is not None:
+            c.value = value
+            c.number_format = NUM
+            if bold:
+                c.font = BOLD
+            if border:
+                c.border = border
+        return c
+
+    def block(title, items, ledgers_of, neg, per_class=True):
+        """items: [(col_index, data with cur/pri movements, ledgers)]; writes the seven movement rows; returns {date: row}."""
+        nonlocal r
+        ws.cell(row=r, column=1, value=title).font = BOLD
+        r += 1
+        rows = {}
+        for key, label in (("p_open", f"At {pf}"), ("p_add", "Additions"), ("p_ded", "Deductions / adjustments"), ("p_close", f"At {pt}"),
+                           ("c_add", "Additions" if not neg else "Charge for the year"), ("c_ded", "Deductions / adjustments"),
+                           ("c_close", f"At {ct}")):
+            if neg and key == "p_add":
+                label = "Charge for the year"
+            ws.cell(row=r, column=1, value=label).font = BOLD if key.endswith("close") else Font()
+            rows[key] = r
+            r += 1
+        for ci, d, lgs in items:
+            L = get_column_letter(ci)
+            R = rows
+            if known:
+                put(R["p_open"], ci, num(d["pri"]["open"]))
+                put(R["p_ded"], ci, num(d["pri"]["ded"]))
+                put(R["p_add"], ci, formula=f"={L}{R['p_close']}-{L}{R['p_open']}+{L}{R['p_ded']}")
+            if lgs is not None:
+                put(R["p_close"], ci, formula=tb_sum(lgs, "pri", neg), bold=True, border=TOP)
+                put(R["c_close"], ci, formula=tb_sum(lgs, "cur", neg), bold=True, border=TOP)
+            else:
+                put(R["p_close"], ci, num(d["pri"]["close"]), bold=True, border=TOP)
+                put(R["c_close"], ci, num(d["cur"]["close"]), bold=True, border=TOP)
+            put(R["c_ded"], ci, num(d["cur"]["ded"]))
+            put(R["c_add"], ci, formula=f"={L}{R['c_close']}-{L}{R['p_close']}+{L}{R['c_ded']}")
+        return rows
+
+    items = [(2 + i, c, c["ledgers"]) for i, c in enumerate(classes)]
+    g = block("Gross block", items, None, neg=False)
+    for key, row in g.items():  # Total column: the sum across
+        if not known and key in ("p_open", "p_add", "p_ded"):
+            continue
+        put(row, tcol, formula=f"=SUM(B{row}:{get_column_letter(tcol - 1)}{row})" if n else "=0", bold=key.endswith("close"),
+            border=TOP if key.endswith("close") else None)
+    r += 1
+    dep_title = "Accumulated depreciation" if p["head"] == "ppe" else "Accumulated amortisation"
+    d = block(dep_title, [(tcol, p["dep"], p["dep"]["ledgers"])], None, neg=True)
+    r += 1
+    ws.cell(row=r, column=1, value="Net block").font = BOLD
+    r += 1
+    net = {}
+    for key, label in (("p_close", f"At {pt}"), ("c_close", f"At {ct}")):
+        ws.cell(row=r, column=1, value=label).font = BOLD
+        for i in range(n):
+            L = get_column_letter(2 + i)
+            if len(classes) == 1:
+                put(r, 2 + i, formula=f"={L}{g[key]}-{last}{d[key]}", bold=True)
+        put(r, tcol, formula=f"={last}{g[key]}-{last}{d[key]}", bold=True, border=TOTAL)
+        net[key] = r
+        r += 1
+    if len(classes) > 1:
+        ws.cell(row=r, column=1, value=f"{dep_title.split()[1].capitalize()} is kept in the books as one figure, so it is shown "
+                "in the Total column only.").font = Font(italic=True, size=9)
+        r += 1
+    B.define(f"sched:{sh['code']}:cur", ws, net["c_close"], tcol)
+    B.define(f"sched:{sh['code']}:pri", ws, net["p_close"], tcol)
+    B.define(f"head:{p['head']}:cur", ws, net["c_close"], tcol)
+    B.define(f"head:{p['head']}:pri", ws, net["p_close"], tcol)
+    _widths(ws, [34, *[13] * n, 15])
+    _wrap(ws, 1)
+    for ci in range(2, tcol + 1):
+        ws.cell(row=g["p_open"] - 2, column=ci).alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
+    return r + 1
 
 
 def D_(v) -> str:

@@ -239,6 +239,26 @@ def closing_tb(span: list[dict], year: list[dict], pl) -> tuple[list[dict], Deci
     return out, earlier_profit
 
 
+def add_opening(rows: list[dict], opening: list[dict]) -> None:
+    """Puts each balance sheet ledger's balance at the start of the year (debit positive) on its row as "opening"."""
+    by = {}
+    for r in opening:
+        by[r.get("zoho_id") or name_key(r["name"])] = Decimal(r["debit"]) - Decimal(r["credit"])
+        by[name_key(r["name"])] = by[r.get("zoho_id") or name_key(r["name"])]
+    for r in rows:
+        v = by.get(r.get("zoho_id") or "") if r.get("zoho_id") else None
+        if v is None:
+            v = by.get(name_key(r["name"]))
+        if v is not None:
+            r["opening"] = str(v.quantize(Q))
+    # ledgers with a balance at the start of the year but none at the end (sold, scrapped) still matter for the movement
+    have = {name_key(r["name"]) for r in rows}
+    for o in opening:
+        if name_key(o["name"]) not in have and (Decimal(o["debit"]) or Decimal(o["credit"])):
+            rows.append({**_row(o["name"], o.get("code"), o.get("zoho_id"), o.get("type"), o.get("group")),
+                         "opening": str((Decimal(o["debit"]) - Decimal(o["credit"])).quantize(Q))})
+
+
 def totals(rows: list[dict]) -> dict:
     dr = sum((Decimal(r["debit"]) for r in rows), Decimal(0))
     cr = sum((Decimal(r["credit"]) for r in rows), Decimal(0))
