@@ -52,6 +52,7 @@ class FakeZoho:
                                        "customer_id": "C1", "date": "2026-10-01", "total": 590, "status": "sent"}]
         self.books: dict | None = None  # {"bill": {id: doc}, "invoice": {...}, "expense": {...}}: served for date-range lists
         self.tds: list[dict] = []  # TDS rates set up in Zoho (Settings > Taxes > TDS)
+        self.endless_customers = False  # a retail org with more customers than a sync reads
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -122,6 +123,9 @@ class FakeZoho:
             return ok(bankaccounts=[{"account_id": "B1", "account_name": "HDFC Bank", "account_type": "bank", "is_active": True,
                                      "uncategorized_transactions": 3, "balance": 100000}], page_context={"has_more_page": False})
         if p == "/contacts" and q.get("contact_type") == "customer":
+            if self.endless_customers:
+                return ok(contacts=[{"contact_id": f"W{page}", "contact_name": f"Walk-in {page}", "status": "active"}],
+                          page_context={"has_more_page": True})
             return ok(contacts=[{"contact_id": "C1", "contact_name": "Acme Trading Pvt Ltd", "gst_no": "27AABCA4321K1ZW", "status": "active",
                                  "gst_treatment": "business_gst"}, *self.customers], page_context={"has_more_page": False})
         if p == "/contacts":
@@ -363,6 +367,22 @@ def test_sync_masters(c, admin, staff, org, zoho):
     c.post(f"/api/orgs/{o}/zoho/sync", headers=admin)
     deps = {d["name"]: d for d in c.get(f"/api/admin/orgs/{o}/deposit-accounts", headers=admin).json()}
     assert deps["Petty Cash"]["external_account_id"] == "A5"
+
+
+def test_sync_skips_a_customer_list_too_big_to_read(c, admin, org, zoho):
+    """A POS org's walk-in customers must not stop the bank accounts and ledgers from syncing."""
+    o = org["org"]
+    zoho.endless_customers = True
+    try:
+        r = c.post(f"/api/orgs/{o}/zoho/sync", headers=admin)
+    finally:
+        zoho.endless_customers = False
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["customers"]["skipped"] and "not read" in out["customers"]["note"]
+    assert out["bank_accounts"]["bank_accounts"] == 1 and out["accounts"]["accounts"] == 8
+    deps = {d["name"]: d for d in c.get(f"/api/admin/orgs/{o}/deposit-accounts", headers=admin).json()}
+    assert deps["HDFC Bank"]["external_account_id"] == "B1"
 
 
 def wait(c, h, url):
