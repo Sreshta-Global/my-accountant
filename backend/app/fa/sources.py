@@ -9,6 +9,7 @@ Each source gives rows of the same shape, which wait in an FaImport until the us
 from __future__ import annotations
 
 import io
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -127,12 +128,27 @@ def number(rows: list[dict]) -> list[dict]:
 
 
 # ---- Excel -----------------------------------------------------------------------------------------
-COLUMNS = [("asset_no", "Asset no"), ("name", "Description"), ("cls", "Asset class"), ("it_block", "Income Tax block"),
-           ("vendor", "Vendor"), ("bill_no", "Bill no"), ("bill_date", "Bill date"), ("put_to_use", "Put to use on"),
-           ("unit_cost", "Unit cost"), ("units", "Units"), ("cost", "Cost"), ("ledger_name", "Ledger"), ("opening_as_at", "Depreciation to date as at"),
-           ("opening_acc_dep", "Accumulated depreciation to that date"), ("life", "Useful life (years)"), ("residual", "Residual value %"),
-           ("rate", "Rate %"), ("disposal_date", "Sold / discarded on"), ("sale_value", "Sale value"), ("note", "Notes")]
-REQUIRED = ("name", "cls", "bill_date", "cost")
+# the template, in the order of the firm's own register; then what the app also understands
+COLUMNS = [("sl_no", "Sl no"), ("fy", "Financial year"), ("name", "Asset"), ("detail", "Description / bill no"),
+           ("vendor", "Vendor"), ("cls", "Category"), ("put_to_use", "Put to use"), ("unit_cost", "Unit cost"),
+           ("units", "Units"), ("cost", "Total cost"),
+           ("bill_date", "Bill date"), ("it_block", "Income Tax block"), ("opening_as_at", "Depreciation to date as at"),
+           ("opening_acc_dep", "Accumulated depreciation to that date"), ("life", "Useful life (years)"),
+           ("residual", "Residual value %"), ("rate", "Rate %"), ("disposal_date", "Sold / discarded on"),
+           ("sale_value", "Sale value"), ("ledger_name", "Ledger"), ("asset_no", "Asset no"), ("note", "Notes")]
+LABEL = dict(COLUMNS)
+# other headings meaning the same (the firm's register, the app's earlier template)
+ALIASES = {"asset ledger": "name", "descrpition": "detail", "description": "detail", "bill no": "detail",
+           "asset class": "cls", "category": "cls", "put to use on": "put_to_use", "cost": "cost", "total cost": "cost",
+           "finacial year": "fy", "revised rates": "rate_now", "revised rate": "rate_now", "deletion": "deletion",
+           "addition": "addition"}
+REQUIRED = ("name", "cls", "cost")
+YEAR_DEP = re.compile(r"^depreciation\s*[-–]?\s*(\d{4})\s*[-–/]\s*(\d{2,4})$")
+YEAR_WDV = re.compile(r"^wdv as on (\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})$")
+CLASS_WORDS = [(r"comput|laptop|desktop|server|printer.*comput", "ppe_computers"), (r"furnit|fixture|interior", "ppe_furniture"),
+               (r"office equip|equipment|electric|appliance", "ppe_office"), (r"vehic|vechic|car\b|motor|bike", "ppe_vehicles"),
+               (r"plant|machin", "ppe_plant"), (r"build|premises", "ppe_building"), (r"\bland\b", "ppe_land"),
+               (r"software", "int_software"), (r"goodwill", "int_goodwill"), (r"trademark|brand", "int_brands")]
 
 
 def template() -> bytes:
@@ -148,7 +164,8 @@ def template() -> bytes:
         c.font = Font(bold=True)
         c.fill = PatternFill("solid", fgColor="E8EEF7")
         ws.column_dimensions[c.column_letter].width = max(14, len(h) + 2)
-    ws.column_dimensions["B"].width = 36
+    ws.column_dimensions["C"].width = 30
+    ws.column_dimensions["D"].width = 30
     lists = wb.create_sheet("Lists")
     lists["A1"], lists["B1"] = "Asset classes", "Income Tax blocks"
     for i, c in enumerate(CLASSES, 2):
@@ -159,15 +176,18 @@ def template() -> bytes:
     dv2 = DataValidation(type="list", formula1=f"=Lists!$B$2:$B${len(IT_BLOCKS) + 1}", allow_blank=True)
     ws.add_data_validation(dv)
     ws.add_data_validation(dv2)
-    dv.add("C2:C2000")
-    dv2.add("D2:D2000")
+    dv.add("F2:F2000")
+    dv2.add("L2:L2000")
     notes = wb.create_sheet("How to fill")
     for i, t in enumerate([
-        "One row per asset. Description, asset class, bill date and cost are needed; the rest is optional.",
-        "Put to use on: leave blank if the same as the bill date. Depreciation runs from this date.",
+        "One row per asset, in the same layout as your own register. Asset, category, put to use and total cost are "
+        "needed; the rest is optional.",
+        "Total cost: or give the unit cost and the units and leave it blank.",
+        "Bill date: leave blank if the same as put to use. Depreciation runs from the put-to-use date.",
+        "You can also upload your existing register as it is: columns such as 'Depreciation-2024-25' and 'WDV as on "
+        "31/03/2025' are read, and each past year's depreciation is kept as in your sheet.",
         "For assets bought in earlier years, give the accumulated depreciation and the date it is worked out to "
         "(usually the last day of last year); otherwise the app works it out from the dates and the rates.",
-        "Cost is the total; or give the unit cost and the number of units and leave Cost blank.",
         "Useful life, residual value and rate: only where this asset differs from its class.",
         "Income Tax block: leave blank to use the class's usual block.",
         "Dates as DD-MM-YYYY or Excel dates.",
@@ -208,34 +228,88 @@ def _match(label: str, options: dict[str, str]) -> str | None:
     return None
 
 
-def read_excel(data: bytes) -> list[dict]:
+def _class_of(v) -> str | None:
+    if v in (None, ""):
+        return None
+    c = _match(str(v), CLASS_LABELS)
+    if c:
+        return c
+    t = str(v).lower()
+    return next((code for pat, code in CLASS_WORDS if re.search(pat, t)), None)
+
+
+def _num_or_none(v):
+    if v in (None, ""):
+        return None
+    try:
+        return D(str(v).replace(",", "").strip())
+    except InvalidOperation:
+        return "bad"
+
+
+def read_excel(data: bytes, before: date | None = None) -> list[dict]:
+    """Rows of the template, or of the firm's own register in the same layout. Each past year's depreciation in the
+    sheet (years ending before `before`, the start of the year being prepared) is kept with the asset as in the sheet."""
     from openpyxl import load_workbook
 
     wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
-    ws = wb["Assets"] if "Assets" in wb.sheetnames else wb.worksheets[0]
+    names = [n for n in wb.sheetnames if n.lower() in ("assets", "far", "fixed asset register")]
+    ws = wb[names[0]] if names else wb.worksheets[0]
     values = list(ws.iter_rows(values_only=True))
-    want = {tbmod.name_key(h): k for k, h in COLUMNS}
-    hdr_at, cols = None, {}
+    want = {tbmod.name_key(h): k for k, h in COLUMNS} | ALIASES
+    hdr_at, cols, years = None, {}, {}
     for i, row in enumerate(values[:15]):
-        got = {want[tbmod.name_key(str(v))]: j for j, v in enumerate(row) if v is not None and tbmod.name_key(str(v)) in want}
-        if "name" in got and "cost" in got:
-            hdr_at, cols = i, got
+        got, yrs, seen_cost = {}, {}, False
+        for j, v in enumerate(row):
+            if v is None:
+                continue
+            k = tbmod.name_key(str(v))
+            m = YEAR_DEP.match(k)
+            if m:
+                y2 = int(m.group(2)) if len(m.group(2)) == 4 else int(m.group(1)[:2] + m.group(2))
+                yrs.setdefault(date(y2, 3, 31), {})["dep"] = j
+                continue
+            m = YEAR_WDV.match(k)
+            if m:
+                try:
+                    yrs.setdefault(date(int(m.group(3)), int(m.group(2)), int(m.group(1))), {})["wdv"] = j
+                except ValueError:
+                    pass
+                continue
+            if k == "rate":  # the firm's register: the rate before Total cost is per unit, the one after is the rate
+                key = "rate_first" if seen_cost else "unit_cost"
+            else:
+                key = want.get(k)
+            if key == "cost":
+                seen_cost = True
+            if key == "detail" and "detail" in got:
+                continue
+            if key and key not in got:
+                got[key] = j
+        if "name" not in got and "detail" in got:  # the app's first template: Description was the asset
+            got["name"] = got.pop("detail")
+        if "name" in got and ("cost" in got or "unit_cost" in got):
+            hdr_at, cols, years = i, got, yrs
             break
     if hdr_at is None:
-        raise ValueError("The sheet doesn't have the template's headings (Description, Asset class, Bill date, Cost). "
-                         "Download the template and fill it in.")
+        raise ValueError("The sheet doesn't have the template's headings (Asset, Category, Put to use, Total cost). "
+                         "Download the template, or use your register with those headings.")
     rows = []
     for n, row in enumerate(values[hdr_at + 1:], hdr_at + 2):
         get = {k: (row[j] if j < len(row) else None) for k, j in cols.items()}
-        if all(v in (None, "") for v in get.values()):
-            continue
+        if all(get.get(k) in (None, "") for k in ("name", "cls", "detail", "vendor")):
+            continue  # blank, or a totals row
         r = {"kind": "asset", "keep": True, "line_no": n, "problems": []}
-        for k in ("asset_no", "name", "vendor", "bill_no", "ledger_name", "note"):
-            r[k] = str(get.get(k)).strip() if get.get(k) not in (None, "") else None
-        cls = _match(str(get.get("cls") or ""), CLASS_LABELS)
+        for k in ("asset_no", "name", "vendor", "ledger_name", "note"):
+            r[k] = " ".join(str(get.get(k)).split()) if get.get(k) not in (None, "") else None
+        detail = " ".join(str(get["detail"]).split()) if get.get("detail") not in (None, "") else None
+        r["bill_no"] = detail[:80] if detail else None
+        if detail and len(detail) > 80:
+            r["note"] = "; ".join(x for x in (r.get("note"), detail) if x)
+        cls = _class_of(get.get("cls"))
         r["cls"] = cls
         if get.get("cls") and not cls:
-            r["problems"].append(f"Asset class '{get['cls']}' is not one of the template's classes")
+            r["problems"].append(f"Category '{get['cls']}' is not one the app knows; pick the class")
         blk = get.get("it_block")
         r["it_block"] = _match(str(blk), IT_BLOCKS) if blk else None
         if blk and not r["it_block"]:
@@ -246,25 +320,47 @@ def read_excel(data: bytes) -> list[dict]:
                 r[k] = v.isoformat() if v else None
             except ValueError:
                 r[k] = None
-                r["problems"].append(f"{dict(COLUMNS)[k]} '{get.get(k)}' is not a date")
-        for k in ("unit_cost", "units", "cost", "opening_acc_dep", "life", "residual", "rate", "sale_value"):
-            v = get.get(k)
-            if v in (None, ""):
+                r["problems"].append(f"{LABEL[k]} '{get.get(k)}' is not a date")
+        for k in ("unit_cost", "units", "cost", "opening_acc_dep", "life", "residual", "rate", "rate_now", "sale_value", "deletion"):
+            v = _num_or_none(get.get(k))
+            if v == "bad":
                 r[k] = None
-                continue
-            try:
-                r[k] = str(D(str(v).replace(",", "")))
-            except InvalidOperation:
-                r[k] = None
-                r["problems"].append(f"{dict(COLUMNS)[k]} '{v}' is not a number")
+                r["problems"].append(f"{LABEL.get(k, k)} '{get.get(k)}' is not a number")
+            else:
+                r[k] = str(v) if v is not None else None
+        if r.get("rate_now") and not r.get("rate"):  # the firm's register gives rates as fractions (0.4 = 40%)
+            v = D(r["rate_now"])
+            r["rate_sheet"] = str(v * 100 if v <= 1 else v)
+        r.pop("rate_now", None)
+        if r.get("rate") and D(r["rate"]) <= 1:
+            r["rate"] = str(D(r["rate"]) * 100)
+        r["bill_date"] = r["bill_date"] or r["put_to_use"]
         r["put_to_use"] = r["put_to_use"] or r["bill_date"]
         if not r.get("cost") and r.get("unit_cost"):  # cost = unit cost x units, as in a register kept by quantity
             r["cost"] = str((D(r["unit_cost"]) * D(r.get("units") or 1)).quantize(D("0.01")))
-        for k in REQUIRED:
-            if not r.get(k) and not any(dict(COLUMNS)[k] in p for p in r["problems"]):
-                r["problems"].append(f"{dict(COLUMNS)[k]} is missing")
+        if r.get("deletion") and D(r["deletion"]) != 0 and not r.get("disposal_date"):
+            r["note"] = "; ".join(x for x in (r.get("note"), f"The sheet shows a deletion of {abs(D(r['deletion'])):,.2f}; "
+                                              "give the date it was sold or discarded") if x)
+        r.pop("deletion", None)
+        # each past year's depreciation, as in the sheet
+        hist = {}
+        for ye, c in sorted(years.items()):
+            if before and ye >= before:
+                continue
+            dv = _num_or_none(row[c["dep"]]) if "dep" in c and c["dep"] < len(row) else None
+            wv = _num_or_none(row[c["wdv"]]) if "wdv" in c and c["wdv"] < len(row) else None
+            if dv not in (None, "bad") or wv not in (None, "bad"):
+                hist[ye.isoformat()] = {"dep": str(dv) if dv not in (None, "bad") else None,
+                                        "wdv": str(wv) if wv not in (None, "bad") else None}
+        if hist:
+            r["years"] = hist
+        for k in ("name", "cls", "cost"):
+            if not r.get(k) and not any(LABEL[k] in p or "Category" in p for p in r["problems"]):
+                r["problems"].append(f"{LABEL[k]} is missing")
+        if not r.get("bill_date"):
+            r["problems"].append("Put to use (or the bill date) is missing")
         if r.get("cost") and D(r["cost"]) <= 0:
-            r["problems"].append("Cost must be more than zero")
+            r["problems"].append("Total cost must be more than zero")
         if r.get("opening_acc_dep") and not r.get("opening_as_at"):
             r["problems"].append("Give the date the accumulated depreciation is worked out to")
         if r.get("opening_acc_dep") and r.get("cost") and D(r["opening_acc_dep"]) > D(r["cost"]):

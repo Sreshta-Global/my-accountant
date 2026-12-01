@@ -139,9 +139,18 @@ def book_history(a: dict, ys: date, ye: date, rates: Rates, method: str) -> list
         dep = r2(max(dep, Z))
         if o.get("dep") not in (None, ""):
             dep = r2(D(str(o["dep"])))
-            row["note"] = "depreciation as per books" if not row["note"] else "opening and depreciation as per books"
+            if o.get("src") == "sheet":
+                row["note"] = "as per uploaded register"
+            else:
+                row["note"] = "depreciation as per books" if not row["note"] else "opening and depreciation as per books"
         row["dep"] = dep
         acc = acc + dep
+        if o.get("wdv") not in (None, "") and not (gone and s <= gone <= e):
+            # the uploaded register's WDV for the year (it may carry a write-down the sheet shows as a deletion)
+            w = r2(D(str(o["wdv"])))
+            if abs((cost - acc) - w) > 1:
+                acc = cost - w
+                row["note"] = "as per uploaded register (WDV)"
         if gone and s <= gone <= e:
             row["ded"] = cost
             row["dep_out"] = acc
