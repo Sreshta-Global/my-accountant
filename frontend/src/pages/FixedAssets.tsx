@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Plus, RefreshCw, Settings2, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Download, FileSpreadsheet, Plus, RefreshCw, Settings2, Trash2, X } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { FileDrop } from '@/components/FileDrop'
 import { Badge } from '@/components/ui/badge'
@@ -38,6 +38,7 @@ type Far = { scope: { org_id: number; client_id: number; period_from: string; pe
   total: Record<string, string>; it: { rebuilt: boolean; from: string; blocks: Block[] }; gain: string
   outside_year: { id: number; asset_no: string; name: string; cls: string; bill_date: string; disposal_date: string | null; cost: string }[]
   checks: Check[]; pending: Pending | null; zoho_linked: boolean; sources: Record<string, number>; zoho_from: string; zoho_to: string
+  books_years: { at: string; years: Record<string, { cost: string; acc_dep: string; wdv: string }> } | null
   history: { years: { from: string; to: string; label: string }[]; assets: Record<string, Record<string, { cost: string; dep: string; wdv: string; add: string; ded: string }>>
     rates: Record<string, { first: string | null; now: string | null }> } }
 
@@ -80,8 +81,7 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
   const [confirm, setConfirm] = useState<{ check: Check; action: string } | null>(null)
   const [view, setView] = useState<'book' | 'years' | 'it'>('years')
   const [dropSource, setDropSource] = useState<string | null>(null)
-  const [zFrom, setZFrom] = useState('')
-  const [zTo, setZTo] = useState('')
+  const [zoho, setZoho] = useState(false)
   const refresh = () => { qc.invalidateQueries({ queryKey: ['far', oid] }); qc.invalidateQueries({ queryKey: ['fs-set'] }) }
   if (error) return <p className="text-sm text-danger">{(error as Error).message}</p>
   if (!f) return <p className="text-sm text-muted-foreground">Loading…</p>
@@ -94,14 +94,8 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        {edit && f.zoho_linked && <div className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs">
-          <span className="text-muted-foreground">Zoho from</span>
-          <Input type="date" value={zFrom || f.zoho_from} onChange={(e) => setZFrom(e.target.value)} className="h-7 w-36 text-xs" />
-          <span className="text-muted-foreground">to</span>
-          <Input type="date" value={zTo || f.zoho_to} onChange={(e) => setZTo(e.target.value)} className="h-7 w-36 text-xs" />
-          <Button onClick={() => run('zoho', () => api(`${base}/zoho?${q}&start=${zFrom || f.zoho_from}&end=${zTo || f.zoho_to}`, { method: 'POST' }))} disabled={!!busy}>
-            <RefreshCw className={cn('h-4 w-4', busy === 'zoho' && 'animate-spin')} /> {busy === 'zoho' ? 'Reading Zoho…' : 'Read assets from Zoho'}</Button>
-        </div>}
+        {edit && f.zoho_linked && <Button onClick={() => setZoho(true)} disabled={!!busy}>
+          <RefreshCw className={cn('h-4 w-4', busy === 'zoho' && 'animate-spin')} /> {busy === 'zoho' ? 'Reading Zoho…' : 'Read assets from Zoho'}</Button>}
         {edit && <Button variant="outline" onClick={() => setEditing('new')}><Plus className="h-4 w-4" /> Add an asset</Button>}
         <Button variant="outline" onClick={() => download('/api/fa/template', 'fixed-asset-register-template.xlsx').catch((e) => setMsg(e.message))}>
           <Download className="h-4 w-4" /> Excel template</Button>
@@ -137,15 +131,20 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
         </Modal>
       )}
       <AssetLedgers f={f} edit={edit} base={base} q={q} onDone={refresh} />
-      <div className="flex gap-1">
+      <div className="flex flex-wrap items-center gap-1">
         {([['years', 'Year by year'], ['book', `Movement ${f.scope.period_to.slice(0, 4)}`], ['it', 'Income Tax blocks']] as const).map(([v, l]) => (
           <button key={v} onClick={() => setView(v)} className={cn('cursor-pointer rounded-md px-3 py-1 text-sm', view === v ? 'bg-primary text-primary-foreground' : 'bg-muted')}>{l}</button>
         ))}
+        {view === 'years' && edit && f.zoho_linked && f.history.years.length > 0 && <Button size="sm" variant="outline" className="ml-auto" disabled={!!busy}
+          onClick={() => run('books', () => api(`${base}/books-years?${q}`, { method: 'POST' }))}>
+          <RefreshCw className={cn('h-3.5 w-3.5', busy === 'books' && 'animate-spin')} /> {busy === 'books' ? 'Reading Zoho TB…' : 'Compare WDV with Zoho TB'}</Button>}
       </div>
       {view === 'years' && <YearByYear f={f} clsLabel={clsLabel} edit={edit} onEdit={setEditing} />}
       {view === 'book' && <Register f={f} clsLabel={clsLabel} edit={edit} onEdit={setEditing} />}
       {view === 'it' && <ItChart f={f} />}
-      {f.pending && <PendingModal f={f} p={f.pending} onDone={refresh} />}
+      {zoho && <ZohoModal f={f} onClose={() => setZoho(false)} onGo={(qs) => { setZoho(false); run('zoho', () => api(`${base}/zoho?${q}&${qs}`, { method: 'POST' })) }} />}
+      {f.pending && <PendingModal f={f} p={f.pending} onDone={(kept) => { const z = kept && f.pending?.source === 'zoho'; refresh()
+        if (z) run('books', () => api(`${base}/books-years?${q}`, { method: 'POST' })) }} />}
       {editing && <AssetModal f={f} base={base} q={q} a={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); refresh() }} />}
       {rates && <RatesModal f={f} clientId={clientId} onClose={() => setRates(false)} onDone={() => { setRates(false); refresh() }} />}
       {confirm && (
@@ -173,6 +172,7 @@ function YearByYear({ f, clsLabel, edit, onEdit }: { f: Far; clsLabel: Record<st
   const pct = (v: string | null | undefined) => (v == null ? '' : `${Number(v)}%`)
   const list = [...all.map((r) => ({ id: String(r.id), no: r.asset_no, name: r.name, cls: r.cls, put: r.put_to_use, cost: r.cost, row: r as AssetRow | null })),
     ...gone.map((a) => ({ id: String(a.id), no: a.asset_no, name: a.name, cls: a.cls, put: a.bill_date, cost: a.cost, row: null }))]
+  const by = f.books_years
   const tot = (k: 'cost' | 'dep' | 'wdv', y: string) => list.reduce((s, a) => s + Number(f.history.assets[a.id]?.[y]?.[k] ?? 0), 0)
   return (
     <div className="overflow-x-auto rounded-lg border border-border">
@@ -203,6 +203,16 @@ function YearByYear({ f, clsLabel, edit, onEdit }: { f: Far; clsLabel: Record<st
             <td className="sticky left-0 bg-muted px-2 py-2" /><td className="sticky left-12 bg-muted px-2 py-2">Total</td><td colSpan={4} />
             {years.map((y) => <Fragment key={y.to}><td className={cn(num, 'border-l border-border')}>{n(tot('cost', y.to))}</td><td className={num}>{n(tot('dep', y.to))}</td><td className={num}>{n(tot('wdv', y.to))}</td></Fragment>)}
           </tr>
+          {by && <tr className="border-t border-border bg-muted/20">
+            <td className="sticky left-0 bg-card px-2 py-1.5" /><td className="sticky left-12 bg-card px-2 py-1.5 font-medium">As per Zoho TB</td><td colSpan={4} className="px-2 py-1.5 text-muted-foreground">read {new Date(by.at).toLocaleString('en-IN')}</td>
+            {years.map((y) => { const b = by.years[y.to]; return <Fragment key={y.to}><td className={cn(num, 'border-l border-border')}>{b ? n(b.cost) : ''}</td><td className={num} /><td className={num}>{b ? n(b.wdv) : ''}</td></Fragment> })}
+          </tr>}
+          {by && <tr className="border-t border-border font-semibold">
+            <td className="sticky left-0 bg-card px-2 py-1.5" /><td className="sticky left-12 bg-card px-2 py-1.5">Difference</td><td colSpan={4} />
+            {years.map((y) => { const b = by.years[y.to]; const dc = b ? tot('cost', y.to) - Number(b.cost) : 0; const dw = b ? tot('wdv', y.to) - Number(b.wdv) : 0
+              const red = (d: number) => (Math.abs(d) > 1 ? 'bg-danger/10 text-danger' : 'text-[oklch(0.42_0.12_150)]')
+              return <Fragment key={y.to}><td className={cn(num, 'border-l border-border', b && red(dc))}>{b ? n(dc) : ''}</td><td className={num} /><td className={cn(num, b && red(dw))}>{b ? n(dw) : ''}</td></Fragment> })}
+          </tr>}
         </tbody>
       </table>
     </div>
@@ -291,8 +301,43 @@ function ItChart({ f }: { f: Far }) {
   )
 }
 
+// ---- before reading Zoho: from when, and on which method --------------------------------------------------------
+function ZohoModal({ f, onClose, onGo }: { f: Far; onClose: () => void; onGo: (qs: string) => void }) {
+  const empty = Object.values(f.sources ?? {}).reduce((s, x) => s + x, 0) === 0
+  const [mode, setMode] = useState<'inception' | 'date'>(empty ? 'inception' : 'date')
+  const [from, setFrom] = useState(f.zoho_from)
+  const [to, setTo] = useState(f.zoho_to)
+  const [method, setMethod] = useState(f.settings.book_method)
+  const qs = `mode=${mode}&end=${to}&method=${method}` + (mode === 'date' ? `&start=${from}` : '')
+  return (
+    <Modal title="Read assets from Zoho" onClose={onClose} actions={<>
+      <Button variant="outline" onClick={onClose}>Cancel</Button>
+      <Button onClick={() => onGo(qs)} disabled={!to || (mode === 'date' && !from)}>Read from Zoho</Button></>}>
+      <div className="space-y-3">
+        <div>
+          <p className="mb-1 font-medium">Read the asset ledgers</p>
+          <label className="flex items-start gap-2"><input type="radio" checked={mode === 'inception'} onChange={() => setMode('inception')} className="mt-1" />
+            <span>From inception<span className="block text-xs text-muted-foreground">Zoho gives at most 10 years, so anything older comes in as Zoho's opening balance.</span></span></label>
+          <label className="mt-1 flex items-start gap-2"><input type="radio" checked={mode === 'date'} onChange={() => setMode('date')} className="mt-1" />
+            <span>From a date<span className="block text-xs text-muted-foreground">{empty ? 'What the ledgers held the day before comes in as an opening line per ledger, with accumulated depreciation from the depreciation ledger.' : 'Only the assets bought in the period are added to the register.'}</span></span></label>
+          <div className="mt-2 flex flex-wrap items-center gap-2 pl-6 text-xs">
+            {mode === 'date' && <><span>From</span><Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="h-8 w-40 text-xs" /></>}
+            <span>To</span><Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="h-8 w-40 text-xs" />
+          </div>
+        </div>
+        <div>
+          <p className="mb-1 font-medium">Method of depreciation</p>
+          <Select value={method} onChange={(e) => setMethod(e.target.value as FaSettings['book_method'])}>
+            {Object.entries(METHOD).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select>
+        </div>
+        <p className="text-xs text-muted-foreground">Only the cost comes from Zoho: additions from bills, expenses and journals, and credits to an asset ledger for you to match to the asset sold. Depreciation and WDV are worked out for every year, and the WDV is then set against Zoho's trial balance at each year end.</p>
+      </div>
+    </Modal>
+  )
+}
+
 // ---- the pop-up after reading Zoho or a sheet ---------------------------------------------------------------
-function PendingModal({ f, p, onDone }: { f: Far; p: Pending; onDone: () => void }) {
+function PendingModal({ f, p, onDone }: { f: Far; p: Pending; onDone: (kept?: boolean) => void }) {
   const [rows, setRows] = useState(p.rows.map((r) => ({ ...r, dispose_of: null as number | null, sale_value: '' })))
   const [err, setErr] = useState('')
   const set = (k: number, patch: Partial<(typeof rows)[number]>) => setRows((rs) => rs.map((r) => (r.key === k ? { ...r, ...patch } : r)))
@@ -307,7 +352,7 @@ function PendingModal({ f, p, onDone }: { f: Far; p: Pending; onDone: () => void
     try {
       await api(`/api/fa-imports/${p.id}/keep`, { body: { rows: rows.map((r) => ({ key: r.key, keep: r.kind === 'credit' ? !!r.dispose_of : r.keep, cls: r.cls, name: r.name,
         put_to_use: r.put_to_use || null, dispose_of: r.dispose_of, sale_value: r.sale_value || null })) } })
-      onDone()
+      onDone(true)
     } catch (e: any) { setErr(e.message) }
   }
   const discard = async () => { try { await api(`/api/fa-imports/${p.id}`, { method: 'DELETE' }); onDone() } catch (e: any) { setErr(e.message) } }

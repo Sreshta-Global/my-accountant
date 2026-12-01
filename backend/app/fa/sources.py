@@ -66,17 +66,57 @@ def _lines(doc: dict, kind: str, account_id: str) -> list[dict]:
     return out
 
 
-def pull_zoho(z, ledgers: list[dict], start: date, end: date) -> tuple[list[dict], list[str]]:
+def _when(x: dict) -> str:
+    return (x.get("transaction_date") or x.get("date") or "")[:10]
+
+
+def _net(txns: list[dict]) -> Decimal:
+    return sum((_num(x.get("debit_amount") or x.get("debit")) - _num(x.get("credit_amount") or x.get("credit")) for x in txns), Z)
+
+
+def _older(z, account_id: str, start: date, got: list[dict]) -> list[dict]:
+    """The ledger's entries before `start`: Zoho usually sends the whole history whatever dates are asked for; when it
+    doesn't, ask once more for the years before."""
+    from app.zoho.client import ZohoError
+
+    old = [x for x in got if _when(x) and _when(x) < start.isoformat()]
+    if old:
+        return old
+    try:
+        more = _txns(z, account_id, date(start.year - 10, start.month, 1), start - timedelta(days=1))
+    except ZohoError:
+        return []
+    return [x for x in more if _when(x) and _when(x) < start.isoformat()]
+
+
+def pull_zoho(z, ledgers: list[dict], start: date, end: date, acc_dep: list[dict] | None = None,
+              opening: bool = False) -> tuple[list[dict], list[str]]:
     """ledgers: [{"name", "zoho_id", "sub"}] mapped to an asset class. Debits become assets (one per document line);
-    credits are listed so the user can say which asset was sold or written off."""
+    credits are listed so the user can say which asset was sold or written off.
+
+    opening: what the ledgers hold before `start` comes in as one line per ledger (its balance the day before), with
+    accumulated depreciation from the acc_dep ledgers' balance that day, shared by cost."""
     rows, notes = [], []
     skipped = 0
+    before = start - timedelta(days=1)
+    openings = []
     for lg in ledgers:
         if not lg.get("zoho_id"):
             notes.append(f"{lg['name']}: the app doesn't know this ledger's Zoho id; sync the Chart of Accounts first.")
             continue
-        for x in _txns(z, lg["zoho_id"], start, end):
-            when = (x.get("transaction_date") or x.get("date") or "")[:10]
+        got = _txns(z, lg["zoho_id"], start, end)
+        if opening:
+            old = _older(z, lg["zoho_id"], start, got)
+            bal = _net(old)
+            if bal > 0:
+                first = min(_when(x) for x in old)
+                openings.append({"cls": lg["sub"], "ledger_name": lg["name"], "bill_date": first, "put_to_use": first,
+                                 "kind": "asset", "name": f"{lg['name']}: balance at {before:%d-%b-%Y}", "cost": str(bal),
+                                 "keep": True, "opening_as_at": before.isoformat(), "vendor": None, "bill_no": None,
+                                 "source_ref": {"type": "balance", "id": f"{lg['zoho_id']}:{before.isoformat()}",
+                                                "account_id": lg["zoho_id"], "line": "0"}})
+        for x in got:
+            when = _when(x)
             if not when or not (start.isoformat() <= when <= end.isoformat()):
                 skipped += 1  # Zoho doesn't always apply the dates asked for; only the period's entries come in
                 continue
@@ -122,9 +162,28 @@ def pull_zoho(z, ledgers: list[dict], start: date, end: date) -> tuple[list[dict
                 rows.append({**base, "kind": "asset", "name": ln["description"] or (doc or {}).get("notes") or lg["name"],
                              "cost": str(cost), "keep": True, "note": note,
                              "source_ref": {**base["source_ref"], "line": ln["line"]}})
+    if openings:
+        dep = Z
+        for lg in acc_dep or []:
+            if lg.get("zoho_id"):
+                got = _txns(z, lg["zoho_id"], start, end)
+                dep -= _net(_older(z, lg["zoho_id"], start, got))  # a credit balance
+        total = sum((D(o["cost"]) for o in openings), Z)
+        left = dep
+        for i, o in enumerate(openings):
+            share = left if i == len(openings) - 1 else (dep * D(o["cost"]) / total).quantize(D("0.01"))
+            left -= share
+            o["opening_acc_dep"] = str(max(share, Z))
+            o["note"] = (f"What the ledger held on {before:%d-%b-%Y}, with accumulated depreciation of {max(share, Z):,.2f} "
+                         "from the depreciation ledger" + (" (shared over the classes by cost)" if len(openings) > 1 else "")
+                         + ". Split it into the actual assets if you can.")
+        if not acc_dep:
+            notes.append("No ledger is marked as accumulated depreciation under Asset ledgers, so the opening lines carry no "
+                         "depreciation to date.")
+        rows = openings + rows
     if skipped:
         notes.append(f"{skipped} entr{'ies' if skipped != 1 else 'y'} dated outside {start:%d-%b-%Y} to {end:%d-%b-%Y} "
-                     "left out.")
+                     "left out" + (" of the additions (those before are in the opening lines)." if openings else "."))
     return number(rows), notes
 
 

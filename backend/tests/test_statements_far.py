@@ -266,6 +266,33 @@ def test_zoho_pull_reads_document_lines():
     assert [r["bill_no"] for r in rows] == ["JV-4"] and "3 entries dated outside" in notes[-1]
 
 
+class FakeZohoDep(FakeZoho):
+    def get(self, path, **kw):
+        if path == "/chartofaccounts/transactions" and kw.get("account_id") == "AD":
+            return {"transactions": [
+                {"transaction_id": "J0", "transaction_type": "journal", "transaction_date": "2024-03-31", "credit_amount": 30000},
+                {"transaction_id": "J9", "transaction_type": "journal", "transaction_date": "2026-03-31", "credit_amount": 9000},
+            ], "page_context": {"has_more_page": False}}
+        return super().get(path, **kw)
+
+
+def test_zoho_pull_from_a_date_brings_the_balance_before_as_an_opening_line():
+    """Read from 01-Apr-2025 into an empty register: the 70,000 Zoho held before comes in as one line, with the 30,000
+    the depreciation ledger held that day; the year's bill and journal are additions."""
+    rows, notes = sources.pull_zoho(FakeZohoDep(), [{"name": "Computers", "zoho_id": "A9", "sub": "ppe_computers"}],
+                                    date(2025, 4, 1), date(2026, 3, 31),
+                                    acc_dep=[{"name": "Accumulated depreciation", "zoho_id": "AD", "sub": "ppe_acc_dep"}], opening=True)
+    op = rows[0]
+    assert op["name"] == "Computers: balance at 31-Mar-2025" and op["cost"] == "70000" and op["opening_acc_dep"] == "30000"
+    assert op["opening_as_at"] == "2025-03-31" and op["put_to_use"] == "2019-04-01"
+    assert [r["bill_no"] for r in rows[1:] if r["kind"] == "asset"] == ["DL/778", "DL/778", "JV-4"]
+    # the opening line is depreciated from its WDV of 40,000 (Income Tax, 40%)
+    a = {"id": 1, "name": op["name"], "cost": op["cost"], "acquired": date(2019, 4, 1), "cls": "ppe_computers",
+         "opening": {"as_at": op["opening_as_at"], "acc_dep": op["opening_acc_dep"]}}
+    y = book_year(a, *Y, Rates({}), "it")
+    assert y["open_dep"] == D(30000) and y["dep"] == D(16000)
+
+
 def test_far_on_its_own(c):
     """A year with no financial statements: the register still works; the asset ledgers are picked from the Chart of
     Accounts in the module itself."""
