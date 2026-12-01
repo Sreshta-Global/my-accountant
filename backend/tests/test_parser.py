@@ -117,3 +117,70 @@ def test_header_match_ignores_spaces_underscores_and_case(tmp_path):
     f.write_text("settled_date,AMOUNT RECEIVED,Transaction-ID\n01/04/2026,500,TX9\n")
     rows = parse_file(f, cfg("payment_statement"))
     assert [(r.date, r.amount, r.reference) for r in rows] == [(date(2026, 4, 1), Decimal("500.00"), "TX9")]
+
+
+def test_billing_workbook_with_a_sheet_per_month(tmp_path):
+    """Every visible sheet with the header is read; notes and hidden sheets are not. Column order differs by sheet."""
+    import openpyxl
+    from datetime import datetime
+
+    f = tmp_path / "daily_billing.xlsx"
+    wb = openpyxl.Workbook()
+    apr = wb.active
+    apr.title = "APR 2026"
+    apr.append(["Date of Receipt", "Customer Name", "Invoice Number/ Sales Order No.", "Invoice Amount/ Sales Order Amount",
+                "Cash", "UPI", "Card", "Total Received", "Date", "Amount"])
+    apr.append(["13-04-26", "A", "INV-1", 1000, None, 1000, None, 1000, datetime(2026, 4, 30), 5000])  # Date = cash deposit
+    apr.append(["14/04/2026", "B", "INV-2", 700, 200, None, 500, 700, None, None])
+    may = wb.create_sheet("May 2026")
+    may.append(["Invoice Details", None, "Amount Received"])  # a title row above the header
+    may.append(["Date of Receipt", "Invoice Number/ Sales Order No.", "Customer Name", "Invoice Amount/ Sales Order Amount", "UPI"])
+    may.append(["20-05-26", "INV-3", "C", 300, 300])
+    hidden = wb.create_sheet("Sheet2")
+    hidden.append(["Date of Receipt", "Invoice Number/ Sales Order No.", "UPI"])
+    hidden.append(["21-05-26", "INV-X", 999])
+    hidden.sheet_state = "hidden"
+    wb.create_sheet("Notes").append(["Cash deposited on Fridays"])
+    wb.save(f)
+    rows = parse_file(f, cfg("billing_sheet_modes"))
+    assert [(r.raw["Sheet"], r.date, r.reference, r.mode, r.amount) for r in rows] == [
+        ("APR 2026", date(2026, 4, 13), "INV-1", "UPI", Decimal("1000.00")),  # the receipt date, not the deposit date
+        ("APR 2026", date(2026, 4, 14), "INV-2", "Card", Decimal("500.00")),
+        ("APR 2026", date(2026, 4, 14), "INV-2", "Cash", Decimal("200.00")),
+        ("May 2026", date(2026, 5, 20), "INV-3", "UPI", Decimal("300.00")),
+    ]
+
+
+def test_day_first_dates_excel_read_month_first_are_swapped_back(tmp_path):
+    """09/04/2026 typed on an mm/dd computer is stored as 4 Sep; 13/04/2026 stays text. The text dates show the
+    sheet is April, so the 4 Sep cell is 9 Apr."""
+    import openpyxl
+    from datetime import datetime
+
+    f = tmp_path / "april.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Date", "Invoice No", "UPI"])
+    ws.append([datetime(2026, 9, 4), "INV-0", 100])  # really 9 Apr
+    ws.append([datetime(2026, 4, 1), "INV-00", 100])  # already in April: left alone
+    for d in range(13, 19):
+        ws.append([f"{d}/04/2026", f"INV-{d}", 100])
+    wb.save(f)
+    rows = parse_file(f, cfg("billing_sheet_modes"))
+    assert rows[0].date == date(2026, 4, 9) and rows[1].date == date(2026, 4, 1) and rows[2].date == date(2026, 4, 13)
+
+
+def test_named_sheet_is_the_only_one_read(tmp_path):
+    import openpyxl
+
+    f = tmp_path / "two.xlsx"
+    wb = openpyxl.Workbook()
+    wb.active.title = "A"
+    wb.active.append(["Date", "Invoice No", "UPI"])
+    wb.active.append(["01/04/2026", "INV-A", 10])
+    b = wb.create_sheet("B")
+    b.append(["Date", "Invoice No", "UPI"])
+    b.append(["02/04/2026", "INV-B", 20])
+    wb.save(f)
+    assert [r.reference for r in parse_file(f, {**cfg("billing_sheet_modes"), "sheet": "B"})] == ["INV-B"]
+    assert [r.reference for r in parse_file(f, cfg("billing_sheet_modes"))] == ["INV-A", "INV-B"]
