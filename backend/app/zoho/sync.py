@@ -13,12 +13,12 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ingest.vendors import clean_gstin
 from app.models import BankLine, BankOpenItem, BankSession, DepositAccount, LedgerAccount, Org, TdsTax, Vendor
-from app.zoho.client import ZohoClient, ZohoError
+from app.zoho.client import MAX_PAGES, TooManyRows, ZohoClient, ZohoError
 
 
 def nice_type(t: str | None) -> str | None:
@@ -131,7 +131,14 @@ def sync_vendors(db: Session, org: Org, z: ZohoClient) -> dict:
 def sync_customers(db: Session, org: Org, z: ZohoClient) -> dict:
     from app.models import Customer
 
-    rows = z.get_all("/contacts", "contacts", contact_type="customer")
+    try:
+        rows = z.get_all("/contacts", "contacts", contact_type="customer")
+    except TooManyRows:
+        # A retail / POS org can have tens of thousands of walk-in customers. Keep what is already here and let the
+        # rest of the sync (accounts, bank accounts, vendors, TDS) finish instead of failing it all.
+        return {"customers": db.scalar(select(func.count()).select_from(Customer).where(Customer.org_id == org.id)) or 0,
+                "added": 0, "deactivated": 0, "with_gstin": 0, "skipped": True,
+                "note": f"More than {MAX_PAGES * 200:,} customers in Zoho; the customer list was not read"}
     have = list(db.scalars(select(Customer).where(Customer.org_id == org.id)))
     by_ext = {c.external_contact_id: c for c in have if c.external_contact_id}
     by_name = {c.name: c for c in have}
