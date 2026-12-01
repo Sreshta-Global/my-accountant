@@ -26,7 +26,7 @@ type Block = { block: string; label: string; rate: string; open: string; add_ful
 type Check = { id: string; kind: 'cost' | 'open_dep' | 'close_dep' | 'dep'; what: string; far: string; books: string; diff: string; actions: string[]; hint: string }
 type ImportRow = { key: number; kind: 'asset' | 'credit'; name: string; cls: string | null; vendor: string | null; bill_no: string | null
   bill_date: string | null; put_to_use: string | null; cost: string | null; ledger_name?: string | null; note?: string | null; keep: boolean
-  problems: string[]; duplicate?: boolean; line_no?: number; opening_acc_dep?: string | null }
+  problems: string[]; duplicate?: boolean; overlap?: { id: number; asset_no: string; name: string; source: string } | null; line_no?: number; opening_acc_dep?: string | null }
 type Pending = { id: number; source: string; filename: string | null; rows: ImportRow[]; issues: string[] }
 type BookRateT = { cls: string; from: string; life: string | null; residual: string | null; rate?: string | null; own: boolean }
 type ItRateT = { block: string; from: string; rate: string; own: boolean }
@@ -37,7 +37,7 @@ type Far = { scope: { org_id: number; client_id: number; period_from: string; pe
   rates: { book: BookRateT[]; it: ItRateT[] }; classes_list: Opt[]; blocks_list: Opt[]; rows: AssetRow[]; classes: ClassTot[]
   total: Record<string, string>; it: { rebuilt: boolean; from: string; blocks: Block[] }; gain: string
   outside_year: { id: number; asset_no: string; name: string; cls: string; bill_date: string; disposal_date: string | null; cost: string }[]
-  checks: Check[]; pending: Pending | null; zoho_linked: boolean
+  checks: Check[]; pending: Pending | null; zoho_linked: boolean; sources: Record<string, number>
   history: { years: { from: string; to: string; label: string }[]; assets: Record<string, Record<string, { cost: string; dep: string; wdv: string; add: string; ded: string }>>
     rates: Record<string, { first: string | null; now: string | null }> } }
 
@@ -79,6 +79,7 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
   const [rates, setRates] = useState(false)
   const [confirm, setConfirm] = useState<{ check: Check; action: string } | null>(null)
   const [view, setView] = useState<'book' | 'years' | 'it'>('years')
+  const [dropSource, setDropSource] = useState<string | null>(null)
   const refresh = () => { qc.invalidateQueries({ queryKey: ['far', oid] }); qc.invalidateQueries({ queryKey: ['fs-set'] }) }
   if (error) return <p className="text-sm text-danger">{(error as Error).message}</p>
   if (!f) return <p className="text-sm text-muted-foreground">Loading…</p>
@@ -111,6 +112,22 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
         </div>
       )}
       {msg && <p className="text-sm text-danger">{msg}</p>}
+      {(f.sources?.zoho ?? 0) > 0 && (f.sources?.upload ?? 0) > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-[oklch(0.8_0.12_75)] bg-[oklch(0.97_0.04_85)] px-3 py-2 text-sm dark:bg-[oklch(0.3_0.05_75)]">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-[oklch(0.6_0.14_75)]" />
+          <span className="flex-1">The register holds {f.sources.zoho} asset{f.sources.zoho === 1 ? '' : 's'} read from Zoho and {f.sources.upload} from an uploaded sheet. If both cover the same assets, they are counted twice and the figures won't agree with your register.</span>
+          {edit && <><Button variant="outline" onClick={() => setDropSource('zoho')}>Remove the {f.sources.zoho} from Zoho</Button>
+            <Button variant="outline" onClick={() => setDropSource('upload')}>Remove the {f.sources.upload} from the sheet</Button></>}
+        </div>
+      )}
+      {dropSource && (
+        <Modal title="Remove these assets from the register?" onClose={() => setDropSource(null)} actions={<>
+          <Button variant="outline" onClick={() => setDropSource(null)}>Cancel</Button>
+          <Button variant="danger" onClick={() => { const src = dropSource; setDropSource(null)
+            run('drop', () => api(`${base}/assets?${q}&source=${src}`, { method: 'DELETE' })) }}>Yes, remove {f.sources[dropSource]}</Button></>}>
+          <p>All {f.sources[dropSource]} assets that came {dropSource === 'zoho' ? 'from Zoho' : 'from the uploaded sheet'} are taken out of the register, with any figures kept on them. Nothing in Zoho changes. You can read them in again later.</p>
+        </Modal>
+      )}
       <AssetLedgers f={f} edit={edit} base={base} q={q} onDone={refresh} />
       <BooksCheck f={f} edit={edit} busy={busy === 'books'} onCompare={() => run('books', () => api(`${base}/books?${q}`, { method: 'POST' }))}
         onAct={(check, action) => setConfirm({ check, action })} />
@@ -338,6 +355,7 @@ function PendingModal({ f, p, onDone }: { f: Far; p: Pending; onDone: () => void
               <td className="px-2 py-1.5">
                 {r.kind === 'asset' ? <Input value={r.name ?? ''} onChange={(e) => set(r.key, { name: e.target.value })} className="h-7 text-xs" /> : <span className="font-medium">Credit: {r.name}</span>}
                 {r.problems.map((t, i) => <div key={i} className="text-danger">{t}</div>)}
+                {r.overlap && <div className="text-[oklch(0.55_0.14_75)]">Looks like {r.overlap.asset_no} {r.overlap.name}, already in the register ({r.overlap.source === 'zoho' ? 'from Zoho' : r.overlap.source === 'upload' ? 'from a sheet' : 'added by hand'}).</div>}
                 {r.note && <div className="text-muted-foreground">{r.note}</div>}
                 {r.kind === 'credit' && (
                   <div className="mt-1 flex flex-wrap gap-2">

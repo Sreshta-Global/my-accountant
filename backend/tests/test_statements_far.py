@@ -280,6 +280,21 @@ def test_far_on_its_own(c):
     f = c.get(f"/api/orgs/{oid}/far{q}", headers=admin).json()
     p = next(r for r in f["rows"] if r["name"] == "Printer")
     assert p["add"] == "30000.00" and Decimal(p["dep"]) > 0
+    # the same printer comes again in an uploaded register: it starts unticked, so it isn't counted twice
+    src = f["sources"]
+    assert src["upload"] >= 1 and src["manual"] >= 1
+    up = c.post(f"/api/orgs/{oid}/far/upload{q}", headers=admin, files={"file": ("far.xlsx", _sheet([
+        {"Asset": "HP printer", "Category": "Office equipment", "Put to use": "12-05-2026", "Total cost": 30000.4},
+        {"Asset": "Chair", "Category": "Furniture & fixtures", "Put to use": "12-05-2026", "Total cost": 4000},
+    ]), "application/octet-stream")}).json()
+    pr, ch = up["rows"]
+    assert not pr["keep"] and pr["overlap"]["name"] == "Printer" and ch["keep"] and not ch.get("overlap")
+    assert "already in the register" in up["issues"][0]
+    c.delete(f"/api/fa-imports/{up['id']}", headers=admin)
+    # taking out everything from one source, after the person confirms it in the app
+    assert c.delete(f"/api/orgs/{oid}/far/assets{q}&source=manual", headers=staff).status_code == 403
+    assert c.delete(f"/api/orgs/{oid}/far/assets{q}&source=manual", headers=admin).json() == {"deleted": src["manual"]}
+    assert c.get(f"/api/orgs/{oid}/far{q}", headers=admin).json()["sources"] == {"upload": src["upload"]}
 
 
 def test_income_tax_only_asset_wise_matches_the_firms_register():

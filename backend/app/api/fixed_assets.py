@@ -179,8 +179,16 @@ def get_far(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
            "checks": _checks(sc, reg, lgs, books_from), "books_from": books_from,
            "books_at": snap.get("at") if snap and books_from == "zoho" else None,
            "ledgers": _ledger_choices(ctx, sc, lgs), "pending": _import_out(_pending(ctx, oid)),
-           "zoho_linked": _zoho_linked(ctx, oid)}
+           "zoho_linked": _zoho_linked(ctx, oid), "sources": _source_counts(reg["assets"])}
     return plain(out)
+
+
+def _source_counts(assets: list[dict]) -> dict:
+    out: dict[str, int] = {}
+    for a in assets:
+        k = a.get("source") or "manual"
+        out[k] = out.get(k, 0) + 1
+    return out
 
 
 def _zoho_linked(ctx: Ctx, oid: int) -> bool:
@@ -267,7 +275,49 @@ def _known_refs(ctx: Ctx, org_id: int) -> set[tuple]:
     return out
 
 
+SOURCE_LABEL = {"zoho": "Zoho", "upload": "an uploaded sheet", "manual": "added by hand"}
+
+
+def _mark_overlaps(ctx: Ctx, org_id: int, source: str, rows: list[dict], issues: list[str]) -> None:
+    """Rows that look like an asset already in the register from another source (same cost to the rupee, bought within
+    a year of each other) start unticked, so the same asset isn't counted twice when a register is uploaded after
+    reading Zoho, or the other way round."""
+    others = [a for a in ctx.db.scalars(select(FaAsset).where(FaAsset.org_id == org_id)) if (a.source or "manual") != source]
+    if not others:
+        return
+    used: set[int] = set()
+    n = 0
+    for r in rows:
+        if r.get("kind") != "asset" or r.get("duplicate"):
+            continue
+        try:
+            cost = D(str(r.get("cost") or 0))
+        except InvalidOperation:
+            continue
+        on = _d(r.get("put_to_use")) or _d(r.get("bill_date"))
+        best = None
+        for a in others:
+            if a.id in used or abs(D(a.cost) - cost) > 2:
+                continue
+            gap = abs(((a.put_to_use or a.bill_date) - on).days) if on and (a.put_to_use or a.bill_date) else 0
+            if gap <= 366 and (best is None or gap < best[0]):
+                best = (gap, a)
+        if best:
+            a = best[1]
+            used.add(a.id)
+            r["keep"] = False
+            r["overlap"] = {"id": a.id, "asset_no": a.asset_no, "name": a.name, "source": a.source or "manual"}
+            n += 1
+    if n:
+        src = " and ".join(sorted({SOURCE_LABEL.get(r["overlap"]["source"], r["overlap"]["source"]) for r in rows if r.get("overlap")}))
+        verb = "look like assets" if n != 1 else "looks like an asset"
+        issues.insert(0, f"{n} row{'s' if n != 1 else ''} {verb} already in the register (from {src}), so "
+                         f"{'they are' if n != 1 else 'it is'} left unticked and not counted twice. Tick a row only if it "
+                         "is a different asset.")
+
+
 def _new_import(ctx: Ctx, s: Scope, source: str, rows: list[dict], issues: list[str], filename: str | None = None) -> dict:
+    _mark_overlaps(ctx, s.org_id, source, rows, issues)
     for old in ctx.db.scalars(select(FaImport).where(FaImport.org_id == s.org_id, FaImport.status == "pending")):
         old.status = "discarded"
     i = FaImport(firm_id=s.firm_id, client_id=s.client_id, org_id=s.org_id, source=source, filename=filename, rows=rows,
@@ -530,6 +580,19 @@ def delete_asset(aid: int, ctx: Ctx = Depends(current_ctx)):
     audit(ctx.db, ctx.user, "fa.asset_delete", "fa_asset", a.id, client_id=a.client_id, org_id=a.org_id, before=_snap(a))
     ctx.db.delete(a)
     return {"ok": True}
+
+
+@router.delete("/orgs/{oid}/far/assets")
+def delete_assets_from(oid: int, f: date, t: date, source: str, ctx: Ctx = Depends(current_ctx)):
+    """Take out every asset that came from one source (say the ones read from Zoho, when the firm's own register was
+    uploaded as well). The person confirms this in the app first."""
+    s = _draft(ctx, oid, f, t)
+    gone = [a for a in ctx.db.scalars(select(FaAsset).where(FaAsset.org_id == s.org_id)) if (a.source or "manual") == source]
+    audit(ctx.db, ctx.user, "fa.assets_delete_source", "org", s.org_id, client_id=s.client_id, org_id=s.org_id,
+          before={"source": source, "assets": [_snap(a) for a in gone][:500]})
+    for a in gone:
+        ctx.db.delete(a)
+    return {"deleted": len(gone)}
 
 
 @router.delete("/fa-assets/{aid}/books/{year_end}")
