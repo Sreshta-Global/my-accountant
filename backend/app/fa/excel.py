@@ -10,7 +10,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
-from app.fa.rates import CLASS_LABELS, CLASSES
+from app.fa import engine
+from app.fa.rates import CLASS_LABELS, CLASSES, Rates
 from app.fs.excel import BOLD, NUM, TITLE, TOP, TOTAL, _a4, _hdr
 
 SMALL = Font(italic=True, size=9)
@@ -116,7 +117,7 @@ def _summary_sheet(ws, client: str, s, yr: dict) -> None:
     ws["A1"].font = TITLE
     ws["A2"] = f"Fixed assets by class, year ended {s.period_to:%d-%b-%Y}"
     ws["A2"].font = BOLD
-    hdr = ["Class", "Assets", "Cost at start", "Additions", "Deletions", "Cost at end", "Depreciation at start", "For the year",
+    hdr = ["Class", "Rate", "Cost at start", "Additions", "Deletions", "Cost at end", "Depreciation at start", "For the year",
            "On deletions", "Depreciation at end", "WDV at end", "WDV at start"]
     _hdr(ws, 4, hdr)
     for i in range(1, len(hdr) + 1):
@@ -125,7 +126,8 @@ def _summary_sheet(ws, client: str, s, yr: dict) -> None:
     r = 5
     for c in yr["classes"]:
         ws.cell(row=r, column=1, value=c["label"])
-        ws.cell(row=r, column=2, value=c["count"])
+        if c.get("rate") is not None:
+            _put(ws, r, 2, _rate_text(c["rate"]), fmt="0.00%")
         for ci, k in zip(range(3, 11), ("open_cost", "add", "ded", "close_cost", "open_dep", "dep", "dep_out", "close_dep")):
             _put(ws, r, ci, _n(c[k]))
         _put(ws, r, 11, f"=F{r}-J{r}")
@@ -224,12 +226,87 @@ def _rate_text(v):
     return None
 
 
+def _dep_formula(a: dict, y: dict, cost_ref: str, prev_ref: str | None, prev_wdv, rates: Rates, method: str):
+    """The year's depreciation as a formula on the asset's own cells, with what it comes to; None when the year's figure
+    can't be put as a plain formula (a figure brought in, the last year of the life, a change of life)."""
+    s, e = y["from"], y["to"]
+    use, gone = engine.in_use_from(a), engine.dt(a.get("disposal_date"))
+    if not use or use > e or (gone and s <= gone <= e):
+        return None
+    cost = Decimal(str(a["cost"]))
+    first = s <= use <= e
+    if not first and prev_ref is None:
+        return None
+    base, basev = (cost_ref, cost) if first else (prev_ref, Decimal(str(prev_wdv)))
+    p = engine.book_params(a, rates, s, method)
+    if method == "it":
+        if not p["rate"]:
+            return None
+        r = Decimal(p["rate"])
+        half = first and engine._days(use, e) < 180
+        f = f"={base}*{_pc(r)}" + ("*50%" if half else "")
+        return f"=ROUND({f[1:]},2)", engine.r2(basev * r / 100 / (2 if half else 1))
+    lo = max(s, use)
+    days, yd = engine._days(lo, e), engine._days(s, e)
+    part = f"*{days}/{yd}" if days != yd else ""
+    frac = Decimal(days) / Decimal(yd)
+    if method == "wdv":
+        if p["rate"] is not None:
+            r = Decimal(p["rate"]) / 100
+        elif p["life"] and Decimal(p.get("residual") or 0) > 0:  # the rate that leaves the residual value at the end of the life
+            r = Decimal(1) - Decimal(str(float(Decimal(p["residual"]) / 100) ** (1 / float(p["life"]))))
+        elif p["life"]:
+            r = Decimal(2) / Decimal(p["life"])
+        else:
+            return None
+        return f"=ROUND({base}*{r:.10f}{part},2)", engine.r2(basev * r * frac)
+    if p["rate"] is not None:
+        r = Decimal(p["rate"])
+        return f"=ROUND({cost_ref}*{_pc(r)}{part},2)", engine.r2(cost * r / 100 * frac)
+    if p["life"]:
+        keep = (100 - Decimal(p.get("residual") or 0)) / 100
+        life = Decimal(p["life"])
+        return (f"=ROUND({cost_ref}*{keep.normalize():f}/{life.normalize():f}{part},2)",
+                engine.r2(cost * keep / life * frac))
+    return None
+
+
+def _pc(r: Decimal) -> str:
+    return f"{r.normalize():f}%"
+
+
 def _years_sheet(ws, client: str, s, reg: dict) -> dict:
     """The register as the firm keeps it: one row per asset, and for every year its cost, the depreciation and the WDV
-    at the year end. Returns {year end ISO: {"cost": col, "dep": col, "wdv": col}} and the data rows."""
+    at the year end, the depreciation and WDV as formulas on the asset's own cells (rate x last year's WDV, half the rate
+    in the first year if used for less than 180 days, and so on). A year where an asset was written down or sold also
+    has a Deletion column. Returns {year end ISO: {"cost": col, "dep": col, "wdv": col}} and the data rows."""
     hist = reg["history"]
     years = hist["years"]
+    rates = Rates(reg["settings"])
+    method = reg["settings"].get("book_method", "slm")
     assets = sorted(reg["assets"], key=lambda a: (a["bill_date"], a["id"]))
+    hs = {a["id"]: hist["assets"].get(a["id"]) or hist["assets"].get(str(a["id"])) or {} for a in assets}
+    # what leaves each asset's WDV in a year other than the depreciation: a sale, or a write-down in the sheet
+    dele: dict[tuple, Decimal] = {}
+    for a in assets:
+        prev = None
+        for y in years:
+            k = y["to"].isoformat()
+            v = hs[a["id"]].get(k)
+            if not v:
+                prev = None
+                continue
+            pw = Decimal(str(prev["wdv"])) if prev else Decimal(0)
+            pc = Decimal(str(prev["cost"])) if prev else Decimal(0)
+            c = Decimal(str(v["cost"]))
+            if prev is None and engine.dt(a.get("opening", {}) and a["opening"].get("as_at")):
+                prev = v
+                continue  # brought in with its depreciation: the figures stay as they are
+            gap = pw + (c if c else pc) - pc - Decimal(str(v["dep"])) - Decimal(str(v["wdv"]))
+            if abs(gap) >= Decimal("0.01"):
+                dele[(a["id"], k)] = gap
+            prev = v
+    with_del = {k for (_, k) in dele}
     ws["A1"] = client
     ws["A1"].font = TITLE
     ws["A2"] = f"Fixed asset register up to {s.period_to:%d-%b-%Y} ({METHOD_LABEL.get(reg['settings'].get('book_method'), '')})"
@@ -241,8 +318,13 @@ def _years_sheet(ws, client: str, s, reg: dict) -> dict:
     for y in years:
         k = y["to"].isoformat()
         c0 = len(hdr) + 1
-        cols[k] = {"cost": c0, "dep": c0 + 1, "wdv": c0 + 2}
-        hdr += [f"Cost {y['label']}", f"Depreciation {y['label']}", f"WDV as on {y['to']:%d/%m/%Y}"]
+        cols[k] = {"cost": c0, "dep": c0 + 1}
+        hdr += [f"Cost {y['label']}", f"Depreciation {y['label']}"]
+        if k in with_del:
+            cols[k]["del"] = c0 + 2
+            hdr.append(f"Deletion {y['label']}")
+        cols[k]["wdv"] = len(hdr) + 1
+        hdr.append(f"WDV as on {y['to']:%d/%m/%Y}")
     hdr.append("Remarks")
     _hdr(ws, 4, hdr)
     for i in range(1, len(hdr) + 1):
@@ -251,8 +333,8 @@ def _years_sheet(ws, client: str, s, reg: dict) -> dict:
     ws.freeze_panes = "D5"
     r = 5
     first_row = r
-    for n, a in enumerate(assets, 1):
-        h = hist["assets"].get(a["id"]) or hist["assets"].get(str(a["id"])) or {}
+    for a in assets:
+        h = hs[a["id"]]
         if not h:
             continue
         acq = a["bill_date"]
@@ -267,35 +349,55 @@ def _years_sheet(ws, client: str, s, reg: dict) -> dict:
             ws.cell(row=r, column=7, value=a["put_to_use"]).number_format = "dd-mm-yyyy"
         units = float(a["units"]) if a.get("units") else 1
         _put(ws, r, 9, units, fmt="0.##")
-        _put(ws, r, 10, _n(a["cost"]))
-        _put(ws, r, 8, f"=J{r}/I{r}")
+        unit = _n(a["cost"]) / units if units else _n(a["cost"])
+        if abs(round(unit, 2) * units - _n(a["cost"])) < 0.005:
+            _put(ws, r, 8, round(unit, 2))
+            _put(ws, r, 10, f"=H{r}*I{r}")
+        else:
+            _put(ws, r, 10, _n(a["cost"]))
+            _put(ws, r, 8, f"=J{r}/I{r}")
         rt = (hist["rates"].get(a["id"]) or hist["rates"].get(str(a["id"])) or {})
         for ci, k in ((11, "first"), (12, "now")):
             v = _rate_text(rt.get(k))
             if v is not None:
                 _put(ws, r, ci, v, fmt="0.00%")
         prev = None
+        prev_v = None
         for y in years:
             k = y["to"].isoformat()
             v = h.get(k)
             c = cols[k]
             if not v:
-                prev = None
+                prev = prev_v = None
                 continue
-            _put(ws, r, c["cost"], _n(v["cost"]))
-            _put(ws, r, c["dep"], _n(v["dep"]))
-            C, Dp = get_column_letter(c["cost"]), get_column_letter(c["dep"])
-            if prev is None:
+            C, Dp, W = get_column_letter(c["cost"]), get_column_letter(c["dep"]), get_column_letter(c["wdv"])
+            cost_now = Decimal(str(v["cost"]))
+            _put(ws, r, c["cost"], f"=J{r}" if cost_now == Decimal(str(a["cost"])) else _n(cost_now))
+            fv = _dep_formula(a, y, f"J{r}", f"{get_column_letter(prev['wdv'])}{r}" if prev else None,
+                              prev_v["wdv"] if prev_v else None, rates, method)
+            dep = Decimal(str(v["dep"]))
+            if fv and abs(fv[1] - dep) < Decimal("0.01"):
+                _put(ws, r, c["dep"], fv[0])
+            else:
+                _put(ws, r, c["dep"], _n(dep))
+            gap = dele.get((a["id"], k))
+            if "del" in c and gap is not None:
+                _put(ws, r, c["del"], _n(gap))
+            brought_in = prev is None and a.get("opening") and a["opening"].get("as_at")
+            if brought_in:
                 _put(ws, r, c["wdv"], _n(v["wdv"]))
             else:
-                P, PC = get_column_letter(prev["wdv"]), get_column_letter(prev["cost"])
-                _put(ws, r, c["wdv"], f"=IF({C}{r}=0,0,{P}{r}+{C}{r}-{PC}{r}-{Dp}{r})")
-            prev = c
+                parts = f"{get_column_letter(prev['wdv'])}{r}+{C}{r}-{get_column_letter(prev['cost'])}{r}" if prev else f"{C}{r}"
+                dl = f"-{get_column_letter(c['del'])}{r}" if "del" in c else ""
+                _put(ws, r, c["wdv"], f"=IF({C}{r}=0,0,{parts}-{Dp}{r}{dl})")
+            prev, prev_v = c, v
         notes = []
         if a.get("disposal_date"):
             notes.append(f"Sold {a['disposal_date']:%d-%b-%Y} for {_n(a.get('sale_value')):,.2f}")
         if a.get("opening"):
             notes.append(f"Depreciation to {a['opening']['as_at']} brought in")
+        if any(ai == a["id"] for (ai, _) in dele) and not a.get("disposal_date"):
+            notes.append("Written down as in the uploaded register")
         ws.cell(row=r, column=len(hdr), value="; ".join(notes) or None)
         r += 1
     last = r - 1
@@ -303,7 +405,7 @@ def _years_sheet(ws, client: str, s, reg: dict) -> dict:
     for ci in [10] + [c for y in cols.values() for c in y.values()]:
         L = get_column_letter(ci)
         _put(ws, r, ci, f"=SUM({L}{first_row}:{L}{last})" if last >= first_row else 0, bold=True, border=TOTAL)
-    widths = [6, 9, 26, 22, 22, 18, 11, 12, 6, 13, 9, 9] + [13] * (3 * len(years)) + [28]
+    widths = [6, 9, 26, 22, 22, 18, 11, 12, 6, 13, 9, 9] + [13] * (len(hdr) - 13) + [28]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     for row in ws.iter_rows(min_row=5, max_row=r, min_col=3, max_col=5):

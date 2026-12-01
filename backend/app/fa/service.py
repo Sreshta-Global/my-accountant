@@ -42,6 +42,17 @@ def settings_of(c: Client) -> dict:
     return s
 
 
+def class_rate(cls: str, rates: Rates, on: date, method: str) -> Decimal | None:
+    """The class's rate of depreciation (%) in force on the date: the Income Tax block rate, the WDV rate, or for straight
+    line (100 - residual %) / life."""
+    p = engine.book_params({"cls": cls}, rates, on, method)
+    if p.get("rate") is not None:
+        return D(p["rate"])
+    if p.get("life"):
+        return engine.r2((100 - D(p.get("residual") or 0)) / D(p["life"]))
+    return None
+
+
 def year_register(assets: list[dict], ys: date, ye: date, settings: dict) -> dict:
     """Asset by asset, class by class and block by block, for ys..ye."""
     rates = Rates(settings)
@@ -60,7 +71,8 @@ def year_register(assets: list[dict], ys: date, ye: date, settings: dict) -> dic
         tot = {k: sum((r[k] for r in rs), Z) for k in MOVES}
         tot["nbv_open"] = tot["open_cost"] - tot["open_dep"]
         tot["nbv_close"] = tot["close_cost"] - tot["close_dep"]
-        classes.append({"cls": c, "label": CLASS_LABELS[c], "head": HEAD_OF[c], "count": len(rs), **tot})
+        classes.append({"cls": c, "label": CLASS_LABELS[c], "head": HEAD_OF[c], "count": len(rs), "rate": class_rate(c, rates, ys, method),
+                        **tot})
     total = {k: sum((c[k] for c in classes), Z) for k in (*MOVES, "nbv_open", "nbv_close")}
     it = engine.it_blocks(assets, ys, ye, rates, settings.get("it_opening"))
     for b in it["blocks"]:
