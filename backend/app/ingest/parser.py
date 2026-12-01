@@ -62,6 +62,11 @@ def _norm(s: Any) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip().lower()
 
 
+def _hkey(s: Any) -> str:
+    """Column names compared without spaces, underscores or punctuation: "SettlementDate" = "Settlement Date"."""
+    return re.sub(r"[^a-z0-9]", "", _norm(s))
+
+
 def read_table(path: Path, sheet: str | int | None = None) -> list[list[Any]]:
     suffix = path.suffix.lower()
     if suffix in (".xlsx", ".xlsm"):
@@ -171,15 +176,15 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
     if debit_credit:
         required.append(wanted(colmap.get("debit")) + wanted(colmap.get("credit")))
 
-    all_names = {_norm(n) for spec in list(colmap.values()) + list(amount_columns) for n in wanted(spec)}
+    all_names = {_hkey(n) for spec in list(colmap.values()) + list(amount_columns) for n in wanted(spec)}
     for r in (config.get("include_if") or []) + (config.get("exclude_if") or []):
-        all_names.add(_norm(r["column"]))
+        all_names.add(_hkey(r["column"]))
 
     # Header row = first row (in the first 30) that contains every required column.
     header_idx = None
-    req_norm = [[_norm(n) for n in wanted(spec)] for spec in required]
+    req_norm = [[_hkey(n) for n in wanted(spec)] for spec in required]
     for i, r in enumerate(rows[:30]):
-        cells = {_norm(c) for c in r}
+        cells = {_hkey(c) for c in r} - {""}
         if all(any(n in cells for n in alts) for alts in req_norm):
             header_idx = i
             break
@@ -190,12 +195,12 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
         )
     if config.get("multiline"):
         rows, header_idx = _fold_multiline(rows, header_idx, config["multiline"], colmap.get("date"), wanted)
-    header = [_norm(c) for c in rows[header_idx]]
+    header = [_hkey(c) for c in rows[header_idx]]
 
     def idx(spec) -> int | None:
         for n in wanted(spec):
-            if _norm(n) in header:
-                return header.index(_norm(n))
+            if _hkey(n) in header:
+                return header.index(_hkey(n))
         return None
 
     pos = {f: idx(colmap.get(f)) for f in FIELDS if colmap.get(f)}
@@ -273,9 +278,9 @@ def _fold_multiline(rows, header_idx, cfg: dict, date_spec, wanted) -> tuple[lis
     "Label: value" into extra columns named after the label (Reference#, Description, Payee...).
     """
     header = list(rows[header_idx])
-    hnorm = [_norm(c) for c in header]
-    col = next((hnorm.index(_norm(n)) for n in wanted(cfg.get("column")) if _norm(n) in hnorm), None)
-    dcol = next((hnorm.index(_norm(n)) for n in wanted(date_spec) if _norm(n) in hnorm), None)
+    hnorm = [_hkey(c) for c in header]
+    col = next((hnorm.index(_hkey(n)) for n in wanted(cfg.get("column")) if _hkey(n) in hnorm), None)
+    dcol = next((hnorm.index(_hkey(n)) for n in wanted(date_spec) if _hkey(n) in hnorm), None)
     if col is None or dcol is None:
         return rows, header_idx
     strip = re.compile(cfg["strip_regex"], re.I) if cfg.get("strip_regex") else None

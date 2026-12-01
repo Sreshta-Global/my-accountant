@@ -57,7 +57,8 @@ export function NewRecoPage() {
   const leftChoices = type === 'A' ? byKind('ledger').filter((p) => p.config.amount_columns) : byKind('ledger').filter((p) => !p.config.amount_columns)
   const left = prof.left ?? (leftChoices.find((p) => p.client_id) ?? leftChoices.find((p) => p.key === t.profileKey) ?? leftChoices[0])?.id
   const statementChoices = byKind('statement')
-  const right = prof.right ?? statementChoices[0]?.id
+  // A client's own layout first, else the UPI / card / gateway settlement layout (not the Zoho bank export).
+  const right = prof.right ?? (statementChoices.find((p) => p.client_id) ?? statementChoices.find((p) => p.key === 'payment_statement') ?? statementChoices[0])?.id
   const zoho = prof.zoho ?? byKind('zoho_invoices')[0]?.id
   const ruleChoices = [...rulesets].sort((a, b) => Number(!!b.client_id) - Number(!!a.client_id))
   const rules = prof.rules ?? (type === 'A' ? ruleChoices.find((r) => r.client_id) ?? ruleChoices.find((r) => r.key === t.rulesKey) : ruleChoices.find((r) => r.key === t.rulesKey))?.id
