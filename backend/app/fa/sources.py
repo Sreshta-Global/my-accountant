@@ -70,11 +70,16 @@ def pull_zoho(z, ledgers: list[dict], start: date, end: date) -> tuple[list[dict
     """ledgers: [{"name", "zoho_id", "sub"}] mapped to an asset class. Debits become assets (one per document line);
     credits are listed so the user can say which asset was sold or written off."""
     rows, notes = [], []
+    skipped = 0
     for lg in ledgers:
         if not lg.get("zoho_id"):
             notes.append(f"{lg['name']}: the app doesn't know this ledger's Zoho id; sync the Chart of Accounts first.")
             continue
         for x in _txns(z, lg["zoho_id"], start, end):
+            when = (x.get("transaction_date") or x.get("date") or "")[:10]
+            if not when or not (start.isoformat() <= when <= end.isoformat()):
+                skipped += 1  # Zoho doesn't always apply the dates asked for; only the period's entries come in
+                continue
             dr, cr = _num(x.get("debit_amount") or x.get("debit")), _num(x.get("credit_amount") or x.get("credit"))
             kind = (x.get("transaction_type") or x.get("type") or "").lower()
             tid = x.get("transaction_id") or x.get("entity_id")
@@ -117,6 +122,9 @@ def pull_zoho(z, ledgers: list[dict], start: date, end: date) -> tuple[list[dict
                 rows.append({**base, "kind": "asset", "name": ln["description"] or (doc or {}).get("notes") or lg["name"],
                              "cost": str(cost), "keep": True, "note": note,
                              "source_ref": {**base["source_ref"], "line": ln["line"]}})
+    if skipped:
+        notes.append(f"{skipped} entr{'ies' if skipped != 1 else 'y'} dated outside {start:%d-%b-%Y} to {end:%d-%b-%Y} "
+                     "left out.")
     return number(rows), notes
 
 
