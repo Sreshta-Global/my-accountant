@@ -179,7 +179,8 @@ def get_far(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
            "checks": _checks(sc, reg, lgs, books_from), "books_from": books_from,
            "books_at": snap.get("at") if snap and books_from == "zoho" else None,
            "ledgers": _ledger_choices(ctx, sc, lgs), "pending": _import_out(_pending(ctx, oid)),
-           "zoho_linked": _zoho_linked(ctx, oid), "sources": _source_counts(reg["assets"])}
+           "zoho_linked": _zoho_linked(ctx, oid), "sources": _source_counts(reg["assets"]),
+           "zoho_from": _zoho_from(ctx, sc.org_id, f), "zoho_to": t}
     return plain(out)
 
 
@@ -282,6 +283,8 @@ def _mark_overlaps(ctx: Ctx, org_id: int, source: str, rows: list[dict], issues:
     """Rows that look like an asset already in the register from another source (same cost to the rupee, bought within
     a year of each other) start unticked, so the same asset isn't counted twice when a register is uploaded after
     reading Zoho, or the other way round."""
+    if source == "upload":  # an uploaded register replaces the whole register when kept
+        return
     others = [a for a in ctx.db.scalars(select(FaAsset).where(FaAsset.org_id == org_id)) if (a.source or "manual") != source]
     if not others:
         return
@@ -329,8 +332,19 @@ def _new_import(ctx: Ctx, s: Scope, source: str, rows: list[dict], issues: list[
     return _import_out(i)
 
 
+def _zoho_from(ctx: Ctx, org_id: int, period_from: date) -> date:
+    """Where reading Zoho starts unless the person picks a date: the day after the financial year of the latest asset in
+    an uploaded register (the sheet covers everything up to then), else ten years back."""
+    last = max((max(d for d in (a.bill_date, a.put_to_use) if d)
+                for a in ctx.db.scalars(select(FaAsset).where(FaAsset.org_id == org_id, FaAsset.source == "upload"))), default=None)
+    if not last:
+        return _years_back(period_from, 9)
+    return date(last.year + (1 if last.month >= 4 else 0), 4, 1)
+
+
 @router.post("/orgs/{oid}/far/zoho")
-def far_from_zoho(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
+def far_from_zoho(oid: int, f: date, t: date, start: date | None = None, end: date | None = None, ctx: Ctx = Depends(current_ctx)):
+    """Only the cost of each asset comes from Zoho (bill, expense or journal line); its depreciation is worked out."""
     from app.zoho.client import ZohoError
     from app.zoho.connection import client_for, conn_for
 
@@ -342,9 +356,14 @@ def far_from_zoho(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
     if not lgs:
         raise HTTPException(400, "No ledger is set to an asset class yet. Pick the class of each fixed asset ledger under "
                                  "Asset ledgers first.")
-    start = _years_back(s.period_from, 9)
+    start = start or _zoho_from(ctx, s.org_id, s.period_from)
+    end = end or s.period_to
+    if end < start:
+        raise HTTPException(400, "The 'to' date is before the 'from' date")
+    if start < _years_back(end, 10):
+        raise HTTPException(400, "Zoho gives at most 10 years of a ledger's entries; pick a later 'from' date")
     try:
-        rows, notes = sources.pull_zoho(client_for(ctx.db, org.id), lgs, start, s.period_to)
+        rows, notes = sources.pull_zoho(client_for(ctx.db, org.id), lgs, start, end)
     except ZohoError as e:
         raise HTTPException(502, str(e)) from None
     known = _known_refs(ctx, s.org_id)
@@ -358,8 +377,8 @@ def far_from_zoho(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
     issues = list(notes)
     if dup:
         issues.append(f"{dup} entr{'ies are' if dup != 1 else 'y is'} already in the register and left out.")
-    issues.append(f"Read the fixed asset ledgers' entries from {start:%d-%b-%Y} to {s.period_to:%d-%b-%Y} "
-                  "(Zoho gives at most 10 years); anything older is in the Zoho opening balance.")
+    issues.append(f"Read the fixed asset ledgers' entries from {start:%d-%b-%Y} to {end:%d-%b-%Y}. Only the cost comes "
+                  "from Zoho; depreciation is worked out in the register.")
     return _new_import(ctx, s, "zoho", rows, issues)
 
 
@@ -424,6 +443,15 @@ def keep_import(iid: int, body: KeepIn, ctx: Ctx = Depends(current_ctx)):
     require(ctx, i.client_id, MOD, "prepare")
     by = {r["key"]: r for r in i.rows}
     made, disposed = [], []
+    replaced = []
+    if i.source == "upload":  # the uploaded register takes the place of everything in the register before it
+        replaced = list(ctx.db.scalars(select(FaAsset).where(FaAsset.org_id == i.org_id)))
+        if replaced:
+            audit(ctx.db, ctx.user, "fa.register_replace", "fa_import", i.id, client_id=i.client_id, org_id=i.org_id,
+                  before={"assets": [_snap(a) for a in replaced][:500]})
+        for a in replaced:
+            ctx.db.delete(a)
+        ctx.db.flush()
     no = None
     for k in body.rows:
         r = by.get(k.key)
@@ -478,7 +506,7 @@ def keep_import(iid: int, body: KeepIn, ctx: Ctx = Depends(current_ctx)):
     audit(ctx.db, ctx.user, "fa.import_keep", "fa_import", i.id, client_id=i.client_id, org_id=i.org_id,
           after={"assets": [{"no": a.asset_no, "name": a.name, "cost": str(a.cost), "class": a.cls} for a in made][:500],
                  "disposed": disposed})
-    return {"kept": len(made), "disposed": len(disposed)}
+    return {"kept": len(made), "disposed": len(disposed), "replaced": len(replaced)}
 
 
 @router.delete("/fa-imports/{iid}")

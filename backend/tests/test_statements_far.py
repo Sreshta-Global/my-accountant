@@ -175,7 +175,7 @@ def test_far_api(c):
     # nothing in the register until kept
     assert c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=admin).json()["rows"] == []
     k = c.post(f"/api/fa-imports/{up['id']}/keep", headers=admin, json={"rows": [{"key": r["key"], "keep": r["keep"]} for r in up["rows"]]})
-    assert k.json() == {"kept": 2, "disposed": 0}
+    assert k.json() == {"kept": 2, "disposed": 0, "replaced": 0}
     f = c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=admin).json()
     assert [r["asset_no"] for r in f["rows"]] == ["FA-0001", "FA-0002"]
     assert f["total"]["dep"] == "18047.40"  # 17,100 + 19,000 / 10 x 182 / 365
@@ -280,21 +280,24 @@ def test_far_on_its_own(c):
     f = c.get(f"/api/orgs/{oid}/far{q}", headers=admin).json()
     p = next(r for r in f["rows"] if r["name"] == "Printer")
     assert p["add"] == "30000.00" and Decimal(p["dep"]) > 0
-    # the same printer comes again in an uploaded register: it starts unticked, so it isn't counted twice
     src = f["sources"]
     assert src["upload"] >= 1 and src["manual"] >= 1
-    up = c.post(f"/api/orgs/{oid}/far/upload{q}", headers=admin, files={"file": ("far.xlsx", _sheet([
-        {"Asset": "HP printer", "Category": "Office equipment", "Put to use": "12-05-2026", "Total cost": 30000.4},
-        {"Asset": "Chair", "Category": "Furniture & fixtures", "Put to use": "12-05-2026", "Total cost": 4000},
-    ]), "application/octet-stream")}).json()
-    pr, ch = up["rows"]
-    assert not pr["keep"] and pr["overlap"]["name"] == "Printer" and ch["keep"] and not ch.get("overlap")
-    assert "already in the register" in up["issues"][0]
-    c.delete(f"/api/fa-imports/{up['id']}", headers=admin)
     # taking out everything from one source, after the person confirms it in the app
     assert c.delete(f"/api/orgs/{oid}/far/assets{q}&source=manual", headers=staff).status_code == 403
     assert c.delete(f"/api/orgs/{oid}/far/assets{q}&source=manual", headers=admin).json() == {"deleted": src["manual"]}
-    assert c.get(f"/api/orgs/{oid}/far{q}", headers=admin).json()["sources"] == {"upload": src["upload"]}
+    f = c.get(f"/api/orgs/{oid}/far{q}", headers=admin).json()
+    assert f["sources"] == {"upload": src["upload"]}
+    assert f["zoho_from"] == "2021-04-01"  # the day after the year of the latest asset in the uploaded register (2020-21)
+    # a new upload replaces the whole register
+    up = c.post(f"/api/orgs/{oid}/far/upload{q}", headers=admin, files={"file": ("far.xlsx", _sheet([
+        {"Asset": "HP printer", "Category": "Office equipment", "Put to use": "12-05-2026", "Total cost": 30000},
+        {"Asset": "Chair", "Category": "Furniture & fixtures", "Put to use": "12-05-2026", "Total cost": 4000},
+    ]), "application/octet-stream")}).json()
+    k = c.post(f"/api/fa-imports/{up['id']}/keep", headers=admin, json={"rows": [{"key": r["key"], "keep": r["keep"]} for r in up["rows"]]}).json()
+    assert k == {"kept": 2, "disposed": 0, "replaced": src["upload"]}
+    f = c.get(f"/api/orgs/{oid}/far{q}", headers=admin).json()
+    assert f["sources"] == {"upload": 2} and sorted(r["name"] for r in f["rows"]) == ["Chair", "HP printer"]
+    assert f["zoho_from"] == "2027-04-01"
 
 
 def test_income_tax_only_asset_wise_matches_the_firms_register():

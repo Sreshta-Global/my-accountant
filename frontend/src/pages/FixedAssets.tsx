@@ -37,7 +37,7 @@ type Far = { scope: { org_id: number; client_id: number; period_from: string; pe
   rates: { book: BookRateT[]; it: ItRateT[] }; classes_list: Opt[]; blocks_list: Opt[]; rows: AssetRow[]; classes: ClassTot[]
   total: Record<string, string>; it: { rebuilt: boolean; from: string; blocks: Block[] }; gain: string
   outside_year: { id: number; asset_no: string; name: string; cls: string; bill_date: string; disposal_date: string | null; cost: string }[]
-  checks: Check[]; pending: Pending | null; zoho_linked: boolean; sources: Record<string, number>
+  checks: Check[]; pending: Pending | null; zoho_linked: boolean; sources: Record<string, number>; zoho_from: string; zoho_to: string
   history: { years: { from: string; to: string; label: string }[]; assets: Record<string, Record<string, { cost: string; dep: string; wdv: string; add: string; ded: string }>>
     rates: Record<string, { first: string | null; now: string | null }> } }
 
@@ -80,6 +80,8 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
   const [confirm, setConfirm] = useState<{ check: Check; action: string } | null>(null)
   const [view, setView] = useState<'book' | 'years' | 'it'>('years')
   const [dropSource, setDropSource] = useState<string | null>(null)
+  const [zFrom, setZFrom] = useState('')
+  const [zTo, setZTo] = useState('')
   const refresh = () => { qc.invalidateQueries({ queryKey: ['far', oid] }); qc.invalidateQueries({ queryKey: ['fs-set'] }) }
   if (error) return <p className="text-sm text-danger">{(error as Error).message}</p>
   if (!f) return <p className="text-sm text-muted-foreground">Loading…</p>
@@ -92,8 +94,14 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        {edit && f.zoho_linked && <Button onClick={() => run('zoho', () => api(`${base}/zoho?${q}`, { method: 'POST' }))} disabled={!!busy}>
-          <RefreshCw className={cn('h-4 w-4', busy === 'zoho' && 'animate-spin')} /> {busy === 'zoho' ? 'Reading Zoho…' : 'Read assets from Zoho'}</Button>}
+        {edit && f.zoho_linked && <div className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs">
+          <span className="text-muted-foreground">Zoho from</span>
+          <Input type="date" value={zFrom || f.zoho_from} onChange={(e) => setZFrom(e.target.value)} className="h-7 w-36 text-xs" />
+          <span className="text-muted-foreground">to</span>
+          <Input type="date" value={zTo || f.zoho_to} onChange={(e) => setZTo(e.target.value)} className="h-7 w-36 text-xs" />
+          <Button onClick={() => run('zoho', () => api(`${base}/zoho?${q}&start=${zFrom || f.zoho_from}&end=${zTo || f.zoho_to}`, { method: 'POST' }))} disabled={!!busy}>
+            <RefreshCw className={cn('h-4 w-4', busy === 'zoho' && 'animate-spin')} /> {busy === 'zoho' ? 'Reading Zoho…' : 'Read assets from Zoho'}</Button>
+        </div>}
         {edit && <Button variant="outline" onClick={() => setEditing('new')}><Plus className="h-4 w-4" /> Add an asset</Button>}
         <Button variant="outline" onClick={() => download('/api/fa/template', 'fixed-asset-register-template.xlsx').catch((e) => setMsg(e.message))}>
           <Download className="h-4 w-4" /> Excel template</Button>
@@ -329,8 +337,12 @@ function PendingModal({ f, p, onDone }: { f: Far; p: Pending; onDone: () => void
   const set = (k: number, patch: Partial<(typeof rows)[number]>) => setRows((rs) => rs.map((r) => (r.key === k ? { ...r, ...patch } : r)))
   const existing = [...f.rows.map((r) => ({ id: r.id, label: `${r.asset_no} ${r.name}` })), ...f.outside_year.map((r) => ({ id: r.id, label: `${r.asset_no} ${r.name}` }))]
   const kept = rows.filter((r) => r.keep && r.kind === 'asset').length
+  const inRegister = Object.values(f.sources ?? {}).reduce((s, x) => s + x, 0)
+  const replaces = p.source === 'upload' && inRegister > 0
+  const [sure, setSure] = useState(false)
   const keep = async () => {
     setErr('')
+    if (replaces && !sure) { setSure(true); return }
     try {
       await api(`/api/fa-imports/${p.id}/keep`, { body: { rows: rows.map((r) => ({ key: r.key, keep: r.kind === 'credit' ? !!r.dispose_of : r.keep, cls: r.cls, name: r.name,
         put_to_use: r.put_to_use || null, dispose_of: r.dispose_of, sale_value: r.sale_value || null })) } })
@@ -341,7 +353,9 @@ function PendingModal({ f, p, onDone }: { f: Far; p: Pending; onDone: () => void
   return (
     <Modal wide title={`Check the assets read from ${p.source === 'zoho' ? 'Zoho' : p.filename ?? 'the sheet'}`} onClose={discard} actions={<>
       <Button variant="outline" onClick={discard}>Discard</Button>
-      <Button onClick={keep} disabled={!f.can_prepare}>Keep {kept} asset{kept === 1 ? '' : 's'}</Button></>}>
+      <Button onClick={keep} disabled={!f.can_prepare} variant={sure ? 'danger' : undefined}>{sure ? `Yes, replace the ${inRegister} with these ${kept}` : `Keep ${kept} asset${kept === 1 ? '' : 's'}`}</Button></>}>
+      {replaces && <p className={cn('mb-2 flex items-start gap-2 rounded-md px-2 py-1.5 text-sm', sure ? 'bg-danger/10 text-danger' : 'bg-muted')}><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+        Keeping this sheet replaces the whole register: the {inRegister} asset{inRegister === 1 ? '' : 's'} in it now (from Zoho, earlier sheets or added by hand) are taken out, with any figures kept on them.{sure ? ' Press the button again to go ahead.' : ''}</p>}
       {p.issues.map((t, i) => <p key={i} className="mb-1 flex items-start gap-2 text-xs"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[oklch(0.6_0.14_75)]" />{t}</p>)}
       <p className="mb-2 text-xs text-muted-foreground">Nothing is in the register until you keep it. Untick what isn't a fixed asset, fix the class or the date it was put to use, and for credits to an asset ledger pick the asset that was sold.</p>
       {err && <p className="mb-2 text-sm text-danger">{err}</p>}
