@@ -75,6 +75,8 @@ class Client(Base):
     entity_type: Mapped[str | None] = mapped_column(String(20))
     small_company: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # Sec 2(85): no cash flow needed
     fs_profile: Mapped[dict | None] = mapped_column(JSON)  # printed on the statements: id no., address, auditor, signatories
+    # fixed asset register: {"book_method": "slm"|"wdv", "book_rates": [...], "it_rates": [...], "it_opening": {"from", "wdv"}}
+    fa_settings: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     orgs: Mapped[list["Org"]] = relationship(back_populates="client", order_by="Org.id")
@@ -908,6 +910,60 @@ class FsAdjustment(Base):
     date: Mapped[dt.date] = mapped_column(Date)
     narration: Mapped[str] = mapped_column(Text)
     lines: Mapped[list] = mapped_column(JSON)  # [{"name","zoho_account_id","debit","credit"}]
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- Fixed asset register --------------------------------------------------------------
+class FaAsset(Base):
+    """One asset in a company's fixed asset register, from a Zoho bill / expense / journal line, an Excel upload or typed in.
+
+    Kept across years; each year's depreciation is worked out from it (app.fa.engine). overrides holds, per year end, the
+    books' figure the user chose to keep where the register's own figure differed."""
+
+    __tablename__ = "fa_assets"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    asset_no: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(300))
+    cls: Mapped[str] = mapped_column(String(30))  # a fixed asset sub-schedule of app.fs.catalog (ppe_computers, ...)
+    it_block: Mapped[str | None] = mapped_column(String(20))  # None: the class's usual block (app.fa.rates.CLASS_BLOCK)
+    vendor: Mapped[str | None] = mapped_column(String(200))
+    bill_no: Mapped[str | None] = mapped_column(String(80))
+    bill_date: Mapped[dt.date] = mapped_column(Date)
+    put_to_use: Mapped[dt.date | None] = mapped_column(Date)
+    cost: Mapped[Decimal] = mapped_column(Numeric(16, 2))
+    ledger_name: Mapped[str | None] = mapped_column(String(200))
+    source: Mapped[str] = mapped_column(String(10))  # zoho | tally | upload | manual
+    source_ref: Mapped[dict | None] = mapped_column(JSON)  # {"type", "id", "line", "account_id"} of the Zoho document
+    opening: Mapped[dict | None] = mapped_column(JSON)  # {"as_at", "acc_dep"} when brought in with depreciation to date
+    life: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))  # the asset's own useful life / residual % / rate, if any
+    residual: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    rate: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    disposal_date: Mapped[dt.date | None] = mapped_column(Date)
+    sale_value: Mapped[Decimal | None] = mapped_column(Numeric(16, 2))
+    overrides: Mapped[dict | None] = mapped_column(JSON)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class FaImport(Base):
+    """Assets read from Zoho or an uploaded sheet, waiting for the user to look at them (a pop-up) before they are kept."""
+
+    __tablename__ = "fa_imports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    source: Mapped[str] = mapped_column(String(10))
+    filename: Mapped[str | None] = mapped_column(String(255))
+    rows: Mapped[list] = mapped_column(JSON)
+    issues: Mapped[list | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(10), default="pending")  # pending | kept | discarded
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

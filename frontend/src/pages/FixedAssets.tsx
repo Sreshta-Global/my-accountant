@@ -1,0 +1,416 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Plus, RefreshCw, Settings2, Trash2, X } from 'lucide-react'
+import { Fragment, useState } from 'react'
+import { FileDrop } from '@/components/FileDrop'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input, Label, Select } from '@/components/ui/input'
+import { api, download } from '@/lib/api'
+import { cn, fmtDate } from '@/lib/utils'
+
+// ---- types ------------------------------------------------------------------------------------------
+type Opt = { value: string; label: string; block?: string }
+type AssetRow = { id: number; asset_no: string; name: string; cls: string; it_block: string; it_block_own: string | null; vendor: string | null
+  bill_no: string | null; bill_date: string; put_to_use: string | null; cost: string; ledger_name: string | null; source: string
+  opening: { as_at: string; acc_dep: string } | null; life_own: string | null; residual_own: string | null; rate_own: string | null
+  disposal_date: string | null; sale_value: string | null; note: string | null
+  open_cost: string; add: string; ded: string; close_cost: string; open_dep: string; dep: string; dep_out: string; close_dep: string
+  gain: string; sale: string; life: string | null; residual: string | null; rate: string | null; rebuilt: boolean
+  nbv_open: string; nbv_close: string; as_per_books: string | null }
+type ClassTot = { cls: string; label: string; head: string; count: number; open_cost: string; add: string; ded: string; close_cost: string
+  open_dep: string; dep: string; dep_out: string; close_dep: string; nbv_open: string; nbv_close: string }
+type Block = { block: string; label: string; rate: string; open: string; add_full: string; add_half: string; ded: string; before: string
+  dep_full: string; dep_half: string; dep: string; close: string; stcg: string; ceased: boolean }
+type Check = { id: string; kind: 'cost' | 'open_dep' | 'close_dep' | 'dep'; what: string; far: string; books: string; diff: string; actions: string[]; hint: string }
+type ImportRow = { key: number; kind: 'asset' | 'credit'; name: string; cls: string | null; vendor: string | null; bill_no: string | null
+  bill_date: string | null; put_to_use: string | null; cost: string | null; ledger_name?: string | null; note?: string | null; keep: boolean
+  problems: string[]; duplicate?: boolean; line_no?: number; opening_acc_dep?: string | null }
+type Pending = { id: number; source: string; filename: string | null; rows: ImportRow[]; issues: string[] }
+type BookRateT = { cls: string; from: string; life: string | null; residual: string | null; rate?: string | null; own: boolean }
+type ItRateT = { block: string; from: string; rate: string; own: boolean }
+type FaSettings = { book_method: 'slm' | 'wdv'; book_rates: BookRateT[]; it_rates: ItRateT[]; it_opening: { from: string; wdv: Record<string, string> } | null }
+type Far = { set: { id: number; period_from: string; period_to: string; status: string }; can_prepare: boolean; settings: FaSettings
+  rates: { book: BookRateT[]; it: ItRateT[] }; classes_list: Opt[]; blocks_list: Opt[]; rows: AssetRow[]; classes: ClassTot[]
+  total: Record<string, string>; it: { rebuilt: boolean; from: string; blocks: Block[] }; gain: string
+  outside_year: { id: number; asset_no: string; name: string; bill_date: string; disposal_date: string | null; cost: string }[]
+  checks: Check[]; has_tb: boolean; pending: Pending | null; zoho_linked: boolean }
+
+const n = (v: string | number | null | undefined) => {
+  const x = Number(v ?? 0)
+  if (!x) return '–'
+  const s = Math.abs(x).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return x < 0 ? `(${s})` : s
+}
+
+function Modal({ title, children, onClose, actions, wide }: { title: string; children: React.ReactNode; onClose: () => void; actions?: React.ReactNode; wide?: boolean }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={title}>
+      <div className={cn('flex max-h-[88vh] w-full flex-col rounded-lg border border-border bg-card shadow-xl', wide ? 'max-w-6xl' : 'max-w-2xl')}>
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-base font-semibold">{title}</h2>
+          <button className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label="Close" onClick={onClose}><X className="h-4 w-4" /></button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-4 py-3 text-sm">{children}</div>
+        {actions && <div className="flex justify-end gap-2 border-t border-border px-4 py-3">{actions}</div>}
+      </div>
+    </div>
+  )
+}
+
+// ---- the tab ----------------------------------------------------------------------------------------------
+export function FixedAssetsTab({ sid, clientId }: { sid: number; clientId: number }) {
+  const qc = useQueryClient()
+  const { data: f, error } = useQuery<Far>({ queryKey: ['far', sid], queryFn: () => api(`/api/fs-sets/${sid}/far`) })
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState('')
+  const [file, setFile] = useState<File | null>(null)
+  const [editing, setEditing] = useState<AssetRow | 'new' | null>(null)
+  const [rates, setRates] = useState(false)
+  const [confirm, setConfirm] = useState<{ check: Check; action: string } | null>(null)
+  const [view, setView] = useState<'book' | 'it'>('book')
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['far', sid] }); qc.invalidateQueries({ queryKey: ['fs-set', sid] }) }
+  if (error) return <p className="text-sm text-danger">{(error as Error).message}</p>
+  if (!f) return <p className="text-sm text-muted-foreground">Loading…</p>
+  const edit = f.can_prepare
+  const run = async (what: string, fn: () => Promise<unknown>) => {
+    setMsg(''); setBusy(what)
+    try { await fn(); refresh() } catch (e: any) { setMsg(e.message) } finally { setBusy('') }
+  }
+  const clsLabel = Object.fromEntries(f.classes_list.map((c) => [c.value, c.label]))
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {edit && f.zoho_linked && <Button onClick={() => run('zoho', () => api(`/api/fs-sets/${sid}/far/zoho`, { method: 'POST' }))} disabled={!!busy}>
+          <RefreshCw className={cn('h-4 w-4', busy === 'zoho' && 'animate-spin')} /> {busy === 'zoho' ? 'Reading Zoho…' : 'Read assets from Zoho'}</Button>}
+        {edit && <Button variant="outline" onClick={() => setEditing('new')}><Plus className="h-4 w-4" /> Add an asset</Button>}
+        <Button variant="outline" onClick={() => download('/api/fa/template', 'fixed-asset-register-template.xlsx').catch((e) => setMsg(e.message))}>
+          <Download className="h-4 w-4" /> Excel template</Button>
+        {f.rows.length > 0 && <Button variant="outline" onClick={() => download(`/api/fs-sets/${sid}/far/excel`, `fixed-asset-register-${f.set.period_to}.xlsx`).catch((e) => setMsg(e.message))}>
+          <FileSpreadsheet className="h-4 w-4" /> Register as Excel</Button>}
+        <Button variant="outline" onClick={() => setRates(true)}><Settings2 className="h-4 w-4" /> Method and rates</Button>
+        <span className="text-xs text-muted-foreground">Book depreciation: <b>{f.settings.book_method === 'slm' ? 'Straight line (SLM)' : 'Written down value (WDV)'}</b></span>
+      </div>
+      {edit && (
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="w-80"><FileDrop label="Upload the register (Excel)" hint="Filled in from the template" file={file} onFile={setFile} /></div>
+          <Button disabled={!file || !!busy} onClick={() => run('upload', async () => {
+            const fd = new FormData(); fd.append('file', file!)
+            await api(`/api/fs-sets/${sid}/far/upload`, { form: fd }); setFile(null)
+          })}>{busy === 'upload' ? 'Reading…' : 'Read the sheet'}</Button>
+        </div>
+      )}
+      {msg && <p className="text-sm text-danger">{msg}</p>}
+      <BooksCheck f={f} edit={edit} onAct={(check, action) => setConfirm({ check, action })} />
+      <div className="flex gap-1">
+        {([['book', 'Companies Act'], ['it', 'Income Tax']] as const).map(([v, l]) => (
+          <button key={v} onClick={() => setView(v)} className={cn('cursor-pointer rounded-md px-3 py-1 text-sm', view === v ? 'bg-primary text-primary-foreground' : 'bg-muted')}>{l}</button>
+        ))}
+      </div>
+      {view === 'book' ? <Register f={f} clsLabel={clsLabel} edit={edit} onEdit={setEditing} /> : <ItChart f={f} />}
+      {f.pending && <PendingModal f={f} p={f.pending} onDone={refresh} />}
+      {editing && <AssetModal f={f} sid={sid} a={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); refresh() }} />}
+      {rates && <RatesModal f={f} clientId={clientId} onClose={() => setRates(false)} onDone={() => { setRates(false); refresh() }} />}
+      {confirm && (
+        <Modal title="Change the register?" onClose={() => setConfirm(null)} actions={<>
+          <Button variant="outline" onClick={() => setConfirm(null)}>Cancel</Button>
+          <Button onClick={() => { const c = confirm; setConfirm(null); run('resolve', () => api(`/api/fs-sets/${sid}/far/resolve`, { body: { check: c.check.id, action: c.action } })) }}>Yes, go ahead</Button></>}>
+          <p className="mb-2 font-medium">{confirm.check.what}: register {n(confirm.check.far)}, books {n(confirm.check.books)}.</p>
+          {confirm.action === 'use_books' && <p>The books' figure ({n(confirm.check.books)}) replaces the register's, spread over the assets in proportion to the register's own figures. Each asset shows "as per books", and you can go back to the register's figure on the asset.</p>}
+          {confirm.action === 'adjust' && <p>The register's figure stays. The difference of {n(-Number(confirm.check.diff))} is added as an adjustment entry (depreciation against accumulated depreciation), shown in the Adjustments tab and offered as a Zoho journal sheet. Nothing changes in Zoho.</p>}
+          {confirm.action === 'balancing_item' && <p>An asset "difference as per books" of {n(confirm.check.diff)} is added to the register so it agrees with the books. Replace it with the actual assets when you know them.</p>}
+        </Modal>
+      )}
+    </div>
+  )
+}
+
+// ---- differences with the books -----------------------------------------------------------------------------
+function BooksCheck({ f, edit, onAct }: { f: Far; edit: boolean; onAct: (c: Check, action: string) => void }) {
+  if (!f.has_tb) return <p className="text-sm text-muted-foreground">Load the trial balance to compare the register with the books.</p>
+  if (!f.rows.length && !f.checks.length) return null
+  if (!f.checks.length) return <div className="flex items-center gap-2 text-sm text-[oklch(0.42_0.12_150)]"><CheckCircle2 className="h-4 w-4" /> The register agrees with the books: cost, accumulated depreciation and the charge for the year.</div>
+  const label: Record<string, string> = { use_books: 'Use the books’ figure', adjust: 'Keep the register’s and add an adjustment', balancing_item: 'Add a balancing item' }
+  return (
+    <Card className="border-[oklch(0.75_0.14_75)]">
+      <CardHeader><CardTitle className="flex items-center gap-2 text-sm"><AlertTriangle className="h-4 w-4 text-[oklch(0.6_0.14_75)]" /> Differences with the books ({f.checks.length})</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        {f.checks.map((c) => (
+          <div key={c.id} className="rounded-md border border-border p-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="font-medium">{c.what}</div>
+              <div className="text-sm tabular-nums">Register {n(c.far)} · Books {n(c.books)} · <b>Difference {n(c.diff)}</b></div>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">{c.hint}</p>
+            {edit && c.actions.filter((a) => a !== 'edit').length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {c.actions.filter((a) => a !== 'edit').map((a) => <Button key={a} size="sm" variant="outline" onClick={() => onAct(c, a)}>{label[a]}</Button>)}
+              </div>
+            )}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  )
+}
+
+// ---- the register ------------------------------------------------------------------------------------------------
+function Register({ f, clsLabel, edit, onEdit }: { f: Far; clsLabel: Record<string, string>; edit: boolean; onEdit: (a: AssetRow) => void }) {
+  if (!f.rows.length) return <p className="text-sm text-muted-foreground">No assets in the register for this year yet. Read them from Zoho, upload the template, or add them one by one.</p>
+  const byCls = f.classes.map((c) => ({ c, rows: f.rows.filter((r) => r.cls === c.cls) }))
+  const num = 'px-2 py-1.5 text-right tabular-nums'
+  return (
+    <div className="overflow-x-auto rounded-lg border border-border">
+      <table className="w-full text-xs">
+        <thead className="bg-muted/60 text-left">
+          <tr>
+            <th className="px-2 py-2">No</th><th className="px-2 py-2">Description</th><th className="px-2 py-2">Vendor / bill</th><th className="px-2 py-2">Put to use</th>
+            <th className={num}>Cost at start</th><th className={num}>Additions</th><th className={num}>Deletions</th><th className={num}>Cost at end</th>
+            <th className={num}>Dep. at start</th><th className={num}>For the year</th><th className={num}>On deletions</th><th className={num}>Dep. at end</th><th className={num}>WDV at end</th>
+          </tr>
+        </thead>
+        <tbody>
+          {byCls.map(({ c, rows }) => (
+            <Fragment key={c.cls}>
+              <tr className="bg-muted/30"><td colSpan={13} className="px-2 py-1.5 font-semibold">{clsLabel[c.cls]}</td></tr>
+              {rows.map((r) => (
+                <tr key={r.id} className={cn('border-t border-border', edit && 'cursor-pointer hover:bg-muted/40')} onClick={() => edit && onEdit(r)}>
+                  <td className="px-2 py-1.5 whitespace-nowrap">{r.asset_no}</td>
+                  <td className="px-2 py-1.5">{r.name}
+                    <div className="flex flex-wrap gap-1">
+                      {r.as_per_books && <Badge tone="info">{r.as_per_books}</Badge>}
+                      {r.disposal_date && <Badge tone="neutral">Sold {fmtDate(r.disposal_date)}</Badge>}
+                      {r.rebuilt && Number(r.open_cost) > 0 && !r.as_per_books && <span className="text-[10px] text-muted-foreground">worked out from {fmtDate(r.put_to_use)}</span>}
+                    </div></td>
+                  <td className="px-2 py-1.5">{r.vendor}{r.bill_no ? ` · ${r.bill_no}` : ''}<div className="text-muted-foreground">{fmtDate(r.bill_date)}</div></td>
+                  <td className="px-2 py-1.5 whitespace-nowrap">{fmtDate(r.put_to_use)}</td>
+                  <td className={num}>{n(r.open_cost)}</td><td className={num}>{n(r.add)}</td><td className={num}>{n(r.ded)}</td><td className={num}>{n(r.close_cost)}</td>
+                  <td className={num}>{n(r.open_dep)}</td><td className={num}>{n(r.dep)}</td><td className={num}>{n(r.dep_out)}</td><td className={num}>{n(r.close_dep)}</td><td className={num}>{n(r.nbv_close)}</td>
+                </tr>
+              ))}
+              <tr className="border-t border-border font-semibold">
+                <td colSpan={4} className="px-2 py-1.5">Total: {clsLabel[c.cls]}</td>
+                {(['open_cost', 'add', 'ded', 'close_cost', 'open_dep', 'dep', 'dep_out', 'close_dep', 'nbv_close'] as const).map((k) => <td key={k} className={num}>{n(c[k])}</td>)}
+              </tr>
+            </Fragment>
+          ))}
+          <tr className="border-t-2 border-border bg-muted/40 font-semibold">
+            <td colSpan={4} className="px-2 py-2">Total</td>
+            {['open_cost', 'add', 'ded', 'close_cost', 'open_dep', 'dep', 'dep_out', 'close_dep', 'nbv_close'].map((k) => <td key={k} className={num}>{n(f.total[k])}</td>)}
+          </tr>
+        </tbody>
+      </table>
+      {Number(f.gain) !== 0 && <p className="px-3 py-2 text-xs">{Number(f.gain) > 0 ? 'Profit' : 'Loss'} on sale of assets: {n(Math.abs(Number(f.gain)))}</p>}
+      {f.outside_year.length > 0 && <p className="px-3 py-2 text-xs text-muted-foreground">{f.outside_year.length} asset{f.outside_year.length > 1 ? 's are' : ' is'} not in this year (bought later or sold earlier).</p>}
+    </div>
+  )
+}
+
+function ItChart({ f }: { f: Far }) {
+  const rows = f.it.blocks.filter((b) => [b.open, b.add_full, b.add_half, b.ded, b.close, b.stcg].some((v) => Number(v)))
+  const num = 'px-2 py-1.5 text-right tabular-nums'
+  return (
+    <div className="space-y-2">
+      {f.it.rebuilt && <p className="flex items-center gap-2 text-xs text-[oklch(0.5_0.14_75)]"><AlertTriangle className="h-4 w-4" />
+        No opening WDV was entered, so the blocks are rebuilt from the register from {fmtDate(f.it.from)}. Enter last year's closing WDV per block in Method and rates if the tax computation differs.</p>}
+      <div className="overflow-x-auto rounded-lg border border-border">
+        <table className="w-full text-xs">
+          <thead className="bg-muted/60 text-left"><tr>
+            <th className="px-2 py-2">Block</th><th className={num}>Rate</th><th className={num}>WDV at start</th><th className={num}>Added (180 days +)</th><th className={num}>Added (&lt; 180 days)</th>
+            <th className={num}>Sales</th><th className={num}>Depreciation</th><th className={num}>WDV at end</th><th className={num}>STCG / (loss)</th></tr></thead>
+          <tbody>
+            {rows.map((b) => (
+              <tr key={b.block} className="border-t border-border">
+                <td className="px-2 py-1.5">{b.label}{b.ceased && <Badge tone="neutral" className="ml-1">block ceased</Badge>}</td>
+                <td className={num}>{Number(b.rate)}%</td><td className={num}>{n(b.open)}</td><td className={num}>{n(b.add_full)}</td><td className={num}>{n(b.add_half)}</td>
+                <td className={num}>{n(b.ded)}</td><td className={num}>{n(b.dep)}</td><td className={num}>{n(b.close)}</td><td className={num}>{n(b.stcg)}</td>
+              </tr>
+            ))}
+            {!rows.length && <tr><td colSpan={9} className="px-3 py-4 text-center text-muted-foreground">Nothing for this year.</td></tr>}
+            {rows.length > 0 && <tr className="border-t-2 border-border bg-muted/40 font-semibold"><td className="px-2 py-2" colSpan={2}>Total</td>
+              {(['open', 'add_full', 'add_half', 'ded', 'dep', 'close', 'stcg'] as const).map((k) => <td key={k} className={num}>{n(rows.reduce((s, b) => s + Number(b[k]), 0))}</td>)}</tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+// ---- the pop-up after reading Zoho or a sheet ---------------------------------------------------------------
+function PendingModal({ f, p, onDone }: { f: Far; p: Pending; onDone: () => void }) {
+  const [rows, setRows] = useState(p.rows.map((r) => ({ ...r, dispose_of: null as number | null, sale_value: '' })))
+  const [err, setErr] = useState('')
+  const set = (k: number, patch: Partial<(typeof rows)[number]>) => setRows((rs) => rs.map((r) => (r.key === k ? { ...r, ...patch } : r)))
+  const existing = [...f.rows.map((r) => ({ id: r.id, label: `${r.asset_no} ${r.name}` })), ...f.outside_year.map((r) => ({ id: r.id, label: `${r.asset_no} ${r.name}` }))]
+  const kept = rows.filter((r) => r.keep && r.kind === 'asset').length
+  const keep = async () => {
+    setErr('')
+    try {
+      await api(`/api/fa-imports/${p.id}/keep`, { body: { rows: rows.map((r) => ({ key: r.key, keep: r.kind === 'credit' ? !!r.dispose_of : r.keep, cls: r.cls, name: r.name,
+        put_to_use: r.put_to_use || null, dispose_of: r.dispose_of, sale_value: r.sale_value || null })) } })
+      onDone()
+    } catch (e: any) { setErr(e.message) }
+  }
+  const discard = async () => { try { await api(`/api/fa-imports/${p.id}`, { method: 'DELETE' }); onDone() } catch (e: any) { setErr(e.message) } }
+  return (
+    <Modal wide title={`Check the assets read from ${p.source === 'zoho' ? 'Zoho' : p.filename ?? 'the sheet'}`} onClose={discard} actions={<>
+      <Button variant="outline" onClick={discard}>Discard</Button>
+      <Button onClick={keep} disabled={!f.can_prepare}>Keep {kept} asset{kept === 1 ? '' : 's'}</Button></>}>
+      {p.issues.map((t, i) => <p key={i} className="mb-1 flex items-start gap-2 text-xs"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[oklch(0.6_0.14_75)]" />{t}</p>)}
+      <p className="mb-2 text-xs text-muted-foreground">Nothing is in the register until you keep it. Untick what isn't a fixed asset, fix the class or the date it was put to use, and for credits to an asset ledger pick the asset that was sold.</p>
+      {err && <p className="mb-2 text-sm text-danger">{err}</p>}
+      <table className="w-full text-xs">
+        <thead className="bg-muted/60 text-left"><tr><th className="px-2 py-1.5">Keep</th><th className="px-2 py-1.5">Description</th><th className="px-2 py-1.5">Class</th>
+          <th className="px-2 py-1.5">Vendor / bill</th><th className="px-2 py-1.5">Bill date</th><th className="px-2 py-1.5">Put to use</th><th className="px-2 py-1.5 text-right">Cost</th></tr></thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.key} className={cn('border-t border-border align-top', r.problems.length > 0 && 'bg-danger/5')}>
+              <td className="px-2 py-1.5">{r.kind === 'asset' && <input type="checkbox" checked={r.keep} disabled={r.duplicate || (p.source === 'upload' && r.problems.length > 0)} onChange={(e) => set(r.key, { keep: e.target.checked })} />}</td>
+              <td className="px-2 py-1.5">
+                {r.kind === 'asset' ? <Input value={r.name ?? ''} onChange={(e) => set(r.key, { name: e.target.value })} className="h-7 text-xs" /> : <span className="font-medium">Credit: {r.name}</span>}
+                {r.problems.map((t, i) => <div key={i} className="text-danger">{t}</div>)}
+                {r.note && <div className="text-muted-foreground">{r.note}</div>}
+                {r.kind === 'credit' && (
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    <Select value={r.dispose_of ?? ''} onChange={(e) => set(r.key, { dispose_of: e.target.value ? Number(e.target.value) : null })} className="h-7 text-xs">
+                      <option value="">Not a sale (leave it)</option>
+                      {existing.map((a) => <option key={a.id} value={a.id}>Sold / discarded: {a.label}</option>)}
+                    </Select>
+                    {r.dispose_of && <Input placeholder="Sale value" value={r.sale_value} onChange={(e) => set(r.key, { sale_value: e.target.value })} className="h-7 w-32 text-xs" />}
+                  </div>
+                )}
+              </td>
+              <td className="px-2 py-1.5">{r.kind === 'asset' && <Select value={r.cls ?? ''} onChange={(e) => set(r.key, { cls: e.target.value })} className="h-7 text-xs">
+                <option value="">Pick…</option>{f.classes_list.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</Select>}</td>
+              <td className="px-2 py-1.5">{r.vendor}{r.bill_no ? ` · ${r.bill_no}` : ''}</td>
+              <td className="px-2 py-1.5 whitespace-nowrap">{fmtDate(r.bill_date)}</td>
+              <td className="px-2 py-1.5">{r.kind === 'asset' && <Input type="date" value={r.put_to_use ?? ''} onChange={(e) => set(r.key, { put_to_use: e.target.value })} className="h-7 text-xs" />}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{n(r.cost)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Modal>
+  )
+}
+
+// ---- one asset ------------------------------------------------------------------------------------------------------
+function AssetModal({ f, sid, a, onClose, onDone }: { f: Far; sid: number; a: AssetRow | null; onClose: () => void; onDone: () => void }) {
+  const [v, setV] = useState({
+    name: a?.name ?? '', cls: a?.cls ?? '', it_block: a?.it_block_own ?? '', vendor: a?.vendor ?? '', bill_no: a?.bill_no ?? '',
+    bill_date: a?.bill_date ?? '', put_to_use: a?.put_to_use ?? '', cost: a?.cost ?? '', opening_as_at: a?.opening?.as_at ?? '',
+    opening_acc_dep: a?.opening?.acc_dep ?? '', life: a?.life_own ?? '', residual: a?.residual_own ?? '', rate: a?.rate_own ?? '',
+    disposal_date: a?.disposal_date ?? '', sale_value: a?.sale_value ?? '', note: a?.note ?? '' })
+  const [err, setErr] = useState('')
+  const [del, setDel] = useState(false)
+  const put = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setV({ ...v, [k]: e.target.value })
+  const body = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x === '' ? null : x]))
+  const save = async () => {
+    setErr('')
+    try {
+      if (a) await api(`/api/fa-assets/${a.id}`, { method: 'PUT', body })
+      else await api(`/api/fs-sets/${sid}/far/assets`, { body })
+      onDone()
+    } catch (e: any) { setErr(e.message) }
+  }
+  const back = async () => { try { await api(`/api/fa-assets/${a!.id}/books/${f.set.period_to}`, { method: 'DELETE' }); onDone() } catch (e: any) { setErr(e.message) } }
+  const remove = async () => { try { await api(`/api/fa-assets/${a!.id}`, { method: 'DELETE' }); onDone() } catch (e: any) { setErr(e.message) } }
+  const F = ({ k, label, type = 'text', hint }: { k: keyof typeof v; label: string; type?: string; hint?: string }) => (
+    <div><Label hint={hint}>{label}</Label><Input type={type} value={v[k] ?? ''} onChange={put(k)} /></div>)
+  return (
+    <Modal title={a ? `${a.asset_no}: ${a.name}` : 'Add an asset'} onClose={onClose} actions={<>
+      {a && !del && <Button variant="danger" size="icon" aria-label="Delete" title="Delete this asset" onClick={() => setDel(true)}><Trash2 className="h-4 w-4" /></Button>}
+      {a && del && <Button variant="danger" onClick={remove}>Yes, delete it</Button>}
+      {a?.as_per_books && <Button variant="outline" onClick={back}>Use the register's own figure</Button>}
+      <Button variant="outline" onClick={onClose}>Cancel</Button><Button onClick={save}>Save</Button></>}>
+      {err && <p className="mb-2 text-sm text-danger">{err}</p>}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="col-span-2">{F({ k: 'name', label: 'Description' })}</div>
+        <div><Label>Asset class</Label><Select value={v.cls} onChange={put('cls')}><option value="">Pick…</option>{f.classes_list.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</Select></div>
+        <div><Label hint="Blank: the class's usual block">Income Tax block</Label><Select value={v.it_block} onChange={put('it_block')}><option value="">Usual for the class</option>{f.blocks_list.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</Select></div>
+        {F({ k: 'vendor', label: 'Vendor' })}{F({ k: 'bill_no', label: 'Bill no' })}
+        {F({ k: 'bill_date', label: 'Bill date', type: 'date' })}{F({ k: 'put_to_use', label: 'Put to use on', type: 'date', hint: 'Depreciation runs from this date' })}
+        {F({ k: 'cost', label: 'Cost' })}<div />
+        {F({ k: 'opening_acc_dep', label: 'Accumulated depreciation brought in', hint: 'Blank: worked out from the dates' })}{F({ k: 'opening_as_at', label: '…worked out to', type: 'date' })}
+        {F({ k: 'life', label: 'Useful life (years)', hint: 'Only if different from the class' })}{F({ k: 'residual', label: 'Residual value %' })}
+        {F({ k: 'rate', label: 'Rate %', hint: 'Instead of a life' })}<div />
+        {F({ k: 'disposal_date', label: 'Sold / discarded on', type: 'date' })}{F({ k: 'sale_value', label: 'Sale value' })}
+        <div className="col-span-2">{F({ k: 'note', label: 'Notes' })}</div>
+      </div>
+    </Modal>
+  )
+}
+
+// ---- method, rates from a date, Income Tax opening WDV ---------------------------------------------------------
+function RatesModal({ f, clientId, onClose, onDone }: { f: Far; clientId: number; onClose: () => void; onDone: () => void }) {
+  const [method, setMethod] = useState(f.settings.book_method)
+  const [book, setBook] = useState(f.settings.book_rates.map((r) => ({ ...r, life: r.life ?? '', residual: r.residual ?? '', rate: r.rate ?? '' })))
+  const [it, setIt] = useState(f.settings.it_rates)
+  const [opFrom, setOpFrom] = useState(f.settings.it_opening?.from ?? '')
+  const [opWdv, setOpWdv] = useState<Record<string, string>>(f.settings.it_opening?.wdv ?? {})
+  const [err, setErr] = useState('')
+  const cls = Object.fromEntries(f.classes_list.map((c) => [c.value, c.label]))
+  const blk = Object.fromEntries(f.blocks_list.map((c) => [c.value, c.label]))
+  const save = async () => {
+    setErr('')
+    try {
+      await api(`/api/clients/${clientId}/fa-settings`, { method: 'PUT', body: { book_method: method,
+        book_rates: book.map((r) => ({ cls: r.cls, from: r.from, life: r.life || null, residual: r.residual || null, rate: r.rate || null })),
+        it_rates: it.map((r) => ({ block: r.block, from: r.from, rate: r.rate })),
+        it_opening: opFrom ? { from: opFrom, wdv: opWdv } : null } })
+      onDone()
+    } catch (e: any) { setErr(e.message) }
+  }
+  const defaultsBook = f.rates.book.filter((r) => !r.own)
+  const defaultsIt = f.rates.it.filter((r) => !r.own)
+  return (
+    <Modal wide title="Depreciation method and rates" onClose={onClose} actions={<><Button variant="outline" onClick={onClose}>Cancel</Button><Button onClick={save} disabled={!f.can_prepare}>Save</Button></>}>
+      {err && <p className="mb-2 text-sm text-danger">{err}</p>}
+      <div className="mb-4 flex items-center gap-3"><Label>Book depreciation (Companies Act)</Label>
+        <Select value={method} onChange={(e) => setMethod(e.target.value as 'slm' | 'wdv')} className="w-64">
+          <option value="slm">Straight line method (SLM)</option><option value="wdv">Written down value method (WDV)</option></Select></div>
+      <p className="mb-2 text-xs text-muted-foreground">Each rate applies from the date you give, so a change in law or in the estimate of useful life affects that year onwards only. Your rows win over the defaults from the same date.</p>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div>
+          <h3 className="mb-1 font-semibold">Useful life (Schedule II)</h3>
+          <table className="w-full text-xs"><thead className="text-left text-muted-foreground"><tr><th>Class</th><th>From</th><th>Life</th><th>Residual %</th><th>Rate %</th><th /></tr></thead>
+            <tbody>
+              {defaultsBook.map((r, i) => <tr key={`d${i}`} className="text-muted-foreground"><td>{cls[r.cls]}</td><td>{r.from.startsWith('1900') ? 'always' : fmtDate(r.from)}</td><td>{r.life ?? 'not depreciated'}</td><td>{r.residual}</td><td>{r.rate ?? ''}</td><td>default</td></tr>)}
+              {book.map((r, i) => (
+                <tr key={i}>
+                  <td><Select value={r.cls} onChange={(e) => setBook(book.map((x, j) => (j === i ? { ...x, cls: e.target.value } : x)))} className="h-7 text-xs">{f.classes_list.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</Select></td>
+                  <td><Input type="date" value={r.from} onChange={(e) => setBook(book.map((x, j) => (j === i ? { ...x, from: e.target.value } : x)))} className="h-7 text-xs" /></td>
+                  {(['life', 'residual', 'rate'] as const).map((k) => <td key={k}><Input value={r[k] ?? ''} onChange={(e) => setBook(book.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)))} className="h-7 w-16 text-xs" /></td>)}
+                  <td><button aria-label="Remove" className="cursor-pointer text-muted-foreground" onClick={() => setBook(book.filter((_, j) => j !== i))}><Trash2 className="h-3.5 w-3.5" /></button></td>
+                </tr>
+              ))}
+            </tbody></table>
+          <Button size="sm" variant="outline" className="mt-2" onClick={() => setBook([...book, { cls: 'ppe_computers', from: f.set.period_from, life: '', residual: '5', rate: '', own: true }])}><Plus className="h-3.5 w-3.5" /> Add a rate</Button>
+        </div>
+        <div>
+          <h3 className="mb-1 font-semibold">Income Tax rates (by block)</h3>
+          <table className="w-full text-xs"><thead className="text-left text-muted-foreground"><tr><th>Block</th><th>From</th><th>Rate %</th><th /></tr></thead>
+            <tbody>
+              {defaultsIt.map((r, i) => <tr key={`d${i}`} className="text-muted-foreground"><td>{blk[r.block]}</td><td>{r.from.startsWith('1900') ? 'always' : fmtDate(r.from)}</td><td>{r.rate}</td><td>default</td></tr>)}
+              {it.map((r, i) => (
+                <tr key={i}>
+                  <td><Select value={r.block} onChange={(e) => setIt(it.map((x, j) => (j === i ? { ...x, block: e.target.value } : x)))} className="h-7 text-xs">{f.blocks_list.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</Select></td>
+                  <td><Input type="date" value={r.from} onChange={(e) => setIt(it.map((x, j) => (j === i ? { ...x, from: e.target.value } : x)))} className="h-7 text-xs" /></td>
+                  <td><Input value={r.rate} onChange={(e) => setIt(it.map((x, j) => (j === i ? { ...x, rate: e.target.value } : x)))} className="h-7 w-16 text-xs" /></td>
+                  <td><button aria-label="Remove" className="cursor-pointer text-muted-foreground" onClick={() => setIt(it.filter((_, j) => j !== i))}><Trash2 className="h-3.5 w-3.5" /></button></td>
+                </tr>
+              ))}
+            </tbody></table>
+          <Button size="sm" variant="outline" className="mt-2" onClick={() => setIt([...it, { block: 'computers', from: f.set.period_from, rate: '', own: true }])}><Plus className="h-3.5 w-3.5" /> Add a rate</Button>
+          <h3 className="mb-1 mt-5 font-semibold">Income Tax opening WDV</h3>
+          <p className="mb-2 text-xs text-muted-foreground">Last year's closing WDV per block, from the tax computation. The blocks are rolled forward from this year.</p>
+          <div className="mb-2 flex items-center gap-2"><Label>For the year starting</Label><Input type="date" value={opFrom} onChange={(e) => setOpFrom(e.target.value)} className="h-7 w-40 text-xs" /></div>
+          {opFrom && f.blocks_list.filter((b) => b.value !== 'none').map((b) => (
+            <div key={b.value} className="mb-1 flex items-center gap-2"><span className="w-72 text-xs">{b.label}</span>
+              <Input value={opWdv[b.value] ?? ''} onChange={(e) => setOpWdv({ ...opWdv, [b.value]: e.target.value })} className="h-7 w-36 text-xs" /></div>
+          ))}
+        </div>
+      </div>
+    </Modal>
+  )
+}
