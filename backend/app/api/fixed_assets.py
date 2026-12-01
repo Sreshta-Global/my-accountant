@@ -6,7 +6,9 @@ set, which gives the year and the trial balance to compare with."""
 
 from __future__ import annotations
 
-from datetime import date
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -15,7 +17,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from app.api.statements import MOD, XLSX, _draft, _set
+from app.api.statements import XLSX
 from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, has_permission, require
 from app.fa import service as fa
@@ -23,11 +25,29 @@ from app.fa import sources
 from app.fa.rates import CLASS_BLOCK, CLASS_LABELS, CLASSES, IT_BLOCKS, Rates
 from app.fs import service as fs
 from app.fs.build import plain
+from app.fs import tb as tbmod
 from app.fs.catalog import ACC_DEP, format_of
-from app.models import Client, FaAsset, FaImport, FsAdjustment, FsSet, Org
+from app.fs.suggest import suggest, type_key
+from app.models import Client, FaAsset, FaImport, FsAdjustment, FsMapping, FsSet, Org
 
 router = APIRouter(prefix="/api", tags=["fixed-assets"])
+MOD = "fixed_assets"
 D = Decimal
+BOOK_SUBS = set(CLASSES) | {"ppe_acc_dep", "int_amort", "dep"}  # the ledgers the register is compared with
+
+
+@dataclass
+class Scope:
+    """A company's register for one year: the org, the year, and the financial statements set of that year if there is one
+    (its trial balance and adjustments are then what the register is compared with)."""
+    firm_id: int
+    client_id: int
+    org_id: int
+    period_from: date
+    period_to: date
+    prior_from: date
+    prior_to: date
+    set: FsSet | None
 
 
 def _years_back(d: date, n: int) -> date:
@@ -37,9 +57,50 @@ def _years_back(d: date, n: int) -> date:
         return d.replace(year=d.year - n, day=28)
 
 
-def _lgs(ctx: Ctx, s: FsSet) -> list[dict]:
-    client = ctx.db.get(Client, s.client_id)
-    return fs.ledgers(ctx.db, s, format_of(client.entity_type), client.entity_type)
+def _scope(ctx: Ctx, oid: int, f: date, t: date, action: str = "view") -> Scope:
+    org = ctx.db.get(Org, oid)
+    if not org:
+        raise HTTPException(404, "Org not found")
+    require(ctx, org.client_id, MOD, action)
+    if t < f or (t - f).days > 550:
+        raise HTTPException(400, "Pick a year of up to 18 months")
+    pf, pt = fs.prior_period(f, t)
+    st = ctx.db.scalar(select(FsSet).where(FsSet.org_id == oid, FsSet.period_from == f, FsSet.period_to == t)
+                       .order_by((FsSet.status == "draft").desc(), FsSet.id.desc()))
+    return Scope(org.firm_id, org.client_id, oid,
+                 f, t, pf, pt, st)
+
+
+def _books_key(sc: Scope) -> str:
+    return f"{sc.org_id}:{sc.period_from.isoformat()}:{sc.period_to.isoformat()}"
+
+
+def _lgs(ctx: Ctx, sc: Scope) -> tuple[list[dict], str | None]:
+    """The books' balances of the asset, accumulated depreciation and depreciation ledgers, with their mapping:
+    from the financial statements set of the year if it has a trial balance, else from the last 'Compare with Zoho'."""
+    if sc.set and fs.active_tb(ctx.db, sc.set, "cur"):
+        client = ctx.db.get(Client, sc.client_id)
+        return fs.ledgers(ctx.db, sc.set, format_of(client.entity_type), client.entity_type), "statements"
+    client = ctx.db.get(Client, sc.client_id)
+    snap = ((client.fa_settings or {}).get("books") or {}).get(_books_key(sc))
+    if not snap:
+        return [], None
+    maps = fs.mappings(ctx.db, sc.org_id)
+    out = []
+    for r in snap["rows"]:
+        k = tbmod.name_key(r["name"])
+        m = maps.get(k)
+        out.append({"key": k, "name": r["name"], "zoho_id": r.get("zoho_id"), "sub": m.sub if m else None,
+                    "cur": D(str(r["debit"])) - D(str(r["credit"])),
+                    "open": D(str(r["opening"])) if r.get("opening") is not None else None, "pri": None})
+    return out, "zoho"
+
+
+def _draft(ctx: Ctx, oid: int, f: date, t: date) -> Scope:
+    sc = _scope(ctx, oid, f, t, "prepare")
+    if sc.set and sc.set.status == "final":
+        raise HTTPException(409, "The financial statements for this year are final. Reopen them to change the register.")
+    return sc
 
 
 def _import_out(i: FaImport | None) -> dict | None:
@@ -49,8 +110,8 @@ def _import_out(i: FaImport | None) -> dict | None:
             "created_at": i.created_at.isoformat()}
 
 
-def _pending(ctx: Ctx, s: FsSet) -> FaImport | None:
-    return ctx.db.scalar(select(FaImport).where(FaImport.org_id == s.org_id, FaImport.status == "pending").order_by(FaImport.id.desc()))
+def _pending(ctx: Ctx, oid: int) -> FaImport | None:
+    return ctx.db.scalar(select(FaImport).where(FaImport.org_id == oid, FaImport.status == "pending").order_by(FaImport.id.desc()))
 
 
 def _row_out(r: dict) -> dict:
@@ -65,37 +126,134 @@ def _row_out(r: dict) -> dict:
             "nbv_open": r["open_cost"] - r["open_dep"], "nbv_close": r["close_cost"] - r["close_dep"], "as_per_books": r["note"]}
 
 
-@router.get("/fs-sets/{sid}/far")
-def get_far(sid: int, ctx: Ctx = Depends(current_ctx)):
-    s = _set(ctx, sid)
-    reg = fa.register_for_set(ctx.db, s)
-    lgs = _lgs(ctx, s)
-    has_tb = fs.active_tb(ctx.db, s, "cur") is not None
+def _ledger_choices(ctx: Ctx, sc: Scope, lgs: list[dict]) -> list[dict]:
+    """Ledgers that can be an asset class, accumulated depreciation or depreciation: from the Chart of Accounts (fixed /
+    intangible asset types, or 'depreciation' / 'amortisation' in the name) and the books' balances. Never typed."""
+    client = ctx.db.get(Client, sc.client_id)
+    fmt = format_of(client.entity_type) or "llp"
+    maps = fs.mappings(ctx.db, sc.org_id)
+    bal = {lg["key"]: lg for lg in lgs}
+    out = {}
+    for k, a in fs.coa(ctx.db, sc.org_id).items():
+        t = type_key(a.account_type)
+        if t in ("fixed asset", "intangible asset") or re.search(r"depreciat|amorti", a.name.lower()) or (maps.get(k) and maps[k].sub in BOOK_SUBS):
+            out[k] = {"key": k, "name": a.name, "type": a.account_type, "zoho_id": a.external_account_id}
+    for k, lg in bal.items():
+        if lg.get("sub") in BOOK_SUBS or k in out:
+            out.setdefault(k, {"key": k, "name": lg["name"], "type": lg.get("type"), "zoho_id": lg.get("zoho_id")})
+    res = []
+    for k, o in out.items():
+        m = maps.get(k)
+        sg = None if (m and m.sub in BOOK_SUBS) else suggest(o["name"], o["type"], None, fmt, client.entity_type)
+        if sg and sg["sub"] not in BOOK_SUBS:
+            sg = None
+        res.append({**o, "sub": m.sub if m else None, "suggestion": sg, "cur": (bal.get(k) or {}).get("cur")})
+    return sorted(res, key=lambda o: o["name"].lower())
+
+
+@router.get("/orgs/{oid}/far")
+def get_far(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
+    sc = _scope(ctx, oid, f, t)
+    reg = fa.register_for_set(ctx.db, sc)
+    lgs, books_from = _lgs(ctx, sc)
     cur = reg["cur"]
     in_year = {r["asset"]["id"] for r in cur["rows"]}
     others = [a for a in reg["assets"] if a["id"] not in in_year]
-    asset_ledgers = [{"key": lg["key"], "name": lg["name"], "sub": lg["sub"], "zoho_id": lg["zoho_id"], "cur": lg["cur"]}
-                     for lg in lgs if lg.get("sub") in CLASSES]
-    out = {"set": {"id": s.id, "period_from": s.period_from, "period_to": s.period_to, "prior_from": s.prior_from,
-                   "prior_to": s.prior_to, "status": s.status},
-           "can_prepare": has_permission(ctx, s.client_id, MOD, "prepare") and s.status != "final",
-           "settings": reg["settings"], "rates": Rates(reg["settings"]).table(),
+    client = ctx.db.get(Client, sc.client_id)
+    snap = ((client.fa_settings or {}).get("books") or {}).get(_books_key(sc))
+    out = {"scope": {"org_id": oid, "client_id": sc.client_id, "period_from": f, "period_to": t,
+                     "set_id": sc.set.id if sc.set else None, "set_status": sc.set.status if sc.set else None},
+           "can_prepare": has_permission(ctx, sc.client_id, MOD, "prepare") and not (sc.set and sc.set.status == "final"),
+           "settings": {k: v for k, v in reg["settings"].items() if k != "books"}, "rates": Rates(reg["settings"]).table(),
            "classes_list": [{"value": c, "label": CLASS_LABELS[c], "block": CLASS_BLOCK[c]} for c in CLASSES],
            "blocks_list": [{"value": k, "label": v} for k, v in IT_BLOCKS.items()],
+           "book_subs": [{"value": c, "label": CLASS_LABELS[c]} for c in CLASSES]
+           + [{"value": "ppe_acc_dep", "label": "Accumulated depreciation"}, {"value": "int_amort", "label": "Accumulated amortisation"},
+              {"value": "dep", "label": "Depreciation (expense)"}],
            "rows": [_row_out(r) for r in cur["rows"]], "classes": cur["classes"], "total": cur["total"], "it": cur["it"],
            "gain": cur["gain"],
            "outside_year": [{"id": a["id"], "asset_no": a["asset_no"], "name": a["name"], "bill_date": a["bill_date"],
                              "disposal_date": a["disposal_date"], "cost": a["cost"]} for a in others],
-           "checks": fa.checks(reg, lgs, has_tb), "has_tb": has_tb, "asset_ledgers": asset_ledgers,
-           "pending": _import_out(_pending(ctx, s)),
-           "zoho_linked": _zoho_linked(ctx, s)}
+           "checks": _checks(sc, reg, lgs, books_from), "books_from": books_from,
+           "books_at": snap.get("at") if snap and books_from == "zoho" else None,
+           "ledgers": _ledger_choices(ctx, sc, lgs), "pending": _import_out(_pending(ctx, oid)),
+           "zoho_linked": _zoho_linked(ctx, oid)}
     return plain(out)
 
 
-def _zoho_linked(ctx: Ctx, s: FsSet) -> bool:
+def _zoho_linked(ctx: Ctx, oid: int) -> bool:
     from app.zoho.connection import conn_for
 
-    return bool(conn_for(ctx.db, s.org_id))
+    return bool(conn_for(ctx.db, oid))
+
+
+class LedgerMap(BaseModel):
+    key: str
+    sub: str | None
+
+
+class LedgersIn(BaseModel):
+    items: list[LedgerMap]
+
+
+@router.put("/orgs/{oid}/far/ledgers")
+def set_ledgers(oid: int, body: LedgersIn, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
+    """Which ledger is which asset class, accumulated depreciation or depreciation. Kept with the company's ledger
+    mapping, so the financial statements use the same."""
+    sc = _draft(ctx, oid, f, t)
+    lgs, _ = _lgs(ctx, sc)
+    known = {o["key"]: o for o in _ledger_choices(ctx, sc, lgs)}
+    maps = fs.mappings(ctx.db, oid)
+    changes = []
+    for it in body.items:
+        o = known.get(it.key)
+        if not o:
+            raise HTTPException(400, "Pick the ledger from the Chart of Accounts (sync it from Zoho in Admin first)")
+        if it.sub is not None and it.sub not in BOOK_SUBS:
+            raise HTTPException(400, "Pick an asset class, accumulated depreciation or depreciation")
+        m = maps.get(it.key)
+        if it.sub is None:
+            if m and m.sub in BOOK_SUBS:
+                ctx.db.delete(m)
+                changes.append({"ledger": o["name"], "from": m.sub, "to": None})
+            continue
+        if m is None:
+            m = FsMapping(firm_id=sc.firm_id, org_id=oid, name_key=it.key, ledger_name=o["name"], sub=it.sub)
+            ctx.db.add(m)
+            maps[it.key] = m
+            changes.append({"ledger": o["name"], "from": None, "to": it.sub})
+        elif m.sub != it.sub:
+            changes.append({"ledger": o["name"], "from": m.sub, "to": it.sub})
+        m.sub, m.zoho_account_id, m.updated_by = it.sub, o.get("zoho_id"), ctx.user.id
+    ctx.db.flush()
+    if changes:
+        audit(ctx.db, ctx.user, "fa.ledgers", "org", oid, client_id=sc.client_id, org_id=oid, after={"changes": changes})
+    return {"saved": len(changes)}
+
+
+@router.post("/orgs/{oid}/far/books")
+def compare_with_zoho(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
+    """Read this year's balances from Zoho's Trial Balance (read only) to compare the register with."""
+    from app.zoho.client import ZohoError
+    from app.zoho.connection import conn_for
+
+    sc = _scope(ctx, oid, f, t, "prepare")
+    org = ctx.db.get(Org, oid)
+    if not conn_for(ctx.db, oid):
+        raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books)")
+    try:
+        rows, _, _ = fs.pull_zoho(ctx.db, org, f, t)
+    except ZohoError as e:
+        raise HTTPException(502, str(e)) from None
+    client = ctx.db.get(Client, sc.client_id)
+    st = dict(client.fa_settings or {})
+    books = dict(st.get("books") or {})
+    books[_books_key(sc)] = {"at": datetime.now(timezone.utc).isoformat(),
+                             "rows": [{k: r.get(k) for k in ("name", "zoho_id", "type", "debit", "credit", "opening")} for r in rows]}
+    st["books"] = books
+    client.fa_settings = st
+    audit(ctx.db, ctx.user, "fa.books_read", "org", oid, client_id=sc.client_id, org_id=oid, after={"from": f, "to": t, "ledgers": len(rows)})
+    return {"ledgers": len(rows)}
 
 
 # ---- reading assets in ------------------------------------------------------------------------------
@@ -107,7 +265,7 @@ def _known_refs(ctx: Ctx, org_id: int) -> set[tuple]:
     return out
 
 
-def _new_import(ctx: Ctx, s: FsSet, source: str, rows: list[dict], issues: list[str], filename: str | None = None) -> dict:
+def _new_import(ctx: Ctx, s: Scope, source: str, rows: list[dict], issues: list[str], filename: str | None = None) -> dict:
     for old in ctx.db.scalars(select(FaImport).where(FaImport.org_id == s.org_id, FaImport.status == "pending")):
         old.status = "discarded"
     i = FaImport(firm_id=s.firm_id, client_id=s.client_id, org_id=s.org_id, source=source, filename=filename, rows=rows,
@@ -119,19 +277,19 @@ def _new_import(ctx: Ctx, s: FsSet, source: str, rows: list[dict], issues: list[
     return _import_out(i)
 
 
-@router.post("/fs-sets/{sid}/far/zoho")
-def far_from_zoho(sid: int, ctx: Ctx = Depends(current_ctx)):
+@router.post("/orgs/{oid}/far/zoho")
+def far_from_zoho(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
     from app.zoho.client import ZohoError
     from app.zoho.connection import client_for, conn_for
 
-    s = _draft(ctx, sid)
+    s = _draft(ctx, oid, f, t)
     org = ctx.db.get(Org, s.org_id)
     if not conn_for(ctx.db, org.id):
         raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books), or upload the register as Excel")
-    lgs = [lg for lg in _lgs(ctx, s) if lg.get("sub") in CLASSES]
+    lgs = [lg for lg in _ledger_choices(ctx, s, _lgs(ctx, s)[0]) if lg.get("sub") in CLASSES]
     if not lgs:
-        raise HTTPException(400, "No ledger is mapped to a fixed asset class yet. Load the trial balance and map the fixed "
-                                 "asset ledgers (Mapping) first.")
+        raise HTTPException(400, "No ledger is set to an asset class yet. Pick the class of each fixed asset ledger under "
+                                 "Asset ledgers first.")
     start = _years_back(s.period_from, 9)
     try:
         rows, notes = sources.pull_zoho(client_for(ctx.db, org.id), lgs, start, s.period_to)
@@ -159,9 +317,9 @@ def far_template(ctx: Ctx = Depends(current_ctx)):
                     headers={"Content-Disposition": 'attachment; filename="fixed-asset-register-template.xlsx"'})
 
 
-@router.post("/fs-sets/{sid}/far/upload")
-async def far_upload(sid: int, file: UploadFile = File(...), ctx: Ctx = Depends(current_ctx)):
-    s = _draft(ctx, sid)
+@router.post("/orgs/{oid}/far/upload")
+async def far_upload(oid: int, f: date, t: date, file: UploadFile = File(...), ctx: Ctx = Depends(current_ctx)):
+    s = _draft(ctx, oid, f, t)
     data = await file.read()
     name = Path(file.filename or "assets.xlsx").name
     if Path(name).suffix.lower() not in (".xlsx", ".xlsm"):
@@ -325,9 +483,9 @@ def _snap(a: FaAsset) -> dict:
     return plain({k: (v.isoformat() if isinstance(v, date) else v) for k, v in fa.as_dict(a).items() if k not in ("acquired",)})
 
 
-@router.post("/fs-sets/{sid}/far/assets")
-def add_asset(sid: int, body: AssetIn, ctx: Ctx = Depends(current_ctx)):
-    s = _draft(ctx, sid)
+@router.post("/orgs/{oid}/far/assets")
+def add_asset(oid: int, f: date, t: date, body: AssetIn, ctx: Ctx = Depends(current_ctx)):
+    s = _draft(ctx, oid, f, t)
     a = FaAsset(firm_id=s.firm_id, client_id=s.client_id, org_id=s.org_id, asset_no=fa.next_asset_no(ctx.db, s.org_id),
                 source="manual", created_by=ctx.user.id, name="", cls="ppe_gross", bill_date=s.period_from, cost=D(1))
     _apply(a, body)
@@ -433,8 +591,8 @@ def set_fa_settings(client_id: int, body: FaSettingsIn, ctx: Ctx = Depends(curre
                 wdv[b] = str(x)
         op = {"from": f.isoformat(), "wdv": wdv}
     data = {"book_method": body.book_method, "book_rates": book, "it_rates": it, "it_opening": op}
-    before = c.fa_settings
-    c.fa_settings = data
+    before = {k: v for k, v in (c.fa_settings or {}).items() if k != "books"}
+    c.fa_settings = {**data, "books": (c.fa_settings or {}).get("books") or {}}  # keep the balances read from Zoho
     audit(ctx.db, ctx.user, "fa.settings", "client", c.id, client_id=c.id, before=before, after=data)
     return data
 
@@ -442,16 +600,16 @@ def set_fa_settings(client_id: int, body: FaSettingsIn, ctx: Ctx = Depends(curre
 # ---- differences with the books ------------------------------------------------------------------------
 class CheckIn(BaseModel):
     check: str
-    action: str  # use_books | adjust | balancing_item
+    action: str  # use_books | adjust | journal | balancing_item
 
 
-@router.post("/fs-sets/{sid}/far/resolve")
-def resolve(sid: int, body: CheckIn, ctx: Ctx = Depends(current_ctx)):
+@router.post("/orgs/{oid}/far/resolve")
+def resolve(oid: int, f: date, t: date, body: CheckIn, ctx: Ctx = Depends(current_ctx)):
     """Act on a difference between the register and the books, after the user confirmed it in the pop-up."""
-    s = _draft(ctx, sid)
+    s = _draft(ctx, oid, f, t)
     reg = fa.register_for_set(ctx.db, s)
-    lgs = _lgs(ctx, s)
-    found = {c["id"]: c for c in fa.checks(reg, lgs, fs.active_tb(ctx.db, s, "cur") is not None)}
+    lgs, books_from = _lgs(ctx, s)
+    found = {c["id"]: c for c in _checks(s, reg, lgs, books_from)}
     ck = found.get(body.check)
     if not ck:
         raise HTTPException(409, "That difference is no longer there; reload the page")
@@ -459,7 +617,7 @@ def resolve(sid: int, body: CheckIn, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(400, "That can't be done for this difference")
     if body.action == "use_books":
         changes = fa.use_books(ctx.db, s, ck, reg)
-        audit(ctx.db, ctx.user, "fa.use_books", "fs_set", s.id, client_id=s.client_id, org_id=s.org_id,
+        audit(ctx.db, ctx.user, "fa.use_books", "org", oid, client_id=s.client_id, org_id=s.org_id,
               after={"check": ck["what"], "books": str(ck["books"]), "register": str(ck["far"]), "changes": changes[:500]})
         return {"ok": True, "changed": len(changes)}
     if body.action == "balancing_item":
@@ -470,7 +628,7 @@ def resolve(sid: int, body: CheckIn, ctx: Ctx = Depends(current_ctx)):
     dep_lg = next((lg for lg in lgs if lg.get("sub") == "dep"), None)
     acc = {h: next((lg for lg in lgs if lg.get("sub") == ACC_DEP[h]), None) for h in ACC_DEP}
     if not dep_lg or not acc["ppe"]:
-        raise HTTPException(400, "Map a depreciation ledger and an accumulated depreciation ledger first (Mapping)")
+        raise HTTPException(400, "Pick the depreciation ledger and the accumulated depreciation ledger under Asset ledgers first")
     diff = D(str(ck["far"])) - D(str(ck["books"]))
     # the difference goes to each head's accumulated ledger in the register's proportion (all to PPE if no intangibles ledger)
     far_head = {h: sum((c["dep"] for c in reg["cur"]["classes"] if c["head"] == h), D(0)) for h in ACC_DEP}
@@ -487,28 +645,49 @@ def resolve(sid: int, body: CheckIn, ctx: Ctx = Depends(current_ctx)):
             lines += [{"name": dep_lg["name"], "debit": str(amt), "credit": None}, {"name": a_lg["name"], "debit": None, "credit": str(amt)}]
         else:
             lines += [{"name": a_lg["name"], "debit": str(-amt), "credit": None}, {"name": dep_lg["name"], "debit": None, "credit": str(-amt)}]
-    no = (ctx.db.scalar(select(func.max(FsAdjustment.entry_no)).where(FsAdjustment.set_id == s.id)) or 0) + 1
-    adj = FsAdjustment(firm_id=s.firm_id, client_id=s.client_id, set_id=s.id, entry_no=no, date=s.period_to,
-                       narration=f"Depreciation as per the fixed asset register ({reg['cur']['method'].upper()}): "
-                                 f"{D(str(ck['far'])):,.2f} against {D(str(ck['books'])):,.2f} in the books",
-                       lines=lines, created_by=ctx.user.id)
+    narration = (f"Depreciation as per the fixed asset register ({reg['cur']['method'].upper()}): "
+                 f"{D(str(ck['far'])):,.2f} against {D(str(ck['books'])):,.2f} in the books")
+    if body.action == "journal":  # no financial statements for the year: Zoho's Manual Journals import sheet
+        from app.export.zoho_banking import to_xlsx
+
+        rows = [{"Journal Date": s.period_to.isoformat(), "Journal Number": f"MA-FAR-{s.period_to:%Y%m%d}",
+                 "Reference Number": "Fixed asset register", "Notes": narration[:250], "Account": ln["name"], "Contact Name": "",
+                 "Description": narration[:250], "Debit": float(ln["debit"]) if ln["debit"] else "",
+                 "Credit": float(ln["credit"]) if ln["credit"] else ""} for ln in lines]
+        audit(ctx.db, ctx.user, "fa.journal_sheet", "org", oid, client_id=s.client_id, org_id=oid, after={"lines": lines})
+        return Response(to_xlsx("journals", rows), media_type=XLSX,
+                        headers={"Content-Disposition": f'attachment; filename="depreciation-journal-{s.period_to:%Y-%m-%d}.xlsx"'})
+    st = s.set
+    no = (ctx.db.scalar(select(func.max(FsAdjustment.entry_no)).where(FsAdjustment.set_id == st.id)) or 0) + 1
+    adj = FsAdjustment(firm_id=s.firm_id, client_id=s.client_id, set_id=st.id, entry_no=no, date=s.period_to,
+                       narration=narration, lines=lines, created_by=ctx.user.id)
     ctx.db.add(adj)
     ctx.db.flush()
     audit(ctx.db, ctx.user, "fs.adjustment_add", "fs_adjustment", adj.id, client_id=s.client_id, org_id=s.org_id,
-          after={"set": s.id, "entry": no, "from": "fixed asset register", "lines": lines})
+          after={"set": st.id, "entry": no, "from": "fixed asset register", "lines": lines})
     return {"ok": True, "adjustment": no}
 
 
+def _checks(sc: Scope, reg: dict, lgs: list[dict], books_from: str | None) -> list[dict]:
+    """The differences with the books; without financial statements for the year, an adjustment entry is offered as a Zoho
+    journal sheet instead."""
+    out = fa.checks(reg, lgs, bool(books_from))
+    if books_from != "statements":
+        for c in out:
+            c["actions"] = ["journal" if a == "adjust" else a for a in c["actions"]]
+    return out
+
+
 # ---- the register as Excel ------------------------------------------------------------------------------
-@router.get("/fs-sets/{sid}/far/excel")
-def far_excel(sid: int, ctx: Ctx = Depends(current_ctx)):
+@router.get("/orgs/{oid}/far/excel")
+def far_excel(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
     from app.fa.excel import workbook
 
-    s = _set(ctx, sid)
+    s = _scope(ctx, oid, f, t)
     client = ctx.db.get(Client, s.client_id)
     reg = fa.register_for_set(ctx.db, s)
     data = workbook(client.name, s, reg)
-    audit(ctx.db, ctx.user, "fa.excel", "fs_set", s.id, client_id=s.client_id, org_id=s.org_id)
+    audit(ctx.db, ctx.user, "fa.excel", "org", oid, client_id=s.client_id, org_id=s.org_id)
     safe = "".join(ch for ch in client.name if ch.isalnum() or ch in " -_").strip().replace(" ", "-")[:40] or "company"
     return Response(data, media_type=XLSX,
                     headers={"Content-Disposition": f'attachment; filename="{safe}-fixed-asset-register-{s.period_to:%Y-%m-%d}.xlsx"'})

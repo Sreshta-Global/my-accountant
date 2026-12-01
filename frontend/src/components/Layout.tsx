@@ -1,4 +1,4 @@
-import { BarChart3, Building2, ClipboardCheck, FileText, Landmark, LogOut, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
+import { BarChart3, Boxes, Building2, ClipboardCheck, FileText, Landmark, LogOut, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
@@ -11,6 +11,7 @@ const NAV: { to: string; label: string; icon: typeof BarChart3; soon?: boolean }
   { to: '/sales', label: 'Sales', icon: ShoppingCart },
   { to: '/audit', label: 'Audit', icon: ShieldCheck },
   { to: '/statements', label: 'Financial statements', icon: BarChart3 },
+  { to: '/fixed-assets', label: 'Fixed assets', icon: Boxes },
 ]
 
 export function Layout() {

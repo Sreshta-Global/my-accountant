@@ -32,7 +32,7 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-MODULES = ("reco", "banking", "bills", "sales", "compliance", "statements", "admin")
+MODULES = ("reco", "banking", "bills", "sales", "compliance", "statements", "fixed_assets", "admin")
 ACTIONS = ("view", "prepare", "approve", "post")
 
 
