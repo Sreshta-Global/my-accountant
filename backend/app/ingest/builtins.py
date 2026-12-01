@@ -20,6 +20,8 @@ PAYMENT_MODE_COLUMNS = {
     "NEFT": "Bank Transfer",
     "Cheque": "Cheque",
     "Cash": "Cash",
+    "Bajaj": "Bajaj Finance",
+    "EMI": "EMI",
 }
 
 PROFILES: list[dict] = [
@@ -29,11 +31,12 @@ PROFILES: list[dict] = [
         "kind": "ledger",
         "config": {
             "columns": {
-                "date": ["Date", "Invoice Date", "Bill Date"],
-                "reference": ["Invoice No", "Invoice Number", "Bill No", "Invoice No."],
+                # the receipt date first: a sheet can also carry a "Date" column for something else (cash deposits)
+                "date": ["Date of Receipt", "Receipt Date", "Date", "Invoice Date", "Bill Date"],
+                "reference": ["Invoice No", "Invoice Number", "Bill No", "Invoice No.", "Invoice Number / Sales Order No"],
                 "counterparty": ["Customer Name", "Customer", "Name"],
                 "description": ["Remarks", "Comment", "Comments", "Narration"],
-                "invoice_total": ["Invoice Amt", "Invoice Amount", "Bill Amount", "Total"],
+                "invoice_total": ["Invoice Amt", "Invoice Amount", "Bill Amount", "Invoice Amount / Sales Order Amount", "Total"],
                 "payment_ref": ["Payment Reference", "Transaction ID", "UPI Ref", "Card Last Digits"],
             },
             "amount_columns": PAYMENT_MODE_COLUMNS,
