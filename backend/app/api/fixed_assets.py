@@ -327,7 +327,7 @@ async def far_upload(oid: int, f: date, t: date, file: UploadFile = File(...), c
     if Path(name).suffix.lower() not in (".xlsx", ".xlsm"):
         raise HTTPException(400, "Upload the register as Excel (.xlsx), filled in from the template")
     try:
-        rows = sources.read_excel(data)
+        rows = sources.read_excel(data, before=s.period_from)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     except Exception:  # noqa: BLE001 - damaged file
@@ -412,6 +412,13 @@ def keep_import(iid: int, body: KeepIn, ctx: Ctx = Depends(current_ctx)):
                     life=_dec(r.get("life"), "Life"), residual=_dec(r.get("residual"), "Residual"), rate=_dec(r.get("rate"), "Rate"),
                     disposal_date=_d(r.get("disposal_date")), sale_value=_dec(r.get("sale_value"), "Sale value"),
                     note=r.get("note"), created_by=ctx.user.id)
+        if r.get("years"):  # past years' depreciation as in the uploaded register
+            a.overrides = {ye: {"dep": v.get("dep"), "wdv": v.get("wdv"), "src": "sheet"} for ye, v in r["years"].items()
+                           if v.get("dep") not in (None, "") or v.get("wdv") not in (None, "")}
+        if r.get("rate_sheet") and a.rate is None:
+            now = Rates(fa.settings_of(ctx.db.get(Client, i.client_id))).it(r.get("it_block") or CLASS_BLOCK.get(cls, "plant"), date.today())
+            if D(r["rate_sheet"]) != now:
+                a.rate = D(r["rate_sheet"])  # the register's own rate for this asset
         if not r.get("asset_no"):
             no += 1
         ctx.db.add(a)

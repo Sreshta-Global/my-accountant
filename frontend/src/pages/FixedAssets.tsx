@@ -103,7 +103,7 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
       </div>
       {edit && (
         <div className="flex flex-wrap items-end gap-2">
-          <div className="w-80"><FileDrop label="Upload the register (Excel)" hint="Filled in from the template" file={file} onFile={setFile} /></div>
+          <div className="w-80"><FileDrop label="Upload the register (Excel)" hint="The template, or your own register in the same layout" file={file} onFile={setFile} /></div>
           <Button disabled={!file || !!busy} onClick={() => run('upload', async () => {
             const fd = new FormData(); fd.append('file', file!)
             await api(`${base}/upload?${q}`, { form: fd }); setFile(null)

@@ -78,20 +78,60 @@ def test_income_tax_half_rate_sale_and_opening():
     assert gone["ceased"] and gone["stcg"] == D("-100000") and gone["dep"] == 0
 
 
-def test_template_round_trip():
+def _template_with(rows):
+    """The template filled in: rows as {heading: value}."""
     wb = openpyxl.load_workbook(io.BytesIO(sources.template()))
     ws = wb["Assets"]
-    ws.append(["", "Dell laptop", "Computers", "", "Dell", "INV-1", date(2025, 6, 1), None, None, None, 85000])
-    ws.append(["", "Table", "Furniture", "", "", "", "31/13/2025", None, None, None, 1000])
-    ws.append(["", "Old server", "Computers", "", "", "", "01-04-2021", None, None, None, 300000, "", "31-03-2025", 250000])
-    ws.append(["", "Chairs", "Furniture", "", "", "", "01-04-2025", None, 4500, 6])
+    hdr = [c.value for c in ws[1]]
+    for r in rows:
+        ws.append([r.get(h) for h in hdr])
     buf = io.BytesIO()
     wb.save(buf)
-    rows = sources.read_excel(buf.getvalue())
-    assert rows[0]["cls"] == "ppe_computers" and rows[0]["put_to_use"] == "2025-06-01" and rows[0]["keep"]
+    return buf.getvalue()
+
+
+def test_template_round_trip():
+    data = _template_with([
+        {"Asset": "Dell laptop", "Category": "Computers", "Vendor": "Dell", "Description / bill no": "INV-1", "Put to use": date(2025, 6, 1), "Total cost": 85000},
+        {"Asset": "Table", "Category": "Furniture", "Put to use": "31/13/2025", "Total cost": 1000},
+        {"Asset": "Old server", "Category": "Computers", "Put to use": "01-04-2021", "Total cost": 300000,
+         "Depreciation to date as at": "31-03-2025", "Accumulated depreciation to that date": 250000},
+        {"Asset": "Chairs", "Category": "Furnitures & Fixtures", "Put to use": "01-04-2025", "Unit cost": 4500, "Units": 6},
+    ])
+    rows = sources.read_excel(data)
+    assert rows[0]["cls"] == "ppe_computers" and rows[0]["put_to_use"] == "2025-06-01" and rows[0]["bill_no"] == "INV-1" and rows[0]["keep"]
     assert not rows[1]["keep"] and "not a date" in rows[1]["problems"][0]
     assert rows[2]["opening_acc_dep"] == "250000" and rows[2]["opening_as_at"] == "2025-03-31"
-    assert rows[3]["cost"] == "27000.00" and rows[3]["units"] == "6"
+    assert rows[3]["cost"] == "27000.00" and rows[3]["units"] == "6" and rows[3]["cls"] == "ppe_furniture"
+
+
+def test_reads_the_firms_own_register():
+    """The firm's layout: Asset Ledger, Descrpition, Category, Put to use, Rate x Units, Total cost, rates as fractions,
+    and a Depreciation / WDV pair for every year; past years are kept as in the sheet."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "FAR"
+    ws.append([None, "Sl no", "Finacial Year", "Asset Ledger", "Descrpition", "Vendor", "Category", "Put to use", "Rate", "Units",
+               "Total cost", "Rate", "Revised Rates", "Depreciation-2023-24", "WDV as on 31/03/2024", "Depreciation-2024-25",
+               "WDV as on 31/03/2025", "Depreciation-2025-26", "WDV as on 31/03/2026"])
+    ws.append([None, 1, "2023-24", "Laptop", "INV/9", "Dell", "Computers & Laptop", date(2023, 4, 1), 50000, 2, 100000, 0.4, 0.4,
+               40000, 60000, 24000, 36000, 14400, 21600])
+    ws.append([None, 2, "2024-25", "Glass Doors", "with floor spring", "Makeover", "Furnitures & Fixtures", date(2024, 12, 1), 1000, 3,
+               3000, 0.1, 0.1, None, None, 150, 2700, 270, 2430])
+    ws.append([None, None, None, None, None, None, None, None, None, 5, 103000])  # totals row
+    buf = io.BytesIO()
+    wb.save(buf)
+    rows = sources.read_excel(buf.getvalue(), before=date(2025, 4, 1))
+    assert len(rows) == 2 and all(r["keep"] for r in rows)
+    lap, door = rows
+    assert (lap["name"], lap["bill_no"], lap["cls"], lap["cost"], lap["units"]) == ("Laptop", "INV/9", "ppe_computers", "100000", "2")
+    assert lap["years"] == {"2024-03-31": {"dep": "40000", "wdv": "60000"}, "2025-03-31": {"dep": "24000", "wdv": "36000"}}
+    assert door["cls"] == "ppe_furniture" and door["rate_sheet"] == "10.0"
+    from app.fa.service import history
+    a = {"id": 1, "name": "Laptop", "cls": "ppe_computers", "cost": "100000", "acquired": date(2023, 4, 1), "bill_date": date(2023, 4, 1),
+         "overrides": {k: {**v, "src": "sheet"} for k, v in lap["years"].items()}}
+    h = history([a], *Y, {"book_method": "it"})["assets"][1]
+    assert h["2025-03-31"]["wdv"] == D("36000.00") and h["2026-03-31"]["dep"] == D("14400.00")
 
 
 # ---- API ---------------------------------------------------------------------------------------------------
@@ -101,12 +141,7 @@ def c():
 
 
 def _sheet(rows):
-    wb = openpyxl.load_workbook(io.BytesIO(sources.template()))
-    for r in rows:
-        wb["Assets"].append(r)
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
+    return _template_with(rows)
 
 
 def test_far_api(c):
@@ -131,9 +166,10 @@ def test_far_api(c):
     assert f["rows"] == [] and {k["id"] for k in f["checks"]} >= {"cost:ppe_furniture:open", "dep"}
     assert c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=staff).status_code == 403
     up = c.post(f"/api/orgs/{oid}/far/upload?f=2025-04-01&t=2026-03-31", headers=admin, files={"file": ("far.xlsx", _sheet([
-        ["", "Office furniture", "Furniture & fixtures", "", "Godrej", "G-11", "01-04-2020", None, None, None, 180000, "", "31-03-2025", 40000],
-        ["", "Cabinet", "Furniture & fixtures", "", "Ikea", "IK-7", "01-10-2025", None, None, None, 20000],
-        ["", "Bad row", "Spaceship", "", "", "", "01-10-2025", None, None, None, 5],
+        {"Asset": "Office furniture", "Category": "Furniture & fixtures", "Vendor": "Godrej", "Description / bill no": "G-11",
+         "Put to use": "01-04-2020", "Total cost": 180000, "Depreciation to date as at": "31-03-2025", "Accumulated depreciation to that date": 40000},
+        {"Asset": "Cabinet", "Category": "Furniture & fixtures", "Vendor": "Ikea", "Description / bill no": "IK-7", "Put to use": "01-10-2025", "Total cost": 20000},
+        {"Asset": "Bad row", "Category": "Spaceship", "Put to use": "01-10-2025", "Total cost": 5},
     ]), "application/octet-stream")}).json()
     assert len(up["rows"]) == 3 and not up["rows"][2]["keep"] and up["issues"]
     # nothing in the register until kept
