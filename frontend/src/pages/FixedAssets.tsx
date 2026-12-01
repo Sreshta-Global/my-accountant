@@ -137,8 +137,6 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
         </Modal>
       )}
       <AssetLedgers f={f} edit={edit} base={base} q={q} onDone={refresh} />
-      <BooksCheck f={f} edit={edit} busy={busy === 'books'} onCompare={() => run('books', () => api(`${base}/books?${q}`, { method: 'POST' }))}
-        onAct={(check, action) => setConfirm({ check, action })} />
       <div className="flex gap-1">
         {([['years', 'Year by year'], ['book', `Movement ${f.scope.period_to.slice(0, 4)}`], ['it', 'Income Tax blocks']] as const).map(([v, l]) => (
           <button key={v} onClick={() => setView(v)} className={cn('cursor-pointer rounded-md px-3 py-1 text-sm', view === v ? 'bg-primary text-primary-foreground' : 'bg-muted')}>{l}</button>
@@ -160,43 +158,6 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
           {confirm.action === 'balancing_item' && <p>An asset "difference as per books" of {n(confirm.check.diff)} is added to the register so it agrees with the books. Replace it with the actual assets when you know them.</p>}
         </Modal>
       )}
-    </div>
-  )
-}
-
-// ---- differences with the books -----------------------------------------------------------------------------
-function BooksCheck({ f, edit, busy, onCompare, onAct }: { f: Far; edit: boolean; busy: boolean; onCompare: () => void; onAct: (c: Check, action: string) => void }) {
-  const src = f.books_from === 'statements' ? 'Compared with the trial balance in this year\'s financial statements.'
-    : f.books_from === 'zoho' ? `Compared with Zoho's balances read ${f.books_at ? new Date(f.books_at).toLocaleString('en-IN') : ''}.` : 'Not compared with the books yet.'
-  const bar = (
-    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{src}
-      {edit && f.zoho_linked && f.books_from !== 'statements' && <Button size="sm" variant="outline" disabled={busy} onClick={onCompare}>
-        <RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} /> {busy ? 'Reading Zoho…' : 'Compare with Zoho'}</Button>}</div>)
-  if (!f.books_from) return bar
-  if (!f.rows.length && !f.checks.length) return bar
-  if (!f.checks.length) return <div className="space-y-1">{bar}<div className="flex items-center gap-2 text-sm text-[oklch(0.42_0.12_150)]"><CheckCircle2 className="h-4 w-4" /> The register agrees with the books: cost, accumulated depreciation and the charge for the year.</div></div>
-  const label: Record<string, string> = { use_books: 'Use the books’ figure in the register', balancing_item: 'Add a balancing item to the register' }
-  return (
-    <div className="space-y-1">{bar}
-    <Card className="border-[oklch(0.75_0.14_75)]">
-      <CardHeader><CardTitle className="flex items-center gap-2 text-sm"><AlertTriangle className="h-4 w-4 text-[oklch(0.6_0.14_75)]" /> Differences with the books ({f.checks.length})</CardTitle></CardHeader>
-      <CardContent className="space-y-3">
-        {f.checks.map((c) => (
-          <div key={c.id} className="rounded-md border border-border p-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div className="font-medium">{c.what}</div>
-              <div className="text-sm tabular-nums">Register {n(c.far)} · Books {n(c.books)} · <b>Difference {n(c.diff)}</b></div>
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">{c.hint}</p>
-            {edit && c.actions.filter((a) => a !== 'edit').length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-2">
-                {c.actions.filter((a) => a !== 'edit').map((a) => <Button key={a} size="sm" variant="outline" onClick={() => onAct(c, a)}>{label[a]}</Button>)}
-              </div>
-            )}
-          </div>
-        ))}
-      </CardContent>
-    </Card>
     </div>
   )
 }
