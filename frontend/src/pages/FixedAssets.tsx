@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Plus, RefreshCw, Settings2, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Download, FileSpreadsheet, Plus, RefreshCw, Settings2, Trash2, X } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { FileDrop } from '@/components/FileDrop'
 import { Badge } from '@/components/ui/badge'
