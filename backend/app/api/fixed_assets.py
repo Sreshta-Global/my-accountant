@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -33,6 +33,7 @@ from app.models import Client, FaAsset, FaImport, FsMapping, FsSet, Org
 router = APIRouter(prefix="/api", tags=["fixed-assets"])
 MOD = "fixed_assets"
 D = Decimal
+Z = Decimal(0)
 BOOK_SUBS = set(CLASSES) | {"ppe_acc_dep", "int_amort", "dep"}  # the ledgers the register is compared with
 
 
@@ -164,7 +165,7 @@ def get_far(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
     out = {"scope": {"org_id": oid, "client_id": sc.client_id, "period_from": f, "period_to": t,
                      "set_id": sc.set.id if sc.set else None, "set_status": sc.set.status if sc.set else None},
            "can_prepare": has_permission(ctx, sc.client_id, MOD, "prepare") and not (sc.set and sc.set.status == "final"),
-           "settings": {k: v for k, v in reg["settings"].items() if k != "books"}, "rates": Rates(reg["settings"]).table(),
+           "settings": {k: v for k, v in reg["settings"].items() if k not in ("books", "books_years")}, "rates": Rates(reg["settings"]).table(),
            "classes_list": [{"value": c, "label": CLASS_LABELS[c], "block": CLASS_BLOCK[c]} for c in CLASSES],
            "blocks_list": [{"value": k, "label": v} for k, v in IT_BLOCKS.items()],
            "book_subs": [{"value": c, "label": CLASS_LABELS[c]} for c in CLASSES]
@@ -180,7 +181,8 @@ def get_far(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
            "books_at": snap.get("at") if snap and books_from == "zoho" else None,
            "ledgers": _ledger_choices(ctx, sc, lgs), "pending": _import_out(_pending(ctx, oid)),
            "zoho_linked": _zoho_linked(ctx, oid), "sources": _source_counts(reg["assets"]),
-           "zoho_from": _zoho_from(ctx, sc.org_id, f), "zoho_to": t}
+           "zoho_from": _zoho_from(ctx, sc.org_id, f), "zoho_to": t,
+           "books_years": ((client.fa_settings or {}).get("books_years") or {}).get(str(oid))}
     return plain(out)
 
 
@@ -267,6 +269,49 @@ def compare_with_zoho(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx
     return {"ledgers": len(rows)}
 
 
+@router.post("/orgs/{oid}/far/books-years")
+def compare_years_with_zoho(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
+    """Zoho's Trial Balance at each year end the register covers (at most the last 10), read only: cost of each asset
+    class and accumulated depreciation, to set the register's WDV against year by year."""
+    from app.zoho.client import ZohoError
+    from app.zoho.connection import conn_for
+
+    sc = _scope(ctx, oid, f, t, "prepare")
+    org = ctx.db.get(Org, oid)
+    if not conn_for(ctx.db, oid):
+        raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books)")
+    reg = fa.register_for_set(ctx.db, sc)
+    years = [(y["from"], y["to"]) for y in reg["history"]["years"]][-10:] or [(f, t)]
+    out = {}
+    for ys, ye in years:
+        try:
+            rows, _, _ = fs.pull_zoho(ctx.db, org, ys, ye)
+        except ZohoError as e:
+            raise HTTPException(502, f"{ye:%d-%b-%Y}: {e}") from None
+        subs = {lg["zoho_id"]: lg.get("sub") for lg in _ledger_choices(ctx, sc, []) if lg.get("zoho_id")}
+        maps = fs.mappings(ctx.db, oid)
+        cost, dep = {}, Z
+        for r in rows:
+            m = maps.get(tbmod.name_key(r["name"]))
+            sub = (m.sub if m else None) or subs.get(r.get("zoho_id"))
+            bal = D(str(r.get("debit") or 0)) - D(str(r.get("credit") or 0))
+            if sub in CLASSES:
+                cost[sub] = cost.get(sub, Z) + bal
+            elif sub in ("ppe_acc_dep", "int_amort"):
+                dep -= bal
+        tot = sum(cost.values(), Z)
+        out[ye.isoformat()] = {"cost": str(tot), "acc_dep": str(dep), "wdv": str(tot - dep),
+                               "classes": {k: str(v) for k, v in cost.items()}}
+    client = ctx.db.get(Client, sc.client_id)
+    st = dict(client.fa_settings or {})
+    by = dict(st.get("books_years") or {})
+    by[str(oid)] = {"at": datetime.now(timezone.utc).isoformat(), "years": {**((by.get(str(oid)) or {}).get("years") or {}), **out}}
+    st["books_years"] = by
+    client.fa_settings = st
+    audit(ctx.db, ctx.user, "fa.books_years_read", "org", oid, client_id=sc.client_id, org_id=oid, after={"years": list(out)})
+    return {"years": len(out)}
+
+
 # ---- reading assets in ------------------------------------------------------------------------------
 def _known_refs(ctx: Ctx, org_id: int) -> set[tuple]:
     out = set()
@@ -343,8 +388,12 @@ def _zoho_from(ctx: Ctx, org_id: int, period_from: date) -> date:
 
 
 @router.post("/orgs/{oid}/far/zoho")
-def far_from_zoho(oid: int, f: date, t: date, start: date | None = None, end: date | None = None, ctx: Ctx = Depends(current_ctx)):
-    """Only the cost of each asset comes from Zoho (bill, expense or journal line); its depreciation is worked out."""
+def far_from_zoho(oid: int, f: date, t: date, start: date | None = None, end: date | None = None, mode: str = "date",
+                  method: str | None = None, ctx: Ctx = Depends(current_ctx)):
+    """Only the cost of each asset comes from Zoho (bill, expense or journal line); its depreciation is worked out.
+
+    mode "inception": as far back as Zoho goes (10 years); "date": from `start`. When the register holds nothing from
+    before the start, what the ledgers held the day before comes in as an opening line per ledger."""
     from app.zoho.client import ZohoError
     from app.zoho.connection import client_for, conn_for
 
@@ -356,14 +405,23 @@ def far_from_zoho(oid: int, f: date, t: date, start: date | None = None, end: da
     if not lgs:
         raise HTTPException(400, "No ledger is set to an asset class yet. Pick the class of each fixed asset ledger under "
                                  "Asset ledgers first.")
-    start = start or _zoho_from(ctx, s.org_id, s.period_from)
+    if method is not None:
+        if method not in ("slm", "wdv", "it"):
+            raise HTTPException(400, "Pick the method of depreciation")
+        client = ctx.db.get(Client, s.client_id)
+        client.fa_settings = {**(client.fa_settings or {}), "book_method": method}
     end = end or s.period_to
+    if mode == "inception":
+        start = _years_back(end, 10) + timedelta(days=1)
+    start = start or _zoho_from(ctx, s.org_id, s.period_from)
     if end < start:
         raise HTTPException(400, "The 'to' date is before the 'from' date")
     if start < _years_back(end, 10):
         raise HTTPException(400, "Zoho gives at most 10 years of a ledger's entries; pick a later 'from' date")
+    held = [a for a in ctx.db.scalars(select(FaAsset).where(FaAsset.org_id == s.org_id)) if (a.put_to_use or a.bill_date) < start]
+    dep_lgs = [lg for lg in _ledger_choices(ctx, s, _lgs(ctx, s)[0]) if lg.get("sub") in ("ppe_acc_dep", "int_amort")]
     try:
-        rows, notes = sources.pull_zoho(client_for(ctx.db, org.id), lgs, start, end)
+        rows, notes = sources.pull_zoho(client_for(ctx.db, org.id), lgs, start, end, acc_dep=dep_lgs, opening=not held)
     except ZohoError as e:
         raise HTTPException(502, str(e)) from None
     known = _known_refs(ctx, s.org_id)
@@ -377,6 +435,10 @@ def far_from_zoho(oid: int, f: date, t: date, start: date | None = None, end: da
     issues = list(notes)
     if dup:
         issues.append(f"{dup} entr{'ies are' if dup != 1 else 'y is'} already in the register and left out.")
+    if any((r.get("source_ref") or {}).get("type") == "balance" for r in rows):
+        issues.insert(0, "Zoho gives at most 10 years, so anything older comes in as Zoho's opening balance."
+                      if mode == "inception" else
+                      f"What the ledgers held on {start - timedelta(days=1):%d-%b-%Y} comes in as one opening line per ledger.")
     issues.append(f"Read the fixed asset ledgers' entries from {start:%d-%b-%Y} to {end:%d-%b-%Y}. Only the cost comes "
                   "from Zoho; depreciation is worked out in the register.")
     return _new_import(ctx, s, "zoho", rows, issues)
@@ -694,7 +756,8 @@ def set_fa_settings(client_id: int, body: FaSettingsIn, ctx: Ctx = Depends(curre
         op = {"from": f.isoformat(), "wdv": wdv}
     data = {"book_method": body.book_method, "book_rates": book, "it_rates": it, "it_opening": op}
     before = {k: v for k, v in (c.fa_settings or {}).items() if k != "books"}
-    c.fa_settings = {**data, "books": (c.fa_settings or {}).get("books") or {}}  # keep the balances read from Zoho
+    c.fa_settings = {**data, "books": (c.fa_settings or {}).get("books") or {},  # keep the balances read from Zoho
+                     "books_years": (c.fa_settings or {}).get("books_years") or {}}
     audit(ctx.db, ctx.user, "fa.settings", "client", c.id, client_id=c.id, before=before, after=data)
     return data
 
