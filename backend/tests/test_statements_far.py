@@ -125,20 +125,20 @@ def test_far_api(c):
         {"key": "furniture and fixtures", "sub": "ppe_furniture"}, {"key": "accumulated depreciation", "sub": "ppe_acc_dep"},
         {"key": "depreciation expense", "sub": "dep"}]})
     # books: furniture 1,80,000 -> 2,00,000; accumulated depreciation 40,000 -> 60,000; charge 20,000
-    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    f = c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=admin).json()
     assert f["rows"] == [] and {k["id"] for k in f["checks"]} >= {"cost:ppe_furniture:open", "dep"}
-    assert c.get(f"/api/fs-sets/{sid}/far", headers=staff).status_code == 403
-    up = c.post(f"/api/fs-sets/{sid}/far/upload", headers=admin, files={"file": ("far.xlsx", _sheet([
+    assert c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=staff).status_code == 403
+    up = c.post(f"/api/orgs/{oid}/far/upload?f=2025-04-01&t=2026-03-31", headers=admin, files={"file": ("far.xlsx", _sheet([
         ["", "Office furniture", "Furniture & fixtures", "", "Godrej", "G-11", "01-04-2020", None, 180000, "", "31-03-2025", 40000],
         ["", "Cabinet", "Furniture & fixtures", "", "Ikea", "IK-7", "01-10-2025", None, 20000],
         ["", "Bad row", "Spaceship", "", "", "", "01-10-2025", None, 5],
     ]), "application/octet-stream")}).json()
     assert len(up["rows"]) == 3 and not up["rows"][2]["keep"] and up["issues"]
     # nothing in the register until kept
-    assert c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()["rows"] == []
+    assert c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=admin).json()["rows"] == []
     k = c.post(f"/api/fa-imports/{up['id']}/keep", headers=admin, json={"rows": [{"key": r["key"], "keep": r["keep"]} for r in up["rows"]]})
     assert k.json() == {"kept": 2, "disposed": 0}
-    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    f = c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=admin).json()
     assert [r["asset_no"] for r in f["rows"]] == ["FA-0001", "FA-0002"]
     assert f["total"]["dep"] == "18047.40"  # 17,100 + 19,000 / 10 x 182 / 365
     ids = {k["id"] for k in f["checks"]}
@@ -149,8 +149,8 @@ def test_far_api(c):
     d = c.get(f"/api/fs-sets/{sid}", headers=admin).json()
     assert "dep_classes" not in d["result"]["ppe"]["ppe"]
     # the user keeps the books' figure: spread over the two assets
-    assert c.post(f"/api/fs-sets/{sid}/far/resolve", headers=admin, json={"check": "dep", "action": "use_books"}).json()["changed"] == 2
-    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    assert c.post(f"/api/orgs/{oid}/far/resolve?f=2025-04-01&t=2026-03-31", headers=admin, json={"check": "dep", "action": "use_books"}).json()["changed"] == 2
+    f = c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=admin).json()
     assert f["total"]["dep"] == "20000.00" and f["checks"] == []
     assert all(r["as_per_books"] for r in f["rows"])
     d = c.get(f"/api/fs-sets/{sid}", headers=admin).json()
@@ -161,7 +161,7 @@ def test_far_api(c):
     # or goes back to the register's figure and posts the difference as an adjustment instead
     for r in f["rows"]:
         assert c.delete(f"/api/fa-assets/{r['id']}/books/2026-03-31", headers=admin).status_code == 200
-    a = c.post(f"/api/fs-sets/{sid}/far/resolve", headers=admin, json={"check": "dep", "action": "adjust"}).json()
+    a = c.post(f"/api/orgs/{oid}/far/resolve?f=2025-04-01&t=2026-03-31", headers=admin, json={"check": "dep", "action": "adjust"}).json()
     adj = next(x for x in c.get(f"/api/fs-sets/{sid}", headers=admin).json()["adjustments"] if x["entry_no"] == a["adjustment"])
     assert adj["lines"][0] == {"name": "Accumulated Depreciation", "debit": "1952.60", "credit": None}
     # settings: WDV, a rate of its own from a date, Income Tax opening WDV
@@ -170,21 +170,21 @@ def test_far_api(c):
         "it_rates": [{"block": "furniture", "from": "2025-04-01", "rate": "10"}],
         "it_opening": {"from": "2025-04-01", "wdv": {"furniture": "100000"}}})
     assert st.status_code == 200, st.text
-    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    f = c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=admin).json()
     furn = next(b for b in f["it"]["blocks"] if b["block"] == "furniture")
     assert furn["open"] == "100000.00" and furn["dep"] == "12000.00"  # 10% of 1,20,000: used 182 days, so the full rate
     assert c.put(f"/api/clients/{cid}/fa-settings", headers=admin, json={"book_method": "abc"}).status_code == 400
-    x = c.get(f"/api/fs-sets/{sid}/far/excel", headers=admin)
+    x = c.get(f"/api/orgs/{oid}/far/excel?f=2025-04-01&t=2026-03-31", headers=admin)
     assert x.status_code == 200 and openpyxl.load_workbook(io.BytesIO(x.content)).sheetnames == ["FAR", "By class", "Income Tax"]
     assert c.get("/api/fa/template", headers=admin).status_code == 200
     # a balancing item for a cost the books have and the register doesn't
     one = f["rows"][1]["id"]
     assert c.delete(f"/api/fa-assets/{one}", headers=admin).status_code == 200
-    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    f = c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=admin).json()
     assert any(k["id"] == "cost:ppe_furniture:cur" for k in f["checks"])
-    b = c.post(f"/api/fs-sets/{sid}/far/resolve", headers=admin, json={"check": "cost:ppe_furniture:cur", "action": "balancing_item"})
+    b = c.post(f"/api/orgs/{oid}/far/resolve?f=2025-04-01&t=2026-03-31", headers=admin, json={"check": "cost:ppe_furniture:cur", "action": "balancing_item"})
     assert b.status_code == 200, b.text
-    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    f = c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=admin).json()
     assert not any(k["id"].startswith("cost:") for k in f["checks"])
 
 
@@ -221,3 +221,23 @@ def test_zoho_pull_reads_document_lines():
     (cr,) = [r for r in rows if r["kind"] == "credit"]
     assert cr["cost"] == "40000" and not cr["keep"]
     assert [r["key"] for r in rows] == list(range(len(rows)))
+
+
+def test_far_on_its_own(c):
+    """A year with no financial statements: the register still works; the asset ledgers are picked from the Chart of
+    Accounts in the module itself."""
+    admin, staff = login(c, "admin@sreshta.local"), login(c, "staff@sreshta.local")
+    me = c.get("/api/auth/me", headers=admin).json()
+    (cl,) = [x for x in me["clients"] if x["name"] == "Horizon Tech Trading LLP"]
+    oid = cl["orgs"][0]["id"]
+    q = "?f=2026-04-01&t=2027-03-31"
+    f = c.get(f"/api/orgs/{oid}/far{q}", headers=admin).json()
+    assert f["scope"]["set_id"] is None and f["books_from"] is None and f["checks"] == []
+    assert [r["asset_no"] for r in f["rows"]][:1] == ["FA-0001"]  # the register carries over from last year
+    assert c.get(f"/api/orgs/{oid}/far{q}", headers=staff).status_code == 403
+    assert c.put(f"/api/orgs/{oid}/far/ledgers{q}", headers=admin, json={"items": [{"key": "made up", "sub": "ppe_plant"}]}).status_code == 400
+    a = c.post(f"/api/orgs/{oid}/far/assets{q}", headers=admin, json={"name": "Printer", "cls": "ppe_office", "bill_date": "2026-05-10", "cost": "30000"})
+    assert a.status_code == 200, a.text
+    f = c.get(f"/api/orgs/{oid}/far{q}", headers=admin).json()
+    p = next(r for r in f["rows"] if r["name"] == "Printer")
+    assert p["add"] == "30000.00" and Decimal(p["dep"]) > 0

@@ -19,6 +19,7 @@ import { ReviewPage } from './pages/Review'
 import { SalesListPage } from './pages/SalesList'
 import { SalesReviewPage } from './pages/SalesReview'
 import { StatementSetPage, StatementsPage } from './pages/Statements'
+import { FixedAssetsPage } from './pages/FixedAssets'
 
 function Protected({ children }: { children: React.ReactNode }) {
   return getToken() ? <>{children}</> : <Navigate to="/login" replace />
@@ -48,6 +49,7 @@ export default function App() {
         <Route path="/audit/returns/:id" element={<GstRecoPage />} />
         <Route path="/statements" element={<StatementsPage />} />
         <Route path="/statements/:id" element={<StatementSetPage />} />
+        <Route path="/fixed-assets" element={<FixedAssetsPage />} />
         <Route path="/audit-log" element={<AuditPage />} />
         <Route path="/admin" element={<AdminPage />} />
       </Route>

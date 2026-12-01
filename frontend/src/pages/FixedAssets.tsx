@@ -6,7 +6,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
-import { api, download } from '@/lib/api'
+import { api, download, getToken } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { cn, fmtDate } from '@/lib/utils'
 
 // ---- types ------------------------------------------------------------------------------------------
@@ -30,11 +31,13 @@ type Pending = { id: number; source: string; filename: string | null; rows: Impo
 type BookRateT = { cls: string; from: string; life: string | null; residual: string | null; rate?: string | null; own: boolean }
 type ItRateT = { block: string; from: string; rate: string; own: boolean }
 type FaSettings = { book_method: 'slm' | 'wdv'; book_rates: BookRateT[]; it_rates: ItRateT[]; it_opening: { from: string; wdv: Record<string, string> } | null }
-type Far = { set: { id: number; period_from: string; period_to: string; status: string }; can_prepare: boolean; settings: FaSettings
+type LedgerChoice = { key: string; name: string; type: string | null; sub: string | null; suggestion: { sub: string; why: string } | null; cur: string | null }
+type Far = { scope: { org_id: number; client_id: number; period_from: string; period_to: string; set_id: number | null; set_status: string | null }; can_prepare: boolean; settings: FaSettings
+  book_subs: Opt[]; ledgers: LedgerChoice[]; books_from: 'statements' | 'zoho' | null; books_at: string | null
   rates: { book: BookRateT[]; it: ItRateT[] }; classes_list: Opt[]; blocks_list: Opt[]; rows: AssetRow[]; classes: ClassTot[]
   total: Record<string, string>; it: { rebuilt: boolean; from: string; blocks: Block[] }; gain: string
   outside_year: { id: number; asset_no: string; name: string; bill_date: string; disposal_date: string | null; cost: string }[]
-  checks: Check[]; has_tb: boolean; pending: Pending | null; zoho_linked: boolean }
+  checks: Check[]; pending: Pending | null; zoho_linked: boolean }
 
 const n = (v: string | number | null | undefined) => {
   const x = Number(v ?? 0)
@@ -59,9 +62,11 @@ function Modal({ title, children, onClose, actions, wide }: { title: string; chi
 }
 
 // ---- the tab ----------------------------------------------------------------------------------------------
-export function FixedAssetsTab({ sid, clientId }: { sid: number; clientId: number }) {
+export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from: string; to: string; clientId: number }) {
   const qc = useQueryClient()
-  const { data: f, error } = useQuery<Far>({ queryKey: ['far', sid], queryFn: () => api(`/api/fs-sets/${sid}/far`) })
+  const base = `/api/orgs/${oid}/far`
+  const q = `f=${from}&t=${to}`
+  const { data: f, error } = useQuery<Far>({ queryKey: ['far', oid, from, to], queryFn: () => api(`${base}?${q}`) })
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -69,7 +74,7 @@ export function FixedAssetsTab({ sid, clientId }: { sid: number; clientId: numbe
   const [rates, setRates] = useState(false)
   const [confirm, setConfirm] = useState<{ check: Check; action: string } | null>(null)
   const [view, setView] = useState<'book' | 'it'>('book')
-  const refresh = () => { qc.invalidateQueries({ queryKey: ['far', sid] }); qc.invalidateQueries({ queryKey: ['fs-set', sid] }) }
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['far', oid] }); qc.invalidateQueries({ queryKey: ['fs-set'] }) }
   if (error) return <p className="text-sm text-danger">{(error as Error).message}</p>
   if (!f) return <p className="text-sm text-muted-foreground">Loading…</p>
   const edit = f.can_prepare
@@ -81,12 +86,12 @@ export function FixedAssetsTab({ sid, clientId }: { sid: number; clientId: numbe
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        {edit && f.zoho_linked && <Button onClick={() => run('zoho', () => api(`/api/fs-sets/${sid}/far/zoho`, { method: 'POST' }))} disabled={!!busy}>
+        {edit && f.zoho_linked && <Button onClick={() => run('zoho', () => api(`${base}/zoho?${q}`, { method: 'POST' }))} disabled={!!busy}>
           <RefreshCw className={cn('h-4 w-4', busy === 'zoho' && 'animate-spin')} /> {busy === 'zoho' ? 'Reading Zoho…' : 'Read assets from Zoho'}</Button>}
         {edit && <Button variant="outline" onClick={() => setEditing('new')}><Plus className="h-4 w-4" /> Add an asset</Button>}
         <Button variant="outline" onClick={() => download('/api/fa/template', 'fixed-asset-register-template.xlsx').catch((e) => setMsg(e.message))}>
           <Download className="h-4 w-4" /> Excel template</Button>
-        {f.rows.length > 0 && <Button variant="outline" onClick={() => download(`/api/fs-sets/${sid}/far/excel`, `fixed-asset-register-${f.set.period_to}.xlsx`).catch((e) => setMsg(e.message))}>
+        {f.rows.length > 0 && <Button variant="outline" onClick={() => download(`${base}/excel?${q}`, `fixed-asset-register-${to}.xlsx`).catch((e) => setMsg(e.message))}>
           <FileSpreadsheet className="h-4 w-4" /> Register as Excel</Button>}
         <Button variant="outline" onClick={() => setRates(true)}><Settings2 className="h-4 w-4" /> Method and rates</Button>
         <span className="text-xs text-muted-foreground">Book depreciation: <b>{f.settings.book_method === 'slm' ? 'Straight line (SLM)' : 'Written down value (WDV)'}</b></span>
@@ -96,12 +101,14 @@ export function FixedAssetsTab({ sid, clientId }: { sid: number; clientId: numbe
           <div className="w-80"><FileDrop label="Upload the register (Excel)" hint="Filled in from the template" file={file} onFile={setFile} /></div>
           <Button disabled={!file || !!busy} onClick={() => run('upload', async () => {
             const fd = new FormData(); fd.append('file', file!)
-            await api(`/api/fs-sets/${sid}/far/upload`, { form: fd }); setFile(null)
+            await api(`${base}/upload?${q}`, { form: fd }); setFile(null)
           })}>{busy === 'upload' ? 'Reading…' : 'Read the sheet'}</Button>
         </div>
       )}
       {msg && <p className="text-sm text-danger">{msg}</p>}
-      <BooksCheck f={f} edit={edit} onAct={(check, action) => setConfirm({ check, action })} />
+      <AssetLedgers f={f} edit={edit} base={base} q={q} onDone={refresh} />
+      <BooksCheck f={f} edit={edit} busy={busy === 'books'} onCompare={() => run('books', () => api(`${base}/books?${q}`, { method: 'POST' }))}
+        onAct={(check, action) => setConfirm({ check, action })} />
       <div className="flex gap-1">
         {([['book', 'Companies Act'], ['it', 'Income Tax']] as const).map(([v, l]) => (
           <button key={v} onClick={() => setView(v)} className={cn('cursor-pointer rounded-md px-3 py-1 text-sm', view === v ? 'bg-primary text-primary-foreground' : 'bg-muted')}>{l}</button>
@@ -109,15 +116,18 @@ export function FixedAssetsTab({ sid, clientId }: { sid: number; clientId: numbe
       </div>
       {view === 'book' ? <Register f={f} clsLabel={clsLabel} edit={edit} onEdit={setEditing} /> : <ItChart f={f} />}
       {f.pending && <PendingModal f={f} p={f.pending} onDone={refresh} />}
-      {editing && <AssetModal f={f} sid={sid} a={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); refresh() }} />}
+      {editing && <AssetModal f={f} base={base} q={q} a={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); refresh() }} />}
       {rates && <RatesModal f={f} clientId={clientId} onClose={() => setRates(false)} onDone={() => { setRates(false); refresh() }} />}
       {confirm && (
         <Modal title="Change the register?" onClose={() => setConfirm(null)} actions={<>
           <Button variant="outline" onClick={() => setConfirm(null)}>Cancel</Button>
-          <Button onClick={() => { const c = confirm; setConfirm(null); run('resolve', () => api(`/api/fs-sets/${sid}/far/resolve`, { body: { check: c.check.id, action: c.action } })) }}>Yes, go ahead</Button></>}>
+          <Button onClick={() => { const c = confirm; setConfirm(null)
+            if (c.action === 'journal') { run('resolve', () => postDownload(`${base}/resolve?${q}`, { check: c.check.id, action: c.action }, `depreciation-journal-${to}.xlsx`)); return }
+            run('resolve', () => api(`${base}/resolve?${q}`, { body: { check: c.check.id, action: c.action } })) }}>Yes, go ahead</Button></>}>
           <p className="mb-2 font-medium">{confirm.check.what}: register {n(confirm.check.far)}, books {n(confirm.check.books)}.</p>
           {confirm.action === 'use_books' && <p>The books' figure ({n(confirm.check.books)}) replaces the register's, spread over the assets in proportion to the register's own figures. Each asset shows "as per books", and you can go back to the register's figure on the asset.</p>}
           {confirm.action === 'adjust' && <p>The register's figure stays. The difference of {n(-Number(confirm.check.diff))} is added as an adjustment entry (depreciation against accumulated depreciation), shown in the Adjustments tab and offered as a Zoho journal sheet. Nothing changes in Zoho.</p>}
+          {confirm.action === 'journal' && <p>The register's figure stays. A Zoho Manual Journals import sheet for the difference of {n(-Number(confirm.check.diff))} (depreciation against accumulated depreciation) is downloaded. Import it in Zoho (Accountant › Manual Journals › Import), then click Compare with Zoho again.</p>}
           {confirm.action === 'balancing_item' && <p>An asset "difference as per books" of {n(confirm.check.diff)} is added to the register so it agrees with the books. Replace it with the actual assets when you know them.</p>}
         </Modal>
       )}
@@ -126,12 +136,19 @@ export function FixedAssetsTab({ sid, clientId }: { sid: number; clientId: numbe
 }
 
 // ---- differences with the books -----------------------------------------------------------------------------
-function BooksCheck({ f, edit, onAct }: { f: Far; edit: boolean; onAct: (c: Check, action: string) => void }) {
-  if (!f.has_tb) return <p className="text-sm text-muted-foreground">Load the trial balance to compare the register with the books.</p>
-  if (!f.rows.length && !f.checks.length) return null
-  if (!f.checks.length) return <div className="flex items-center gap-2 text-sm text-[oklch(0.42_0.12_150)]"><CheckCircle2 className="h-4 w-4" /> The register agrees with the books: cost, accumulated depreciation and the charge for the year.</div>
-  const label: Record<string, string> = { use_books: 'Use the books’ figure', adjust: 'Keep the register’s and add an adjustment', balancing_item: 'Add a balancing item' }
+function BooksCheck({ f, edit, busy, onCompare, onAct }: { f: Far; edit: boolean; busy: boolean; onCompare: () => void; onAct: (c: Check, action: string) => void }) {
+  const src = f.books_from === 'statements' ? 'Compared with the trial balance in this year\'s financial statements.'
+    : f.books_from === 'zoho' ? `Compared with Zoho's balances read ${f.books_at ? new Date(f.books_at).toLocaleString('en-IN') : ''}.` : 'Not compared with the books yet.'
+  const bar = (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{src}
+      {edit && f.zoho_linked && f.books_from !== 'statements' && <Button size="sm" variant="outline" disabled={busy} onClick={onCompare}>
+        <RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} /> {busy ? 'Reading Zoho…' : 'Compare with Zoho'}</Button>}</div>)
+  if (!f.books_from) return bar
+  if (!f.rows.length && !f.checks.length) return bar
+  if (!f.checks.length) return <div className="space-y-1">{bar}<div className="flex items-center gap-2 text-sm text-[oklch(0.42_0.12_150)]"><CheckCircle2 className="h-4 w-4" /> The register agrees with the books: cost, accumulated depreciation and the charge for the year.</div></div>
+  const label: Record<string, string> = { use_books: 'Use the books’ figure', adjust: 'Keep the register’s and add an adjustment', journal: 'Keep the register’s: Zoho journal sheet', balancing_item: 'Add a balancing item' }
   return (
+    <div className="space-y-1">{bar}
     <Card className="border-[oklch(0.75_0.14_75)]">
       <CardHeader><CardTitle className="flex items-center gap-2 text-sm"><AlertTriangle className="h-4 w-4 text-[oklch(0.6_0.14_75)]" /> Differences with the books ({f.checks.length})</CardTitle></CardHeader>
       <CardContent className="space-y-3">
@@ -151,6 +168,7 @@ function BooksCheck({ f, edit, onAct }: { f: Far; edit: boolean; onAct: (c: Chec
         ))}
       </CardContent>
     </Card>
+    </div>
   )
 }
 
@@ -295,7 +313,7 @@ function PendingModal({ f, p, onDone }: { f: Far; p: Pending; onDone: () => void
 }
 
 // ---- one asset ------------------------------------------------------------------------------------------------------
-function AssetModal({ f, sid, a, onClose, onDone }: { f: Far; sid: number; a: AssetRow | null; onClose: () => void; onDone: () => void }) {
+function AssetModal({ f, base, q, a, onClose, onDone }: { f: Far; base: string; q: string; a: AssetRow | null; onClose: () => void; onDone: () => void }) {
   const [v, setV] = useState({
     name: a?.name ?? '', cls: a?.cls ?? '', it_block: a?.it_block_own ?? '', vendor: a?.vendor ?? '', bill_no: a?.bill_no ?? '',
     bill_date: a?.bill_date ?? '', put_to_use: a?.put_to_use ?? '', cost: a?.cost ?? '', opening_as_at: a?.opening?.as_at ?? '',
@@ -309,11 +327,11 @@ function AssetModal({ f, sid, a, onClose, onDone }: { f: Far; sid: number; a: As
     setErr('')
     try {
       if (a) await api(`/api/fa-assets/${a.id}`, { method: 'PUT', body })
-      else await api(`/api/fs-sets/${sid}/far/assets`, { body })
+      else await api(`${base}/assets?${q}`, { body })
       onDone()
     } catch (e: any) { setErr(e.message) }
   }
-  const back = async () => { try { await api(`/api/fa-assets/${a!.id}/books/${f.set.period_to}`, { method: 'DELETE' }); onDone() } catch (e: any) { setErr(e.message) } }
+  const back = async () => { try { await api(`/api/fa-assets/${a!.id}/books/${f.scope.period_to}`, { method: 'DELETE' }); onDone() } catch (e: any) { setErr(e.message) } }
   const remove = async () => { try { await api(`/api/fa-assets/${a!.id}`, { method: 'DELETE' }); onDone() } catch (e: any) { setErr(e.message) } }
   const F = ({ k, label, type = 'text', hint }: { k: keyof typeof v; label: string; type?: string; hint?: string }) => (
     <div><Label hint={hint}>{label}</Label><Input type={type} value={v[k] ?? ''} onChange={put(k)} /></div>)
@@ -385,7 +403,7 @@ function RatesModal({ f, clientId, onClose, onDone }: { f: Far; clientId: number
                 </tr>
               ))}
             </tbody></table>
-          <Button size="sm" variant="outline" className="mt-2" onClick={() => setBook([...book, { cls: 'ppe_computers', from: f.set.period_from, life: '', residual: '5', rate: '', own: true }])}><Plus className="h-3.5 w-3.5" /> Add a rate</Button>
+          <Button size="sm" variant="outline" className="mt-2" onClick={() => setBook([...book, { cls: 'ppe_computers', from: f.scope.period_from, life: '', residual: '5', rate: '', own: true }])}><Plus className="h-3.5 w-3.5" /> Add a rate</Button>
         </div>
         <div>
           <h3 className="mb-1 font-semibold">Income Tax rates (by block)</h3>
@@ -401,7 +419,7 @@ function RatesModal({ f, clientId, onClose, onDone }: { f: Far; clientId: number
                 </tr>
               ))}
             </tbody></table>
-          <Button size="sm" variant="outline" className="mt-2" onClick={() => setIt([...it, { block: 'computers', from: f.set.period_from, rate: '', own: true }])}><Plus className="h-3.5 w-3.5" /> Add a rate</Button>
+          <Button size="sm" variant="outline" className="mt-2" onClick={() => setIt([...it, { block: 'computers', from: f.scope.period_from, rate: '', own: true }])}><Plus className="h-3.5 w-3.5" /> Add a rate</Button>
           <h3 className="mb-1 mt-5 font-semibold">Income Tax opening WDV</h3>
           <p className="mb-2 text-xs text-muted-foreground">Last year's closing WDV per block, from the tax computation. The blocks are rolled forward from this year.</p>
           <div className="mb-2 flex items-center gap-2"><Label>For the year starting</Label><Input type="date" value={opFrom} onChange={(e) => setOpFrom(e.target.value)} className="h-7 w-40 text-xs" /></div>
@@ -412,5 +430,93 @@ function RatesModal({ f, clientId, onClose, onDone }: { f: Far; clientId: number
         </div>
       </div>
     </Modal>
+  )
+}
+
+async function postDownload(path: string, body: unknown, filename: string) {
+  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(body) })
+  if (!res.ok) {
+    let m = res.statusText
+    try { m = (await res.json()).detail } catch { /* not json */ }
+    throw new Error(m)
+  }
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url; a.download = filename; a.click()
+  URL.revokeObjectURL(url)
+}
+
+// ---- which ledger is which class (kept with the company's ledger mapping) ----------------------------------------
+function AssetLedgers({ f, edit, base, q, onDone }: { f: Far; edit: boolean; base: string; q: string; onDone: () => void }) {
+  const unset = f.ledgers.filter((l) => !l.sub)
+  const [open, setOpen] = useState(false)
+  const [pick, setPick] = useState<Record<string, string>>({})
+  const [err, setErr] = useState('')
+  const label = Object.fromEntries(f.book_subs.map((o) => [o.value, o.label]))
+  const save = async (items: { key: string; sub: string | null }[]) => {
+    setErr('')
+    try { await api(`${base}/ledgers?${q}`, { method: 'PUT', body: { items } }); setPick({}); onDone() } catch (e: any) { setErr(e.message) }
+  }
+  const sugg = unset.filter((l) => l.suggestion)
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between gap-2">
+        <CardTitle className="text-sm">Asset ledgers {unset.length > 0 && <Badge tone="medium" className="ml-1">{unset.length} not set</Badge>}</CardTitle>
+        <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</Button>
+      </CardHeader>
+      {open && <CardContent className="space-y-2">
+        <p className="text-xs text-muted-foreground">Which ledger holds which class of asset, accumulated depreciation and the depreciation charge. Assets are read from Zoho from these ledgers, and the register is compared with them. The same choice is used in Financial statements.</p>
+        {err && <p className="text-sm text-danger">{err}</p>}
+        {edit && sugg.length > 0 && <Button size="sm" onClick={() => save(sugg.map((l) => ({ key: l.key, sub: l.suggestion!.sub })))}>Accept {sugg.length} suggestion{sugg.length > 1 ? 's' : ''}</Button>}
+        <table className="w-full text-xs">
+          <thead className="text-left text-muted-foreground"><tr><th className="py-1">Ledger</th><th>Zoho type</th><th className="text-right">Balance</th><th className="pl-3">Is</th></tr></thead>
+          <tbody>
+            {f.ledgers.map((l) => (
+              <tr key={l.key} className="border-t border-border">
+                <td className="py-1">{l.name}</td><td>{l.type}</td><td className="text-right tabular-nums">{l.cur != null ? n(l.cur) : ''}</td>
+                <td className="pl-3">{edit ? (
+                  <Select value={pick[l.key] ?? l.sub ?? ''} onChange={(e) => { setPick({ ...pick, [l.key]: e.target.value }); save([{ key: l.key, sub: e.target.value || null }]) }} className="h-7 text-xs">
+                    <option value="">{l.suggestion ? `Not set (suggested: ${label[l.suggestion.sub]})` : 'Not an asset ledger'}</option>
+                    {f.book_subs.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </Select>) : (l.sub ? label[l.sub] : '–')}</td>
+              </tr>
+            ))}
+            {!f.ledgers.length && <tr><td colSpan={4} className="py-3 text-center text-muted-foreground">No fixed asset ledgers in the Chart of Accounts. Sync it from Zoho (Admin › Zoho Books).</td></tr>}
+          </tbody>
+        </table>
+      </CardContent>}
+    </Card>
+  )
+}
+
+// ---- the module page: company from the top bar, then the year -------------------------------------------------------
+function years(): { from: string; to: string; label: string }[] {
+  const now = new Date()
+  const start = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1
+  return Array.from({ length: 10 }, (_, i) => {
+    const y = start - i
+    return { from: `${y}-04-01`, to: `${y + 1}-03-31`, label: `FY ${y}-${String(y + 1).slice(2)}` }
+  })
+}
+
+export function FixedAssetsPage() {
+  const { client, org, can } = useAuth()
+  const ys = years()
+  const [yi, setYi] = useState(1)  // the last completed year
+  if (!client || !org) return <p className="text-sm text-muted-foreground">Pick a client in the top bar.</p>
+  if (!can('fixed_assets:view')) return <p className="text-sm text-muted-foreground">You do not have Fixed assets access for {client.name}. Ask a firm admin.</p>
+  const y = ys[yi]
+  return (
+    <div className="mx-auto max-w-7xl space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold">Fixed assets</h1>
+          <p className="text-sm text-muted-foreground">Fixed asset register of {client.name} ({org.name}): depreciation under the Companies Act and the Income Tax Act.</p>
+        </div>
+        <div className="w-44"><Label>Year</Label>
+          <Select value={yi} onChange={(e) => setYi(Number(e.target.value))}>{ys.map((x, i) => <option key={x.from} value={i}>{x.label}</option>)}</Select></div>
+      </div>
+      <FixedAssetsTab key={`${org.id}-${y.from}`} oid={org.id} from={y.from} to={y.to} clientId={client.id} />
+    </div>
   )
 }

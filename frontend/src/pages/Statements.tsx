@@ -11,7 +11,6 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
-import { FixedAssetsTab } from './FixedAssets'
 
 // ---- types ------------------------------------------------------------------------------------------
 type Signatory = { name: string; designation: string; din: string; share: string | number | null; current_ledger: string | null; drawings_ledger: string | null }
@@ -241,7 +240,7 @@ export function StatementsPage() {
 }
 
 // ---- one set ---------------------------------------------------------------------------------------------
-type Tab = 'tb' | 'map' | 'adj' | 'far' | 'bs' | 'pl' | 'notes'
+type Tab = 'tb' | 'map' | 'adj' | 'bs' | 'pl' | 'notes'
 
 export function StatementSetPage() {
   const { id } = useParams()
@@ -304,7 +303,6 @@ export function StatementSetPage() {
         { value: 'tb', label: 'Trial balance' },
         { value: 'map', label: 'Mapping', count: unmappedN || undefined },
         { value: 'adj', label: 'Adjustments', count: d.adjustments.length || undefined },
-        { value: 'far', label: 'Fixed assets' },
         { value: 'bs', label: 'Balance Sheet' },
         { value: 'pl', label: r?.format === 'firm' ? (d.settings.layout === 't' ? 'Trading and P&L' : 'Profit and Loss') : 'Profit and Loss' },
         { value: 'notes', label: r?.format === 'schedule3' ? 'Notes' : 'Schedules' },
@@ -312,7 +310,6 @@ export function StatementSetPage() {
       {tab === 'tb' && <TbTab d={d} edit={edit} onDone={refresh} />}
       {tab === 'map' && r && <MapTab d={d} r={r} edit={edit} onDone={refresh} onLedger={(key) => setLedger({ key, which: 'cur' })} />}
       {tab === 'adj' && <AdjTab d={d} edit={edit} onDone={refresh} />}
-      {tab === 'far' && <FixedAssetsTab sid={d.id} clientId={d.client.id} />}
       {(tab === 'bs' || tab === 'pl') && r && (
         <div className="space-y-3">
           <Checks r={r} onMap={() => setTab('map')} />
@@ -320,7 +317,7 @@ export function StatementSetPage() {
         </div>
       )}
       {tab === 'notes' && r && <NotesView r={r} unit={unit} d={d} wordNote={wordNote} onLedger={(key, which) => setLedger({ key, which })} />}
-      {!r && tab !== 'tb' && tab !== 'adj' && tab !== 'far' && <p className="text-sm text-muted-foreground">Set the nature of the entity to see the statements.</p>}
+      {!r && tab !== 'tb' && tab !== 'adj' && <p className="text-sm text-muted-foreground">Set the nature of the entity to see the statements.</p>}
       {ledger && <LedgerModal sid={d.id} k={ledger.key} which={ledger.which} unit={1} onClose={() => setLedger(null)} />}
       {ask && (
         <Modal title={ask === 'final' ? 'Finalise these statements?' : ask === 'reopen' ? 'Reopen these statements?' : 'Delete these statements?'}
