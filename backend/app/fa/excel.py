@@ -34,8 +34,8 @@ def _put(ws, r, c, v, fmt=NUM, bold=False, border=None):
 def _far_sheet(ws, client: str, s, yr: dict) -> None:
     ws["A1"] = client
     ws["A1"].font = TITLE
-    meth = "straight line method" if yr["method"] == "slm" else "written down value method"
-    ws["A2"] = f"Fixed asset register for the year {s.period_from:%d-%b-%Y} to {s.period_to:%d-%b-%Y} (Companies Act, {meth})"
+    ws["A2"] = (f"Fixed assets: movement for the year {s.period_from:%d-%b-%Y} to {s.period_to:%d-%b-%Y} "
+                f"({METHOD_LABEL.get(yr['method'], '')})")
     ws["A2"].font = BOLD
     hdr = ["Asset no", "Description", "Vendor", "Bill no", "Bill date", "Put to use", "Life (yrs) / rate %",
            f"Cost at {s.period_from:%d-%b-%Y}", "Additions", "Deletions", f"Cost at {s.period_to:%d-%b-%Y}",
@@ -214,14 +214,161 @@ def _it_sheet(ws, client: str, s, yr: dict) -> None:
     _a4(ws)
 
 
+METHOD_LABEL = {"slm": "Companies Act, straight line method", "wdv": "Companies Act, written down value method",
+                "it": "Income Tax Act rates, written down value"}
+
+
+def _rate_text(v):
+    if v is not None:
+        return float(Decimal(str(v)) / 100)
+    return None
+
+
+def _years_sheet(ws, client: str, s, reg: dict) -> dict:
+    """The register as the firm keeps it: one row per asset, and for every year its cost, the depreciation and the WDV
+    at the year end. Returns {year end ISO: {"cost": col, "dep": col, "wdv": col}} and the data rows."""
+    hist = reg["history"]
+    years = hist["years"]
+    assets = sorted(reg["assets"], key=lambda a: (a["bill_date"], a["id"]))
+    ws["A1"] = client
+    ws["A1"].font = TITLE
+    ws["A2"] = f"Fixed asset register up to {s.period_to:%d-%b-%Y} ({METHOD_LABEL.get(reg['settings'].get('book_method'), '')})"
+    ws["A2"].font = BOLD
+    fixed = ["Sl no", "Financial year", "Asset", "Description / bill no", "Vendor", "Category", "Put to use", "Unit cost",
+             "Units", "Total cost", "Rate (first year)", "Rate (now)"]
+    hdr = list(fixed)
+    cols = {}
+    for y in years:
+        k = y["to"].isoformat()
+        c0 = len(hdr) + 1
+        cols[k] = {"cost": c0, "dep": c0 + 1, "wdv": c0 + 2}
+        hdr += [f"Cost {y['label']}", f"Depreciation {y['label']}", f"WDV as on {y['to']:%d/%m/%Y}"]
+    hdr.append("Remarks")
+    _hdr(ws, 4, hdr)
+    for i in range(1, len(hdr) + 1):
+        ws.cell(row=4, column=i).alignment = Alignment(wrap_text=True, vertical="center", horizontal="center")
+    ws.row_dimensions[4].height = 45
+    ws.freeze_panes = "D5"
+    r = 5
+    first_row = r
+    for n, a in enumerate(assets, 1):
+        h = hist["assets"].get(a["id"]) or hist["assets"].get(str(a["id"])) or {}
+        if not h:
+            continue
+        acq = a["bill_date"]
+        fy = next((y["label"] for y in years if y["from"] <= acq <= y["to"]), "")
+        ws.cell(row=r, column=1, value=f"=ROW()-{first_row - 1}")
+        ws.cell(row=r, column=2, value=fy)
+        ws.cell(row=r, column=3, value=a["name"])
+        ws.cell(row=r, column=4, value=" ".join(x for x in (a.get("bill_no") or "", a.get("note") or "") if x)[:120] or None)
+        ws.cell(row=r, column=5, value=a.get("vendor"))
+        ws.cell(row=r, column=6, value=CLASS_LABELS.get(a["cls"], a["cls"]))
+        if a.get("put_to_use"):
+            ws.cell(row=r, column=7, value=a["put_to_use"]).number_format = "dd-mm-yyyy"
+        units = float(a["units"]) if a.get("units") else 1
+        _put(ws, r, 9, units, fmt="0.##")
+        _put(ws, r, 10, _n(a["cost"]))
+        _put(ws, r, 8, f"=J{r}/I{r}")
+        rt = (hist["rates"].get(a["id"]) or hist["rates"].get(str(a["id"])) or {})
+        for ci, k in ((11, "first"), (12, "now")):
+            v = _rate_text(rt.get(k))
+            if v is not None:
+                _put(ws, r, ci, v, fmt="0.00%")
+        prev = None
+        for y in years:
+            k = y["to"].isoformat()
+            v = h.get(k)
+            c = cols[k]
+            if not v:
+                prev = None
+                continue
+            _put(ws, r, c["cost"], _n(v["cost"]))
+            _put(ws, r, c["dep"], _n(v["dep"]))
+            C, Dp = get_column_letter(c["cost"]), get_column_letter(c["dep"])
+            if prev is None:
+                _put(ws, r, c["wdv"], _n(v["wdv"]))
+            else:
+                P, PC = get_column_letter(prev["wdv"]), get_column_letter(prev["cost"])
+                _put(ws, r, c["wdv"], f"=IF({C}{r}=0,0,{P}{r}+{C}{r}-{PC}{r}-{Dp}{r})")
+            prev = c
+        notes = []
+        if a.get("disposal_date"):
+            notes.append(f"Sold {a['disposal_date']:%d-%b-%Y} for {_n(a.get('sale_value')):,.2f}")
+        if a.get("opening"):
+            notes.append(f"Depreciation to {a['opening']['as_at']} brought in")
+        ws.cell(row=r, column=len(hdr), value="; ".join(notes) or None)
+        r += 1
+    last = r - 1
+    ws.cell(row=r, column=3, value="Total").font = BOLD
+    for ci in [10] + [c for y in cols.values() for c in y.values()]:
+        L = get_column_letter(ci)
+        _put(ws, r, ci, f"=SUM({L}{first_row}:{L}{last})" if last >= first_row else 0, bold=True, border=TOTAL)
+    widths = [6, 9, 26, 22, 22, 18, 11, 12, 6, 13, 9, 9] + [13] * (3 * len(years)) + [28]
+    for i, w in enumerate(widths, 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    for row in ws.iter_rows(min_row=5, max_row=r, min_col=3, max_col=5):
+        for c in row:
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+    _a4(ws)
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = max(1, round(sum(widths) / 260))
+    ws.print_title_cols = "A:D"
+    return {"cols": cols, "first": first_row, "last": last}
+
+
+def _summary(ws, client: str, s, reg: dict, far: dict) -> None:
+    """By category, as the firm's pivot: total cost, this year's and last year's WDV and depreciation (formulas on the
+    FAR sheet)."""
+    ws["A1"] = client
+    ws["A1"].font = TITLE
+    ws["A2"] = f"Fixed assets by category, year ended {s.period_to:%d-%b-%Y}"
+    ws["A2"].font = BOLD
+    cur = s.period_to.isoformat()
+    years = reg["history"]["years"]
+    keys = [y["to"].isoformat() for y in years]
+    pri = keys[keys.index(cur) - 1] if cur in keys and keys.index(cur) > 0 else None
+    lab = {y["to"].isoformat(): y for y in years}
+    hdr = ["Category", f"Cost {lab[cur]['label']}" if cur in lab else "Cost", f"WDV as on {s.period_to:%d/%m/%Y}",
+           f"Depreciation {lab[cur]['label']}" if cur in lab else "Depreciation"]
+    if pri:
+        hdr += [f"WDV as on {lab[pri]['to']:%d/%m/%Y}", f"Depreciation {lab[pri]['label']}"]
+    _hdr(ws, 4, hdr)
+    for i in range(1, len(hdr) + 1):
+        ws.cell(row=4, column=i).alignment = Alignment(wrap_text=True, vertical="center", horizontal="center")
+    ws.row_dimensions[4].height = 32
+    cats = [c for c in CLASSES if c in reg["history"]["classes"]]
+    r = 5
+    rng = lambda col: f"FAR!${get_column_letter(col)}${far['first']}:${get_column_letter(col)}${far['last']}"
+    for c in cats:
+        ws.cell(row=r, column=1, value=CLASS_LABELS[c])
+        if cur in far["cols"]:
+            cc = far["cols"][cur]
+            for ci, k in ((2, "cost"), (3, "wdv"), (4, "dep")):
+                _put(ws, r, ci, f"=SUMIF(FAR!$F${far['first']}:$F${far['last']},$A{r},{rng(cc[k])})")
+        if pri:
+            pc = far["cols"][pri]
+            for ci, k in ((5, "wdv"), (6, "dep")):
+                _put(ws, r, ci, f"=SUMIF(FAR!$F${far['first']}:$F${far['last']},$A{r},{rng(pc[k])})")
+        r += 1
+    ws.cell(row=r, column=1, value="Grand total").font = BOLD
+    for ci in range(2, len(hdr) + 1):
+        L = get_column_letter(ci)
+        _put(ws, r, ci, f"=SUM({L}5:{L}{r - 1})" if r > 5 else 0, bold=True, border=TOTAL)
+    for i, w in enumerate([28, 15, 16, 15, 16, 15], 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    _a4(ws)
+
+
 def workbook(client: str, s, reg: dict) -> bytes:
     wb = Workbook()
-    ws = wb.active
-    ws.title = "FAR"
+    summ = wb.active
+    summ.title = "Summary"
+    far = _years_sheet(wb.create_sheet("FAR"), client, s, reg)
+    _summary(summ, client, s, reg, far)
     yr = reg["cur"]
-    _far_sheet(ws, client, s, yr)
+    _far_sheet(wb.create_sheet(f"Movement {s.period_to:%Y}"), client, s, yr)
     _summary_sheet(wb.create_sheet("By class"), client, s, yr)
-    _it_sheet(wb.create_sheet("Income Tax"), client, s, yr)
+    _it_sheet(wb.create_sheet("Income Tax blocks"), client, s, yr)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

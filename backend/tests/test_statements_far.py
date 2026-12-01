@@ -81,15 +81,17 @@ def test_income_tax_half_rate_sale_and_opening():
 def test_template_round_trip():
     wb = openpyxl.load_workbook(io.BytesIO(sources.template()))
     ws = wb["Assets"]
-    ws.append(["", "Dell laptop", "Computers", "", "Dell", "INV-1", date(2025, 6, 1), None, 85000])
-    ws.append(["", "Table", "Furniture", "", "", "", "31/13/2025", None, 1000])
-    ws.append(["", "Old server", "Computers", "", "", "", "01-04-2021", None, 300000, "", "31-03-2025", 250000])
+    ws.append(["", "Dell laptop", "Computers", "", "Dell", "INV-1", date(2025, 6, 1), None, None, None, 85000])
+    ws.append(["", "Table", "Furniture", "", "", "", "31/13/2025", None, None, None, 1000])
+    ws.append(["", "Old server", "Computers", "", "", "", "01-04-2021", None, None, None, 300000, "", "31-03-2025", 250000])
+    ws.append(["", "Chairs", "Furniture", "", "", "", "01-04-2025", None, 4500, 6])
     buf = io.BytesIO()
     wb.save(buf)
     rows = sources.read_excel(buf.getvalue())
     assert rows[0]["cls"] == "ppe_computers" and rows[0]["put_to_use"] == "2025-06-01" and rows[0]["keep"]
     assert not rows[1]["keep"] and "not a date" in rows[1]["problems"][0]
     assert rows[2]["opening_acc_dep"] == "250000" and rows[2]["opening_as_at"] == "2025-03-31"
+    assert rows[3]["cost"] == "27000.00" and rows[3]["units"] == "6"
 
 
 # ---- API ---------------------------------------------------------------------------------------------------
@@ -129,9 +131,9 @@ def test_far_api(c):
     assert f["rows"] == [] and {k["id"] for k in f["checks"]} >= {"cost:ppe_furniture:open", "dep"}
     assert c.get(f"/api/orgs/{oid}/far?f=2025-04-01&t=2026-03-31", headers=staff).status_code == 403
     up = c.post(f"/api/orgs/{oid}/far/upload?f=2025-04-01&t=2026-03-31", headers=admin, files={"file": ("far.xlsx", _sheet([
-        ["", "Office furniture", "Furniture & fixtures", "", "Godrej", "G-11", "01-04-2020", None, 180000, "", "31-03-2025", 40000],
-        ["", "Cabinet", "Furniture & fixtures", "", "Ikea", "IK-7", "01-10-2025", None, 20000],
-        ["", "Bad row", "Spaceship", "", "", "", "01-10-2025", None, 5],
+        ["", "Office furniture", "Furniture & fixtures", "", "Godrej", "G-11", "01-04-2020", None, None, None, 180000, "", "31-03-2025", 40000],
+        ["", "Cabinet", "Furniture & fixtures", "", "Ikea", "IK-7", "01-10-2025", None, None, None, 20000],
+        ["", "Bad row", "Spaceship", "", "", "", "01-10-2025", None, None, None, 5],
     ]), "application/octet-stream")}).json()
     assert len(up["rows"]) == 3 and not up["rows"][2]["keep"] and up["issues"]
     # nothing in the register until kept
@@ -144,7 +146,7 @@ def test_far_api(c):
     ids = {k["id"] for k in f["checks"]}
     assert ids == {"dep", "close_dep:ppe"}  # cost and opening agree; the charge doesn't
     dep = next(k for k in f["checks"] if k["id"] == "dep")
-    assert dep["books"] == "20000.00" and set(dep["actions"]) == {"use_books", "adjust"}
+    assert dep["books"] == "20000.00" and dep["actions"] == ["use_books"]  # nothing is ever written to the books
     # the PPE schedule keeps depreciation in total while the register and the books differ
     d = c.get(f"/api/fs-sets/{sid}", headers=admin).json()
     assert "dep_classes" not in d["result"]["ppe"]["ppe"]
@@ -158,12 +160,10 @@ def test_far_api(c):
     x = c.get(f"/api/fs-sets/{sid}/excel", headers=admin)
     texts = [str(v) for row in openpyxl.load_workbook(io.BytesIO(x.content))["PPE Schedule"].iter_rows(values_only=True) for v in row if v]
     assert any("taken from the fixed asset register" in t for t in texts)
-    # or goes back to the register's figure and posts the difference as an adjustment instead
+    # going back to the register's own figure
     for r in f["rows"]:
         assert c.delete(f"/api/fa-assets/{r['id']}/books/2026-03-31", headers=admin).status_code == 200
-    a = c.post(f"/api/orgs/{oid}/far/resolve?f=2025-04-01&t=2026-03-31", headers=admin, json={"check": "dep", "action": "adjust"}).json()
-    adj = next(x for x in c.get(f"/api/fs-sets/{sid}", headers=admin).json()["adjustments"] if x["entry_no"] == a["adjustment"])
-    assert adj["lines"][0] == {"name": "Accumulated Depreciation", "debit": "1952.60", "credit": None}
+    assert c.post(f"/api/orgs/{oid}/far/resolve?f=2025-04-01&t=2026-03-31", headers=admin, json={"check": "dep", "action": "adjust"}).status_code == 400
     # settings: WDV, a rate of its own from a date, Income Tax opening WDV
     st = c.put(f"/api/clients/{cid}/fa-settings", headers=admin, json={
         "book_method": "wdv", "book_rates": [{"cls": "ppe_furniture", "from": "2025-04-01", "rate": "10"}],
@@ -175,7 +175,10 @@ def test_far_api(c):
     assert furn["open"] == "100000.00" and furn["dep"] == "12000.00"  # 10% of 1,20,000: used 182 days, so the full rate
     assert c.put(f"/api/clients/{cid}/fa-settings", headers=admin, json={"book_method": "abc"}).status_code == 400
     x = c.get(f"/api/orgs/{oid}/far/excel?f=2025-04-01&t=2026-03-31", headers=admin)
-    assert x.status_code == 200 and openpyxl.load_workbook(io.BytesIO(x.content)).sheetnames == ["FAR", "By class", "Income Tax"]
+    wb = openpyxl.load_workbook(io.BytesIO(x.content))
+    assert x.status_code == 200 and wb.sheetnames == ["Summary", "FAR", "Movement 2026", "By class", "Income Tax blocks"]
+    hdr = [c.value for c in wb["FAR"][4]]
+    assert "Depreciation 2020-21" in hdr and "WDV as on 31/03/2026" in hdr and "Cost 2025-26" in hdr
     assert c.get("/api/fa/template", headers=admin).status_code == 200
     # a balancing item for a cost the books have and the register doesn't
     one = f["rows"][1]["id"]
@@ -241,3 +244,19 @@ def test_far_on_its_own(c):
     f = c.get(f"/api/orgs/{oid}/far{q}", headers=admin).json()
     p = next(r for r in f["rows"] if r["name"] == "Printer")
     assert p["add"] == "30000.00" and Decimal(p["dep"]) > 0
+
+
+def test_income_tax_only_asset_wise_matches_the_firms_register():
+    """The firm's own register: a laptop of 1,10,000 put to use 1-Apr-2015 at 60%, then 40% from 2017-18; a printer of
+    27,400 put to use 10-Oct-2025 at 15%, half rate."""
+    from app.fa.service import history
+
+    lap = {"id": 1, "name": "Laptop", "cost": "110000", "acquired": date(2015, 4, 1), "bill_date": date(2015, 4, 1), "cls": "ppe_computers"}
+    pr = {"id": 2, "name": "Printer", "cost": "27400", "acquired": date(2025, 10, 10), "bill_date": date(2025, 10, 10), "cls": "ppe_office"}
+    h = history([lap, pr], *Y, {"book_method": "it"})
+    assert h["years"][0]["label"] == "2015-16" and h["years"][-1]["label"] == "2025-26"
+    l = h["assets"][1]
+    assert [l[k]["dep"] for k in ("2016-03-31", "2017-03-31", "2018-03-31", "2019-03-31", "2020-03-31")] == [
+        D("66000.00"), D("26400.00"), D("7040.00"), D("4224.00"), D("2534.40")]
+    assert h["rates"][1] == {"first": D("60"), "now": D("40")}
+    assert h["assets"][2]["2026-03-31"]["dep"] == D("2055.00") and "2025-03-31" not in h["assets"][2]

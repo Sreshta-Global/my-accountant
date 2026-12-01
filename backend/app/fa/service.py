@@ -23,7 +23,7 @@ MOVES = ("open_cost", "add", "ded", "close_cost", "open_dep", "dep", "dep_out", 
 
 def as_dict(a: FaAsset) -> dict:
     return {"id": a.id, "asset_no": a.asset_no, "name": a.name, "cls": a.cls, "it_block": a.it_block, "vendor": a.vendor,
-            "bill_no": a.bill_no, "acquired": a.bill_date, "bill_date": a.bill_date, "put_to_use": a.put_to_use, "cost": a.cost,
+            "bill_no": a.bill_no, "acquired": a.bill_date, "bill_date": a.bill_date, "put_to_use": a.put_to_use, "cost": a.cost, "units": a.units,
             "ledger_name": a.ledger_name, "source": a.source, "source_ref": a.source_ref, "opening": a.opening, "life": a.life,
             "residual": a.residual, "rate": a.rate, "disposal_date": a.disposal_date, "sale_value": a.sale_value,
             "overrides": a.overrides or {}, "note": a.note}
@@ -75,7 +75,42 @@ def register_for_set(db: Session, s: FsSet) -> dict:
     assets = [as_dict(a) for a in assets_of(db, s.org_id)]
     cur = year_register(assets, s.period_from, s.period_to, st)
     pri = year_register(assets, s.prior_from, s.prior_to, st) if s.prior_from and s.prior_to else None
-    return {"settings": st, "assets": assets, "cur": cur, "pri": pri}
+    return {"settings": st, "assets": assets, "cur": cur, "pri": pri,
+            "history": history(assets, s.period_from, s.period_to, st)}
+
+
+MAX_YEARS = 20
+
+
+def history(assets: list[dict], ys: date, ye: date, settings: dict) -> dict:
+    """Every year from the oldest asset's to this one: for each asset its cost, depreciation and WDV at each year end.
+    {"years": [{"from", "to", "label"}], "assets": {id: {year end ISO: {"cost", "add", "ded", "dep", "wdv"}}},
+     "rates": {id: {"first", "now"}}, "classes": {cls: {year end ISO: {cost, dep, wdv}}}}"""
+    rates = Rates(settings)
+    method = settings.get("book_method", "slm")
+    dates = [engine.acquired(a) for a in assets if engine.acquired(a)]
+    if not dates:
+        return {"years": [], "assets": {}, "rates": {}, "classes": {}}
+    yrs = engine.years_upto(ys, ye, min(dates))[-MAX_YEARS:]
+    years = [{"from": a, "to": b, "label": f"{a.year}-{str(b.year)[2:]}" if b.year != a.year else f"{a.year}"} for a, b in yrs]
+    out, rt, cl = {}, {}, {}
+    for a in assets:
+        h = {r["to"].isoformat(): r for r in engine.book_history(a, ys, ye, rates, method)}
+        row = {}
+        for y in years:
+            r = h.get(y["to"].isoformat())
+            if not r:
+                continue
+            row[y["to"].isoformat()] = {"cost": r["close_cost"], "add": r["add"], "ded": r["ded"], "dep": r["dep"],
+                                        "wdv": r["close_cost"] - r["close_dep"]}
+            c = cl.setdefault(a["cls"], {}).setdefault(y["to"].isoformat(), {"cost": Z, "dep": Z, "wdv": Z})
+            for k in c:
+                c[k] += row[y["to"].isoformat()][k]
+        out[a["id"]] = row
+        use = engine.in_use_from(a)
+        rt[a["id"]] = {"first": engine.book_params(a, rates, use, method)["rate"] if use else None,
+                       "now": engine.book_params(a, rates, ys, method)["rate"]}
+    return {"years": years, "assets": out, "rates": rt, "classes": cl}
 
 
 # ---- the register against the books ---------------------------------------------------------------
@@ -140,9 +175,9 @@ def checks(reg: dict, lgs: list[dict], has_tb: bool) -> list[dict]:
     if abs(books_dep - far_dep) > TOL:
         out.append({"id": "dep", "kind": "dep", "what": "Depreciation and amortisation for the year", "far": far_dep,
                     "books": books_dep, "diff": books_dep - far_dep,
-                    "actions": (["use_books"] if far_dep or books_dep else []) + (["adjust"] if far_dep != books_dep else []),
-                    "hint": "Use the books' figure (spread over the assets), or keep the register's figure and add the "
-                            "difference as an adjustment entry (offered as a Zoho journal sheet)."})
+                    "actions": ["use_books"] if far_dep or books_dep else [],
+                    "hint": "Use the books' figure (spread over the assets), or keep the register's own figure. The "
+                            "register never changes the books."})
     return out
 
 
