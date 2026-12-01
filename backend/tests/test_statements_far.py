@@ -1,0 +1,223 @@
+"""Fixed asset register: book depreciation (SLM / WDV, change of life), Income Tax blocks (rates by date, half rate,
+sales), the Excel template, and the API with the check against the books."""
+
+import io
+from datetime import date
+from decimal import Decimal
+
+import openpyxl
+import pytest
+from fastapi.testclient import TestClient
+
+from app.fa import sources
+from app.fa.engine import book_history, book_year, it_blocks
+from app.fa.rates import Rates
+from app.main import app
+
+from tests.test_statements import BOOKS, _tb_file, login
+
+D = Decimal
+Y = (date(2025, 4, 1), date(2026, 3, 31))
+
+
+def test_slm_whole_years_and_pro_rata():
+    a = {"id": 1, "cost": "100000", "acquired": "2023-04-01", "cls": "ppe_computers"}
+    h = book_history(a, *Y, Rates(), "slm")
+    assert [r["dep"] for r in h] == [D("31666.67"), D("31666.67"), D("31666.66")]  # 95% over 3 years, never below residual
+    assert h[-1]["close_dep"] == D("95000.00")
+    half = {"id": 2, "cost": "36500", "acquired": "2025-10-01", "cls": "ppe_furniture"}  # 10 years, 182 of 365 days
+    assert book_year(half, *Y, Rates(), "slm")["dep"] == D("1729.00")
+
+
+def test_change_of_life_spreads_what_is_left():
+    a = {"id": 1, "cost": "100000", "acquired": "2023-04-01", "cls": "ppe_computers"}
+    r = Rates({"book_rates": [{"cls": "ppe_computers", "from": "2025-04-01", "life": "4", "residual": "5"}]})
+    h = book_history(a, date(2026, 4, 1), date(2027, 3, 31), r, "slm")
+    assert [x["dep"] for x in h] == [D("31666.67"), D("31666.67"), D("15833.33"), D("15833.33")]
+
+
+def test_wdv_and_own_rate():
+    a = {"id": 1, "cost": "100000", "acquired": "2025-04-01", "cls": "ppe_plant"}
+    y = book_year(a, *Y, Rates(), "wdv")
+    assert D("18000") < y["dep"] < D("18200")  # 1 - 0.05^(1/15) = 18.1%
+    own = book_year({**a, "rate": "25"}, *Y, Rates(), "wdv")
+    assert own["dep"] == D("25000.00")
+
+
+def test_opening_from_sheet_and_books_override_and_sale():
+    a = {"id": 1, "cost": "180000", "acquired": "2020-04-01", "cls": "ppe_furniture",
+         "opening": {"as_at": "2025-03-31", "acc_dep": "40000"}}
+    y = book_year(a, *Y, Rates(), "slm")
+    assert y["open_dep"] == D("40000") and y["dep"] == D("17100.00") and not y["rebuilt"]
+    y = book_year({**a, "overrides": {"2026-03-31": {"dep": "17500"}}}, *Y, Rates(), "slm")
+    assert y["dep"] == D("17500.00") and y["note"] == "depreciation as per books"
+    sold = book_year({**a, "disposal_date": "2025-09-30", "sale_value": "120000"}, *Y, Rates(), "slm")
+    assert sold["ded"] == D("180000") and sold["close_cost"] == 0 and sold["close_dep"] == 0
+    assert sold["dep"] == D("8526.58")  # up to the day before the sale: 182 of 365 days
+    assert sold["gain"] == D("120000") - (D("180000") - D("40000") - D("8526.58"))
+
+
+def test_income_tax_rates_change_from_a_date():
+    old = {"id": 1, "name": "Desktop", "cost": "100000", "acquired": "2016-05-01", "cls": "ppe_computers"}
+    it = it_blocks([old], date(2017, 4, 1), date(2018, 3, 31), Rates())
+    b = it["blocks"][0]
+    assert it["rebuilt"] and b["block"] == "computers" and b["rate"] == D("40") and b["open"] == D("40000.00")  # 60% in 2016-17
+    r = Rates({"it_rates": [{"block": "computers", "from": "2017-04-01", "rate": "60"}]})
+    assert it_blocks([old], date(2017, 4, 1), date(2018, 3, 31), r)["blocks"][0]["dep"] == D("24000.00")
+
+
+def test_income_tax_half_rate_sale_and_opening():
+    a = {"id": 1, "name": "Car", "cost": "800000", "acquired": "2025-11-01", "cls": "ppe_vehicles"}
+    b = {"id": 2, "name": "Old car", "cost": "500000", "acquired": "2019-06-01", "cls": "ppe_vehicles",
+         "disposal_date": "2025-08-01", "sale_value": "200000"}
+    it = it_blocks([a, b], *Y, Rates(), {"from": "2025-04-01", "wdv": {"vehicles": "300000"}})
+    v = it["blocks"][0]
+    assert not it["rebuilt"] and v["add_half"] == D("800000") and v["ded"] == D("200000")
+    assert v["dep_full"] == D("15000.00") and v["dep_half"] == D("60000.00") and v["close"] == D("825000.00")
+    gone = it_blocks([b], *Y, Rates(), {"from": "2025-04-01", "wdv": {"vehicles": "300000"}})["blocks"][0]
+    assert gone["ceased"] and gone["stcg"] == D("-100000") and gone["dep"] == 0
+
+
+def test_template_round_trip():
+    wb = openpyxl.load_workbook(io.BytesIO(sources.template()))
+    ws = wb["Assets"]
+    ws.append(["", "Dell laptop", "Computers", "", "Dell", "INV-1", date(2025, 6, 1), None, 85000])
+    ws.append(["", "Table", "Furniture", "", "", "", "31/13/2025", None, 1000])
+    ws.append(["", "Old server", "Computers", "", "", "", "01-04-2021", None, 300000, "", "31-03-2025", 250000])
+    buf = io.BytesIO()
+    wb.save(buf)
+    rows = sources.read_excel(buf.getvalue())
+    assert rows[0]["cls"] == "ppe_computers" and rows[0]["put_to_use"] == "2025-06-01" and rows[0]["keep"]
+    assert not rows[1]["keep"] and "not a date" in rows[1]["problems"][0]
+    assert rows[2]["opening_acc_dep"] == "250000" and rows[2]["opening_as_at"] == "2025-03-31"
+
+
+# ---- API ---------------------------------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def c():
+    return TestClient(app)
+
+
+def _sheet(rows):
+    wb = openpyxl.load_workbook(io.BytesIO(sources.template()))
+    for r in rows:
+        wb["Assets"].append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_far_api(c):
+    admin, staff = login(c, "admin@sreshta.local"), login(c, "staff@sreshta.local")
+    me = c.get("/api/auth/me", headers=admin).json()
+    (cl,) = [x for x in me["clients"] if x["name"] == "Horizon Tech Trading LLP"]
+    cid, oid = cl["id"], cl["orgs"][0]["id"]
+    c.put(f"/api/clients/{cid}/entity", headers=admin, json={"entity_type": "llp"})
+    sid = c.post(f"/api/clients/{cid}/fs-sets", headers=admin,
+                 json={"org_id": oid, "period_from": "2025-04-01", "period_to": "2026-03-31"}).json()["id"]
+    for which, col in (("cur", 2), ("pri", 3)):
+        t = c.post(f"/api/fs-sets/{sid}/tb/{which}/upload", headers=admin,
+                   files={"file": (f"tb-{which}.xlsx", _tb_file(BOOKS, col), "application/octet-stream")}).json()
+        if t["status"] == "pending":
+            c.post(f"/api/fs-tbs/{t['id']}/accept", headers=admin)
+    c.post(f"/api/fs-sets/{sid}/mappings/accept-suggestions", headers=admin, json={})
+    c.put(f"/api/fs-sets/{sid}/mappings", headers=admin, json={"items": [
+        {"key": "furniture and fixtures", "sub": "ppe_furniture"}, {"key": "accumulated depreciation", "sub": "ppe_acc_dep"},
+        {"key": "depreciation expense", "sub": "dep"}]})
+    # books: furniture 1,80,000 -> 2,00,000; accumulated depreciation 40,000 -> 60,000; charge 20,000
+    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    assert f["rows"] == [] and {k["id"] for k in f["checks"]} >= {"cost:ppe_furniture:open", "dep"}
+    assert c.get(f"/api/fs-sets/{sid}/far", headers=staff).status_code == 403
+    up = c.post(f"/api/fs-sets/{sid}/far/upload", headers=admin, files={"file": ("far.xlsx", _sheet([
+        ["", "Office furniture", "Furniture & fixtures", "", "Godrej", "G-11", "01-04-2020", None, 180000, "", "31-03-2025", 40000],
+        ["", "Cabinet", "Furniture & fixtures", "", "Ikea", "IK-7", "01-10-2025", None, 20000],
+        ["", "Bad row", "Spaceship", "", "", "", "01-10-2025", None, 5],
+    ]), "application/octet-stream")}).json()
+    assert len(up["rows"]) == 3 and not up["rows"][2]["keep"] and up["issues"]
+    # nothing in the register until kept
+    assert c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()["rows"] == []
+    k = c.post(f"/api/fa-imports/{up['id']}/keep", headers=admin, json={"rows": [{"key": r["key"], "keep": r["keep"]} for r in up["rows"]]})
+    assert k.json() == {"kept": 2, "disposed": 0}
+    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    assert [r["asset_no"] for r in f["rows"]] == ["FA-0001", "FA-0002"]
+    assert f["total"]["dep"] == "18047.40"  # 17,100 + 19,000 / 10 x 182 / 365
+    ids = {k["id"] for k in f["checks"]}
+    assert ids == {"dep", "close_dep:ppe"}  # cost and opening agree; the charge doesn't
+    dep = next(k for k in f["checks"] if k["id"] == "dep")
+    assert dep["books"] == "20000.00" and set(dep["actions"]) == {"use_books", "adjust"}
+    # the PPE schedule keeps depreciation in total while the register and the books differ
+    d = c.get(f"/api/fs-sets/{sid}", headers=admin).json()
+    assert "dep_classes" not in d["result"]["ppe"]["ppe"]
+    # the user keeps the books' figure: spread over the two assets
+    assert c.post(f"/api/fs-sets/{sid}/far/resolve", headers=admin, json={"check": "dep", "action": "use_books"}).json()["changed"] == 2
+    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    assert f["total"]["dep"] == "20000.00" and f["checks"] == []
+    assert all(r["as_per_books"] for r in f["rows"])
+    d = c.get(f"/api/fs-sets/{sid}", headers=admin).json()
+    assert d["result"]["ppe"]["ppe"]["dep_classes"]["ppe_furniture"]["cur"]["close"] == "60000.00"
+    x = c.get(f"/api/fs-sets/{sid}/excel", headers=admin)
+    texts = [str(v) for row in openpyxl.load_workbook(io.BytesIO(x.content))["PPE Schedule"].iter_rows(values_only=True) for v in row if v]
+    assert any("taken from the fixed asset register" in t for t in texts)
+    # or goes back to the register's figure and posts the difference as an adjustment instead
+    for r in f["rows"]:
+        assert c.delete(f"/api/fa-assets/{r['id']}/books/2026-03-31", headers=admin).status_code == 200
+    a = c.post(f"/api/fs-sets/{sid}/far/resolve", headers=admin, json={"check": "dep", "action": "adjust"}).json()
+    adj = next(x for x in c.get(f"/api/fs-sets/{sid}", headers=admin).json()["adjustments"] if x["entry_no"] == a["adjustment"])
+    assert adj["lines"][0] == {"name": "Accumulated Depreciation", "debit": "1952.60", "credit": None}
+    # settings: WDV, a rate of its own from a date, Income Tax opening WDV
+    st = c.put(f"/api/clients/{cid}/fa-settings", headers=admin, json={
+        "book_method": "wdv", "book_rates": [{"cls": "ppe_furniture", "from": "2025-04-01", "rate": "10"}],
+        "it_rates": [{"block": "furniture", "from": "2025-04-01", "rate": "10"}],
+        "it_opening": {"from": "2025-04-01", "wdv": {"furniture": "100000"}}})
+    assert st.status_code == 200, st.text
+    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    furn = next(b for b in f["it"]["blocks"] if b["block"] == "furniture")
+    assert furn["open"] == "100000.00" and furn["dep"] == "12000.00"  # 10% of 1,20,000: used 182 days, so the full rate
+    assert c.put(f"/api/clients/{cid}/fa-settings", headers=admin, json={"book_method": "abc"}).status_code == 400
+    x = c.get(f"/api/fs-sets/{sid}/far/excel", headers=admin)
+    assert x.status_code == 200 and openpyxl.load_workbook(io.BytesIO(x.content)).sheetnames == ["FAR", "By class", "Income Tax"]
+    assert c.get("/api/fa/template", headers=admin).status_code == 200
+    # a balancing item for a cost the books have and the register doesn't
+    one = f["rows"][1]["id"]
+    assert c.delete(f"/api/fa-assets/{one}", headers=admin).status_code == 200
+    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    assert any(k["id"] == "cost:ppe_furniture:cur" for k in f["checks"])
+    b = c.post(f"/api/fs-sets/{sid}/far/resolve", headers=admin, json={"check": "cost:ppe_furniture:cur", "action": "balancing_item"})
+    assert b.status_code == 200, b.text
+    f = c.get(f"/api/fs-sets/{sid}/far", headers=admin).json()
+    assert not any(k["id"].startswith("cost:") for k in f["checks"])
+
+
+class FakeZoho:
+    def get(self, path, **kw):
+        if path == "/chartofaccounts/transactions":
+            return {"transactions": [
+                {"transaction_id": "B1", "transaction_type": "bill", "transaction_date": "2025-06-10", "debit_amount": 120000},
+                {"transaction_id": "J1", "transaction_type": "journal", "transaction_date": "2025-09-01", "debit_amount": 5000,
+                 "description": "Installation"},
+                {"transaction_id": "J2", "transaction_type": "journal", "transaction_date": "2026-01-05", "credit_amount": 40000},
+                {"transaction_id": "O1", "transaction_type": "opening_balance", "transaction_date": "2019-04-01", "debit_amount": 70000},
+            ], "page_context": {"has_more_page": False}}
+        if path == "/bills/B1":
+            return {"bill": {"vendor_name": "Dell India", "bill_number": "DL/778", "date": "2025-06-10", "line_items": [
+                {"line_item_id": "L1", "account_id": "A9", "name": "Latitude 5440", "description": "SN 1", "item_total": 80000},
+                {"line_item_id": "L2", "account_id": "A9", "name": "Latitude 5440", "description": "SN 2", "item_total": 40000},
+                {"line_item_id": "L3", "account_id": "EXP", "name": "Carry bag", "item_total": 900}]}}
+        if path == "/journals/J1":
+            return {"journal": {"journal_date": "2025-09-01", "entry_number": "JV-4", "line_items": [
+                {"account_id": "A9", "debit_or_credit": "debit", "amount": 5000, "description": "Installation of server"},
+                {"account_id": "BANK", "debit_or_credit": "credit", "amount": 5000}]}}
+        raise AssertionError(path)
+
+
+def test_zoho_pull_reads_document_lines():
+    rows, notes = sources.pull_zoho(FakeZoho(), [{"name": "Computers", "zoho_id": "A9", "sub": "ppe_computers"}],
+                                    date(2016, 4, 1), date(2026, 3, 31))
+    assets = [r for r in rows if r["kind"] == "asset"]
+    assert [(r["name"], r["cost"], r["vendor"], r["bill_no"]) for r in assets[:2]] == [
+        ("Latitude 5440 SN 1", "80000", "Dell India", "DL/778"), ("Latitude 5440 SN 2", "40000", "Dell India", "DL/778")]
+    assert assets[2]["name"] == "Installation of server" and assets[2]["bill_no"] == "JV-4"
+    assert "opening balance" in assets[3]["name"]
+    (cr,) = [r for r in rows if r["kind"] == "credit"]
+    assert cr["cost"] == "40000" and not cr["keep"]
+    assert [r["key"] for r in rows] == list(range(len(rows)))

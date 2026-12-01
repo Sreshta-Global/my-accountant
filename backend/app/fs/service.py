@@ -129,7 +129,29 @@ def compute(db: Session, s: FsSet) -> tuple[dict, list[dict]]:
     has_prior = active_tb(db, s, "pri") is not None
     result = build(fmt, client.entity_type, lgs, s.settings or {}, has_prior=has_prior,
                    partners=(client.fs_profile or {}).get("signatories"))
+    _far_split(db, s, result)
     return result, lgs
+
+
+def _far_split(db: Session, s: FsSet, result: dict) -> None:
+    """Depreciation class by class in the fixed asset schedule, from the register, where it agrees with the books."""
+    from app.fa import service as fa
+    from app.models import FaAsset
+
+    if not result.get("ppe") or not db.scalar(select(FaAsset.id).where(FaAsset.org_id == s.org_id).limit(1)):
+        return
+    reg = fa.register_for_set(db, s)
+    split = fa.ppe_split(reg, result["ppe"])
+    off = False
+    for head, p in result["ppe"].items():
+        if head in split:
+            p["dep_classes"] = split[head]
+        elif any(c["head"] == head for c in reg["cur"]["classes"]):
+            off = True
+    if off:
+        result["warnings"].append("The fixed asset register's accumulated depreciation doesn't agree with the books, so "
+                                  "the fixed asset schedule shows depreciation in total only. See Fixed assets › "
+                                  "Differences with the books.")
 
 
 # ---- checks shown in the pop-up before a trial balance is kept ----------------------------------------

@@ -554,7 +554,22 @@ def _ppe_table(B: Book, ws, r: int, p: dict, sh: dict, head, note_word: str, s, 
             border=TOP if key.endswith("close") else None)
     r += 1
     dep_title = "Accumulated depreciation" if p["head"] == "ppe" else "Accumulated amortisation"
-    d = block(dep_title, [(tcol, p["dep"], p["dep"]["ledgers"])], None, neg=True)
+    split = p.get("dep_classes")
+    if split:  # from the fixed asset register, which agrees with the books: class by class, the Total adds across
+        zero = {"open": 0, "add": 0, "ded": 0, "close": 0}
+        items = []
+        for i, c in enumerate(classes):
+            v = split.get(c["sub"]) or {}
+            cur = v.get("cur") or zero
+            items.append((2 + i, {"cur": cur, "pri": v.get("pri") or {**zero, "close": cur["open"]}}, None))
+        d = block(dep_title, items, None, neg=True)
+        for key, row in d.items():
+            if not known and key in ("p_open", "p_add", "p_ded"):
+                continue
+            put(row, tcol, formula=f"=SUM(B{row}:{get_column_letter(tcol - 1)}{row})" if n else "=0", bold=key.endswith("close"),
+                border=TOP if key.endswith("close") else None)
+    else:
+        d = block(dep_title, [(tcol, p["dep"], p["dep"]["ledgers"])], None, neg=True)
     r += 1
     ws.cell(row=r, column=1, value="Net block").font = BOLD
     r += 1
@@ -563,12 +578,18 @@ def _ppe_table(B: Book, ws, r: int, p: dict, sh: dict, head, note_word: str, s, 
         ws.cell(row=r, column=1, value=label).font = BOLD
         for i in range(n):
             L = get_column_letter(2 + i)
-            if len(classes) == 1:
+            if split:
+                put(r, 2 + i, formula=f"={L}{g[key]}-{L}{d[key]}", bold=True)
+            elif len(classes) == 1:
                 put(r, 2 + i, formula=f"={L}{g[key]}-{last}{d[key]}", bold=True)
         put(r, tcol, formula=f"={last}{g[key]}-{last}{d[key]}", bold=True, border=TOTAL)
         net[key] = r
         r += 1
-    if len(classes) > 1:
+    if split:
+        ws.cell(row=r, column=1, value=f"{dep_title.split()[1].capitalize()} by class is taken from the fixed asset "
+                "register.").font = Font(italic=True, size=9)
+        r += 1
+    elif len(classes) > 1:
         ws.cell(row=r, column=1, value=f"{dep_title.split()[1].capitalize()} is kept in the books as one figure, so it is shown "
                 "in the Total column only.").font = Font(italic=True, size=9)
         r += 1
