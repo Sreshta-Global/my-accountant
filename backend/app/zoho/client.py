@@ -39,6 +39,7 @@ SCOPES = ",".join([
     "ZohoBooks.bills.READ", "ZohoBooks.bills.CREATE", "ZohoBooks.bills.UPDATE",
     "ZohoBooks.expenses.READ", "ZohoBooks.expenses.CREATE", "ZohoBooks.expenses.UPDATE",
     "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ",  # customer credit notes and vendor credits, for the GST reconciliation
+    "ZohoBooks.reports.READ",  # the Trial Balance report, for the financial statements
 ])
 MAX_PAGES = 100
 

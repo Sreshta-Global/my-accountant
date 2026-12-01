@@ -169,7 +169,7 @@ class ClientIn(BaseModel):
 def list_clients(ctx: Ctx = Depends(require_firm_admin)):
     cs = ctx.db.scalars(select(Client).where(Client.firm_id == _firm_id(ctx)).order_by(Client.name))
     return [
-        {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state,
+        {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state, "entity_type": c.entity_type,
          "orgs": [{"id": o.id, "name": o.name, "provider": o.provider, "external_org_id": o.external_org_id, "fy_start_month": o.fy_start_month} for o in c.orgs]}
         for c in cs
     ]
