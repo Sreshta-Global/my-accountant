@@ -87,3 +87,33 @@ def test_zoho_banking_multiline_export(tmp_path):
         ("2026-09-03", Decimal("11800.00"), "xxxxxxxx3692"), ("2026-09-01", Decimal("-64150.00"), "HDFCH01228293841")]
     assert rows[0].description == "UPI-SOME BUYER-XXXX9028@YBL-HDFCXXXXXXX-PAYMENT"  # "Ref Num" tail removed
     assert rows[1].raw["Payee"] == "Counter-"
+
+
+def test_phonepe_settlement_headers_without_spaces(tmp_path):
+    # PhonePe-style settlement export: CamelCase headers, no spaces ("SettlementDate" = "Settlement Date").
+    import openpyxl
+    from datetime import datetime
+
+    f = tmp_path / "upi_settlement.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["PaymentType", "MerchantReferenceId", "PhonePeReferenceId", "From", "Instrument", "CreationDate",
+               "TransactionDate", "SettlementDate", "BankReferenceNo", "Amount", "Fee", "IGST", "CGST", "SGST"])
+    ws.append(["PAYMENT", "M-1", "T-001", "Gateway", "UPI_FULFILMENT", datetime(2026, 3, 31), datetime(2026, 3, 31),
+               datetime(2026, 4, 1), "BANK-1", 3300, 0, 0, 0, 0])
+    ws.append(["PAYMENT", "M-2", "T-002", "Gateway", "UPI_CC_FULFILMENT", datetime(2026, 4, 2), datetime(2026, 4, 2),
+               datetime(2026, 4, 3), "BANK-2", 1250.5, 0, 0, 0, 0])
+    ws.append([None] * 14)
+    wb.save(f)
+    rows = parse_file(f, cfg("payment_statement"))
+    assert [(r.date, r.amount, r.reference, r.description) for r in rows] == [
+        (date(2026, 4, 1), Decimal("3300.00"), "T-001", "BANK-1"),  # settlement date, not transaction date
+        (date(2026, 4, 3), Decimal("1250.50"), "T-002", "BANK-2"),
+    ]
+
+
+def test_header_match_ignores_spaces_underscores_and_case(tmp_path):
+    f = tmp_path / "s.csv"
+    f.write_text("settled_date,AMOUNT RECEIVED,Transaction-ID\n01/04/2026,500,TX9\n")
+    rows = parse_file(f, cfg("payment_statement"))
+    assert [(r.date, r.amount, r.reference) for r in rows] == [(date(2026, 4, 1), Decimal("500.00"), "TX9")]
