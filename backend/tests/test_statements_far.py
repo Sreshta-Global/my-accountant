@@ -260,6 +260,10 @@ def test_zoho_pull_reads_document_lines():
     (cr,) = [r for r in rows if r["kind"] == "credit"]
     assert cr["cost"] == "40000" and not cr["keep"]
     assert [r["key"] for r in rows] == list(range(len(rows)))
+    # only the entries dated in the period asked for, even when Zoho sends the rest
+    rows, notes = sources.pull_zoho(FakeZoho(), [{"name": "Computers", "zoho_id": "A9", "sub": "ppe_computers"}],
+                                    date(2025, 8, 1), date(2025, 12, 31))
+    assert [r["bill_no"] for r in rows] == ["JV-4"] and "3 entries dated outside" in notes[-1]
 
 
 def test_far_on_its_own(c):
