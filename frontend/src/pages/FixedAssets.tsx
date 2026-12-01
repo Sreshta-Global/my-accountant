@@ -6,14 +6,14 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
-import { api, download, getToken } from '@/lib/api'
+import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, fmtDate } from '@/lib/utils'
 
 // ---- types ------------------------------------------------------------------------------------------
 type Opt = { value: string; label: string; block?: string }
 type AssetRow = { id: number; asset_no: string; name: string; cls: string; it_block: string; it_block_own: string | null; vendor: string | null
-  bill_no: string | null; bill_date: string; put_to_use: string | null; cost: string; ledger_name: string | null; source: string
+  bill_no: string | null; bill_date: string; put_to_use: string | null; cost: string; units: string | null; ledger_name: string | null; source: string
   opening: { as_at: string; acc_dep: string } | null; life_own: string | null; residual_own: string | null; rate_own: string | null
   disposal_date: string | null; sale_value: string | null; note: string | null
   open_cost: string; add: string; ded: string; close_cost: string; open_dep: string; dep: string; dep_out: string; close_dep: string
@@ -30,14 +30,19 @@ type ImportRow = { key: number; kind: 'asset' | 'credit'; name: string; cls: str
 type Pending = { id: number; source: string; filename: string | null; rows: ImportRow[]; issues: string[] }
 type BookRateT = { cls: string; from: string; life: string | null; residual: string | null; rate?: string | null; own: boolean }
 type ItRateT = { block: string; from: string; rate: string; own: boolean }
-type FaSettings = { book_method: 'slm' | 'wdv'; book_rates: BookRateT[]; it_rates: ItRateT[]; it_opening: { from: string; wdv: Record<string, string> } | null }
+type FaSettings = { book_method: 'slm' | 'wdv' | 'it'; book_rates: BookRateT[]; it_rates: ItRateT[]; it_opening: { from: string; wdv: Record<string, string> } | null }
 type LedgerChoice = { key: string; name: string; type: string | null; sub: string | null; suggestion: { sub: string; why: string } | null; cur: string | null }
 type Far = { scope: { org_id: number; client_id: number; period_from: string; period_to: string; set_id: number | null; set_status: string | null }; can_prepare: boolean; settings: FaSettings
   book_subs: Opt[]; ledgers: LedgerChoice[]; books_from: 'statements' | 'zoho' | null; books_at: string | null
   rates: { book: BookRateT[]; it: ItRateT[] }; classes_list: Opt[]; blocks_list: Opt[]; rows: AssetRow[]; classes: ClassTot[]
   total: Record<string, string>; it: { rebuilt: boolean; from: string; blocks: Block[] }; gain: string
-  outside_year: { id: number; asset_no: string; name: string; bill_date: string; disposal_date: string | null; cost: string }[]
-  checks: Check[]; pending: Pending | null; zoho_linked: boolean }
+  outside_year: { id: number; asset_no: string; name: string; cls: string; bill_date: string; disposal_date: string | null; cost: string }[]
+  checks: Check[]; pending: Pending | null; zoho_linked: boolean
+  history: { years: { from: string; to: string; label: string }[]; assets: Record<string, Record<string, { cost: string; dep: string; wdv: string; add: string; ded: string }>>
+    rates: Record<string, { first: string | null; now: string | null }> } }
+
+const METHOD: Record<string, string> = { slm: 'Companies Act: straight line method (SLM)', wdv: 'Companies Act: written down value method (WDV)',
+  it: 'Income Tax only: written down value at Income Tax rates' }
 
 const n = (v: string | number | null | undefined) => {
   const x = Number(v ?? 0)
@@ -73,7 +78,7 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
   const [editing, setEditing] = useState<AssetRow | 'new' | null>(null)
   const [rates, setRates] = useState(false)
   const [confirm, setConfirm] = useState<{ check: Check; action: string } | null>(null)
-  const [view, setView] = useState<'book' | 'it'>('book')
+  const [view, setView] = useState<'book' | 'years' | 'it'>('years')
   const refresh = () => { qc.invalidateQueries({ queryKey: ['far', oid] }); qc.invalidateQueries({ queryKey: ['fs-set'] }) }
   if (error) return <p className="text-sm text-danger">{(error as Error).message}</p>
   if (!f) return <p className="text-sm text-muted-foreground">Loading…</p>
@@ -94,7 +99,7 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
         {f.rows.length > 0 && <Button variant="outline" onClick={() => download(`${base}/excel?${q}`, `fixed-asset-register-${to}.xlsx`).catch((e) => setMsg(e.message))}>
           <FileSpreadsheet className="h-4 w-4" /> Register as Excel</Button>}
         <Button variant="outline" onClick={() => setRates(true)}><Settings2 className="h-4 w-4" /> Method and rates</Button>
-        <span className="text-xs text-muted-foreground">Book depreciation: <b>{f.settings.book_method === 'slm' ? 'Straight line (SLM)' : 'Written down value (WDV)'}</b></span>
+        <span className="text-xs text-muted-foreground">Prepared on: <b>{METHOD[f.settings.book_method]}</b></span>
       </div>
       {edit && (
         <div className="flex flex-wrap items-end gap-2">
@@ -110,11 +115,13 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
       <BooksCheck f={f} edit={edit} busy={busy === 'books'} onCompare={() => run('books', () => api(`${base}/books?${q}`, { method: 'POST' }))}
         onAct={(check, action) => setConfirm({ check, action })} />
       <div className="flex gap-1">
-        {([['book', 'Companies Act'], ['it', 'Income Tax']] as const).map(([v, l]) => (
+        {([['years', 'Year by year'], ['book', `Movement ${f.scope.period_to.slice(0, 4)}`], ['it', 'Income Tax blocks']] as const).map(([v, l]) => (
           <button key={v} onClick={() => setView(v)} className={cn('cursor-pointer rounded-md px-3 py-1 text-sm', view === v ? 'bg-primary text-primary-foreground' : 'bg-muted')}>{l}</button>
         ))}
       </div>
-      {view === 'book' ? <Register f={f} clsLabel={clsLabel} edit={edit} onEdit={setEditing} /> : <ItChart f={f} />}
+      {view === 'years' && <YearByYear f={f} clsLabel={clsLabel} edit={edit} onEdit={setEditing} />}
+      {view === 'book' && <Register f={f} clsLabel={clsLabel} edit={edit} onEdit={setEditing} />}
+      {view === 'it' && <ItChart f={f} />}
       {f.pending && <PendingModal f={f} p={f.pending} onDone={refresh} />}
       {editing && <AssetModal f={f} base={base} q={q} a={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); refresh() }} />}
       {rates && <RatesModal f={f} clientId={clientId} onClose={() => setRates(false)} onDone={() => { setRates(false); refresh() }} />}
@@ -122,12 +129,9 @@ export function FixedAssetsTab({ oid, from, to, clientId }: { oid: number; from:
         <Modal title="Change the register?" onClose={() => setConfirm(null)} actions={<>
           <Button variant="outline" onClick={() => setConfirm(null)}>Cancel</Button>
           <Button onClick={() => { const c = confirm; setConfirm(null)
-            if (c.action === 'journal') { run('resolve', () => postDownload(`${base}/resolve?${q}`, { check: c.check.id, action: c.action }, `depreciation-journal-${to}.xlsx`)); return }
             run('resolve', () => api(`${base}/resolve?${q}`, { body: { check: c.check.id, action: c.action } })) }}>Yes, go ahead</Button></>}>
           <p className="mb-2 font-medium">{confirm.check.what}: register {n(confirm.check.far)}, books {n(confirm.check.books)}.</p>
           {confirm.action === 'use_books' && <p>The books' figure ({n(confirm.check.books)}) replaces the register's, spread over the assets in proportion to the register's own figures. Each asset shows "as per books", and you can go back to the register's figure on the asset.</p>}
-          {confirm.action === 'adjust' && <p>The register's figure stays. The difference of {n(-Number(confirm.check.diff))} is added as an adjustment entry (depreciation against accumulated depreciation), shown in the Adjustments tab and offered as a Zoho journal sheet. Nothing changes in Zoho.</p>}
-          {confirm.action === 'journal' && <p>The register's figure stays. A Zoho Manual Journals import sheet for the difference of {n(-Number(confirm.check.diff))} (depreciation against accumulated depreciation) is downloaded. Import it in Zoho (Accountant › Manual Journals › Import), then click Compare with Zoho again.</p>}
           {confirm.action === 'balancing_item' && <p>An asset "difference as per books" of {n(confirm.check.diff)} is added to the register so it agrees with the books. Replace it with the actual assets when you know them.</p>}
         </Modal>
       )}
@@ -146,7 +150,7 @@ function BooksCheck({ f, edit, busy, onCompare, onAct }: { f: Far; edit: boolean
   if (!f.books_from) return bar
   if (!f.rows.length && !f.checks.length) return bar
   if (!f.checks.length) return <div className="space-y-1">{bar}<div className="flex items-center gap-2 text-sm text-[oklch(0.42_0.12_150)]"><CheckCircle2 className="h-4 w-4" /> The register agrees with the books: cost, accumulated depreciation and the charge for the year.</div></div>
-  const label: Record<string, string> = { use_books: 'Use the books’ figure', adjust: 'Keep the register’s and add an adjustment', journal: 'Keep the register’s: Zoho journal sheet', balancing_item: 'Add a balancing item' }
+  const label: Record<string, string> = { use_books: 'Use the books’ figure in the register', balancing_item: 'Add a balancing item to the register' }
   return (
     <div className="space-y-1">{bar}
     <Card className="border-[oklch(0.75_0.14_75)]">
@@ -168,6 +172,53 @@ function BooksCheck({ f, edit, busy, onCompare, onAct }: { f: Far; edit: boolean
         ))}
       </CardContent>
     </Card>
+    </div>
+  )
+}
+
+// ---- every year: cost, depreciation and WDV per asset ---------------------------------------------------------
+function YearByYear({ f, clsLabel, edit, onEdit }: { f: Far; clsLabel: Record<string, string>; edit: boolean; onEdit: (a: AssetRow) => void }) {
+  const years = f.history.years
+  const all = [...f.rows]
+  const ids = new Set(all.map((r) => String(r.id)))
+  const gone = f.outside_year.filter((a) => !ids.has(String(a.id)) && f.history.assets[String(a.id)] && Object.keys(f.history.assets[String(a.id)]).length)
+  if (!years.length) return <p className="text-sm text-muted-foreground">No assets in the register yet. Read them from Zoho, upload the template, or add them one by one.</p>
+  const num = 'px-2 py-1.5 text-right tabular-nums whitespace-nowrap'
+  const pct = (v: string | null | undefined) => (v == null ? '' : `${Number(v)}%`)
+  const list = [...all.map((r) => ({ id: String(r.id), no: r.asset_no, name: r.name, cls: r.cls, put: r.put_to_use, cost: r.cost, row: r as AssetRow | null })),
+    ...gone.map((a) => ({ id: String(a.id), no: a.asset_no, name: a.name, cls: a.cls, put: a.bill_date, cost: a.cost, row: null }))]
+  const tot = (k: 'cost' | 'dep' | 'wdv', y: string) => list.reduce((s, a) => s + Number(f.history.assets[a.id]?.[y]?.[k] ?? 0), 0)
+  return (
+    <div className="overflow-x-auto rounded-lg border border-border">
+      <table className="text-xs">
+        <thead className="bg-muted/60 text-left">
+          <tr>
+            <th rowSpan={2} className="sticky left-0 bg-muted px-2 py-2">No</th><th rowSpan={2} className="sticky left-12 min-w-48 bg-muted px-2 py-2">Asset</th>
+            <th rowSpan={2} className="px-2 py-2">Category</th><th rowSpan={2} className="px-2 py-2">Put to use</th><th rowSpan={2} className={num}>Total cost</th>
+            <th rowSpan={2} className={num}>Rate (first / now)</th>
+            {years.map((y) => <th key={y.to} colSpan={3} className="border-l border-border px-2 py-1 text-center">{y.label}</th>)}
+          </tr>
+          <tr>{years.map((y) => <Fragment key={y.to}><th className={cn(num, 'border-l border-border')}>Cost</th><th className={num}>Depreciation</th><th className={num}>WDV {fmtDate(y.to)}</th></Fragment>)}</tr>
+        </thead>
+        <tbody>
+          {list.map((a) => {
+            const rt = f.history.rates[a.id]
+            return (
+              <tr key={a.id} className={cn('border-t border-border', edit && a.row && 'cursor-pointer hover:bg-muted/40')} onClick={() => edit && a.row && onEdit(a.row)}>
+                <td className="sticky left-0 bg-card px-2 py-1.5 whitespace-nowrap">{a.no}</td><td className="sticky left-12 bg-card px-2 py-1.5">{a.name}</td>
+                <td className="px-2 py-1.5 whitespace-nowrap">{clsLabel[a.cls] ?? ''}</td><td className="px-2 py-1.5 whitespace-nowrap">{fmtDate(a.put)}</td>
+                <td className={num}>{n(a.cost)}</td><td className={num}>{rt ? `${pct(rt.first)} / ${pct(rt.now)}` : ''}</td>
+                {years.map((y) => { const v = f.history.assets[a.id]?.[y.to]; return (
+                  <Fragment key={y.to}><td className={cn(num, 'border-l border-border')}>{v ? n(v.cost) : ''}</td><td className={num}>{v ? n(v.dep) : ''}</td><td className={num}>{v ? n(v.wdv) : ''}</td></Fragment>) })}
+              </tr>
+            )
+          })}
+          <tr className="border-t-2 border-border bg-muted/40 font-semibold">
+            <td className="sticky left-0 bg-muted px-2 py-2" /><td className="sticky left-12 bg-muted px-2 py-2">Total</td><td colSpan={4} />
+            {years.map((y) => <Fragment key={y.to}><td className={cn(num, 'border-l border-border')}>{n(tot('cost', y.to))}</td><td className={num}>{n(tot('dep', y.to))}</td><td className={num}>{n(tot('wdv', y.to))}</td></Fragment>)}
+          </tr>
+        </tbody>
+      </table>
     </div>
   )
 }
@@ -316,7 +367,7 @@ function PendingModal({ f, p, onDone }: { f: Far; p: Pending; onDone: () => void
 function AssetModal({ f, base, q, a, onClose, onDone }: { f: Far; base: string; q: string; a: AssetRow | null; onClose: () => void; onDone: () => void }) {
   const [v, setV] = useState({
     name: a?.name ?? '', cls: a?.cls ?? '', it_block: a?.it_block_own ?? '', vendor: a?.vendor ?? '', bill_no: a?.bill_no ?? '',
-    bill_date: a?.bill_date ?? '', put_to_use: a?.put_to_use ?? '', cost: a?.cost ?? '', opening_as_at: a?.opening?.as_at ?? '',
+    bill_date: a?.bill_date ?? '', put_to_use: a?.put_to_use ?? '', cost: a?.cost ?? '', units: a?.units ?? '', opening_as_at: a?.opening?.as_at ?? '',
     opening_acc_dep: a?.opening?.acc_dep ?? '', life: a?.life_own ?? '', residual: a?.residual_own ?? '', rate: a?.rate_own ?? '',
     disposal_date: a?.disposal_date ?? '', sale_value: a?.sale_value ?? '', note: a?.note ?? '' })
   const [err, setErr] = useState('')
@@ -348,7 +399,7 @@ function AssetModal({ f, base, q, a, onClose, onDone }: { f: Far; base: string; 
         <div><Label hint="Blank: the class's usual block">Income Tax block</Label><Select value={v.it_block} onChange={put('it_block')}><option value="">Usual for the class</option>{f.blocks_list.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</Select></div>
         {F({ k: 'vendor', label: 'Vendor' })}{F({ k: 'bill_no', label: 'Bill no' })}
         {F({ k: 'bill_date', label: 'Bill date', type: 'date' })}{F({ k: 'put_to_use', label: 'Put to use on', type: 'date', hint: 'Depreciation runs from this date' })}
-        {F({ k: 'cost', label: 'Cost' })}<div />
+        {F({ k: 'cost', label: 'Total cost' })}{F({ k: 'units', label: 'Units', hint: 'Quantity, if more than one' })}
         {F({ k: 'opening_acc_dep', label: 'Accumulated depreciation brought in', hint: 'Blank: worked out from the dates' })}{F({ k: 'opening_as_at', label: '…worked out to', type: 'date' })}
         {F({ k: 'life', label: 'Useful life (years)', hint: 'Only if different from the class' })}{F({ k: 'residual', label: 'Residual value %' })}
         {F({ k: 'rate', label: 'Rate %', hint: 'Instead of a life' })}<div />
@@ -384,9 +435,10 @@ function RatesModal({ f, clientId, onClose, onDone }: { f: Far; clientId: number
   return (
     <Modal wide title="Depreciation method and rates" onClose={onClose} actions={<><Button variant="outline" onClick={onClose}>Cancel</Button><Button onClick={save} disabled={!f.can_prepare}>Save</Button></>}>
       {err && <p className="mb-2 text-sm text-danger">{err}</p>}
-      <div className="mb-4 flex items-center gap-3"><Label>Book depreciation (Companies Act)</Label>
-        <Select value={method} onChange={(e) => setMethod(e.target.value as 'slm' | 'wdv')} className="w-64">
-          <option value="slm">Straight line method (SLM)</option><option value="wdv">Written down value method (WDV)</option></Select></div>
+      <div className="mb-4 flex items-center gap-3"><Label>Prepare the register on</Label>
+        <Select value={method} onChange={(e) => setMethod(e.target.value as 'slm' | 'wdv' | 'it')} className="w-96">
+          {Object.entries(METHOD).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></div>
+      {method === 'it' && <p className="mb-3 text-xs text-muted-foreground">Each asset is written down at its Income Tax block's rate for the year: half the rate in the year it is put to use if used for less than 180 days, nothing in the year of sale. The useful lives below are then not used.</p>}
       <p className="mb-2 text-xs text-muted-foreground">Each rate applies from the date you give, so a change in law or in the estimate of useful life affects that year onwards only. Your rows win over the defaults from the same date.</p>
       <div className="grid gap-6 lg:grid-cols-2">
         <div>
@@ -431,19 +483,6 @@ function RatesModal({ f, clientId, onClose, onDone }: { f: Far; clientId: number
       </div>
     </Modal>
   )
-}
-
-async function postDownload(path: string, body: unknown, filename: string) {
-  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(body) })
-  if (!res.ok) {
-    let m = res.statusText
-    try { m = (await res.json()).detail } catch { /* not json */ }
-    throw new Error(m)
-  }
-  const url = URL.createObjectURL(await res.blob())
-  const a = document.createElement('a')
-  a.href = url; a.download = filename; a.click()
-  URL.revokeObjectURL(url)
 }
 
 // ---- which ledger is which class (kept with the company's ledger mapping) ----------------------------------------

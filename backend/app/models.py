@@ -935,6 +935,7 @@ class FaAsset(Base):
     bill_date: Mapped[dt.date] = mapped_column(Date)
     put_to_use: Mapped[dt.date | None] = mapped_column(Date)
     cost: Mapped[Decimal] = mapped_column(Numeric(16, 2))
+    units: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))  # quantity, when the bill gives one (cost is the total)
     ledger_name: Mapped[str | None] = mapped_column(String(200))
     source: Mapped[str] = mapped_column(String(10))  # zoho | tally | upload | manual
     source_ref: Mapped[dict | None] = mapped_column(JSON)  # {"type", "id", "line", "account_id"} of the Zoho document

@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app.api.statements import XLSX
 from app.core.audit import audit
@@ -26,9 +26,9 @@ from app.fa.rates import CLASS_BLOCK, CLASS_LABELS, CLASSES, IT_BLOCKS, Rates
 from app.fs import service as fs
 from app.fs.build import plain
 from app.fs import tb as tbmod
-from app.fs.catalog import ACC_DEP, format_of
+from app.fs.catalog import format_of
 from app.fs.suggest import suggest, type_key
-from app.models import Client, FaAsset, FaImport, FsAdjustment, FsMapping, FsSet, Org
+from app.models import Client, FaAsset, FaImport, FsMapping, FsSet, Org
 
 router = APIRouter(prefix="/api", tags=["fixed-assets"])
 MOD = "fixed_assets"
@@ -118,7 +118,7 @@ def _row_out(r: dict) -> dict:
     a = r["asset"]
     return {"id": a["id"], "asset_no": a["asset_no"], "name": a["name"], "cls": a["cls"], "it_block": a["it_block"] or CLASS_BLOCK.get(a["cls"]),
             "it_block_own": a["it_block"], "vendor": a["vendor"], "bill_no": a["bill_no"], "bill_date": a["bill_date"],
-            "put_to_use": a["put_to_use"], "cost": a["cost"], "ledger_name": a["ledger_name"], "source": a["source"],
+            "put_to_use": a["put_to_use"], "cost": a["cost"], "units": a["units"], "ledger_name": a["ledger_name"], "source": a["source"],
             "opening": a["opening"], "life_own": a["life"], "residual_own": a["residual"], "rate_own": a["rate"],
             "disposal_date": a["disposal_date"], "sale_value": a["sale_value"], "note": a["note"],
             **{k: r[k] for k in ("open_cost", "add", "ded", "close_cost", "open_dep", "dep", "dep_out", "close_dep", "gain", "sale",
@@ -171,8 +171,10 @@ def get_far(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx)):
            + [{"value": "ppe_acc_dep", "label": "Accumulated depreciation"}, {"value": "int_amort", "label": "Accumulated amortisation"},
               {"value": "dep", "label": "Depreciation (expense)"}],
            "rows": [_row_out(r) for r in cur["rows"]], "classes": cur["classes"], "total": cur["total"], "it": cur["it"],
+           "history": {**reg["history"], "assets": {str(k): v for k, v in reg["history"]["assets"].items()},
+                       "rates": {str(k): v for k, v in reg["history"]["rates"].items()}},
            "gain": cur["gain"],
-           "outside_year": [{"id": a["id"], "asset_no": a["asset_no"], "name": a["name"], "bill_date": a["bill_date"],
+           "outside_year": [{"id": a["id"], "asset_no": a["asset_no"], "name": a["name"], "cls": a["cls"], "bill_date": a["bill_date"],
                              "disposal_date": a["disposal_date"], "cost": a["cost"]} for a in others],
            "checks": _checks(sc, reg, lgs, books_from), "books_from": books_from,
            "books_at": snap.get("at") if snap and books_from == "zoho" else None,
@@ -406,7 +408,7 @@ def keep_import(iid: int, body: KeepIn, ctx: Ctx = Depends(current_ctx)):
                     name=(k.name or r.get("name") or "Asset").strip()[:300], cls=cls, it_block=r.get("it_block"),
                     vendor=(r.get("vendor") or None), bill_no=(str(r["bill_no"])[:80] if r.get("bill_no") else None),
                     bill_date=_d(r["bill_date"]), put_to_use=k.put_to_use or _d(r.get("put_to_use")) or _d(r["bill_date"]),
-                    cost=cost, ledger_name=r.get("ledger_name"), source=i.source, source_ref=r.get("source_ref"), opening=opening,
+                    cost=cost, units=_dec(r.get("units"), "Units"), ledger_name=r.get("ledger_name"), source=i.source, source_ref=r.get("source_ref"), opening=opening,
                     life=_dec(r.get("life"), "Life"), residual=_dec(r.get("residual"), "Residual"), rate=_dec(r.get("rate"), "Rate"),
                     disposal_date=_d(r.get("disposal_date")), sale_value=_dec(r.get("sale_value"), "Sale value"),
                     note=r.get("note"), created_by=ctx.user.id)
@@ -443,6 +445,7 @@ class AssetIn(BaseModel):
     bill_date: date
     put_to_use: date | None = None
     cost: str
+    units: str | None = None
     opening_as_at: date | None = None
     opening_acc_dep: str | None = None
     life: str | None = None
@@ -473,6 +476,7 @@ def _apply(a: FaAsset, b: AssetIn) -> None:
     a.name, a.cls, a.it_block = b.name.strip()[:300], b.cls, b.it_block or None
     a.vendor, a.bill_no, a.bill_date, a.put_to_use = b.vendor or None, b.bill_no or None, b.bill_date, b.put_to_use or b.bill_date
     a.cost = cost
+    a.units = _dec(b.units, "Units")
     a.opening = {"as_at": b.opening_as_at.isoformat(), "acc_dep": str(acc)} if acc is not None else None
     a.life, a.residual, a.rate = _dec(b.life, "Life"), _dec(b.residual, "Residual value"), _dec(b.rate, "Rate")
     a.disposal_date, a.sale_value = b.disposal_date, _dec(b.sale_value, "Sale value")
@@ -545,8 +549,8 @@ class FaSettingsIn(BaseModel):
 def set_fa_settings(client_id: int, body: FaSettingsIn, ctx: Ctx = Depends(current_ctx)):
     require(ctx, client_id, MOD, "prepare")
     c = ctx.db.get(Client, client_id)
-    if body.book_method not in ("slm", "wdv"):
-        raise HTTPException(400, "Book depreciation is SLM or WDV")
+    if body.book_method not in ("slm", "wdv", "it"):
+        raise HTTPException(400, "Prepare the register on SLM or WDV (Companies Act), or on Income Tax rates only")
     book = []
     for r in body.book_rates:
         if r.get("cls") not in CLASSES:
@@ -600,7 +604,7 @@ def set_fa_settings(client_id: int, body: FaSettingsIn, ctx: Ctx = Depends(curre
 # ---- differences with the books ------------------------------------------------------------------------
 class CheckIn(BaseModel):
     check: str
-    action: str  # use_books | adjust | journal | balancing_item
+    action: str  # use_books | balancing_item
 
 
 @router.post("/orgs/{oid}/far/resolve")
@@ -624,58 +628,12 @@ def resolve(oid: int, f: date, t: date, body: CheckIn, ctx: Ctx = Depends(curren
         a = fa.balancing_item(ctx.db, s, ck, ctx.user.id)
         audit(ctx.db, ctx.user, "fa.balancing_item", "fa_asset", a.id, client_id=s.client_id, org_id=s.org_id, after=_snap(a))
         return {"ok": True, "asset": a.asset_no}
-    # adjust: the register's depreciation charged in the statements, as an adjustment entry
-    dep_lg = next((lg for lg in lgs if lg.get("sub") == "dep"), None)
-    acc = {h: next((lg for lg in lgs if lg.get("sub") == ACC_DEP[h]), None) for h in ACC_DEP}
-    if not dep_lg or not acc["ppe"]:
-        raise HTTPException(400, "Pick the depreciation ledger and the accumulated depreciation ledger under Asset ledgers first")
-    diff = D(str(ck["far"])) - D(str(ck["books"]))
-    # the difference goes to each head's accumulated ledger in the register's proportion (all to PPE if no intangibles ledger)
-    far_head = {h: sum((c["dep"] for c in reg["cur"]["classes"] if c["head"] == h), D(0)) for h in ACC_DEP}
-    parts = {"ppe": diff}
-    if acc["intangible"] and far_head["intangible"] and (far_head["ppe"] + far_head["intangible"]):
-        parts["intangible"] = (diff * far_head["intangible"] / (far_head["ppe"] + far_head["intangible"])).quantize(D("0.01"))
-        parts["ppe"] = diff - parts["intangible"]
-    lines = []
-    for h, amt in parts.items():
-        if not amt:
-            continue
-        a_lg = acc[h]
-        if amt > 0:
-            lines += [{"name": dep_lg["name"], "debit": str(amt), "credit": None}, {"name": a_lg["name"], "debit": None, "credit": str(amt)}]
-        else:
-            lines += [{"name": a_lg["name"], "debit": str(-amt), "credit": None}, {"name": dep_lg["name"], "debit": None, "credit": str(-amt)}]
-    narration = (f"Depreciation as per the fixed asset register ({reg['cur']['method'].upper()}): "
-                 f"{D(str(ck['far'])):,.2f} against {D(str(ck['books'])):,.2f} in the books")
-    if body.action == "journal":  # no financial statements for the year: Zoho's Manual Journals import sheet
-        from app.export.zoho_banking import to_xlsx
-
-        rows = [{"Journal Date": s.period_to.isoformat(), "Journal Number": f"MA-FAR-{s.period_to:%Y%m%d}",
-                 "Reference Number": "Fixed asset register", "Notes": narration[:250], "Account": ln["name"], "Contact Name": "",
-                 "Description": narration[:250], "Debit": float(ln["debit"]) if ln["debit"] else "",
-                 "Credit": float(ln["credit"]) if ln["credit"] else ""} for ln in lines]
-        audit(ctx.db, ctx.user, "fa.journal_sheet", "org", oid, client_id=s.client_id, org_id=oid, after={"lines": lines})
-        return Response(to_xlsx("journals", rows), media_type=XLSX,
-                        headers={"Content-Disposition": f'attachment; filename="depreciation-journal-{s.period_to:%Y-%m-%d}.xlsx"'})
-    st = s.set
-    no = (ctx.db.scalar(select(func.max(FsAdjustment.entry_no)).where(FsAdjustment.set_id == st.id)) or 0) + 1
-    adj = FsAdjustment(firm_id=s.firm_id, client_id=s.client_id, set_id=st.id, entry_no=no, date=s.period_to,
-                       narration=narration, lines=lines, created_by=ctx.user.id)
-    ctx.db.add(adj)
-    ctx.db.flush()
-    audit(ctx.db, ctx.user, "fs.adjustment_add", "fs_adjustment", adj.id, client_id=s.client_id, org_id=s.org_id,
-          after={"set": st.id, "entry": no, "from": "fixed asset register", "lines": lines})
-    return {"ok": True, "adjustment": no}
+    raise HTTPException(400, "That can't be done for this difference")
 
 
 def _checks(sc: Scope, reg: dict, lgs: list[dict], books_from: str | None) -> list[dict]:
-    """The differences with the books; without financial statements for the year, an adjustment entry is offered as a Zoho
-    journal sheet instead."""
-    out = fa.checks(reg, lgs, bool(books_from))
-    if books_from != "statements":
-        for c in out:
-            c["actions"] = ["journal" if a == "adjust" else a for a in c["actions"]]
-    return out
+    """The differences with the books. The register is only compared; nothing is written to Zoho or Tally from it."""
+    return fa.checks(reg, lgs, bool(books_from))
 
 
 # ---- the register as Excel ------------------------------------------------------------------------------

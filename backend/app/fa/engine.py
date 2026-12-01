@@ -60,7 +60,12 @@ def in_use_from(a: dict) -> date | None:
     return dt(a.get("put_to_use")) or dt(a.get("acquired"))
 
 
-def book_params(a: dict, rates: Rates, on: date) -> dict:
+def book_params(a: dict, rates: Rates, on: date, method: str = "slm") -> dict:
+    if method == "it":  # Income Tax only: the block's rate in force for the year, on each asset's own WDV
+        p = {"life": None, "residual": Z, "rate": rates.it(block_of(a), on), "from": None}
+        if a.get("rate") not in (None, ""):
+            p["rate"] = D(str(a["rate"]))
+        return p
     p = rates.book(a["cls"], on)
     for k in ("life", "residual", "rate"):
         if a.get(k) not in (None, ""):
@@ -79,7 +84,7 @@ def book_history(a: dict, ys: date, ye: date, rates: Rates, method: str) -> list
     acc = D(str(op.get("acc_dep") or 0)) if as_at else Z
     start = add_years(as_at, 0) + timedelta(days=1) if as_at else min(acq, use or acq)
     ov = a.get("overrides") or {}
-    first = book_params(a, rates, use or acq)
+    first = book_params(a, rates, use or acq, method)
     out = []
     for (s, e) in years_upto(ys, ye, start):
         if e < acq and not as_at:
@@ -94,14 +99,21 @@ def book_history(a: dict, ys: date, ye: date, rates: Rates, method: str) -> list
         if o.get("open_dep") not in (None, ""):
             row["open_dep"] = acc = D(str(o["open_dep"]))
             row["note"] = "opening as per books"
-        p = book_params(a, rates, s)
+        p = book_params(a, rates, s, method)
         resid = r2(cost * p["residual"] / 100)
         depreciable = cost - resid
         lo = max(s, use) if use else None
         hi = min(e, gone - timedelta(days=1)) if gone and gone <= e else e
         days = _days(lo, hi) if lo else 0
         dep = Z
-        if days and (p["life"] or p["rate"]):
+        if method == "it":
+            # the Income Tax way, asset by asset: no depreciation in the year of sale; in the year first put to use,
+            # half the rate if used for less than 180 days; otherwise the full rate, not pro rata
+            if lo and not (gone and s <= gone <= e) and p["rate"]:
+                first_year = s <= use <= e
+                half = first_year and _days(use, e) < 180
+                dep = (cost - acc) * p["rate"] / 100 / (2 if half else 1)
+        elif days and (p["life"] or p["rate"]):
             year_days = _days(s, e)
             if method == "wdv":
                 if p["rate"] is not None:
@@ -148,7 +160,7 @@ def book_year(a: dict, ys: date, ye: date, rates: Rates, method: str) -> dict | 
     if not h or h[-1]["to"] != ye:
         return None
     last = dict(h[-1])
-    p = book_params(a, rates, ys)
+    p = book_params(a, rates, ys, method)
     last["life"], last["residual"], last["rate"] = p["life"], p["residual"], p["rate"]
     last["rebuilt"] = not (a.get("opening") or {}).get("as_at")
     last["years"] = len(h)

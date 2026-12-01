@@ -129,7 +129,7 @@ def number(rows: list[dict]) -> list[dict]:
 # ---- Excel -----------------------------------------------------------------------------------------
 COLUMNS = [("asset_no", "Asset no"), ("name", "Description"), ("cls", "Asset class"), ("it_block", "Income Tax block"),
            ("vendor", "Vendor"), ("bill_no", "Bill no"), ("bill_date", "Bill date"), ("put_to_use", "Put to use on"),
-           ("cost", "Cost"), ("ledger_name", "Ledger"), ("opening_as_at", "Depreciation to date as at"),
+           ("unit_cost", "Unit cost"), ("units", "Units"), ("cost", "Cost"), ("ledger_name", "Ledger"), ("opening_as_at", "Depreciation to date as at"),
            ("opening_acc_dep", "Accumulated depreciation to that date"), ("life", "Useful life (years)"), ("residual", "Residual value %"),
            ("rate", "Rate %"), ("disposal_date", "Sold / discarded on"), ("sale_value", "Sale value"), ("note", "Notes")]
 REQUIRED = ("name", "cls", "bill_date", "cost")
@@ -167,6 +167,7 @@ def template() -> bytes:
         "Put to use on: leave blank if the same as the bill date. Depreciation runs from this date.",
         "For assets bought in earlier years, give the accumulated depreciation and the date it is worked out to "
         "(usually the last day of last year); otherwise the app works it out from the dates and the rates.",
+        "Cost is the total; or give the unit cost and the number of units and leave Cost blank.",
         "Useful life, residual value and rate: only where this asset differs from its class.",
         "Income Tax block: leave blank to use the class's usual block.",
         "Dates as DD-MM-YYYY or Excel dates.",
@@ -246,7 +247,7 @@ def read_excel(data: bytes) -> list[dict]:
             except ValueError:
                 r[k] = None
                 r["problems"].append(f"{dict(COLUMNS)[k]} '{get.get(k)}' is not a date")
-        for k in ("cost", "opening_acc_dep", "life", "residual", "rate", "sale_value"):
+        for k in ("unit_cost", "units", "cost", "opening_acc_dep", "life", "residual", "rate", "sale_value"):
             v = get.get(k)
             if v in (None, ""):
                 r[k] = None
@@ -257,6 +258,8 @@ def read_excel(data: bytes) -> list[dict]:
                 r[k] = None
                 r["problems"].append(f"{dict(COLUMNS)[k]} '{v}' is not a number")
         r["put_to_use"] = r["put_to_use"] or r["bill_date"]
+        if not r.get("cost") and r.get("unit_cost"):  # cost = unit cost x units, as in a register kept by quantity
+            r["cost"] = str((D(r["unit_cost"]) * D(r.get("units") or 1)).quantize(D("0.01")))
         for k in REQUIRED:
             if not r.get(k) and not any(dict(COLUMNS)[k] in p for p in r["problems"]):
                 r["problems"].append(f"{dict(COLUMNS)[k]} is missing")
