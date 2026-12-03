@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Check, Download, Link2, MessageSquare, RotateCcw, Search, X } from 'lucide-react'
+import { ArrowRight, Banknote, Check, Download, Link2, MessageSquare, RotateCcw, Search, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
@@ -7,18 +7,19 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
+import { PostToZoho } from '@/components/Zoho'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import type { DepositAccountT, MatchT, Rec, Review, SessionT } from '@/lib/types'
+import type { DepositAccountT, InvoiceT, MatchT, Rec, Review, SessionT, StatementT } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 
-type Tab = 'review' | 'accepted' | 'unmatched' | 'excluded' | 'export'
+type Tab = 'invoices' | 'review' | 'accepted' | 'unmatched' | 'cash' | 'excluded' | 'zoho' | 'export'
 
 export function ReviewPage() {
   const { id } = useParams()
   const qc = useQueryClient()
   const { can } = useAuth()
-  const [tab, setTab] = useState<Tab>('review')
+  const [tab, setTab] = useState<Tab>('invoices')
   const [err, setErr] = useState('')
   const { data, isLoading } = useQuery<Review>({
     queryKey: ['review', id],
@@ -71,9 +72,8 @@ export function ReviewPage() {
           <p className="text-xs text-muted-foreground">
             {s.org_name} · {s.files.left} vs {s.files.right}
             {s.files.zoho ? ` · Zoho: ${s.files.zoho}` : ''}
-            {s.left_modes ? ` · Modes: ${s.left_modes.join(', ')}` : ''}
           </p>
-          <DepositTo s={s} run={run} />
+          {s.statements.length > 0 ? <Statements s={s} run={run} /> : <DepositTo s={s} run={run} />}
         </div>
         {can('reco:prepare') && (
           <Button variant="outline" size="sm" onClick={() => run(`/api/reco-sessions/${id}/rerun`)} title="Propose again for everything not accepted">
@@ -82,7 +82,8 @@ export function ReviewPage() {
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-7">
+        {st.invoices != null && <Stat label="Invoices still open" value={st.invoices_open ?? 0} sub={`of ${st.invoices}`} />}
         <Stat label="High confidence" value={st.proposed?.high ?? 0} tone="high" />
         <Stat label="Medium" value={st.proposed?.medium ?? 0} tone="medium" />
         <Stat label="Low" value={st.proposed?.low ?? 0} tone="low" />
@@ -101,14 +102,24 @@ export function ReviewPage() {
         value={tab}
         onChange={setTab}
         items={[
+          { value: 'invoices', label: 'Invoices', count: data.invoices.length },
           { value: 'review', label: 'To review', count: proposed.length },
           { value: 'accepted', label: 'Accepted', count: accepted.length },
           { value: 'unmatched', label: 'Unmatched', count: data.unmatched_left.length + data.unmatched_right.length },
+          ...(data.to_record.length || data.recorded.length ? [{ value: 'cash' as Tab, label: `${s.recordable_modes.join(', ') || 'Cash'} receipts`, count: data.to_record.length }] : []),
           { value: 'excluded', label: 'Skipped', count: data.excluded_left.length },
-          { value: 'export', label: 'Zoho export' },
+          { value: 'zoho', label: 'Post to Zoho' },
+          { value: 'export', label: 'Zoho upload sheet' },
         ]}
       />
 
+      {tab === 'invoices' && <Invoices invoices={data.invoices} />}
+      {tab === 'cash' && <CashReceipts data={data} run={run} busy={act.isPending} />}
+      {tab === 'zoho' && (
+        <PostToZoho previewUrl={`/api/reco-sessions/${id}/zoho-preview`} postUrl={`/api/reco-sessions/${id}/zoho-post`} queryKey={['reco-zoho', id]}
+          canPost={can('reco:post')} onPosted={() => { qc.invalidateQueries({ queryKey: ['review', id] }); qc.invalidateQueries({ queryKey: ['export', id] }) }}
+          intro="Accepted matches and recorded receipts are sent to Zoho Books as customer payments against their invoices, each to its own Deposit To account. Anything received over an invoice's open balance stays on the payment as the customer's advance. Open balances are read live from Zoho first, so an invoice is never paid twice. Payments posted here are left out of the upload sheet, and the other way round." />
+      )}
       {tab === 'review' && <MatchList matches={proposed} labels={s.labels} sid={id!} run={run} busy={act.isPending} mode="proposed" />}
       {tab === 'accepted' && <MatchList matches={accepted} labels={s.labels} sid={id!} run={run} busy={act.isPending} mode="accepted" />}
       {tab === 'unmatched' && <Unmatched data={data} sid={id!} run={run} busy={act.isPending} />}
@@ -396,7 +407,7 @@ function ExportTab({ sid }: { sid: string }) {
         <CardHeader>
           <div>
             <CardTitle>Customer Payments import sheet</CardTitle>
-            <p className="mt-0.5 text-xs text-muted-foreground">Built only from accepted matches that have not been exported yet. Import it in Zoho Books under Sales › Payments Received › Import.</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">Built only from accepted matches and recorded receipts that have not been exported or posted to Zoho yet. Import it in Zoho Books under Sales › Payments Received › Import.</p>
           </div>
           {can('reco:post') && (
             <div className="flex gap-2">
@@ -407,7 +418,8 @@ function ExportTab({ sid }: { sid: string }) {
         </CardHeader>
         <CardContent className="space-y-3">
           {msg && <p className="text-sm">{msg}</p>}
-          <p className="text-sm">Deposit To: {prev.deposit_to ? <Badge tone="info">{prev.deposit_to}</Badge> : <Badge tone="low">not set, pick it above before exporting</Badge>}</p>
+          <p className="text-sm">Deposit To: {prev.deposit_to ? <Badge tone="info">{prev.deposit_to}</Badge> : <Badge tone="low">{prev.rows.length ? 'not set, pick it above before exporting' : 'none yet'}</Badge>}</p>
+          {Number(prev.advance) > 0 && <p className="text-xs text-muted-foreground">{money(prev.advance)} was received over the invoices' open balance. It stays on those payments unapplied, which Zoho keeps as the customer's advance (excess payment). The Advance column shows it; Zoho works it out from Amount minus Amount Applied.</p>}
           {prev.problems.length > 0 && (
             <div className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">
               <div className="mb-1 font-medium">{prev.problems.length} accepted matches will be left out:</div>
@@ -417,12 +429,12 @@ function ExportTab({ sid }: { sid: string }) {
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-muted/60 text-left text-muted-foreground">
-                <tr>{prev.columns.map((c: string) => <th key={c} className="whitespace-nowrap px-2 py-1.5 font-medium">{c}</th>)}</tr>
+                <tr>{[...prev.columns, 'Advance'].map((c: string) => <th key={c} className="whitespace-nowrap px-2 py-1.5 font-medium">{c}</th>)}</tr>
               </thead>
               <tbody>
-                {prev.rows.length === 0 && <tr><td colSpan={prev.columns.length} className="px-2 py-6 text-center text-muted-foreground">Accept some matches first.</td></tr>}
+                {prev.rows.length === 0 && <tr><td colSpan={prev.columns.length + 1} className="px-2 py-6 text-center text-muted-foreground">Accept some matches first.</td></tr>}
                 {prev.rows.slice(0, 100).map((r: any, i: number) => (
-                  <tr key={i} className="border-t border-border">{prev.columns.map((c: string) => <td key={c} className="whitespace-nowrap px-2 py-1.5">{String(r[c] ?? '')}</td>)}</tr>
+                  <tr key={i} className="border-t border-border">{[...prev.columns, 'Advance'].map((c: string) => <td key={c} className="whitespace-nowrap px-2 py-1.5">{String(r[c] ?? '')}</td>)}</tr>
                 ))}
               </tbody>
             </table>
@@ -441,6 +453,194 @@ function ExportTab({ sid }: { sid: string }) {
               </div>
             ))}
           </CardContent>
+        </Card>
+      )}
+    </div>
+  )
+}
+
+function Statements({ s, run }: { s: SessionT; run: (p: string, b?: unknown) => void }) {
+  return (
+    <div className="mt-1.5 space-y-1">
+      {s.statements.map((st) => <StatementRow key={st.id} s={s} st={st} run={run} />)}
+    </div>
+  )
+}
+
+function StatementRow({ s, st, run }: { s: SessionT; st: StatementT; run: (p: string, b?: unknown) => void }) {
+  const { can } = useAuth()
+  const [edit, setEdit] = useState(false)
+  const { data: accounts = [] } = useQuery<DepositAccountT[]>({ queryKey: ['deposit', s.org_id], queryFn: () => api(`/api/admin/orgs/${s.org_id}/deposit-accounts`), enabled: edit })
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="max-w-64 truncate text-xs text-muted-foreground" title={st.file ?? ''}>{st.file}</span>
+      <Badge>{st.modes?.join(', ') ?? 'All modes'}</Badge>
+      <span className="text-xs text-muted-foreground">Deposit To</span>
+      {edit ? (
+        <Select className="h-8 w-56" value={st.deposit_account_id ?? ''} onChange={(e) => { run(`/api/reco-statements/${st.id}/deposit-account`, { deposit_account_id: Number(e.target.value) }); setEdit(false) }}>
+          <option value="" disabled>Choose…</option>
+          {accounts.filter((a) => a.is_active).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </Select>
+      ) : (
+        <Badge tone={st.deposit_to ? 'info' : 'low'}>{st.deposit_to ?? 'not set'}</Badge>
+      )}
+      {!edit && can('reco:approve') && <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setEdit(true)}>change</button>}
+    </div>
+  )
+}
+
+const MODE_TONE: Record<string, 'high' | 'medium' | 'low' | 'info' | undefined> = {
+  accepted: 'high', recorded: 'high', proposed: 'medium', unmatched: 'low', to_record: 'info', no_statement: undefined, skipped: undefined,
+}
+const MODE_TEXT: Record<string, string> = {
+  accepted: 'matched', recorded: 'recorded', proposed: 'to review', unmatched: 'not found', to_record: 'to record', no_statement: 'no statement', skipped: 'already paid',
+}
+
+function Invoices({ invoices }: { invoices: InvoiceT[] }) {
+  const [show, setShow] = useState<'open' | 'done' | 'all'>('open')
+  const [q, setQ] = useState('')
+  const shown = useMemo(() => {
+    const ql = q.toLowerCase()
+    return invoices
+      .filter((i) => show === 'all' || (show === 'done') === i.done)
+      .filter((i) => !ql || [i.reference, i.target_reference, i.customer, i.total, i.legs_total, i.sheet].some((v) => v?.toLowerCase().includes(ql)))
+  }, [invoices, show, q])
+  const open = invoices.filter((i) => !i.done).length
+  return (
+    <Card>
+      <CardHeader className="flex-wrap">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {([['open', `Still open (${open})`], ['done', `Done (${invoices.length - open})`], ['all', 'All']] as const).map(([k, l]) => (
+            <button key={k} onClick={() => setShow(k)} className={cn('rounded-full border px-2.5 py-1 text-xs cursor-pointer', show === k ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-muted')}>{l}</button>
+          ))}
+          <div className="relative ml-1">
+            <Search className="absolute left-2 top-2 h-4 w-4 text-muted-foreground" />
+            <Input className="h-8 w-56 pl-7" placeholder="Invoice, customer or amount" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+        </div>
+        <p className="text-xs text-muted-foreground">Each invoice at its full value, with every payment mode from the billing sheet and where it stands.</p>
+      </CardHeader>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
+            <tr>
+              <th className="px-3 py-2 font-medium">Invoice</th>
+              <th className="px-3 py-2 font-medium">Customer</th>
+              <th className="px-3 py-2 font-medium">Date</th>
+              <th className="px-3 py-2 text-right font-medium">Invoice value</th>
+              <th className="px-3 py-2 font-medium">Collected by mode</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.length === 0 && <tr><td colSpan={5} className="px-4 py-8 text-center text-sm text-muted-foreground">Nothing here.</td></tr>}
+            {shown.slice(0, 500).map((i) => (
+              <tr key={i.key} className="border-t border-border align-top">
+                <td className="px-3 py-2">
+                  <div className="font-medium">{i.reference ?? i.key}</div>
+                  {i.target_reference && i.target_reference !== i.reference && <div className="text-xs text-primary">Zoho {i.target_reference}</div>}
+                  {i.sheet && <div className="text-xs text-muted-foreground">{i.sheet}</div>}
+                </td>
+                <td className="px-3 py-2 text-xs">{i.customer}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-xs">{fmtDate(i.date)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">
+                  {money(i.total ?? i.legs_total)}
+                  {i.total && Number(i.total) !== Number(i.legs_total) && <div className="text-xs text-warning">collected {money(i.legs_total)}</div>}
+                </td>
+                <td className="px-3 py-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {i.modes.map((m) => (
+                      <Badge key={m.id} tone={MODE_TONE[m.status]} className="gap-1" title={m.note ?? undefined}>
+                        {m.mode} {money(m.amount)} · {MODE_TEXT[m.status] ?? m.status}
+                      </Badge>
+                    ))}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {shown.length > 500 && <p className="px-3 py-2 text-xs text-muted-foreground">Showing 500 of {shown.length}. Search to narrow down.</p>}
+      </div>
+    </Card>
+  )
+}
+
+function CashReceipts({ data, run, busy }: { data: Review; run: (p: string, b?: unknown) => void; busy: boolean }) {
+  const { can } = useAuth()
+  const s = data.session
+  const [sel, setSel] = useState<Set<number>>(new Set())
+  const [dep, setDep] = useState<number | ''>('')
+  const [confirm, setConfirm] = useState(false)
+  const { data: accounts = [] } = useQuery<DepositAccountT[]>({ queryKey: ['deposit', s.org_id], queryFn: () => api(`/api/admin/orgs/${s.org_id}/deposit-accounts`) })
+  const active = accounts.filter((a) => a.is_active)
+  const picked = data.to_record.filter((r) => sel.has(r.id))
+  const total = picked.reduce((a, r) => a + Number(r.amount), 0)
+  const allOn = data.to_record.length > 0 && data.to_record.every((r) => sel.has(r.id))
+  const modes = s.recordable_modes.join(', ') || 'Cash'
+  const canRecord = can('reco:approve')
+  return (
+    <div className="space-y-3">
+      <Card>
+        <CardHeader className="flex-wrap">
+          <div>
+            <CardTitle>{modes} receipts with no statement</CardTitle>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              The billing sheet says these were collected in {modes.toLowerCase()}, and no statement covers them. Nothing is recorded until you tick them, pick where the money went and confirm.
+            </p>
+          </div>
+        </CardHeader>
+        <div className="max-h-[55vh] overflow-y-auto">
+          {data.to_record.length === 0 && <div className="p-6 text-center text-sm text-muted-foreground">No receipts left to record.</div>}
+          {data.to_record.length > 0 && (
+            <label className="flex cursor-pointer items-center gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs">
+              <input type="checkbox" checked={allOn} onChange={(e) => setSel(e.target.checked ? new Set(data.to_record.map((r) => r.id)) : new Set())} />
+              Select all {data.to_record.length}
+            </label>
+          )}
+          {data.to_record.map((r) => (
+            <label key={r.id} className={cn('flex cursor-pointer items-start gap-3 border-b border-border px-4 py-2 last:border-0 hover:bg-muted/40', sel.has(r.id) && 'bg-primary/5')}>
+              <input type="checkbox" className="mt-1" checked={sel.has(r.id)} onChange={() => setSel((x) => { const n = new Set(x); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n })} />
+              <div className="min-w-0 flex-1"><LegLine r={r} /></div>
+            </label>
+          ))}
+        </div>
+        {canRecord && data.to_record.length > 0 && (
+          <CardContent className="flex flex-wrap items-center gap-3 border-t border-border">
+            <span className="text-sm">{picked.length} receipts · {money(total)}</span>
+            <Select className="h-8 w-64" value={dep} onChange={(e) => { setDep(Number(e.target.value)); setConfirm(false) }}>
+              <option value="" disabled>Deposit To for these receipts…</option>
+              {active.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </Select>
+            {confirm ? (
+              <div className="ml-auto flex flex-wrap items-center gap-2 text-sm">
+                <span>Record {picked.length} receipts totalling {money(total)} to {active.find((a) => a.id === dep)?.name}?</span>
+                <Button size="sm" variant="outline" onClick={() => setConfirm(false)}>Cancel</Button>
+                <Button size="sm" variant="success" disabled={busy} onClick={() => { run(`/api/reco-sessions/${s.id}/record-receipts`, { record_ids: picked.map((r) => r.id), deposit_account_id: dep }); setSel(new Set()); setConfirm(false) }}>
+                  <Check className="h-3.5 w-3.5" /> Yes, record them
+                </Button>
+              </div>
+            ) : (
+              <Button size="sm" className="ml-auto" disabled={!picked.length || !dep} onClick={() => setConfirm(true)}>
+                <Banknote className="h-3.5 w-3.5" /> Record {picked.length || ''} receipts
+              </Button>
+            )}
+          </CardContent>
+        )}
+      </Card>
+      {data.recorded.length > 0 && (
+        <Card>
+          <CardHeader><CardTitle>Recorded <span className="font-normal text-muted-foreground">({data.recorded.length})</span></CardTitle></CardHeader>
+          <div className="max-h-[40vh] overflow-y-auto">
+            {data.recorded.map((m) => (
+              <div key={m.id} className="flex items-start gap-3 border-b border-border px-4 py-2 last:border-0">
+                <div className="min-w-0 flex-1">{m.left.map((r) => <LegLine key={r.id} r={r} />)}</div>
+                <Badge tone="info">{m.deposit_to ?? 'Deposit To not set'}</Badge>
+                {m.exported ? <Badge tone="info">{m.posted ? 'In Zoho' : 'Exported'}</Badge> : canRecord && (
+                  <Button size="sm" variant="danger" disabled={busy} title="Undo: back to receipts to record" onClick={() => run(`/api/matches/${m.id}/reject`)}><RotateCcw className="h-3.5 w-3.5" /></Button>
+                )}
+              </div>
+            ))}
+          </div>
         </Card>
       )}
     </div>

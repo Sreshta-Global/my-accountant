@@ -248,7 +248,7 @@ function PostLog({ orgId }: { orgId: number }) {
 
 // ---- Post to Zoho (banking sessions and bill batches) -----------------------------------
 const ACTION_LABEL: Record<string, string> = {
-  customerpayments: 'Customer payment', vendorpayments: 'Vendor payment', expense: 'Expense', bill: 'Bill',
+  customerpayments: 'Customer payment', customerpayment: 'Customer payment', vendorpayments: 'Vendor payment', expense: 'Expense', bill: 'Bill',
   other_income: 'Other income', transfer_fund: 'Transfer', owner_contribution: "Owner's contribution", owner_drawings: 'Drawings',
 }
 
@@ -302,7 +302,7 @@ export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPo
           return (
             <label key={i.ref} className="grid cursor-pointer items-center gap-3 px-4 py-2 text-sm md:grid-cols-[24px_140px_minmax(0,1fr)_120px_minmax(0,1fr)_auto]">
               <input type="checkbox" disabled={!can || !canPost} checked={sel.includes(i.ref)} onChange={(e) => setSel(e.target.checked ? [...sel, i.ref] : sel.filter((x) => x !== i.ref))} aria-label={i.label} />
-              <span><Badge tone="info">{ACTION_LABEL[i.action] ?? i.action}</Badge></span>
+              <span><Badge tone="info">{ACTION_LABEL[i.action] ?? ACTION_LABEL[i.action.split(':')[0]] ?? i.action}</Badge></span>
               <span className="truncate">{i.label}{i.attach && <span className="ml-1 text-xs text-muted-foreground">+ file</span>}</span>
               <span className="text-right tabular-nums">{money(i.amount)}</span>
               <span className="text-xs">{i.posted ? <Badge tone={i.posted.status === 'posted' ? 'high' : 'medium'}>{i.posted.status === 'posted' ? `In Zoho${i.posted.zoho_id ? ` · ${i.posted.zoho_id}` : ''}` : 'No answer from Zoho: check Admin › Zoho'}</Badge>
