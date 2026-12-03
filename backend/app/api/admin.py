@@ -301,7 +301,7 @@ def _remove_files(keys: list[str]) -> None:
 # ---- deposit accounts (Zoho "Deposit To") ---------------------------------------
 def _dep_out(d: DepositAccount) -> dict:
     return {"id": d.id, "org_id": d.org_id, "name": d.name, "default_profile_id": d.default_profile_id, "is_active": d.is_active,
-            "account_type": d.account_type, "external_account_id": d.external_account_id}
+            "account_type": d.account_type, "external_account_id": d.external_account_id, "invoice_ref_regex": d.invoice_ref_regex}
 
 
 @router.get("/orgs/{org_id}/deposit-accounts", tags=["admin"])
@@ -340,6 +340,8 @@ class DepositAccountPatch(BaseModel):
     name: str | None = None
     default_profile_id: int | None = None
     is_active: bool | None = None
+    # Only invoices whose number matches this pattern settle into this account (e.g. "^D" or "TBDS"); empty = any.
+    invoice_ref_regex: str | None = None
 
 
 @router.patch("/deposit-accounts/{dep_id}")
@@ -348,6 +350,14 @@ def update_deposit_account(dep_id: int, body: DepositAccountPatch, ctx: Ctx = De
     if not d or d.firm_id != _firm_id(ctx):
         raise HTTPException(404, "Account not found")
     before = _dep_out(d)
+    rx = (body.invoice_ref_regex or "").strip() if "invoice_ref_regex" in body.model_fields_set else None
+    if rx:
+        try:
+            re.compile(rx)
+        except re.error as e:
+            raise HTTPException(400, f"The invoice series pattern is not valid: {e}") from e
+    if "invoice_ref_regex" in body.model_fields_set:
+        body.invoice_ref_regex = rx or None
     for k, v in body.model_dump(exclude_unset=True).items():
         setattr(d, k, v.strip() if isinstance(v, str) else v)
     o = ctx.db.get(Org, d.org_id)

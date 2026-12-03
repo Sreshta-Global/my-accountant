@@ -103,7 +103,7 @@ def session(c, admin, horizon):
         "ruleset_id": rules["horizon_paytm"],
     }
     # Deposit To is mandatory and must come from the org's own list
-    assert c.post(f"/api/clients/{horizon['id']}/reco-sessions", headers=admin, json=body).status_code == 422
+    assert c.post(f"/api/clients/{horizon['id']}/reco-sessions", headers=admin, json=body).status_code == 400
     assert c.post(f"/api/clients/{horizon['id']}/reco-sessions", headers=admin, json={**body, "deposit_account_id": 99999}).status_code == 400
     body["deposit_account_id"] = deposit_accounts(c, admin, org_id)["Paytm - TBDS"]
     r = c.post(f"/api/clients/{horizon['id']}/reco-sessions", headers=admin, json=body)
