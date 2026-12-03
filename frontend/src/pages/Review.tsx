@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Banknote, Check, Download, Link2, MessageSquare, RotateCcw, Search, X } from 'lucide-react'
+import { ArrowRight, Banknote, Check, Download, FileSpreadsheet, Files, Link2, MessageSquare, RotateCcw, Search, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { PostToZoho } from '@/components/Zoho'
+import { FilesPanel, LockBadge, LockOffer, UploadFilled } from '@/pages/RecoFiles'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { DepositAccountT, InvoiceT, MatchT, Rec, Review, SessionT, StatementT } from '@/lib/types'
@@ -21,6 +22,7 @@ export function ReviewPage() {
   const { can } = useAuth()
   const [tab, setTab] = useState<Tab>('invoices')
   const [err, setErr] = useState('')
+  const [showFiles, setShowFiles] = useState(false)
   const { data, isLoading } = useQuery<Review>({
     queryKey: ['review', id],
     queryFn: () => api(`/api/reco-sessions/${id}/review`),
@@ -50,19 +52,23 @@ export function ReviewPage() {
     )
   if (s.status === 'failed')
     return (
+      <div className="mx-auto max-w-5xl space-y-4">
       <Card className="mx-auto max-w-xl">
         <CardContent className="space-y-2 p-6">
           <div className="font-medium text-danger">Matching failed</div>
           <p className="text-sm">{s.job?.message ?? s.stats?.error}</p>
-          <p className="text-xs text-muted-foreground">Usually the file layout does not fit the chosen profile. Check the column names and try again.</p>
+          <p className="text-xs text-muted-foreground">Usually the file layout does not fit the chosen profile. Check the column names, or replace the file below.</p>
         </CardContent>
       </Card>
+      <FilesPanel s={s} onClose={() => {}} onSaved={() => qc.invalidateQueries({ queryKey: ['review', id] })} />
+      </div>
     )
 
   const proposed = data.matches.filter((m) => m.status === 'proposed')
   const accepted = data.matches.filter((m) => m.status === 'accepted')
   const st = s.stats
   const run = (path: string, body?: unknown) => act.mutate({ path, body })
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['review', id] }); qc.invalidateQueries({ queryKey: ['export', id] }) }
 
   return (
     <div className="mx-auto max-w-7xl space-y-4">
@@ -75,11 +81,18 @@ export function ReviewPage() {
           </p>
           {s.statements.length > 0 ? <Statements s={s} run={run} /> : <DepositTo s={s} run={run} />}
         </div>
-        {can('reco:prepare') && (
-          <Button variant="outline" size="sm" onClick={() => run(`/api/reco-sessions/${id}/rerun`)} title="Propose again for everything not accepted">
-            <RotateCcw className="h-3.5 w-3.5" /> Re-run matching
+        <div className="flex flex-wrap items-center gap-2">
+          <LockBadge lock={s.files_lock} />
+          <Button variant="outline" size="sm" onClick={() => setShowFiles(!showFiles)}><Files className="h-3.5 w-3.5" /> Files</Button>
+          <Button variant="outline" size="sm" onClick={() => download(`/api/reco-sessions/${id}/workbook`, `reconciliation_${id}.xlsx`)} title="Matched, to review, unmatched and invoices, one sheet each">
+            <FileSpreadsheet className="h-3.5 w-3.5" /> Download Excel
           </Button>
-        )}
+          {can('reco:prepare') && (
+            <Button variant="outline" size="sm" onClick={() => run(`/api/reco-sessions/${id}/rerun`)} title="Propose again for everything not accepted">
+              <RotateCcw className="h-3.5 w-3.5" /> Re-run matching
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-7">
@@ -96,6 +109,8 @@ export function ReviewPage() {
           Zoho export: {st.load.zoho_invoices} invoices. {st.load.excluded_paid ?? 0} legs skipped as already paid, {st.load.renumbered ?? 0} re-numbered invoices found by customer and amount, {st.load.not_in_zoho ?? 0} not in the export.
         </p>
       )}
+      {showFiles && <FilesPanel s={s} onClose={() => setShowFiles(false)} onSaved={refresh} />}
+      <LockOffer s={s} onDone={refresh} />
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
 
       <Tabs<Tab>
@@ -122,7 +137,12 @@ export function ReviewPage() {
       )}
       {tab === 'review' && <MatchList matches={proposed} labels={s.labels} sid={id!} run={run} busy={act.isPending} mode="proposed" />}
       {tab === 'accepted' && <MatchList matches={accepted} labels={s.labels} sid={id!} run={run} busy={act.isPending} mode="accepted" />}
-      {tab === 'unmatched' && <Unmatched data={data} sid={id!} run={run} busy={act.isPending} />}
+      {tab === 'unmatched' && (
+        <div className="space-y-3">
+          <UploadFilled sid={s.id} onDone={refresh} />
+          <Unmatched data={data} sid={id!} run={run} busy={act.isPending} />
+        </div>
+      )}
       {tab === 'excluded' && <RecTable recs={data.excluded_left} note="These legs were not matched because their invoice is already paid or void in Zoho. Recording them again would double count." />}
       {tab === 'export' && <ExportTab sid={id!} />}
     </div>

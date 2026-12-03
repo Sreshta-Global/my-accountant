@@ -56,6 +56,7 @@ export type SessionT = {
   left_modes: string[] | null
   recordable_modes: string[]
   statements: StatementT[]
+  files_lock: FilesLockT
   files: { left: string | null; right: string | null; zoho: string | null }
   labels: { left: string; right: string }
   locked_by: number | null
@@ -73,6 +74,7 @@ export type Review = {
   to_record: Rec[]
   invoices: InvoiceT[]
 }
+export type FilesLockT = { locked: boolean; posted: boolean; exports: number; reason: string | null; locked_at: string | null; locked_by: string | null }
 export type StatementT = { id: number; upload_id: number; file: string | null; profile_id: number; modes: string[] | null; deposit_account_id: number | null; deposit_to: string | null }
 export type InvoiceModeT = { id: number; mode: string | null; amount: string; date: string | null; status: string; match_id: number | null; note: string | null }
 export type InvoiceT = { key: string; reference: string | null; target_reference: string | null; customer: string | null; date: string | null; sheet: string | null; total: string | null; legs_total: string; modes: InvoiceModeT[]; done: boolean }

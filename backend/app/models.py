@@ -232,6 +232,9 @@ class RecoSession(Base):
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
     locked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Files locked by the user (offered after the Zoho sheet is downloaded); posting to Zoho locks them on its own.
+    files_locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    files_locked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

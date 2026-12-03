@@ -71,6 +71,12 @@ def _stmt_out(st: RecoStatement, files: dict[int, str]) -> dict:
             "deposit_account_id": st.deposit_account_id, "deposit_to": st.deposit_to}
 
 
+def _lock(ctx: Ctx, s: RecoSession) -> dict:
+    from app.api.reco_files import lock_state
+
+    return lock_state(ctx, s)
+
+
 def _session_out(s: RecoSession, ctx: Ctx) -> dict:
     job = ctx.db.get(Job, s.job_id) if s.job_id else None
     stmts = service.statements(ctx.db, s)
@@ -85,7 +91,7 @@ def _session_out(s: RecoSession, ctx: Ctx) -> dict:
         "files": {"left": up.get(s.left_upload_id), "right": ", ".join(filter(None, (up.get(st.upload_id) for st in stmts))) or up.get(s.right_upload_id),
                   "zoho": up.get(s.zoho_upload_id)},
         "labels": {"left": (s.rules_snapshot or {}).get("left_label", "Left"), "right": (s.rules_snapshot or {}).get("right_label", "Right")},
-        "locked_by": s.locked_by, "created_at": s.created_at.isoformat(),
+        "locked_by": s.locked_by, "created_at": s.created_at.isoformat(), "files_lock": _lock(ctx, s),
         "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None,
     }
 
@@ -744,3 +750,5 @@ def job_status(jid: int, ctx: Ctx = Depends(current_ctx)):
     if j.client_id:
         require_any(ctx, j.client_id, "view")
     return {"id": j.id, "type": j.type, "status": j.status, "progress": j.progress, "message": j.message}
+
+from app.api import reco_files  # noqa: E402,F401  (registers its routes on this router)

@@ -78,6 +78,59 @@ def load_records(db: Session, s: RecoSession, progress=lambda p, m: None) -> dic
             "invoices": len({r.invoice_key for r in lrecs}), **zstats}
 
 
+def fingerprint(r) -> tuple:
+    """What a line is, independent of where it sits in its file (row numbers move when a file is corrected)."""
+    side = getattr(r, "side", None)
+    return (side, r.statement_id if side == "R" else None, r.date, Decimal(r.amount).quantize(Decimal("0.01")),
+            (r.reference or "").strip().upper(), (r.payment_ref or "").strip().upper(), (r.mode or "").strip().lower(),
+            (r.counterparty or "").strip().upper(), r.invoice_key if side == "L" else None)
+
+
+def kept_matches(db: Session, s: RecoSession, available: dict[tuple, int] | None = None) -> tuple[list[Match], list[Match]]:
+    """Accepted matches whose every line is still in the files (kept), and the rest (dropped)."""
+    ms = list(db.scalars(select(Match).where(Match.session_id == s.id, Match.status == "accepted").order_by(Match.id)))
+    left = dict(available) if available is not None else None
+    keep, drop = [], []
+    for m in ms:
+        fps = [fingerprint(i.record) for i in m.items]
+        need: dict[tuple, int] = defaultdict(int)
+        for f in fps:
+            need[f] += 1
+        if left is not None and any(left.get(f, 0) < n for f, n in need.items()):
+            drop.append(m)
+            continue
+        if left is not None:
+            for f, n in need.items():
+                left[f] -= n
+        keep.append(m)
+    return keep, drop
+
+
+def reload_keeping_accepted(db: Session, s: RecoSession, progress=lambda p, m: None) -> dict:
+    """Read the files again (after one was replaced, added or removed) and keep every accepted match
+    whose lines are still there, with its decision, note, Deposit To and export stamp."""
+    snap = []
+    for m in db.scalars(select(Match).where(Match.session_id == s.id, Match.status == "accepted").order_by(Match.id)):
+        snap.append(({c: getattr(m, c) for c in ("kind", "pass_name", "score", "confidence", "reason", "difference", "status", "note",
+                                                  "decided_by", "decided_at", "export_batch_id", "deposit_account_id", "deposit_to", "posted_at")},
+                     [(i.side, fingerprint(i.record)) for i in m.items]))
+    load = load_records(db, s, progress)
+    pool: dict[tuple, list[int]] = defaultdict(list)
+    for r in db.scalars(select(Record).where(Record.session_id == s.id).order_by(Record.id)):
+        pool[fingerprint(r)].append(r.id)
+    kept = dropped = 0
+    for attrs, items in snap:
+        if any(len(pool.get(f, [])) < sum(1 for _, g in items if g == f) for _, f in items):
+            dropped += 1
+            continue
+        m = Match(firm_id=s.firm_id, client_id=s.client_id, session_id=s.id, **attrs)
+        m.items = [MatchItem(firm_id=s.firm_id, record_id=pool[f].pop(0), side=side) for side, f in items]
+        db.add(m)
+        kept += 1
+    db.flush()
+    return {**load, "kept_accepted": kept, "dropped_accepted": dropped}
+
+
 def enrich_from_zoho(lrecs: list[Record], zoho: list[ParsedRow], rules: dict) -> dict:
     """Point each invoice leg at the Zoho invoice it should be applied to.
 
