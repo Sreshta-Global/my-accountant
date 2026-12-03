@@ -1,35 +1,48 @@
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, FolderOpen, Loader2, Trash2, UploadCloud } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { useDropzone } from 'react-dropzone'
 import { Link, useNavigate } from 'react-router-dom'
-import { FileDrop } from '@/components/FileDrop'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import type { DepositAccountT, ProfileT, RuleSetT } from '@/lib/types'
+import type { DepositAccountT, DetectT, ProfileT, RuleSetT } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-type Slot = 'left' | 'right' | 'zoho'
+type Role = 'billing' | 'statement' | 'zoho' | 'ignore'
+type Item = {
+  key: string
+  filename: string
+  upload_id: number | null
+  status: 'uploading' | 'reading' | 'ready' | 'failed'
+  error?: string
+  role: Role
+  profile_id: number | null
+  modes: string[] | null // null = not chosen yet (defaults apply)
+  deposit_account_id: number | null
+  fits: DetectT['fits']
+  guessedModes: string[]
+}
+
 const TYPES = {
   A: {
     title: 'A. Billing sheet with collection modes',
-    text: 'Each row has the invoice number and the amount collected by UPI, card, gateway, cash and so on. Matched on amount, date and name.',
+    text: 'Each row has the invoice number and the amount collected by UPI, card, cash and so on. Each statement is matched against its own mode column.',
     leftLabel: 'Billing sheet',
-    leftHint: 'Invoice no., customer, amount per mode',
-    profileKey: 'billing_sheet_modes',
     rulesKey: 'collections_vs_statement',
   },
   B: {
     title: 'B. Zoho open invoices with payment reference',
     text: 'POS invoices carry the UPI transaction ID or the card’s last digits. Download open invoices from Zoho. Matched on the reference first, then amount.',
     leftLabel: 'Zoho open invoices',
-    leftHint: 'Export from Zoho Books › Invoices',
-    profileKey: 'zoho_open_invoices',
     rulesKey: 'open_invoices_by_reference',
   },
 } as const
+
+const OK = /\.(xlsx|csv|zip)$/i
 
 export function NewRecoPage() {
   const { client, org, can, me } = useAuth()
@@ -45,55 +58,115 @@ export function NewRecoPage() {
   const month = new Date().toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
   const [type, setType] = useState<'A' | 'B'>('A')
   const [name, setName] = useState(`${month} reconciliation`)
-  const [files, setFiles] = useState<Record<Slot, File | null>>({ left: null, right: null, zoho: null })
-  const [prof, setProf] = useState<Partial<Record<Slot | 'rules' | 'deposit', number>>>({})
-  const [modes, setModes] = useState<string[] | null>(null)
+  const [items, setItems] = useState<Item[]>([])
+  const [rulesSel, setRulesSel] = useState<number | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const folderRef = useRef<HTMLInputElement>(null)
   const t = TYPES[type]
+  const active = accounts.filter((a) => a.is_active)
 
   // Client-specific settings first, then the generic built-ins.
   const byKind = (k: string) => profiles.filter((p) => p.kind === k).sort((a, b) => Number(!!b.client_id) - Number(!!a.client_id))
   const leftChoices = type === 'A' ? byKind('ledger').filter((p) => p.config.amount_columns) : byKind('ledger').filter((p) => !p.config.amount_columns)
-  const left = prof.left ?? (leftChoices.find((p) => p.client_id) ?? leftChoices.find((p) => p.key === t.profileKey) ?? leftChoices[0])?.id
-  const statementChoices = byKind('statement')
-  // A client's own layout first, else the UPI / card / gateway settlement layout (not the Zoho bank export).
-  const right = prof.right ?? (statementChoices.find((p) => p.client_id) ?? statementChoices.find((p) => p.key === 'payment_statement') ?? statementChoices[0])?.id
-  const zoho = prof.zoho ?? byKind('zoho_invoices')[0]?.id
+  const choicesFor = (role: Role) => (role === 'billing' ? leftChoices : role === 'statement' ? byKind('statement') : role === 'zoho' ? byKind('zoho_invoices') : [])
   const ruleChoices = [...rulesets].sort((a, b) => Number(!!b.client_id) - Number(!!a.client_id))
-  const rules = prof.rules ?? (type === 'A' ? ruleChoices.find((r) => r.client_id) ?? ruleChoices.find((r) => r.key === t.rulesKey) : ruleChoices.find((r) => r.key === t.rulesKey))?.id
+  const rules = rulesSel ?? (type === 'A' ? ruleChoices.find((r) => r.client_id) ?? ruleChoices.find((r) => r.key === t.rulesKey) : ruleChoices.find((r) => r.key === t.rulesKey))?.id
   const rs = rulesets.find((r) => r.id === rules)
-  const active = accounts.filter((a) => a.is_active)
-  const deposit = prof.deposit ?? active.find((a) => a.default_profile_id === right)?.id
 
-  // Type A: payment modes available in the chosen billing layout, preset from the rule set.
-  const leftProfile = profiles.find((p) => p.id === left)
+  const billing = items.find((i) => i.role === 'billing')
+  const leftProfile = profiles.find((p) => p.id === (billing?.profile_id ?? leftChoices[0]?.id))
   const availableModes = useMemo(() => [...new Set(Object.values<string>(leftProfile?.config.amount_columns ?? {}))], [leftProfile])
+  const recordable: string[] = rs?.config.recordable_modes ?? ['Cash']
   const ruleModes: string[] | null = rs?.config.left_modes ?? null
-  useEffect(() => setModes(null), [left, rules, type])
-  const chosenModes = modes ?? availableModes.filter((m) => (ruleModes ? ruleModes.includes(m) : m !== 'Cash'))
+  const modesOf = (i: Item) => {
+    if (i.modes) return i.modes
+    const g = i.guessedModes.filter((m) => availableModes.includes(m))
+    if (g.length) return g
+    return availableModes.filter((m) => (ruleModes ? ruleModes.includes(m) : !recordable.includes(m)))
+  }
 
-  const ready = files.left && files.right && left && right && rules && deposit && (type === 'B' || chosenModes.length > 0)
+  const patch = (key: string, p: Partial<Item>) => setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x)))
+
+  async function addFiles(fs: File[]) {
+    if (!client) return
+    const files = fs.filter((f) => OK.test(f.name) && !f.name.startsWith('.') && !f.name.startsWith('~$'))
+    if (!files.length) { setErr('No .xlsx, .csv or .zip files in what you added.'); return }
+    setErr('')
+    const stamp = Date.now()
+    const fresh: Item[] = files.map((f, k) => ({
+      key: `${stamp}-${k}`, filename: f.name, upload_id: null, status: 'uploading', role: 'ignore', profile_id: null,
+      modes: null, deposit_account_id: null, fits: [], guessedModes: [],
+    }))
+    const isFresh = (x: Item) => fresh.some((f) => f.key === x.key)
+    setItems((xs) => [...xs, ...fresh])
+    const form = new FormData()
+    files.forEach((f) => form.append('files', f))
+    let ups: { id: number; filename: string }[]
+    try {
+      ups = await api<any[]>(`/api/clients/${client.id}/uploads`, { form })
+    } catch (e: any) {
+      setItems((xs) => xs.map((x) => (isFresh(x) ? { ...x, status: 'failed', error: e.message } : x)))
+      return
+    }
+    // A zip becomes several uploads: one row per upload.
+    setItems((xs) => [
+      ...xs.filter((x) => !isFresh(x)),
+      ...ups.map((u) => ({ ...fresh[0], key: `u${u.id}`, filename: u.filename, upload_id: u.id, status: 'reading' as const })),
+    ])
+    await Promise.all(ups.map(async (u) => {
+      try {
+        const d = await api<DetectT>(`/api/clients/${client.id}/uploads/${u.id}/detect`, { method: 'POST' })
+        setItems((xs) => {
+          const others = xs.filter((x) => x.key !== `u${u.id}`)
+          let role: Role = d.role ?? 'ignore'
+          if (role === 'billing' && others.some((x) => x.role === 'billing')) role = 'statement'
+          if (role === 'zoho' && (type === 'B' || others.some((x) => x.role === 'zoho'))) role = 'ignore'
+          const fit = d.fits.find((f) => choicesFor(role).some((p) => p.id === f.profile_id))
+          return xs.map((x) => (x.key === `u${u.id}` ? {
+            ...x, status: d.fits.length ? 'ready' : 'failed', error: d.fits.length ? undefined : 'No saved layout reads this file',
+            role: d.fits.length ? role : 'ignore', profile_id: fit?.profile_id ?? choicesFor(role)[0]?.id ?? null, fits: d.fits,
+            guessedModes: d.modes, deposit_account_id: d.deposit_account_id,
+          } : x))
+        })
+      } catch (e: any) {
+        patch(`u${u.id}`, { status: 'failed', error: e.message })
+      }
+    }))
+  }
+
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({ multiple: true, noClick: true, onDrop: (fs) => addFiles(fs) })
+
+  const statements = items.filter((i) => i.role === 'statement')
+  const zoho = items.find((i) => i.role === 'zoho')
+  const problems: string[] = []
+  if (items.some((i) => i.status === 'uploading' || i.status === 'reading')) problems.push('Reading the files…')
+  if (items.filter((i) => i.role === 'billing').length !== 1) problems.push(`Mark one file as the ${t.leftLabel.toLowerCase()}`)
+  if (!statements.length) problems.push('Mark at least one file as a payment statement')
+  if (items.filter((i) => i.role === 'zoho').length > 1) problems.push('Only one Zoho invoice export')
+  for (const st of statements) {
+    if (!st.profile_id) problems.push(`${st.filename}: choose its layout`)
+    if (!st.deposit_account_id) problems.push(`${st.filename}: choose its Deposit To account`)
+    if (type === 'A' && modesOf(st).length === 0) problems.push(`${st.filename}: choose its payment mode`)
+  }
+  if (!rules) problems.push('Choose the rule set')
+  const covered = new Set(statements.flatMap((s) => modesOf(s)))
+  const toRecord = type === 'A' ? availableModes.filter((m) => recordable.includes(m) && !covered.has(m)) : []
 
   async function submit() {
-    if (!client || !org || !ready) return
+    if (!client || !org || problems.length || !billing) return
     setErr('')
     setBusy(true)
     try {
-      const form = new FormData()
-      form.append('files', files.left!)
-      form.append('files', files.right!)
-      const withZoho = type === 'A' && files.zoho
-      if (withZoho) form.append('files', files.zoho!)
-      const ups = await api<any[]>(`/api/clients/${client.id}/uploads`, { form })
       const s = await api(`/api/clients/${client.id}/reco-sessions`, {
         body: {
-          name, org_id: org.id, input_type: type,
-          left_upload_id: ups[0].id, left_profile_id: left,
-          right_upload_id: ups[1].id, right_profile_id: right,
-          zoho_upload_id: withZoho ? ups[2].id : null, zoho_profile_id: withZoho ? zoho : null,
-          ruleset_id: rules, deposit_account_id: deposit,
-          left_modes: type === 'A' ? chosenModes : null,
+          name, org_id: org.id, input_type: type, ruleset_id: rules,
+          left_upload_id: billing.upload_id, left_profile_id: billing.profile_id,
+          zoho_upload_id: type === 'A' && zoho ? zoho.upload_id : null, zoho_profile_id: type === 'A' && zoho ? zoho.profile_id : null,
+          statements: statements.map((st) => ({
+            upload_id: st.upload_id, profile_id: st.profile_id, deposit_account_id: st.deposit_account_id,
+            modes: type === 'A' ? modesOf(st) : null,
+          })),
         },
       })
       nav(`/reco/${s.id}`)
@@ -103,15 +176,11 @@ export function NewRecoPage() {
     }
   }
 
-  const slots: [Slot, string, string, ProfileT[]][] = [
-    ['left', t.leftLabel, t.leftHint, leftChoices],
-    ['right', 'Payment statement', 'UPI, card or gateway settlement', statementChoices],
-  ]
-  if (type === 'A') slots.push(['zoho', 'Zoho invoice export', 'Optional: skips invoices already paid', byKind('zoho_invoices')])
-  const slotValue = { left, right, zoho }
+  const roleLabel: Record<Role, string> = { billing: t.leftLabel, statement: 'Payment statement', zoho: 'Zoho invoice export', ignore: 'Leave out' }
+  const roles: Role[] = type === 'A' ? ['billing', 'statement', 'zoho', 'ignore'] : ['billing', 'statement', 'ignore']
 
   return (
-    <div className="mx-auto max-w-4xl space-y-4">
+    <div className="mx-auto max-w-5xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">New reconciliation</h1>
         <p className="text-sm text-muted-foreground">{client?.name} · {org?.name}</p>
@@ -123,7 +192,7 @@ export function NewRecoPage() {
           {(['A', 'B'] as const).map((k) => (
             <button
               key={k}
-              onClick={() => { setType(k); setProf({}); setFiles({ ...files, left: null, zoho: null }) }}
+              onClick={() => { setType(k); setRulesSel(null); setItems((xs) => xs.map((x) => (x.role === 'zoho' && k === 'B' ? { ...x, role: 'ignore' } : x))) }}
               className={cn('rounded-lg border p-3 text-left transition-colors cursor-pointer', type === k ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:bg-muted')}
             >
               <div className="text-sm font-medium">{TYPES[k].title}</div>
@@ -134,76 +203,144 @@ export function NewRecoPage() {
       </Card>
 
       <Card>
-        <CardHeader><CardTitle>2. Files</CardTitle></CardHeader>
-        <CardContent className={cn('grid gap-4', slots.length === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2')}>
-          {slots.map(([k, label, hint, choices]) => (
-            <div key={k} className="space-y-2">
-              <FileDrop label={label} hint={hint} file={files[k]} onFile={(f) => setFiles({ ...files, [k]: f })} />
-              <Select value={slotValue[k] ?? ''} onChange={(e) => setProf({ ...prof, [k]: Number(e.target.value) })} aria-label={`${label} layout`}>
-                {choices.map((p) => <option key={p.id} value={p.id}>{p.client_id ? `${client?.name}: ` : ''}{p.name}</option>)}
-              </Select>
+        <CardHeader>
+          <div>
+            <CardTitle>2. Files</CardTitle>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Add the {t.leftLabel.toLowerCase()} and every statement together: UPI, card and the rest{type === 'A' ? ', plus the Zoho invoice export if you have it' : ''}. Drop files or a whole folder.
+            </p>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div {...getRootProps()} className={cn('flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-6 text-center', isDragActive ? 'border-primary bg-primary/5' : 'border-border')}>
+            <input {...getInputProps()} />
+            <UploadCloud className="h-6 w-6 text-muted-foreground" />
+            <div className="text-sm">Drop files or a folder here</div>
+            <div className="flex gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted">
+                <UploadCloud className="h-3.5 w-3.5" /> Choose files
+                <input type="file" multiple accept=".xlsx,.csv,.zip" className="hidden" onChange={(e) => { addFiles([...(e.target.files ?? [])]); e.target.value = '' }} />
+              </label>
+              <button type="button" className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted" onClick={() => folderRef.current?.click()}>
+                <FolderOpen className="h-3.5 w-3.5" /> Choose a folder
+              </button>
+              <input ref={folderRef} type="file" multiple className="hidden" {...({ webkitdirectory: '', directory: '' } as any)} onChange={(e) => { addFiles([...(e.target.files ?? [])]); e.target.value = '' }} />
             </div>
-          ))}
+          </div>
+
+          {items.length > 0 && (
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">File</th>
+                    <th className="px-3 py-2 font-medium">What it is</th>
+                    <th className="px-3 py-2 font-medium">Layout</th>
+                    <th className="px-3 py-2 font-medium">{type === 'A' ? 'Payment mode and Deposit To' : 'Deposit To'}</th>
+                    <th className="w-8" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((i) => {
+                    const fit = i.fits.find((f) => f.profile_id === i.profile_id)
+                    const mine = modesOf(i)
+                    return (
+                      <tr key={i.key} className="border-t border-border align-top">
+                        <td className="max-w-56 px-3 py-2">
+                          <div className="truncate font-medium" title={i.filename}>{i.filename}</div>
+                          {i.status === 'uploading' || i.status === 'reading' ? (
+                            <div className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> {i.status === 'uploading' ? 'Uploading' : 'Reading'}…</div>
+                          ) : i.error ? <div className="text-xs text-danger">{i.error}</div> : fit ? <div className="text-xs text-muted-foreground">{fit.rows} lines read</div> : null}
+                        </td>
+                        <td className="px-3 py-2">
+                          <Select className="h-8 text-xs" value={i.role} disabled={i.status !== 'ready'} onChange={(e) => {
+                            const role = e.target.value as Role
+                            const f = i.fits.find((x) => choicesFor(role).some((p) => p.id === x.profile_id))
+                            patch(i.key, { role, profile_id: f?.profile_id ?? choicesFor(role)[0]?.id ?? null })
+                          }}>
+                            {roles.map((r) => <option key={r} value={r}>{roleLabel[r]}</option>)}
+                          </Select>
+                        </td>
+                        <td className="px-3 py-2">
+                          {i.role !== 'ignore' && (
+                            <Select className="h-8 text-xs" value={i.profile_id ?? ''} onChange={(e) => patch(i.key, { profile_id: Number(e.target.value) })}>
+                              {choicesFor(i.role).map((p) => {
+                                const f = i.fits.find((x) => x.profile_id === p.id)
+                                return <option key={p.id} value={p.id}>{p.client_id ? `${client?.name}: ` : ''}{p.name}{f ? ` (${f.rows} lines)` : ' (does not read this file)'}</option>
+                              })}
+                            </Select>
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          {i.role === 'statement' && (
+                            <div className="space-y-1.5">
+                              {type === 'A' && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {availableModes.map((m) => (
+                                    <label key={m} className={cn('flex cursor-pointer items-center rounded-full border px-2 py-0.5 text-xs', mine.includes(m) ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground')}>
+                                      <input type="checkbox" className="sr-only" checked={mine.includes(m)} onChange={(e) => patch(i.key, { modes: e.target.checked ? [...mine, m] : mine.filter((x) => x !== m) })} />
+                                      {m}
+                                    </label>
+                                  ))}
+                                </div>
+                              )}
+                              <Select className={cn('h-8 text-xs', !i.deposit_account_id && 'border-danger')} value={i.deposit_account_id ?? ''} onChange={(e) => patch(i.key, { deposit_account_id: Number(e.target.value) })}>
+                                <option value="" disabled>Deposit To…</option>
+                                {active.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                              </Select>
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-2 py-2">
+                          <button className="cursor-pointer text-muted-foreground hover:text-danger" title="Remove" onClick={() => setItems((xs) => xs.filter((x) => x.key !== i.key))}><Trash2 className="h-4 w-4" /></button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {active.length === 0 && (
+            <p className="flex items-center gap-1 text-xs text-danger">
+              <AlertTriangle className="h-3.5 w-3.5" /> No Deposit To accounts for this org yet.
+              {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Sync from Zoho or upload the Chart of Accounts in Admin</Link> : ' Ask a firm admin to add them.'}
+            </p>
+          )}
+          {type === 'A' && statements.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              Each statement is matched only against its own mode column of the billing sheet, and its payments go to its own Deposit To account.
+              {toRecord.length > 0 && ` ${toRecord.join(', ')} has no statement: after matching you'll see those receipts and can choose to record them.`}
+            </p>
+          )}
         </CardContent>
       </Card>
 
       <Card>
-        <CardHeader><CardTitle>3. Rules and Deposit To</CardTitle></CardHeader>
+        <CardHeader><CardTitle>3. Rules</CardTitle></CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-3">
-            <div>
-              <Label>Rule set</Label>
-              <Select value={rules ?? ''} onChange={(e) => setProf({ ...prof, rules: Number(e.target.value) })}>
-                {ruleChoices.map((r) => <option key={r.id} value={r.id}>{r.client_id ? `${client?.name}: ` : ''}{r.name}</option>)}
-              </Select>
-              {rs && (
-                <p className="mt-1.5 text-xs text-muted-foreground">
-                  Dates T{fmtOff(rs.config.date_offset?.min ?? -3)} to T{fmtOff(rs.config.date_offset?.max ?? 3)}, amount tolerance ₹{rs.config.amount_tolerance?.abs ?? 15}
-                  {rs.config.reference_match?.enabled ? ', payment reference matched first (UPI ID exact, card on last 4 digits)' : ''}.
-                </p>
-              )}
-            </div>
-            {type === 'A' && (
-              <div>
-                <Label>Payment modes that settle in this statement</Label>
-                <div className="flex flex-wrap gap-2">
-                  {availableModes.map((m) => (
-                    <label key={m} className={cn('flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs', chosenModes.includes(m) ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground')}>
-                      <input type="checkbox" className="sr-only" checked={chosenModes.includes(m)} onChange={(e) => setModes(e.target.checked ? [...chosenModes, m] : chosenModes.filter((x) => x !== m))} />
-                      {m}
-                    </label>
-                  ))}
-                </div>
-                <p className="mt-1.5 text-xs text-muted-foreground">Legs in other modes (for example cash) are left out of this reconciliation.</p>
-              </div>
+          <div>
+            <Label>Rule set</Label>
+            <Select value={rules ?? ''} onChange={(e) => setRulesSel(Number(e.target.value))}>
+              {ruleChoices.map((r) => <option key={r.id} value={r.id}>{r.client_id ? `${client?.name}: ` : ''}{r.name}</option>)}
+            </Select>
+            {rs && (
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                Dates T{fmtOff(rs.config.date_offset?.min ?? -3)} to T{fmtOff(rs.config.date_offset?.max ?? 3)}, amount tolerance ₹{rs.config.amount_tolerance?.abs ?? 15}
+                {rs.config.reference_match?.enabled ? ', payment reference matched first (UPI ID exact, card on last 4 digits)' : ''}.
+              </p>
             )}
           </div>
-          <div className="space-y-3">
-            <div>
-              <Label hint="required">Deposit To account in Zoho</Label>
-              <Select value={deposit ?? ''} onChange={(e) => setProf({ ...prof, deposit: Number(e.target.value) })} className={cn(!deposit && 'border-danger')}>
-                <option value="" disabled>Choose the account…</option>
-                {active.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </Select>
-              {active.length === 0 ? (
-                <p className="mt-1.5 flex items-center gap-1 text-xs text-danger">
-                  <AlertTriangle className="h-3.5 w-3.5" /> No deposit accounts for this org yet.
-                  {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Add them in Admin</Link> : ' Ask a firm admin to add them.'}
-                </p>
-              ) : (
-                <p className="mt-1.5 text-xs text-muted-foreground">Payments are recorded to this account. A wrong choice posts to the wrong ledger, so check it.</p>
-              )}
-            </div>
-            <div>
-              <Label>Name</Label>
-              <Input value={name} onChange={(e) => setName(e.target.value)} />
-            </div>
+          <div>
+            <Label>Name</Label>
+            <Input value={name} onChange={(e) => setName(e.target.value)} />
           </div>
         </CardContent>
       </Card>
       {err && <p className="text-sm text-danger">{err}</p>}
-      <div className="flex justify-end">
-        <Button disabled={busy || !ready || !can('reco:prepare')} onClick={submit}>{busy ? 'Uploading…' : 'Run matching'}</Button>
+      <div className="flex items-center justify-end gap-3">
+        {problems.length > 0 && items.length > 0 && <Badge tone="low">{problems[0]}</Badge>}
+        <Button disabled={busy || problems.length > 0 || !can('reco:prepare')} onClick={submit}>{busy ? 'Starting…' : 'Run matching'}</Button>
       </div>
     </div>
   )
