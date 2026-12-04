@@ -140,3 +140,21 @@ def test_payments_cap_each_invoice_once_across_modes():
         ("UPI acct", [("INV-1", Decimal("1000"))], Decimal("0")),
         ("Card acct", [("INV-1", Decimal("200"))], Decimal("300")),
     ]
+
+
+CARD_TERMINAL = """Date of Settlement Initiation,Merchant ID,Terminal ID,TXN DT,Batch Number,RRN,Mode of Payment,Scheme Name,Card Type,Card Category,Settlement Currency,Transaction Amount,Transaction Charges,GST,Net Settlement Amount,Transaction Date,Transaction ID,Transaction Type,Card Number,AUTHCODE,Card Program,UTR Transaction Reference No
+30-APR-2026,1000001,EP1,29-APR-26,000205,611912576955,CARDS,VISA,CREDIT,Domestic Card,INR,135000,-2295,-413.1,132291.9,29-04-2026 12:18:44,a2f1,PURCHASE,************1413,008726,PREMIUM,
+30-APR-2026,1000001,EP1,TID Subtotal,,,,,,,,135000,-2295,-413.1,132291.9,,,,,,,
+30-APR-2026,1000001,EP2,29-APR-26,000216,611917223381,CARDS,VISA,DEBIT,Domestic Card,INR,1390,-5.56,0,1384.44,29-04-2026 17:18:34,399c,PURCHASE,************9796,278674,PREMIUM,
+30-APR-2026,1000001,EP2,29-APR-26,000217,611917223399,CARDS,VISA,DEBIT,Domestic Card,INR,500,-2,0,498,29-04-2026 18:00:00,399d,REFUND,************9796,278675,PREMIUM,
+Grand Total,,,,,,,,,,,136390,-2300.56,-413.1,133676.34,,,,,,,
+"""
+
+
+def test_card_terminal_settlement_reads_with_the_standard_statement_layout(c, admin, horizon):
+    up = c.post(f"/api/clients/{horizon['id']}/uploads", headers=admin,
+                files=[("files", ("05.csv", CARD_TERMINAL.encode(), "text/csv"))]).json()[0]["id"]
+    d = c.post(f"/api/clients/{horizon['id']}/uploads/{up}/detect", headers=admin).json()
+    assert d["role"] == "statement" and d["modes"] == ["Card"], d
+    fit = next(f for f in d["fits"] if f["kind"] == "statement")
+    assert fit["rows"] == 2 and fit["total"] == "136390.00"  # subtotals, the grand total and the refund are left out

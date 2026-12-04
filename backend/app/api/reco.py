@@ -209,6 +209,27 @@ def _guess_modes(filename: str, rows) -> list[str]:
     return out or []
 
 
+_MODE_WORDS = {"upi": ("upi", "phonepe", "paytm", "gpay", "bhim"), "card": ("card", "pos", "edc", "swipe", "pine", "razorpay")}
+
+
+def _guess_deposit(ctx: Ctx, client_id: int, profile_id: int, modes: list[str]) -> int | None:
+    """The Deposit To set as default for this layout. When several accounts (or one meant for another mode) share
+    the layout, the one whose name fits the statement's mode; no guess rather than a wrong one."""
+    accs = list(ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id.in_(select(Org.id).where(Org.client_id == client_id)),
+                                                            DepositAccount.default_profile_id == profile_id, DepositAccount.is_active)))
+    if not accs:
+        return None
+    if len(modes) != 1:
+        return accs[0].id if len(accs) == 1 else None
+    want = _MODE_WORDS.get(modes[0].lower(), (modes[0].lower(),))
+    other = [w for k, ws in _MODE_WORDS.items() if k != modes[0].lower() for w in ws]
+    fit = [a for a in accs if any(w in a.name.lower() for w in want)]
+    if len(fit) == 1:
+        return fit[0].id
+    neutral = [a for a in accs if not any(w in a.name.lower() for w in other)]
+    return neutral[0].id if len(neutral) == 1 and not fit else None
+
+
 @router.post("/clients/{client_id}/uploads/{upload_id}/detect")
 def detect(client_id: int, upload_id: int, ctx: Ctx = Depends(current_ctx)):
     """Which saved layouts read this file, best first, and what it most likely is: the billing sheet, a payment
@@ -246,8 +267,7 @@ def detect(client_id: int, upload_id: int, ctx: Ctx = Depends(current_ctx)):
     modes = _guess_modes(u.filename, best["_rows"]) if best and role == "statement" else []
     dep = None
     if best and role == "statement":
-        dep = ctx.db.scalar(select(DepositAccount.id).where(DepositAccount.org_id.in_(select(Org.id).where(Org.client_id == client_id)),
-                                                            DepositAccount.default_profile_id == best["profile_id"], DepositAccount.is_active))
+        dep = _guess_deposit(ctx, client_id, best["profile_id"], modes)
     return {"upload_id": u.id, "filename": u.filename, "role": role, "modes": modes, "deposit_account_id": dep,
             "fits": [{k: v for k, v in f.items() if not k.startswith("_")} for f in fits]}
 
