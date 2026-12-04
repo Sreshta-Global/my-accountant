@@ -69,6 +69,14 @@ def _hkey(s: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", _norm(s))
 
 
+def _rows(ws) -> list[list[Any]]:
+    """All rows of a read-only sheet. Some exporters (card terminal settlement reports) write a wrong size into the
+    file (A1 only), and openpyxl then reads just the first row; the size is worked out from the cells instead."""
+    if hasattr(ws, "reset_dimensions"):
+        ws.reset_dimensions()
+    return [list(r) for r in ws.iter_rows(values_only=True)]
+
+
 def read_table(path: Path, sheet: str | int | None = None) -> list[list[Any]]:
     suffix = path.suffix.lower()
     if suffix in (".xlsx", ".xlsm"):
@@ -79,7 +87,7 @@ def read_table(path: Path, sheet: str | int | None = None) -> list[list[Any]]:
             ws = wb.worksheets[sheet]
         else:
             ws = wb[sheet]
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        rows = _rows(ws)
         wb.close()
         return rows
     if suffix in (".csv", ".txt"):
@@ -168,7 +176,7 @@ def read_sheets(path: Path, sheet: str | int | None = None) -> list[tuple[str | 
         return [(sheet if isinstance(sheet, str) else None, read_table(path, sheet))]
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
-        return [(ws.title, [list(r) for r in ws.iter_rows(values_only=True)]) for ws in wb.worksheets if ws.sheet_state == "visible"]
+        return [(ws.title, _rows(ws)) for ws in wb.worksheets if ws.sheet_state == "visible"]
     finally:
         wb.close()
 

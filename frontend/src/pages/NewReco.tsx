@@ -87,6 +87,14 @@ export function NewRecoPage() {
   }
 
   const patch = (key: string, p: Partial<Item>) => setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x)))
+  // A folder of daily statements: setting one sets every statement of the same layout and modes that is still open.
+  const sameKind = (a: Item, b: Item) => b.role === 'statement' && b.profile_id === a.profile_id && modesOf(b).join() === modesOf(a).join()
+  const setStatement = (it: Item, p: Partial<Item>) => setItems((xs) => xs.map((x) => {
+    if (x.key === it.key) return { ...x, ...p }
+    if (!sameKind(it, x)) return x
+    if ('deposit_account_id' in p && x.deposit_account_id && x.deposit_account_id !== it.deposit_account_id) return x
+    return { ...x, ...p }
+  }))
 
   async function addFiles(fs: File[]) {
     if (!client) return
@@ -278,13 +286,13 @@ export function NewRecoPage() {
                                 <div className="flex flex-wrap gap-1.5">
                                   {availableModes.map((m) => (
                                     <label key={m} className={cn('flex cursor-pointer items-center rounded-full border px-2 py-0.5 text-xs', mine.includes(m) ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground')}>
-                                      <input type="checkbox" className="sr-only" checked={mine.includes(m)} onChange={(e) => patch(i.key, { modes: e.target.checked ? [...mine, m] : mine.filter((x) => x !== m) })} />
+                                      <input type="checkbox" className="sr-only" checked={mine.includes(m)} onChange={(e) => setStatement(i, { modes: e.target.checked ? [...mine, m] : mine.filter((x) => x !== m) })} />
                                       {m}
                                     </label>
                                   ))}
                                 </div>
                               )}
-                              <Select className={cn('h-8 text-xs', !i.deposit_account_id && 'border-danger')} value={i.deposit_account_id ?? ''} onChange={(e) => patch(i.key, { deposit_account_id: Number(e.target.value) })}>
+                              <Select className={cn('h-8 text-xs', !i.deposit_account_id && 'border-danger')} value={i.deposit_account_id ?? ''} onChange={(e) => setStatement(i, { deposit_account_id: Number(e.target.value) })}>
                                 <option value="" disabled>Deposit To…</option>
                                 {active.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                               </Select>
@@ -309,7 +317,7 @@ export function NewRecoPage() {
           )}
           {type === 'A' && statements.length > 0 && (
             <p className="text-xs text-muted-foreground">
-              Each statement is matched only against its own mode column of the billing sheet, and its payments go to its own Deposit To account.
+              Each statement is matched only against its own mode column of the billing sheet, and its payments go to its own Deposit To account. Setting the mode or Deposit To on one statement fills in the others of the same layout.
               {toRecord.length > 0 && ` ${toRecord.join(', ')} has no statement: after matching you'll see those receipts and can choose to record them.`}
             </p>
           )}
