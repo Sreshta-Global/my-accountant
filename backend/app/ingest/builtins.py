@@ -72,14 +72,21 @@ PROFILES: list[dict] = [
         "kind": "statement",
         "config": {
             "columns": {
-                "date": ["Settlement Date", "Settled Date", "Settled_Date", "Transaction Date", "Date"],
-                "amount": ["Amount Received", "Amount", "Settled Amount", "Settled_Amount", "Credit"],
-                "counterparty": ["Payer Name", "Customer Name", "Customer_Name", "Payer", "Card Number", "Description"],
+                # The usual names in UPI, card (POS terminal) and payment-gateway settlement reports. A sale amount
+                # (gross, before the bank's charges) is what the billing sheet shows, so it is read rather than the net.
+                "date": ["Settlement Date", "Settled Date", "Settled_Date", "Transaction Date", "Txn Date", "TXN DT",
+                         "Transaction Date Time", "Txn Date Time", "Date"],
+                "amount": ["Amount Received", "Amount", "Settled Amount", "Settled_Amount", "Transaction Amount", "Txn Amount",
+                           "Transaction Amt", "Gross Amount", "Sale Amount", "Credit"],
+                "counterparty": ["Payer Name", "Customer Name", "Customer_Name", "Payer", "Card Number", "Card No", "Masked Card Number",
+                                 "Description"],
                 "reference": ["Transaction ID", "Transaction_ID", "UTR", "RRN", "Order ID", "Order_ID", "Payment ID",
-                              "PhonePe Reference Id", "Merchant Reference Id"],
-                "description": ["Narration", "Remarks", "Description", "Bank Reference No"],
+                              "PhonePe Reference Id", "Merchant Reference Id", "Approval Code", "AUTHCODE"],
+                "description": ["Narration", "Remarks", "Description", "Bank Reference No", "UTR Transaction Reference No"],
             },
-            "exclude_if": [{"column": "Payer Name", "regex": "EDI Rental"}],
+            # Card reports carry subtotal / total rows (no transaction date, so they are skipped) and may carry refunds.
+            "exclude_if": [{"column": "Payer Name", "regex": "EDI Rental"},
+                           {"column": "Transaction Type", "regex": "refund|void|reversal|chargeback"}],
             "dayfirst": True,
         },
     },
