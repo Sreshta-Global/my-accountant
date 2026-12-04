@@ -20,6 +20,8 @@ PAYMENT_MODE_COLUMNS = {
     "NEFT": "Bank Transfer",
     "Cheque": "Cheque",
     "Cash": "Cash",
+    "Bajaj": "Bajaj Finance",
+    "EMI": "EMI",
 }
 
 PROFILES: list[dict] = [
@@ -29,11 +31,12 @@ PROFILES: list[dict] = [
         "kind": "ledger",
         "config": {
             "columns": {
-                "date": ["Date", "Invoice Date", "Bill Date"],
-                "reference": ["Invoice No", "Invoice Number", "Bill No", "Invoice No."],
+                # the receipt date first: a sheet can also carry a "Date" column for something else (cash deposits)
+                "date": ["Date of Receipt", "Receipt Date", "Date", "Invoice Date", "Bill Date"],
+                "reference": ["Invoice No", "Invoice Number", "Bill No", "Invoice No.", "Invoice Number / Sales Order No"],
                 "counterparty": ["Customer Name", "Customer", "Name"],
                 "description": ["Remarks", "Comment", "Comments", "Narration"],
-                "invoice_total": ["Invoice Amt", "Invoice Amount", "Bill Amount", "Total"],
+                "invoice_total": ["Invoice Amt", "Invoice Amount", "Bill Amount", "Invoice Amount / Sales Order Amount", "Total"],
                 "payment_ref": ["Payment Reference", "Transaction ID", "UPI Ref", "Card Last Digits"],
             },
             "amount_columns": PAYMENT_MODE_COLUMNS,
@@ -69,13 +72,21 @@ PROFILES: list[dict] = [
         "kind": "statement",
         "config": {
             "columns": {
-                "date": ["Settlement Date", "Settled Date", "Settled_Date", "Transaction Date", "Date"],
-                "amount": ["Amount Received", "Amount", "Settled Amount", "Settled_Amount", "Credit"],
-                "counterparty": ["Payer Name", "Customer Name", "Customer_Name", "Payer", "Card Number", "Description"],
-                "reference": ["Transaction ID", "Transaction_ID", "UTR", "RRN", "Order ID", "Order_ID", "Payment ID"],
-                "description": ["Narration", "Remarks", "Description"],
+                # The usual names in UPI, card (POS terminal) and payment-gateway settlement reports. A sale amount
+                # (gross, before the bank's charges) is what the billing sheet shows, so it is read rather than the net.
+                "date": ["Settlement Date", "Settled Date", "Settled_Date", "Transaction Date", "Txn Date", "TXN DT",
+                         "Transaction Date Time", "Txn Date Time", "Date"],
+                "amount": ["Amount Received", "Amount", "Settled Amount", "Settled_Amount", "Transaction Amount", "Txn Amount",
+                           "Transaction Amt", "Gross Amount", "Sale Amount", "Credit"],
+                "counterparty": ["Payer Name", "Customer Name", "Customer_Name", "Payer", "Card Number", "Card No", "Masked Card Number",
+                                 "Description"],
+                "reference": ["Transaction ID", "Transaction_ID", "UTR", "RRN", "Order ID", "Order_ID", "Payment ID",
+                              "PhonePe Reference Id", "Merchant Reference Id", "Approval Code", "AUTHCODE"],
+                "description": ["Narration", "Remarks", "Description", "Bank Reference No", "UTR Transaction Reference No"],
             },
-            "exclude_if": [{"column": "Payer Name", "regex": "EDI Rental"}],
+            # Card reports carry subtotal / total rows (no transaction date, so they are skipped) and may carry refunds.
+            "exclude_if": [{"column": "Payer Name", "regex": "EDI Rental"},
+                           {"column": "Transaction Type", "regex": "refund|void|reversal|chargeback"}],
             "dayfirst": True,
         },
     },

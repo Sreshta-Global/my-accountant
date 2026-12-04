@@ -11,7 +11,7 @@ def reco_run(db, job_id: int, progress) -> dict:
     job = db.get(Job, job_id)
     s = db.scalar(select(RecoSession).where(RecoSession.job_id == job_id))
     s.status = "running"
-    load = service.load_records(db, s, progress)
+    load = service.reload_keeping_accepted(db, s, progress)  # a first run has nothing to keep
     stats = service.run_engine(db, s, progress)
     s.stats = {**stats, "load": load}
     s.status = "ready"

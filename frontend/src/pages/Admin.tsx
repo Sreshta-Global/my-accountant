@@ -196,6 +196,9 @@ function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: number; c
             <option value="">No default statement</option>
             {statements.map((p) => <option key={p.id} value={p.id}>Default for: {p.name}</option>)}
           </Select>
+          <Input className="h-8 w-48 text-xs" defaultValue={a.invoice_ref_regex ?? ''} placeholder="Invoice series (optional)" aria-label="Invoice series pattern"
+            title="Only invoices whose number fits this pattern are matched to payments into this account, e.g. ^INV-D for one outlet's series. Leave empty to allow every invoice."
+            onBlur={(e) => { const v = e.target.value.trim(); if (v !== (a.invoice_ref_regex ?? '')) patch.mutate({ id: a.id, body: { invoice_ref_regex: v } }) }} />
           <button className="text-xs text-muted-foreground hover:text-foreground cursor-pointer" onClick={() => patch.mutate({ id: a.id, body: { is_active: !a.is_active } })}>
             {a.is_active ? 'Deactivate' : 'Reactivate'}
           </button>

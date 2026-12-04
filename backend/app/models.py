@@ -114,6 +114,9 @@ class DepositAccount(Base):
     # Filled when the account comes from Zoho's Chart of Accounts export (or, later, the API).
     account_type: Mapped[str | None] = mapped_column(String(60))
     external_account_id: Mapped[str | None] = mapped_column(String(60))
+    # Optional: only invoices whose number matches this pattern settle into this account
+    # (e.g. one outlet's series into its own payment account). Empty = any invoice.
+    invoice_ref_regex: Mapped[str | None] = mapped_column(String(200))
 
 
 class Grant(Base):
@@ -229,8 +232,31 @@ class RecoSession(Base):
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
     locked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Files locked by the user (offered after the Zoho sheet is downloaded); posting to Zoho locks them on its own.
+    files_locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    files_locked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RecoStatement(Base):
+    """One money-received file in a reco session (a UPI statement, a card statement...).
+
+    Each statement settles only the invoice amounts of its own payment modes (the UPI statement
+    against the billing sheet's UPI column) and carries its own Zoho Deposit To account.
+    """
+
+    __tablename__ = "reco_statements"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("reco_sessions.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    upload_id: Mapped[int] = mapped_column(ForeignKey("uploads.id"))
+    profile_id: Mapped[int] = mapped_column(ForeignKey("source_profiles.id"))
+    modes: Mapped[list | None] = mapped_column(JSON)  # None = every mode
+    deposit_account_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
+    deposit_to: Mapped[str | None] = mapped_column(String(200))
 
 
 class Record(Base):
@@ -260,6 +286,10 @@ class Record(Base):
     target_balance: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     target_note: Mapped[str | None] = mapped_column(Text)
     raw: Mapped[dict | None] = mapped_column(JSON)
+    # Right side: the statement the line came from. Left side: the invoice the leg belongs to
+    # (one billing row = one invoice, with one leg per payment mode).
+    statement_id: Mapped[int | None] = mapped_column(ForeignKey("reco_statements.id", ondelete="CASCADE"))
+    invoice_key: Mapped[str | None] = mapped_column(String(200))
 
 
 class Match(Base):
@@ -280,6 +310,10 @@ class Match(Base):
     decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     export_batch_id: Mapped[int | None] = mapped_column(ForeignKey("export_batches.id"))
+    # Receipts recorded without a statement line (cash): the account they were recorded to.
+    deposit_account_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
+    deposit_to: Mapped[str | None] = mapped_column(String(200))
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # written to Zoho directly
 
     items: Mapped[list["MatchItem"]] = relationship(
         back_populates="match", cascade="all, delete-orphan", order_by="MatchItem.id"

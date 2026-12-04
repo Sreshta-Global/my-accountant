@@ -20,6 +20,10 @@ export type Rec = {
   target_customer: string | null
   target_balance: string | null
   target_note: string | null
+  statement_id?: number | null
+  invoice_key?: string | null
+  invoice_total?: string | null
+  sheet?: string | null
   payment_ref: string | null
 }
 export type MatchT = {
@@ -33,6 +37,8 @@ export type MatchT = {
   status: 'proposed' | 'accepted' | 'rejected'
   note: string | null
   exported: boolean
+  posted: boolean
+  deposit_to: string | null
   left: Rec[]
   right: Rec[]
 }
@@ -48,6 +54,9 @@ export type SessionT = {
   deposit_account_id: number | null
   input_type: 'A' | 'B'
   left_modes: string[] | null
+  recordable_modes: string[]
+  statements: StatementT[]
+  files_lock: FilesLockT
   files: { left: string | null; right: string | null; zoho: string | null }
   labels: { left: string; right: string }
   locked_by: number | null
@@ -61,8 +70,16 @@ export type Review = {
   unmatched_left: Rec[]
   unmatched_right: Rec[]
   excluded_left: Rec[]
+  recorded: MatchT[]
+  to_record: Rec[]
+  invoices: InvoiceT[]
 }
-export type DepositAccountT = { id: number; org_id: number; name: string; default_profile_id: number | null; is_active: boolean; account_type: string | null; external_account_id: string | null }
+export type FilesLockT = { locked: boolean; posted: boolean; exports: number; reason: string | null; locked_at: string | null; locked_by: string | null }
+export type StatementT = { id: number; upload_id: number; file: string | null; profile_id: number; modes: string[] | null; deposit_account_id: number | null; deposit_to: string | null }
+export type InvoiceModeT = { id: number; mode: string | null; amount: string; date: string | null; status: string; match_id: number | null; note: string | null }
+export type InvoiceT = { key: string; reference: string | null; target_reference: string | null; customer: string | null; date: string | null; sheet: string | null; total: string | null; legs_total: string; modes: InvoiceModeT[]; done: boolean }
+export type DetectT = { upload_id: number; filename: string; role: 'billing' | 'statement' | 'zoho' | null; modes: string[]; deposit_account_id: number | null; fits: { profile_id: number; name: string; kind: string; rows: number; total: string }[] }
+export type DepositAccountT = { id: number; org_id: number; name: string; default_profile_id: number | null; is_active: boolean; account_type: string | null; external_account_id: string | null; invoice_ref_regex?: string | null }
 export type CoaAccountT = { name: string; account_type: string; code: string | null; external_account_id: string | null; active_in_zoho: boolean; parent: string | null; currency: string | null; suggested: boolean; already_listed: boolean }
 export type CoaPreviewT = { upload_id: number; filename: string; accounts: CoaAccountT[] }
 export type ProfileT = { id: number; key: string; name: string; kind: string; config: any; builtin: boolean; client_id: number | null }
