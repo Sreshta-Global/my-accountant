@@ -125,7 +125,7 @@ export function AdminPage() {
           {clients.map((c) => (
             <div key={c.id} className="text-sm">
               <span className="font-medium">{c.name}</span>
-              {c.gstin && <span className="ml-2 text-xs text-muted-foreground">GSTIN {c.gstin}</span>}
+              <ClientGstin client={c} onMsg={setMsg} />
               <div className="text-xs text-muted-foreground">{c.orgs.map((o: any) => `${o.name} (${o.provider} ${o.external_org_id ?? ''})`).join(', ')}</div>
               <DeleteClient client={c} onMsg={setMsg} />
             </div>
@@ -294,5 +294,45 @@ function DeleteClient({ client, onMsg }: { client: any; onMsg: (m: string) => vo
       )}
       <Button variant="ghost" size="sm" onClick={() => { setOpen(false); setTyped('') }}>Cancel</Button>
     </div>
+  )
+}
+
+/** The company's own GSTIN, changeable here (firm admin). Saving checks every bill under review again. */
+function ClientGstin({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const [edit, setEdit] = useState(false)
+  const [g, setG] = useState('')
+  const [sure, setSure] = useState(false)
+  const value = g.toUpperCase().trim()
+  const save = useMutation({
+    mutationFn: () => api(`/api/clients/${client.id}/gstin`, { method: 'PUT', body: { gstin: value } }),
+    onSuccess: (r: any) => {
+      onMsg(`${client.name}: GSTIN changed to ${r.gstin}. ${r.rechecked} bill${r.rechecked === 1 ? '' : 's'} under review checked again.`)
+      setEdit(false); setSure(false)
+      qc.invalidateQueries({ queryKey: ['admin-clients'] }); qc.invalidateQueries({ queryKey: ['clients'] })
+      qc.invalidateQueries({ queryKey: ['company-gstin'] }); qc.invalidateQueries({ queryKey: ['bill-review'] })
+    },
+    onError: (e: Error) => { onMsg(e.message); setSure(false) },
+  })
+  if (!edit)
+    return (
+      <span className="ml-2 text-xs text-muted-foreground">
+        {client.gstin ? <>GSTIN <span className="font-mono">{client.gstin}</span></> : 'No GSTIN'}
+        <button className="ml-1.5 cursor-pointer text-primary hover:underline" onClick={() => { setG(client.gstin ?? ''); setEdit(true) }}>change</button>
+      </span>
+    )
+  return (
+    <span className="ml-2 inline-flex flex-wrap items-center gap-1.5 text-xs">
+      <Input className="h-7 w-48 font-mono text-xs" value={g} autoFocus aria-label="Company GSTIN" onChange={(e) => { setG(e.target.value); setSure(false) }} />
+      {sure ? (
+        <>
+          <span>Change {client.name}'s GSTIN from {client.gstin ?? 'blank'} to <span className="font-mono">{value}</span>? Bills under review are checked again.</span>
+          <Button size="sm" disabled={save.isPending} onClick={() => save.mutate()}>Yes, change it</Button>
+        </>
+      ) : (
+        <Button size="sm" disabled={value.length !== 15 || value === client.gstin} onClick={() => setSure(true)}>Save</Button>
+      )}
+      <Button size="sm" variant="outline" onClick={() => { setEdit(false); setSure(false) }}>Cancel</Button>
+    </span>
   )
 }
