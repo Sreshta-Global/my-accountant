@@ -65,6 +65,24 @@ class RunIn(BaseModel):
     area: str = "gst"
     period_from: date
     period_to: date
+    source: str | None = None  # zoho | upload; left out: Zoho when the org is linked to it, else the uploaded books files
+
+
+def _source(ctx: Ctx, org: Org, asked: str | None) -> str:
+    """Where a run reads the books: Zoho through the API, or the books files uploaded under Audit › GST."""
+    from app.models import BooksFile
+
+    has_files = bool(ctx.db.scalar(select(BooksFile.id).where(BooksFile.org_id == org.id).limit(1)))
+    linked = bool(conn_for(ctx.db, org.id))
+    src = asked or ("zoho" if linked else "upload")
+    if src not in ("zoho", "upload"):
+        raise HTTPException(400, "Read the books from zoho or upload")
+    if src == "zoho" and not linked:
+        raise HTTPException(400, "This org isn't linked to Zoho. Upload its books files (Audit › GST › Books files), or link it in "
+                            "Admin › Zoho Books")
+    if src == "upload" and not has_files:
+        raise HTTPException(400, "No books files are uploaded for this org yet. Upload Zoho's exports under Audit › GST › Books files")
+    return src
 
 
 @router.get("/clients/{client_id}/audit-runs")
@@ -86,8 +104,7 @@ def start_run(client_id: int, body: RunIn, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(400, "The period ends before it starts")
     if (body.period_to - body.period_from).days > 400:
         raise HTTPException(400, "Pick a period of one financial year or less")
-    if not conn_for(ctx.db, org.id):
-        raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books); the checks read its Zoho books")
+    src = _source(ctx, org, body.source)
     busy = ctx.db.scalar(select(AuditRun).where(AuditRun.org_id == org.id, AuditRun.status == "running"))
     if busy:
         raise HTTPException(409, "A check is already running for this org; wait for it to finish")
@@ -97,11 +114,11 @@ def start_run(client_id: int, body: RunIn, ctx: Ctx = Depends(current_ctx)):
     ctx.db.add(job)
     ctx.db.flush()
     r = AuditRun(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, area=body.area, period_from=body.period_from,
-                 period_to=body.period_to, as_of=as_of, status="running", job_id=job.id, created_by=ctx.user.id, stats={})
+                 period_to=body.period_to, as_of=as_of, status="running", job_id=job.id, created_by=ctx.user.id, stats={"source": src})
     ctx.db.add(r)
     ctx.db.flush()
     audit(ctx.db, ctx.user, "audit.run", "audit_run", r.id, client_id=client_id, org_id=org.id,
-          after={"area": body.area, "from": body.period_from, "to": body.period_to, "as_of": as_of})
+          after={"area": body.area, "from": body.period_from, "to": body.period_to, "as_of": as_of, "source": src})
     ctx.db.commit()
     set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
     enqueue(job.id, ctx.user.firm_id)
@@ -621,6 +638,7 @@ def delete_return(fid: int, ctx: Ctx = Depends(current_ctx)):
 class RecoIn(BaseModel):
     org_id: int
     fy: str
+    source: str | None = None  # as for a run: zoho | upload
 
 
 def _reco(ctx: Ctx, rid: int, action: str = "view"):
@@ -670,8 +688,7 @@ def start_reco(client_id: int, body: RecoIn, ctx: Ctx = Depends(current_ctx)):
     if body.fy not in have:
         raise HTTPException(400, f"No GST returns are uploaded for FY {body.fy}. "
                             + (f"The returns on file are for FY {', '.join(have)}: pick that year." if have else "Upload the returns first."))
-    if not conn_for(ctx.db, org.id):
-        raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books); the books are read from Zoho")
+    src = _source(ctx, org, body.source)
     if ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.status == "running")) or \
             ctx.db.scalar(select(AuditRun).where(AuditRun.org_id == org.id, AuditRun.status == "running")):
         raise HTTPException(409, "Something is already reading this org's books; wait for it to finish")
@@ -680,10 +697,11 @@ def start_reco(client_id: int, body: RecoIn, ctx: Ctx = Depends(current_ctx)):
     ctx.db.add(job)
     ctx.db.flush()
     r = ReturnReco(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, fy=body.fy, status="running", job_id=job.id,
-                   created_by=ctx.user.id, overrides=(prev.overrides if prev else None), stats={})
+                   created_by=ctx.user.id, overrides=(prev.overrides if prev else None), stats={"source": src})
     ctx.db.add(r)
     ctx.db.flush()
-    audit(ctx.db, ctx.user, "audit.returns_reco", "return_reco", r.id, client_id=client_id, org_id=org.id, after={"fy": body.fy})
+    audit(ctx.db, ctx.user, "audit.returns_reco", "return_reco", r.id, client_id=client_id, org_id=org.id,
+          after={"fy": body.fy, "source": src})
     ctx.db.commit()
     set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
     enqueue(job.id, ctx.user.firm_id)

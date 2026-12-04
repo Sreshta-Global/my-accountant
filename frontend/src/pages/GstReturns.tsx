@@ -11,6 +11,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
+import { BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
 
 type FileT = { id: number; kind: string; period: string | null; fy: string | null; gstin: string | null; source: string; filename: string
   warnings: string[]; replaced: boolean; created_at: string }
@@ -85,6 +86,8 @@ export function GstReturnsHome() {
   const [ticks, setTicks] = useState<Set<number>>(new Set())
   const [rereadDry, setRereadDry] = useState<RereadRes | null>(null)
   const [gaps, setGaps] = useState<{ missing: string[]; warned: string[] } | null>(null)
+  const [src, setSrc] = useState('')
+  const books = useBooksFiles()
   const files = useQuery<FileT[]>({ queryKey: ['gst-returns', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/gst-returns`), enabled: !!org })
   const recos = useQuery<RecoT[]>({
     queryKey: ['gst-recos', client?.id], queryFn: () => api(`/api/clients/${client!.id}/gst-recos`), enabled: !!client,
@@ -135,7 +138,7 @@ export function GstReturnsHome() {
     onError: (e: Error) => setErr(e.message),
   })
   const start = useMutation({
-    mutationFn: () => api<RecoT>(`/api/clients/${client!.id}/gst-recos`, { body: { org_id: org!.id, fy: fyLabel(fy) } }),
+    mutationFn: () => api<RecoT>(`/api/clients/${client!.id}/gst-recos`, { body: { org_id: org!.id, fy: fyLabel(fy), source: sourceOf(src, books.data) } }),
     onSuccess: (r) => nav(`/audit/returns/${r.id}`),
     onError: (e: Error) => setErr(e.message),
   })
@@ -238,13 +241,15 @@ export function GstReturnsHome() {
           {rereadMsg && <p className="text-xs">{rereadMsg}</p>}
           {noneForFy && <p className="text-xs text-danger">No returns uploaded for FY {fyLabel(fy)}.{onFile.size ? ` Returns on file are for FY ${[...onFile].sort((a, b) => b - a).map(fyLabel).join(', ')}: pick that year above.` : ' Upload them first.'}</p>}
           {unknown.length > 0 && <p className="text-xs text-danger">Month not known for: {unknown.map((f) => f.filename).join(', ')}. Put the month in the file name (e.g. GSTR3B_042025.pdf) and upload again.</p>}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-end gap-2">
+            <BooksSource value={src} onChange={setSrc} />
             <Button disabled={!org || !can('compliance:prepare') || start.isPending || noneForFy} onClick={() => { setErr(''); askStart() }}>
               <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : `Reconcile FY ${fyLabel(fy)}`}</Button>
             {(files.data?.length ?? 0) > 0 && can('compliance:prepare') && (
               <Button variant="outline" disabled={reread.isPending} onClick={() => reread.mutate(false)}
                 title="Read the uploaded files again with the latest reader, without uploading them again">{reread.isPending ? 'Reading…' : 'Read the files again'}</Button>)}
-            <span className="text-xs text-muted-foreground">Reads the year's invoices, credit notes, bills, expenses and vendor credits from Zoho (read only).</span>
+            <span className="text-xs text-muted-foreground">Reads the year's invoices, credit notes, bills, expenses and vendor credits
+              {sourceOf(src, books.data) === 'upload' ? ' from the books files uploaded under Books files.' : ' from Zoho (read only).'}</span>
           </div>
         </CardContent>
       </Card>
@@ -340,7 +345,7 @@ export function GstRecoPage() {
   const q = useQuery<RecoDetailT>({ queryKey: ['gst-reco', id], queryFn: () => api(`/api/gst-recos/${id}`),
     refetchInterval: (s) => (s.state.data?.status === 'running' ? 1500 : false) })
   const rerun = useMutation({
-    mutationFn: () => api<RecoT>(`/api/clients/${q.data!.client_id}/gst-recos`, { body: { org_id: q.data!.org_id, fy: q.data!.fy } }),
+    mutationFn: () => api<RecoT>(`/api/clients/${q.data!.client_id}/gst-recos`, { body: { org_id: q.data!.org_id, fy: q.data!.fy, source: q.data!.stats?.source } }),
     onSuccess: (r) => nav(`/audit/returns/${r.id}`), onError: (e: Error) => setErr(e.message),
   })
   const del = useMutation({
@@ -361,7 +366,7 @@ export function GstRecoPage() {
         <div>
           <Link to="/audit" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> Audit</Link>
           <h1 className="text-xl font-semibold">GST returns vs books · FY {r.fy}</h1>
-          <p className="text-sm text-muted-foreground">{r.org_name} · books read from Zoho {fmtDateTime(r.created_at)}</p>
+          <p className="text-sm text-muted-foreground">{r.org_name} · {r.stats?.source === 'upload' ? 'books from the uploaded files' : 'books read from Zoho'} {fmtDateTime(r.created_at)}</p>
         </div>
         <div className="flex gap-2">
           {r.status !== 'running' && can('compliance:prepare') && <Button variant="outline" disabled={rerun.isPending} onClick={() => rerun.mutate()}><Play className="h-4 w-4" /> Run again</Button>}
