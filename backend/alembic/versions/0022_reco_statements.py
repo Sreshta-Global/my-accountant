@@ -39,6 +39,8 @@ def upgrade() -> None:
     op.execute("ALTER TABLE matches ADD COLUMN IF NOT EXISTS posted_at timestamptz")
     op.execute("ALTER TABLE deposit_accounts ADD COLUMN IF NOT EXISTS invoice_ref_regex varchar(200)")
     # Earlier sessions had one statement: the session's right file, its modes and its Deposit To.
+    # Row-level security is forced on these tables even for the owner, so the backfill must see every firm's rows.
+    op.execute("SELECT set_config('app.platform_admin', 'on', true)")
     op.execute("""
         INSERT INTO reco_statements (firm_id, client_id, session_id, position, upload_id, profile_id, modes, deposit_account_id, deposit_to)
         SELECT s.firm_id, s.client_id, s.id, 0, s.right_upload_id, s.right_profile_id,
