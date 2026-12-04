@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 import app.jobs.tasks  # noqa: F401  (registers background tasks)
-from app.api import admin, audit, audit_log, auth, banking, bills, files, fixed_assets, reco, sales, statements, zoho
+from app.api import admin, audit, audit_log, auth, banking, bills, books, files, fixed_assets, reco, sales, statements, zoho
 from app.core.config import get_settings
 
 logging.basicConfig(level=logging.INFO)
@@ -18,7 +18,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-for r in (auth.router, admin.router, files.router, reco.router, banking.router, bills.router, sales.router, zoho.router, audit_log.router, audit.router, statements.router, fixed_assets.router):
+for r in (auth.router, admin.router, files.router, reco.router, banking.router, bills.router, sales.router, zoho.router, audit_log.router, audit.router, books.router, statements.router, fixed_assets.router):
     app.include_router(r)
 
 
