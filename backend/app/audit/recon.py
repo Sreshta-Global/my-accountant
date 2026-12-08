@@ -335,10 +335,19 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
     details = [invoice_diffs(files, months, books["invoice"], books["creditnote"], customers),
                supplier_diffs(files, months, books["bill"] + books["expense"] + books["vendorcredit"], vendors)]
     annual = annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end)
+    from app.audit import itc_review
+
+    two = itc_review.two_docs(files, months, nxt, start, end, inward)
+    bk = itc_review.books_docs(books["bill"] + books["expense"] + books["vendorcredit"], vendors, own, start, end, _split)
+    if rd.stopped and rd.pending:
+        review = {"skipped": "Not every document could be read, so the ITC review was left as it was"}
+    else:
+        review = itc_review.refresh(db, rec, itc_review.match(two, bk))
     coverage = {p: {k: (files[(k, p)].source if (k, p) in files else None) for k in ("GSTR1", "GSTR1A", "GSTR3B", "GSTR2A", "GSTR2B")}
                 for p in months + nxt}
     stats = {"read": rd.read, "cached": rd.cached, "pending": rd.pending, "stopped": rd.stopped, "zoho_calls": rd.z.calls,
-             "docs": {k: len(v) for k, v in books.items()}, "files": len(files), "source": "upload" if upload else "zoho"}
+             "docs": {k: len(v) for k, v in books.items()}, "files": len(files), "source": "upload" if upload else "zoho",
+             "itc_review": review}
     return {"months": [{"period": p, "label": label(p)} for p in months], "tables": tables, "details": details, "annual": annual,
             "coverage": coverage, "warnings": warnings, "stats": stats}
 

@@ -12,6 +12,8 @@ import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
+import { Gstr9 } from './Gstr9'
+import { ItcReview } from './ItcReview'
 
 type FileT = { id: number; kind: string; period: string | null; fy: string | null; gstin: string | null; source: string; filename: string
   warnings: string[]; replaced: boolean; created_at: string }
@@ -355,7 +357,7 @@ export function GstRecoPage() {
   const r = q.data
   if (!r) return <p className="text-sm text-muted-foreground">Loading…</p>
   const res = r.result
-  const items = [{ value: 'annual', label: 'Annual ITC' }, ...(res?.tables ?? []).map((t) => ({ value: t.code, label: t.title })),
+  const items = [{ value: 'annual', label: 'Annual ITC' }, { value: 'itc', label: 'ITC review' }, { value: 'gstr9', label: 'GSTR-9 / 9C' }, ...(res?.tables ?? []).map((t) => ({ value: t.code, label: t.title })),
     ...(res?.details ?? []).map((d) => ({ value: d.code, label: d.title, count: d.rows.length }))]
   const table = res?.tables.find((t) => t.code === tab)
   const detail = res?.details.find((d) => d.code === tab)
@@ -394,6 +396,8 @@ export function GstRecoPage() {
         <>
           <Tabs value={tab} onChange={setTab} items={items} />
           {tab === 'annual' && <Annual r={r} />}
+          {tab === 'itc' && <ItcReview orgId={r.org_id} fy={r.fy} onRerun={r.status === 'running' ? undefined : () => rerun.mutate()} />}
+          {tab === 'gstr9' && <Gstr9 orgId={r.org_id} fy={r.fy} onReview={() => setTab('itc')} />}
           {table && <MonthTable t={table} />}
           {detail && <Detail d={detail} />}
         </>

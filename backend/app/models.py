@@ -868,6 +868,69 @@ class BooksFile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ItcLine(Base):
+    """One document in the ITC review of a financial year: a GSTR-2A/2B document, a books purchase document, or both matched, or a line
+    brought forward from the previous year's review. Its status (claimed, carried forward, ...) is set by the user and kept across re-runs."""
+
+    __tablename__ = "itc_lines"
+    __table_args__ = (UniqueConstraint("org_id", "fy", "key", name="uq_itc_lines_org_fy_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    fy: Mapped[str] = mapped_column(String(7))
+    key: Mapped[str] = mapped_column(String(120))  # GSTIN|I or C|normalised number
+    group: Mapped[str] = mapped_column(String(12))  # matched | differs | two_only | books_only | bf
+    doc_type: Mapped[str] = mapped_column(String(12))  # invoice | debit note | credit note
+    gstin: Mapped[str] = mapped_column(String(15), default="")
+    party: Mapped[str] = mapped_column(String(255), default="")
+    doc_no: Mapped[str] = mapped_column(String(80), default="")
+    doc_date: Mapped[dt.date | None] = mapped_column(Date)
+    two: Mapped[dict | None] = mapped_column(JSON)  # {"kind", "period", "taxable", "igst", "cgst", "sgst", "cess"} as in the return
+    books: Mapped[dict | None] = mapped_column(JSON)  # {"kind", "id", "number", "date", "taxable", "igst", "cgst", "sgst", "cess"}
+    suggested: Mapped[str | None] = mapped_column(String(20))
+    why: Mapped[str | None] = mapped_column(String(255))  # why that status is suggested
+    status: Mapped[str | None] = mapped_column(String(20))  # claimed | claimed_next | carried_forward | reversed | lapsed
+    note: Mapped[str | None] = mapped_column(String(500))
+    set_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bf_from_id: Mapped[int | None] = mapped_column(ForeignKey("itc_lines.id", ondelete="SET NULL"))
+    origin_fy: Mapped[str | None] = mapped_column(String(7))  # the year the document belongs to, for a brought-forward line
+    seen: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # still found by the latest run
+
+
+class GstApproval(Base):
+    """A financial year's reconciliation approved: area itc (the ITC review) or gstr1. While it stands the statuses are locked."""
+
+    __tablename__ = "gst_approvals"
+    __table_args__ = (UniqueConstraint("org_id", "fy", "area", name="uq_gst_approvals_org_fy_area"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    fy: Mapped[str] = mapped_column(String(7))
+    area: Mapped[str] = mapped_column(String(10))
+    totals: Mapped[dict | None] = mapped_column(JSON)  # status -> heads, as approved
+    approved_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GstAnnual(Base):
+    """A year's GSTR-9 / GSTR-9C: the figures are worked out each time from the approved reconciliations; what is kept is the
+    figures typed in or changed by hand, each with its reason: {"gstr9": {"4E": {...heads, "note", "by", "at"}}, "gstr9c": {...}}."""
+
+    __tablename__ = "gst_annuals"
+    __table_args__ = (UniqueConstraint("org_id", "fy", name="uq_gst_annuals_org_fy"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    fy: Mapped[str] = mapped_column(String(7))
+    overrides: Mapped[dict | None] = mapped_column(JSON)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class ItcRule(Base):
     """A firm's change to the blocked/restricted credit rules: a built-in rule switched off, or a rule of its own."""
 
