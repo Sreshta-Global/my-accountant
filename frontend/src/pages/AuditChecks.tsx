@@ -10,6 +10,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
+import { BooksFilesHome, BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
 import { GstReturnsHome } from './GstReturns'
 
 type CheckStat = { count: number; amount: number; tax: number }
@@ -18,7 +19,7 @@ type RunT = {
   status: 'running' | 'ready' | 'partial' | 'failed'; created_at: string
   stats: { checks?: Record<string, CheckStat>; read?: number; cached?: number; pending?: number; stopped?: string | null; error?: string
     rule42?: { turnover: number; exempt_turnover: number; exempt_share: number }; zoho_url?: string | null; carried?: number
-    docs?: Record<string, number> }
+    docs?: Record<string, number>; source?: 'zoho' | 'upload'; upload?: { files: number; gaps: string[]; coverage: string[] } }
   job: { status: string; progress: number; message: string | null } | null
 }
 type Col = { key: string; label: string; type: 'text' | 'date' | 'money' | 'int' }
@@ -73,7 +74,7 @@ export function AuditChecksPage() {
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">Audit</h1>
-        <p className="text-sm text-muted-foreground">Checks run on {client.name}'s books in Zoho. Nothing in Zoho is changed.</p>
+        <p className="text-sm text-muted-foreground">Checks run on {client.name}'s books, read from Zoho or from files exported from it. Nothing in Zoho is changed.</p>
       </div>
       <Tabs value={area} onChange={setArea} items={AREAS.map((a) => ({ value: a.value, label: a.value === 'gst' ? a.label : `${a.label} · soon` }))} />
       {area === 'gst' ? <GstArea /> : (
@@ -87,17 +88,18 @@ export function AuditChecksPage() {
 }
 
 function GstArea() {
-  const [sub, setSub] = useState<'checks' | 'returns'>(() => (localGet('audit-gst-sub') === 'returns' ? 'returns' : 'checks'))
-  const pick = (v: 'checks' | 'returns') => { setSub(v); localSet('audit-gst-sub', v) }
+  type Sub = 'checks' | 'returns' | 'books'
+  const [sub, setSub] = useState<Sub>(() => { const v = localGet('audit-gst-sub'); return v === 'returns' || v === 'books' ? v : 'checks' })
+  const pick = (v: Sub) => { setSub(v); localSet('audit-gst-sub', v) }
   return (
     <div className="space-y-4">
       <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
-        {([['checks', 'Checks'], ['returns', 'Returns vs books']] as const).map(([v, l]) => (
+        {([['checks', 'Checks'], ['returns', 'Returns vs books'], ['books', 'Books files']] as const).map(([v, l]) => (
           <button key={v} role="tab" aria-selected={sub === v} onClick={() => pick(v)}
             className={cn('cursor-pointer rounded px-3 py-1', sub === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
         ))}
       </div>
-      {sub === 'checks' ? <GstHome /> : <GstReturnsHome />}
+      {sub === 'checks' ? <GstHome /> : sub === 'returns' ? <GstReturnsHome /> : <BooksFilesHome />}
     </div>
   )
 }
@@ -113,6 +115,8 @@ function GstHome() {
   const [from, setFrom] = useState(`${fyNow()}-04`)
   const [to, setTo] = useState(new Date().toISOString().slice(0, 7))
   const [err, setErr] = useState('')
+  const [src, setSrc] = useState('')
+  const books = useBooksFiles()
   const runs = useQuery<RunT[]>({
     queryKey: ['audit-runs', client?.id], queryFn: () => api(`/api/clients/${client!.id}/audit-runs?area=gst`), enabled: !!client,
     refetchInterval: (q) => (q.state.data?.some((r) => r.status === 'running') ? 1500 : false),
@@ -122,7 +126,7 @@ function GstHome() {
       const body = mode === 'fy'
         ? { period_from: `${fy}-04-01`, period_to: `${fy + 1}-03-31` }
         : { period_from: `${from}-01`, period_to: lastDay(to) }
-      return api<RunT>(`/api/clients/${client!.id}/audit-runs`, { body: { org_id: org!.id, area: 'gst', ...body } })
+      return api<RunT>(`/api/clients/${client!.id}/audit-runs`, { body: { org_id: org!.id, area: 'gst', source: sourceOf(src, books.data), ...body } })
     },
     onSuccess: (r) => nav(`/audit/runs/${r.id}`),
     onError: (e: Error) => setErr(e.message),
@@ -161,13 +165,16 @@ function GstHome() {
                 <div><Label>To</Label><Input type="month" value={to} onChange={(e) => setTo(e.target.value)} aria-label="To month" /></div>
               </>
             )}
+            <BooksSource value={src} onChange={setSrc} />
             <Button disabled={!org || !can('compliance:prepare') || start.isPending} onClick={() => { setErr(''); start.mutate() }}>
               <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : 'Run GST checks'}
             </Button>
           </div>
           {err && <p className="text-sm text-danger">{err}</p>}
           <p className="text-xs text-muted-foreground">
-            The first run of a year reads every bill, expense and invoice from Zoho, which can take a while. Later runs only read what changed.
+            {sourceOf(src, books.data) === 'upload'
+              ? 'The checks read the books files uploaded under Books files. Upload the bills from 18 months before the period, for Rule 37.'
+              : 'The first run of a year reads every bill, expense and invoice from Zoho, which can take a while. Later runs only read what changed.'}
             Rule 37 and Rule 96A are checked as on the period end, or today if that is earlier.
           </p>
         </CardContent>
@@ -354,7 +361,7 @@ export function AuditRunPage() {
     onError: (e: Error) => setErr(e.message),
   })
   const rerun = useMutation({
-    mutationFn: () => api<RunT>(`/api/clients/${r!.client_id}/audit-runs`, { body: { org_id: r!.org_id, area: 'gst', period_from: r!.period_from, period_to: r!.period_to } }),
+    mutationFn: () => api<RunT>(`/api/clients/${r!.client_id}/audit-runs`, { body: { org_id: r!.org_id, area: 'gst', period_from: r!.period_from, period_to: r!.period_to, source: r!.stats.source } }),
     onSuccess: (n) => nav(`/audit/runs/${n.id}`),
     onError: (e: Error) => setErr(e.message),
   })
@@ -370,7 +377,7 @@ export function AuditRunPage() {
         <div>
           <Link to="/audit" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> Audit</Link>
           <h1 className="text-xl font-semibold">GST checks · {fmtDate(r.period_from)} to {fmtDate(r.period_to)}</h1>
-          <p className="text-sm text-muted-foreground">{r.client_name} · {r.org_name} · as on {fmtDate(r.as_of)} · read from Zoho {fmtDateTime(r.created_at)}</p>
+          <p className="text-sm text-muted-foreground">{r.client_name} · {r.org_name} · as on {fmtDate(r.as_of)} · {st.source === 'upload' ? 'from the uploaded books files' : 'read from Zoho'} {fmtDateTime(r.created_at)}</p>
         </div>
         <div className="flex gap-2">
           {r.status !== 'running' && can('compliance:prepare') && <Button variant="outline" disabled={rerun.isPending} onClick={() => rerun.mutate()}><Play className="h-4 w-4" /> Run again</Button>}
@@ -410,8 +417,18 @@ export function AuditRunPage() {
           </div>
           <p className="text-xs text-muted-foreground">
             Read {(st.docs?.bills ?? 0)} bills, {(st.docs?.expenses ?? 0)} expenses and {(st.docs?.invoices ?? 0)} invoices
-            ({st.read ?? 0} from Zoho now, {st.cached ?? 0} unchanged since the last run).{st.carried ? ` ${st.carried} reviews carried over from the last run.` : ''}
+            {st.source === 'upload' ? `from ${st.upload?.files ?? 0} uploaded books files.` : `(${st.read ?? 0} from Zoho now, ${st.cached ?? 0} unchanged since the last run).`}
+            {st.carried ? ` ${st.carried} reviews carried over from the last run.` : ''}
           </p>
+          {st.source === 'upload' && ((st.upload?.coverage.length ?? 0) + (st.upload?.gaps.length ?? 0)) > 0 && (
+            <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-0.5">
+                <div className="font-medium">What the uploaded files can't show</div>
+                {[...(st.upload?.coverage ?? []), ...(st.upload?.gaps ?? [])].map((t) => <div key={t}>{t}</div>)}
+              </div>
+            </div>
+          )}
 
           <Card>
             <CardHeader className="flex-col items-start gap-1">

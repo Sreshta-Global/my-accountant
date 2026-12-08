@@ -847,6 +847,27 @@ class AuditSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class BooksFile(Base):
+    """A books file uploaded for the audit in place of reading Zoho through the API: a module export or register of invoices, credit
+    notes, bills, expenses, vendor credits or payments, as read (see app.audit.registers)."""
+
+    __tablename__ = "books_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # invoice | creditnote | customerpayment | bill | expense | vendorcredit | vendorpayment
+    filename: Mapped[str] = mapped_column(String(255))
+    upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
+    date_from: Mapped[dt.date | None] = mapped_column(Date)  # the period the file covers (its own title, else its first and last date)
+    date_to: Mapped[dt.date | None] = mapped_column(Date)
+    count: Mapped[int] = mapped_column(Integer, default=0)  # documents, or payments
+    data: Mapped[dict] = mapped_column(JSON)  # {"docs" | "payments": [...], "columns", "gaps", "skipped", "lines"}
+    warnings: Mapped[list | None] = mapped_column(JSON)
+    uploaded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ItcRule(Base):
     """A firm's change to the blocked/restricted credit rules: a built-in rule switched off, or a rule of its own."""
 
