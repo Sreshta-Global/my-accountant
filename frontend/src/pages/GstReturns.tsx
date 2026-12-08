@@ -396,7 +396,7 @@ export function GstRecoPage() {
         <>
           <Tabs value={tab} onChange={setTab} items={items} />
           {tab === 'annual' && <Annual r={r} />}
-          {tab === 'itc' && <ItcReview orgId={r.org_id} fy={r.fy} />}
+          {tab === 'itc' && <ItcReview orgId={r.org_id} fy={r.fy} onRerun={r.status === 'running' ? undefined : () => rerun.mutate()} />}
           {tab === 'gstr9' && <Gstr9 orgId={r.org_id} fy={r.fy} onReview={() => setTab('itc')} />}
           {table && <MonthTable t={table} />}
           {detail && <Detail d={detail} />}

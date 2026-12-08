@@ -15,13 +15,13 @@ type Line = { id: number; group: string; doc_type: string; gstin: string; party:
   note: string | null; set_by: string | null; set_at: string | null; origin_fy: string | null; seen: boolean }
 type Tot = { count: number; taxable: number; igst: number; cgst: number; sgst: number; cess: number }
 type Review = { fy: string; statuses: Record<string, string>; groups: Record<string, string>; deadline: string; lines: Line[]; totals: Record<string, Tot>
-  approval: { by: string; at: string } | null; py: { fy: string; lines: number; approved: boolean }; can_unlock: boolean
+  approval: { by: string; at: string } | null; inward_files: number; py: { fy: string; lines: number; approved: boolean }; can_unlock: boolean
   reco: { id: number; status: string; created_at: string; review: Record<string, any> | null } | null }
 
 const TONE: Record<string, Tone> = { claimed: 'high', claimed_next: 'info', carried_forward: 'medium', reversed: 'low', lapsed: 'low' }
 const tax = (a: Amt | null) => (a ? (a.igst ?? 0) + (a.cgst ?? 0) + (a.sgst ?? 0) + (a.cess ?? 0) : 0)
 
-export function ItcReview({ orgId, fy }: { orgId: number; fy: string }) {
+export function ItcReview({ orgId, fy, onRerun }: { orgId: number; fy: string; onRerun?: () => void }) {
   const { can } = useAuth()
   const qc = useQueryClient()
   const key = ['itc-review', orgId, fy]
@@ -71,7 +71,16 @@ export function ItcReview({ orgId, fy }: { orgId: number; fy: string }) {
           {locked && <div className="flex items-center gap-2 rounded-md border border-success/40 bg-success/10 px-3 py-2"><Lock className="h-4 w-4" /> Approved by {r.approval!.by} on {fmtDateTime(r.approval!.at)}. Statuses are locked{r.can_unlock ? '; unlock to change them.' : '; a firm admin can unlock.'}</div>}
           {r.py.lines > 0 && !r.py.approved && <div className="flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2"><AlertTriangle className="h-4 w-4" /> FY {r.py.fy}'s review is not approved yet, so the lines brought forward from it may still change.</div>}
           {r.reco?.review?.skipped && <div className="flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2"><AlertTriangle className="h-4 w-4" /> {r.reco.review.skipped}.</div>}
-          {!r.lines.length && <p className="text-muted-foreground">No lines yet. Run GST returns vs books for FY {fy} with the GSTR-2A/2B uploaded; the review fills in from that run.</p>}
+          {!r.lines.length && (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-muted/40 px-3 py-2">
+              <span>{!r.inward_files ? `No GSTR-2A or GSTR-2B is uploaded for FY ${fy}. Upload them under Returns vs books (check the months belong to this year), then run again.`
+                : !r.reco ? `${r.inward_files} GSTR-2A/2B file${r.inward_files === 1 ? ' is' : 's are'} uploaded for FY ${fy}, but the year hasn't been run yet.`
+                : r.reco.review?.skipped ? `${r.reco.review.skipped}. Run again once Zoho can be read in full.`
+                : !r.reco.review ? `The last run for FY ${fy} was made before the ITC review existed, so it holds no lines. Run again to build them from the ${r.inward_files} GSTR-2A/2B file${r.inward_files === 1 ? '' : 's'}.`
+                : 'The last run found no GSTR-2A/2B document with ITC and no purchase in the books for this year.'}</span>
+              {onRerun && r.inward_files > 0 && can('compliance:prepare') && <Button size="sm" onClick={onRerun}>Run again</Button>}
+            </div>
+          )}
           {r.lines.length > 0 && (
             <table className="text-sm">
               <thead className="text-xs text-muted-foreground"><tr><th className="pr-6 text-left font-medium">Status</th><th className="px-3 text-right font-medium">Lines</th><th className="px-3 text-right font-medium">IGST</th><th className="px-3 text-right font-medium">CGST</th><th className="px-3 text-right font-medium">SGST</th><th className="px-3 text-right font-medium">Cess</th></tr></thead>

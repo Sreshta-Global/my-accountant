@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from app.audit import excel
 from app.audit.gst import CHECKS, fy_of
@@ -801,7 +801,11 @@ def _review_out(ctx: Ctx, org: Org, fy: str) -> dict:
     py_count = len(ir.lines_of(ctx.db, org.id, ir.prev_fy(fy)))
     last = ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.fy == fy).order_by(ReturnReco.id.desc()))
     live = [ln for ln in lines if ln.seen]
-    return {"org_id": org.id, "fy": fy, "statuses": ir.STATUSES, "groups": ir.GROUPS,
+    from app.models import ReturnFile
+
+    inward = ctx.db.scalar(select(func.count()).select_from(ReturnFile).where(ReturnFile.org_id == org.id, ReturnFile.fy == fy,
+                                                                               ReturnFile.kind.in_(("GSTR2A", "GSTR2B"))))
+    return {"org_id": org.id, "fy": fy, "inward_files": inward or 0, "statuses": ir.STATUSES, "groups": ir.GROUPS,
             "deadline": ir.deadline(fy).isoformat(),
             "lines": [ir.line_out(ln, users) for ln in lines], "totals": ir.totals(live),
             "approval": {"by": users.get(appr.approved_by), "at": appr.approved_at.isoformat(), "totals": appr.totals} if appr else None,
