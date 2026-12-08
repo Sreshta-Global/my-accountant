@@ -915,6 +915,22 @@ class GstApproval(Base):
     approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class GstAnnual(Base):
+    """A year's GSTR-9 / GSTR-9C: the figures are worked out each time from the approved reconciliations; what is kept is the
+    figures typed in or changed by hand, each with its reason: {"gstr9": {"4E": {...heads, "note", "by", "at"}}, "gstr9c": {...}}."""
+
+    __tablename__ = "gst_annuals"
+    __table_args__ = (UniqueConstraint("org_id", "fy", name="uq_gst_annuals_org_fy"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    fy: Mapped[str] = mapped_column(String(7))
+    overrides: Mapped[dict | None] = mapped_column(JSON)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class ItcRule(Base):
     """A firm's change to the blocked/restricted credit rules: a built-in rule switched off, or a rule of its own."""
 

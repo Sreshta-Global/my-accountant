@@ -893,3 +893,139 @@ def review_excel(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
     audit(ctx.db, ctx.user, "audit.itc_review_excel", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy})
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})
+
+
+# ---- GSTR-1 approval, and GSTR-9 / GSTR-9C from the approved year ------------------------------------------------
+@router.post("/orgs/{org_id}/gstr1-approval")
+def approve_gstr1(org_id: int, body: FyIn, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import itc_review as ir
+    from app.models import GstApproval, ReturnReco
+
+    org, fy = _org(ctx, org_id, "approve"), _fy_ok(body.fy)
+    if ir.approval(ctx.db, org.id, fy, "gstr1"):
+        raise HTTPException(409, f"GSTR-1 for FY {fy} is already approved")
+    rec = ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.fy == fy, ReturnReco.status == "ready")
+                        .order_by(ReturnReco.id.desc()))
+    if not rec or not rec.result:
+        raise HTTPException(400, f"Run GST returns vs books for FY {fy} first (a complete run)")
+    tables = {t["code"]: t for t in rec.result.get("tables") or []}
+    t = tables.get("r1_books")
+    totals = {"reco_id": rec.id, **({m["key"]: t["total"][i] for i, m in enumerate(t["measures"])} if t else {})}
+    a = GstApproval(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, fy=fy, area="gstr1", totals=totals, approved_by=ctx.user.id)
+    ctx.db.add(a)
+    audit(ctx.db, ctx.user, "audit.gstr1_approve", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy, "totals": totals})
+    ctx.db.flush()
+    return _gstr9_out(ctx, org, fy)
+
+
+@router.delete("/orgs/{org_id}/gstr1-approval")
+def unlock_gstr1(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import itc_review as ir
+
+    org, fy = _org(ctx, org_id, "view"), _fy_ok(fy)
+    if not ctx.is_firm_admin:
+        raise HTTPException(403, "Only a firm admin can unlock an approved year")
+    a = ir.approval(ctx.db, org.id, fy, "gstr1")
+    if not a:
+        raise HTTPException(404, f"GSTR-1 for FY {fy} is not approved")
+    audit(ctx.db, ctx.user, "audit.gstr1_unlock", "org", org.id, client_id=org.client_id, org_id=org.id, before={"fy": fy, "totals": a.totals})
+    ctx.db.delete(a)
+    ctx.db.flush()
+    return _gstr9_out(ctx, org, fy)
+
+
+def _annual_rec(ctx: Ctx, org: Org, fy: str, create: bool = False):
+    from app.models import GstAnnual
+
+    a = ctx.db.scalar(select(GstAnnual).where(GstAnnual.org_id == org.id, GstAnnual.fy == fy))
+    if a is None and create:
+        a = GstAnnual(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, fy=fy, overrides={})
+        ctx.db.add(a)
+        ctx.db.flush()
+    return a
+
+
+def _gstr9_out(ctx: Ctx, org: Org, fy: str) -> dict:
+    from app.audit import gstr9
+    from app.audit import itc_review as ir
+
+    appr = {}
+    for area in ("gstr1", "itc"):
+        a = ir.approval(ctx.db, org.id, fy, area)
+        if a:
+            u = ctx.db.get(User, a.approved_by)
+            appr[area] = {"by": u.name if u else "", "at": a.approved_at.isoformat()}
+    missing = gstr9.gate(ctx.db, org.id, fy)
+    out = {"org_id": org.id, "fy": fy, "approvals": appr, "missing": missing, "can_unlock": ctx.is_firm_admin}
+    if not missing:
+        a = _annual_rec(ctx, org, fy)
+        out.update(gstr9.prepare(ctx.db, org.id, fy, a.overrides if a else None))
+    return out
+
+
+@router.get("/orgs/{org_id}/gstr9")
+def get_gstr9(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+    return _gstr9_out(ctx, _org(ctx, org_id, "view"), _fy_ok(fy))
+
+
+class HeadsIn(BaseModel):
+    taxable: float | None = None
+    cgst: float | None = None
+    sgst: float | None = None
+    igst: float | None = None
+    cess: float | None = None
+    note: str = ""
+
+
+class Gstr9In(BaseModel):
+    fy: str
+    form: str  # gstr9 | gstr9c
+    lines: dict[str, HeadsIn | None]  # code -> figures, or null to go back to the worked-out figure
+
+
+@router.put("/orgs/{org_id}/gstr9")
+def put_gstr9(org_id: int, body: Gstr9In, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import gstr9
+
+    org, fy = _org(ctx, org_id, "prepare"), _fy_ok(body.fy)
+    if gstr9.gate(ctx.db, org.id, fy):
+        raise HTTPException(409, "Approve GSTR-1 vs books and the ITC review first")
+    spec = {"gstr9": gstr9.GSTR9, "gstr9c": gstr9.GSTR9C}.get(body.form)
+    if spec is None:
+        raise HTTPException(400, "Unknown form")
+    editable = {c for c, _, op in spec if op in ("", "in")}
+    a = _annual_rec(ctx, org, fy, create=True)
+    ov = {k: dict(v) for k, v in (a.overrides or {}).items()}
+    cur = dict(ov.get(body.form) or {})
+    for code, v in body.lines.items():
+        if code not in editable:
+            raise HTTPException(400, f"{code} is worked out from other lines and can't be changed")
+        if v is None:
+            cur.pop(code, None)
+            continue
+        if not v.note.strip():
+            raise HTTPException(400, f"Say where the figure for {code} comes from")
+        cur[code] = {**{k: getattr(v, k) or 0.0 for k in gstr9.H}, "note": v.note.strip()[:500], "by": ctx.user.name,
+                     "at": datetime.now(timezone.utc).isoformat()}
+    before = a.overrides
+    ov[body.form] = cur
+    a.overrides, a.updated_by = ov, ctx.user.id
+    audit(ctx.db, ctx.user, "audit.gstr9_lines", "org", org.id, client_id=org.client_id, org_id=org.id, before=before, after=ov)
+    ctx.db.flush()
+    return _gstr9_out(ctx, org, fy)
+
+
+@router.get("/orgs/{org_id}/gstr9/excel")
+def gstr9_excel(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import gstr9_excel as gx
+
+    org, fy = _org(ctx, org_id, "view"), _fy_ok(fy)
+    out = _gstr9_out(ctx, org, fy)
+    if out["missing"]:
+        raise HTTPException(409, "; ".join(out["missing"]))
+    client = ctx.db.get(Client, org.client_id)
+    data = gx.workbook(out, client.name if client else "", client.gstin if client else "")
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"GSTR-9_9C_{client.name if client else ''}_FY{fy}").strip("_")
+    audit(ctx.db, ctx.user, "audit.gstr9_excel", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy})
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})
