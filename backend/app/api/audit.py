@@ -660,7 +660,10 @@ def _reco_out(ctx: Ctx, r, full: bool = False) -> dict:
            "stats": r.stats or {}, "created_at": r.created_at.isoformat(),
            "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None}
     if full and r.result:
-        out["result"] = {**r.result, "annual_rows": annual_rows(r.result.get("annual") or {}, r.overrides)}
+        from app.audit import itc_review
+
+        annual = itc_review.with_patch(r.result.get("annual") or {}, itc_review.annual_patch(ctx.db, r.org_id, r.fy))
+        out["result"] = {**r.result, "annual_rows": annual_rows(annual, r.overrides)}
     return out
 
 
@@ -757,7 +760,10 @@ def reco_excel(rid: int, ctx: Ctx = Depends(current_ctx)):
     if r.status not in ("ready", "partial") or not r.result:
         raise HTTPException(409, f"The reconciliation is {r.status}")
     client, org = ctx.db.get(Client, r.client_id), ctx.db.get(Org, r.org_id)
-    data = recon_excel.workbook(r, client.name if client else "", org.name if org else "", client.gstin if client else "")
+    from app.audit import itc_review
+
+    annual = itc_review.with_patch((r.result or {}).get("annual") or {}, itc_review.annual_patch(ctx.db, r.org_id, r.fy))
+    data = recon_excel.workbook(r, client.name if client else "", org.name if org else "", client.gstin if client else "", annual=annual)
     safe = re.sub(r"[^A-Za-z0-9]+", "_", f"GST_returns_vs_books_{client.name if client else ''}_FY{r.fy}").strip("_")
     audit(ctx.db, ctx.user, "audit.returns_excel", "return_reco", r.id, client_id=r.client_id, org_id=r.org_id)
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -772,3 +778,118 @@ def delete_reco(rid: int, ctx: Ctx = Depends(current_ctx)):
     audit(ctx.db, ctx.user, "audit.returns_reco_delete", "return_reco", r.id, client_id=r.client_id, org_id=r.org_id, before={"fy": r.fy})
     ctx.db.delete(r)
     return {"deleted": rid}
+
+
+# ---- ITC review: a status per 2A/2B and books document, approved per year -------------------------------------------
+def _fy_ok(fy: str) -> str:
+    if not re.fullmatch(r"\d{4}-\d{2}", fy or "") or int(fy[5:]) != (int(fy[:4]) + 1) % 100:
+        raise HTTPException(400, "Financial year should look like 2025-26")
+    return fy
+
+
+def _review_out(ctx: Ctx, org: Org, fy: str) -> dict:
+    from app.audit import itc_review as ir
+    from app.models import ReturnReco
+
+    lines = ir.lines_of(ctx.db, org.id, fy)
+    ids = {ln.set_by for ln in lines if ln.set_by}
+    appr = ir.approval(ctx.db, org.id, fy)
+    py_appr = ir.approval(ctx.db, org.id, ir.prev_fy(fy))
+    if appr:
+        ids.add(appr.approved_by)
+    users = {u.id: u.name for u in ctx.db.scalars(select(User).where(User.id.in_(ids)))} if ids else {}
+    py_count = len(ir.lines_of(ctx.db, org.id, ir.prev_fy(fy)))
+    last = ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.fy == fy).order_by(ReturnReco.id.desc()))
+    live = [ln for ln in lines if ln.seen]
+    return {"org_id": org.id, "fy": fy, "statuses": ir.STATUSES, "groups": ir.GROUPS,
+            "deadline": ir.deadline(fy).isoformat(),
+            "lines": [ir.line_out(ln, users) for ln in lines], "totals": ir.totals(live),
+            "approval": {"by": users.get(appr.approved_by), "at": appr.approved_at.isoformat(), "totals": appr.totals} if appr else None,
+            "py": {"fy": ir.prev_fy(fy), "lines": py_count, "approved": bool(py_appr)},
+            "reco": {"id": last.id, "status": last.status, "created_at": last.created_at.isoformat(),
+                     "review": (last.stats or {}).get("itc_review")} if last else None,
+            "can_unlock": ctx.is_firm_admin}
+
+
+@router.get("/orgs/{org_id}/itc-review")
+def get_review(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+    return _review_out(ctx, _org(ctx, org_id, "view"), _fy_ok(fy))
+
+
+class ReviewLinesIn(BaseModel):
+    fy: str
+    ids: list[int]
+    status: str | None = None  # None takes the line back to the suggestion
+    note: str | None = None
+
+
+@router.put("/orgs/{org_id}/itc-review/lines")
+def put_review_lines(org_id: int, body: ReviewLinesIn, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import itc_review as ir
+    from app.models import ItcLine
+
+    org, fy = _org(ctx, org_id, "prepare"), _fy_ok(body.fy)
+    if ir.approval(ctx.db, org.id, fy):
+        raise HTTPException(409, f"FY {fy} is approved; a firm admin must unlock it before statuses change")
+    if body.status is not None and body.status not in ir.STATUSES:
+        raise HTTPException(400, "Unknown status")
+    lines = list(ctx.db.scalars(select(ItcLine).where(ItcLine.org_id == org.id, ItcLine.fy == fy, ItcLine.id.in_(body.ids))))
+    if len(lines) != len(set(body.ids)):
+        raise HTTPException(404, "Some lines were not found")
+    before = {ln.id: [ln.status, ln.note] for ln in lines}
+    ir.set_status(lines, body.status, body.note, ctx.user.id)
+    audit(ctx.db, ctx.user, "audit.itc_review_status", "org", org.id, client_id=org.client_id, org_id=org.id,
+          before=before, after={"fy": fy, "ids": body.ids, "status": body.status, "note": body.note})
+    ctx.db.flush()
+    return _review_out(ctx, org, fy)
+
+
+class FyIn(BaseModel):
+    fy: str
+
+
+@router.post("/orgs/{org_id}/itc-review/approve")
+def approve_review(org_id: int, body: FyIn, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import itc_review as ir
+
+    org, fy = _org(ctx, org_id, "approve"), _fy_ok(body.fy)
+    if ir.approval(ctx.db, org.id, fy):
+        raise HTTPException(409, f"FY {fy} is already approved")
+    if not ir.lines_of(ctx.db, org.id, fy):
+        raise HTTPException(400, f"There is nothing to approve for FY {fy}: run GST returns vs books for the year first")
+    try:
+        a = ir.approve(ctx.db, org.firm_id, org.client_id, org.id, fy, ctx.user.id)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    audit(ctx.db, ctx.user, "audit.itc_review_approve", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy, "totals": a.totals})
+    ctx.db.flush()
+    return _review_out(ctx, org, fy)
+
+
+@router.delete("/orgs/{org_id}/itc-review/approve")
+def unlock_review(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import itc_review as ir
+
+    org, fy = _org(ctx, org_id, "view"), _fy_ok(fy)
+    if not ctx.is_firm_admin:
+        raise HTTPException(403, "Only a firm admin can unlock an approved year")
+    a = ir.approval(ctx.db, org.id, fy)
+    if not a:
+        raise HTTPException(404, f"FY {fy} is not approved")
+    audit(ctx.db, ctx.user, "audit.itc_review_unlock", "org", org.id, client_id=org.client_id, org_id=org.id, before={"fy": fy, "totals": a.totals})
+    ctx.db.delete(a)
+    ctx.db.flush()
+    return _review_out(ctx, org, fy)
+
+
+@router.get("/orgs/{org_id}/itc-review/excel")
+def review_excel(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import itc_review_excel
+
+    org, fy = _org(ctx, org_id, "view"), _fy_ok(fy)
+    client = ctx.db.get(Client, org.client_id)
+    data = itc_review_excel.workbook(_review_out(ctx, org, fy), client.name if client else "", client.gstin if client else "")
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"ITC_review_{client.name if client else ''}_FY{fy}").strip("_")
+    audit(ctx.db, ctx.user, "audit.itc_review_excel", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy})
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})
