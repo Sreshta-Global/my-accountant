@@ -148,6 +148,15 @@ export function AdminPage() {
           {clients.flatMap((c) => c.orgs.map((o: any) => <OrgDeposits key={o.id} clientId={c.id} clientName={c.name} org={o} onMsg={setMsg} />))}
         </CardContent>
       </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle className="shrink-0">File layouts</CardTitle>
+          <span className="text-xs text-muted-foreground">Layouts mapped from a client's own billing sheets and statements (Map columns on New reconciliation). Each is used for that client only. To change a layout's columns, add one of its files on New reconciliation and press Change columns.</span>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {clients.map((c) => <ClientLayouts key={c.id} client={c} onMsg={setMsg} />)}
+        </CardContent>
+      </Card>
     </div>
   )
 }
@@ -293,6 +302,51 @@ function DeleteClient({ client, onMsg }: { client: any; onMsg: (m: string) => vo
         </>
       )}
       <Button variant="ghost" size="sm" onClick={() => { setOpen(false); setTyped('') }}>Cancel</Button>
+    </div>
+  )
+}
+
+function ClientLayouts({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const { data: profiles = [] } = useQuery<ProfileT[]>({ queryKey: ['profiles', client.id], queryFn: () => api(`/api/profiles?client_id=${client.id}`) })
+  const [names, setNames] = useState<Record<number, string>>({})
+  const mine = profiles.filter((p) => p.client_id === client.id && ['ledger', 'statement'].includes(p.kind))
+  const refresh = () => qc.invalidateQueries({ queryKey: ['profiles', client.id] })
+  const rename = useMutation({
+    mutationFn: (p: ProfileT) => api(`/api/profiles/${p.id}`, { method: 'PUT', body: { name: names[p.id].trim(), kind: p.kind, config: p.config, client_id: p.client_id } }),
+    onSuccess: () => { refresh(); onMsg('Layout renamed.') },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const remove = useMutation({
+    mutationFn: (p: ProfileT) => api(`/api/profiles/${p.id}`, { method: 'DELETE' }),
+    onSuccess: () => { refresh(); onMsg('Layout deleted.') },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  if (!mine.length) return null
+  return (
+    <div>
+      <div className="mb-1 text-sm font-medium">{client.name}</div>
+      <table className="w-full text-xs">
+        <tbody>
+          {mine.map((p) => {
+            const m = p.config?.mapping
+            const cols = m ? [...Object.values<string>(m.columns), ...Object.entries<string>(m.mode_columns ?? {}).map(([c, mode]) => `${c} → ${mode}`)].join(', ') : 'set up by the app for this client'
+            return (
+              <tr key={p.id} className="border-t border-border align-middle">
+                <td className="w-72 py-1.5 pr-2">
+                  <Input className="h-8 text-xs" value={names[p.id] ?? p.name} onChange={(e) => setNames({ ...names, [p.id]: e.target.value })} />
+                </td>
+                <td className="w-32 pr-2 text-muted-foreground">{p.kind === 'ledger' ? 'Billing sheet' : 'Payment statement'}</td>
+                <td className="pr-2 text-muted-foreground">{cols}</td>
+                <td className="w-44 whitespace-nowrap text-right">
+                  <Button size="sm" variant="outline" disabled={!names[p.id]?.trim() || names[p.id] === p.name} onClick={() => rename.mutate(p)}>Rename</Button>{' '}
+                  {m && <Button size="sm" variant="danger" onClick={() => { if (window.confirm(`Delete the layout "${p.name}"?`)) remove.mutate(p) }}>Delete</Button>}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
     </div>
   )
 }
