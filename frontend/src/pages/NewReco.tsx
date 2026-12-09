@@ -1,5 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, FolderOpen, Loader2, Trash2, UploadCloud } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, Columns3, Download, FolderOpen, Loader2, Trash2, UploadCloud } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { Link, useNavigate } from 'react-router-dom'
@@ -7,7 +7,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
-import { api } from '@/lib/api'
+import { MapColumns, type LayoutKind } from '@/components/MapColumns'
+import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { DepositAccountT, DetectT, ProfileT, RuleSetT } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -43,6 +44,7 @@ const TYPES = {
 } as const
 
 const OK = /\.(xlsx|csv|zip)$/i
+const KIND_ROLE: Record<string, Role> = { ledger: 'billing', statement: 'statement', zoho_invoices: 'zoho' }
 
 export function NewRecoPage() {
   const { client, org, can, me } = useAuth()
@@ -63,6 +65,8 @@ export function NewRecoPage() {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const folderRef = useRef<HTMLInputElement>(null)
+  const qc = useQueryClient()
+  const [mapping, setMapping] = useState<Item | null>(null)
   const t = TYPES[type]
   const active = accounts.filter((a) => a.is_active)
 
@@ -86,6 +90,11 @@ export function NewRecoPage() {
     return availableModes.filter((m) => (ruleModes ? ruleModes.includes(m) : !recordable.includes(m)))
   }
 
+  // The file's layout, when it is one this client mapped (so Map columns opens it to change).
+  const editable = (i: Item) => {
+    const p = profiles.find((x) => x.id === i.profile_id)
+    return p && p.client_id && p.config?.mapping && i.role !== 'ignore' ? p : null
+  }
   const patch = (key: string, p: Partial<Item>) => setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x)))
   // A folder of daily statements: setting one sets every statement of the same layout and modes that is still open.
   const sameKind = (a: Item, b: Item) => b.role === 'statement' && b.profile_id === a.profile_id && modesOf(b).join() === modesOf(a).join()
@@ -122,25 +131,39 @@ export function NewRecoPage() {
       ...xs.filter((x) => !isFresh(x)),
       ...ups.map((u) => ({ ...fresh[0], key: `u${u.id}`, filename: u.filename, upload_id: u.id, status: 'reading' as const })),
     ])
-    await Promise.all(ups.map(async (u) => {
-      try {
-        const d = await api<DetectT>(`/api/clients/${client.id}/uploads/${u.id}/detect`, { method: 'POST' })
-        setItems((xs) => {
-          const others = xs.filter((x) => x.key !== `u${u.id}`)
-          let role: Role = d.role ?? 'ignore'
-          if (role === 'billing' && others.some((x) => x.role === 'billing')) role = 'statement'
-          if (role === 'zoho' && (type === 'B' || others.some((x) => x.role === 'zoho'))) role = 'ignore'
-          const fit = d.fits.find((f) => choicesFor(role).some((p) => p.id === f.profile_id))
-          return xs.map((x) => (x.key === `u${u.id}` ? {
-            ...x, status: d.fits.length ? 'ready' : 'failed', error: d.fits.length ? undefined : 'No saved layout reads this file',
-            role: d.fits.length ? role : 'ignore', profile_id: fit?.profile_id ?? choicesFor(role)[0]?.id ?? null, fits: d.fits,
-            guessedModes: d.modes, deposit_account_id: d.deposit_account_id,
-          } : x))
-        })
-      } catch (e: any) {
-        patch(`u${u.id}`, { status: 'failed', error: e.message })
-      }
-    }))
+    await Promise.all(ups.map((u) => detect(u.id)))
+  }
+
+  async function detect(uploadId: number, mapped?: { profileId: number; kind: LayoutKind }) {
+    if (!client) return
+    try {
+      const d = await api<DetectT>(`/api/clients/${client.id}/uploads/${uploadId}/detect`, { method: 'POST' })
+      setItems((xs) => {
+        const others = xs.filter((x) => x.key !== `u${uploadId}`)
+        let role: Role = d.role ?? 'ignore'
+        if (role === 'billing' && others.some((x) => x.role === 'billing')) role = 'statement'
+        if (role === 'zoho' && (type === 'B' || others.some((x) => x.role === 'zoho'))) role = 'ignore'
+        if (mapped) role = mapped.kind // the layout just mapped for this file says what it is
+        const fit = mapped ? d.fits.find((f) => f.profile_id === mapped.profileId)
+          : d.fits.find((f) => choicesFor(role).some((p) => p.id === f.profile_id)) ?? d.fits.find((f) => KIND_ROLE[f.kind] === role) // a layout saved a moment ago
+        return xs.map((x) => (x.key === `u${uploadId}` ? {
+          ...x, status: d.fits.length ? 'ready' : 'failed', error: d.fits.length ? undefined : 'No saved layout reads this file',
+          role: d.fits.length ? role : 'ignore', profile_id: fit?.profile_id ?? choicesFor(role)[0]?.id ?? null, fits: d.fits,
+          guessedModes: d.modes, deposit_account_id: x.deposit_account_id ?? d.deposit_account_id,
+        } : x))
+      })
+    } catch (e: any) {
+      patch(`u${uploadId}`, { status: 'failed', error: e.message })
+    }
+  }
+
+  async function mapped(it: Item, profileId: number, kind: LayoutKind) {
+    setMapping(null)
+    await qc.invalidateQueries({ queryKey: ['profiles', client?.id] })
+    patch(it.key, { status: 'reading', error: undefined })
+    // Other files that no layout read may be the same layout (a folder of daily statements): read them again too.
+    const again = items.filter((x) => x.key !== it.key && x.upload_id && x.status === 'failed')
+    await Promise.all([detect(it.upload_id!, { profileId, kind }), ...again.map((x) => detect(x.upload_id!))])
   }
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({ multiple: true, noClick: true, onDrop: (fs) => addFiles(fs) })
@@ -216,7 +239,18 @@ export function NewRecoPage() {
             <CardTitle>2. Files</CardTitle>
             <p className="mt-0.5 text-xs text-muted-foreground">
               Add the {t.leftLabel.toLowerCase()} and every statement together: UPI, card and the rest{type === 'A' ? ', plus the Zoho invoice export if you have it' : ''}. Drop files or a whole folder.
+              {' '}A client's own layout can be mapped once with <b>Map columns</b>, or the client can fill in a template.
             </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            {type === 'A' && (
+              <Button variant="outline" size="sm" onClick={() => download('/api/reco-templates/billing', 'Billing sheet template.xlsx').catch((e) => setErr(e.message))}>
+                <Download className="h-3.5 w-3.5" /> Billing sheet template
+              </Button>
+            )}
+            <Button variant="outline" size="sm" onClick={() => download('/api/reco-templates/statement', 'Payment statement template.xlsx').catch((e) => setErr(e.message))}>
+              <Download className="h-3.5 w-3.5" /> Statement template
+            </Button>
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -259,6 +293,11 @@ export function NewRecoPage() {
                           {i.status === 'uploading' || i.status === 'reading' ? (
                             <div className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> {i.status === 'uploading' ? 'Uploading' : 'Reading'}…</div>
                           ) : i.error ? <div className="text-xs text-danger">{i.error}</div> : fit ? <div className="text-xs text-muted-foreground">{fit.rows} lines read</div> : null}
+                          {i.upload_id && (i.status === 'ready' || i.status === 'failed') && can('reco:prepare') && (
+                            <button className="mt-0.5 inline-flex cursor-pointer items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline" onClick={() => setMapping(i)}>
+                              <Columns3 className="h-3 w-3" /> {i.status === 'failed' ? 'Map columns' : editable(i) ? 'Change columns' : 'Map columns'}
+                            </button>
+                          )}
                         </td>
                         <td className="px-3 py-2">
                           <Select className="h-8 text-xs" value={i.role} disabled={i.status !== 'ready'} onChange={(e) => {
@@ -346,6 +385,18 @@ export function NewRecoPage() {
         </CardContent>
       </Card>
       {err && <p className="text-sm text-danger">{err}</p>}
+      {mapping && client && mapping.upload_id && (
+        <MapColumns
+          clientId={client.id}
+          uploadId={mapping.upload_id}
+          filename={mapping.filename}
+          kinds={type === 'A' ? ['billing', 'statement'] : ['statement']}
+          initialKind={type === 'A' && (mapping.role === 'billing' || (mapping.role !== 'statement' && !items.some((x) => x.role === 'billing'))) ? 'billing' : 'statement'}
+          editing={editable(mapping)}
+          onClose={() => setMapping(null)}
+          onSaved={(pid, kind) => mapped(mapping, pid, kind)}
+        />
+      )}
       <div className="flex items-center justify-end gap-3">
         {problems.length > 0 && items.length > 0 && <Badge tone="low">{problems[0]}</Badge>}
         <Button disabled={busy || problems.length > 0 || !can('reco:prepare')} onClick={submit}>{busy ? 'Starting…' : 'Run matching'}</Button>
