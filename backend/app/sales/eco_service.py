@@ -642,7 +642,8 @@ def live_state(db: Session, z, s: EcoSettlement) -> Live:
         seen = {}
         for f in ("Status.Open", "Status.Overdue", "Status.PartiallyPaid"):  # bills: Overdue, not OverDue as on invoices
             for r in z.get_all("/bills", "bills", vendor_id=v.external_contact_id, filter_by=f):
-                seen[str(r["bill_id"])] = r
+                if str(r.get("vendor_id")) == str(v.external_contact_id):  # Zoho drops vendor_id with some filters
+                    seen[str(r["bill_id"])] = r
         bills = sorted(({"bill_id": k, "number": r.get("bill_number"), "date": r.get("date"), "balance": Decimal(str(r.get("balance") or 0))}
                         for k, r in seen.items()), key=lambda x: (x["date"] or "", x["number"] or ""))
         bills = [b for b in bills if b["balance"] > 0]
