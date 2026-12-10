@@ -575,7 +575,7 @@ export function SettlementReviewPage() {
       ) : (
         <PostToZoho previewUrl={`/api/eco-settlements/${id}/zoho-preview`} postUrl={`/api/eco-settlements/${id}/zoho-post`} queryKey={['eco-zoho', id]}
           canPost={can('sales:post')} onPosted={refresh}
-          intro={`Each approved payout is posted as: a customer payment into ${s.bank_name ?? 'the bank'} applied to its invoices; its credit notes applied to the invoices they reduce; a journal moving TCS and TDS to their receivable accounts; and a vendor payment of ${s.marketplace}'s charges from the same bank, set against its open bills. Post the invoices and credit notes from the sales batch first.`} />
+          intro={`Each approved payout is posted as a customer payment into ${s.bank_name ?? 'the bank'} at the full invoice value, applied to its invoices (invoices already paid in Zoho are left out; what has no invoice in Zoho goes in as advance), and its credit notes applied to the invoices they reduce. Fees, TCS, TDS and reimbursements are not posted: they stay in the clearing account for you to book.`} />
       )}
     </div>
   )
@@ -657,6 +657,18 @@ function ToFix({ id, onFixed, canFix }: { id: string | number; onFixed: () => vo
       <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
         {[['Payouts', f.payouts], ['To post', f.to_post], ['Set aside (no action needed)', f.set_aside], ['To fix', f.to_fix.length ? `${f.to_fix.length} thing${f.to_fix.length > 1 ? 's' : ''}` : 'nothing']].map(([k, v]) => (
           <div key={k} className="rounded-md border border-border px-3 py-2"><div className="text-xs text-muted-foreground">{k}</div><div className="font-medium">{v}</div></div>))}
+      </div>
+      <div className="rounded-md border border-border px-3 py-2 text-sm">
+        <div className="flex items-center justify-between"><span className="font-medium">Left in the clearing account for you to book</span>
+          <Button size="sm" variant="outline" onClick={() => download(`/api/eco-settlements/${id}/clearing.csv`, 'payouts.csv')}><Download className="h-4 w-4" />Per payout (CSV)</Button></div>
+        <table className="mt-1 text-sm"><tbody>
+          {[['TCS (book from GSTR-2B)', f.left_for_you.tcs], ['TDS u/s 194-O (book from 26AS)', f.left_for_you.tds], ['Fees', f.left_for_you.fees]].map(([k, v]) => (
+            <tr key={k}><td className="pr-6">{k}</td><td className="text-right tabular-nums">{money(v)}</td></tr>))}
+          {f.left_for_you.fee_types.map((t: any) => <tr key={t.what} className="text-xs text-muted-foreground"><td className="pl-4 pr-6">{t.what}</td><td className="text-right tabular-nums">{money(t.amount)}</td></tr>)}
+          <tr><td className="pr-6">Less: reimbursements and fee refunds</td><td className="text-right tabular-nums">−{money(f.left_for_you.reimbursements)}</td></tr>
+          <tr className="font-medium"><td className="pr-6">Left in the clearing account</td><td className="text-right tabular-nums">{money(f.left_for_you.total)}</td></tr>
+        </tbody></table>
+        <p className="mt-1 text-xs text-muted-foreground">The app posts only the receipts (full invoice value) and credit notes. Everything above stays in the clearing account until you book it.</p>
       </div>
       {f.to_fix.length > 0 && <Card><CardHeader><CardTitle className="flex items-center gap-2 text-base"><AlertTriangle className="h-4 w-4 text-warning" />To fix (each fix applies to all payouts at once)</CardTitle></CardHeader>
         <CardContent className="space-y-3">

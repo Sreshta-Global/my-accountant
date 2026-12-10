@@ -226,17 +226,16 @@ def test_payout_plan():
         got = {i.action.split(":")[0]: i for i in items}
         assert all(not i.problem for i in items), [(i.action, i.problem) for i in items]
         pay = got["payment"]
-        # TDS 194-O is the tax deducted on the receipt (the user's rule), so the bank gets 1180 - 6
-        assert pay.path == "/customerpayments" and pay.body["amount"] == 1174.0 and pay.body["account_id"] == "B1"
-        assert pay.body["invoices"] == [{"invoice_id": "I1", "amount_applied": 1180.0, "tax_amount_withheld": 6.0}]
+        # the full invoice value; TDS and TCS are the firm's to book from 26AS and GSTR-2B
+        assert pay.path == "/customerpayments" and pay.body["amount"] == 1180.0 and pay.body["account_id"] == "B1"
+        assert pay.body["invoices"] == [{"invoice_id": "I1", "amount_applied": 1180.0}]
         cn = got["cn"]
         assert cn.path == "/creditnotes/CN1/invoices" and cn.body == {"invoices": [{"invoice_id": "I2", "amount_applied": 590.0}]}
-        assert "journal" not in got  # no TCS here, and all TDS was withheld on the receipt
-        vp = got["vendorpayment"]
-        assert vp.body["vendor_id"] == "V1" and vp.body["paid_through_account_id"] == "B1" and vp.body["amount"] == 100.0
-        assert vp.body["bills"] == [{"bill_id": "BL1", "amount_applied": 60.0}, {"bill_id": "BL2", "amount_applied": 40.0}]
-        # the bank moves by what reached it: receipt (net of TDS withheld) - charges
-        assert Decimal("1180") - Decimal("6") - Decimal("100") == p.bank
+        assert "journal" not in got  # TCS and TDS are never posted
+        # fees, TCS and TDS are the firm's to book: only the receipt and the credit note are posted
+        assert set(got) == {"payment", "cn"}
+        # the clearing account keeps the TDS (6) until the firm books it from 26AS
+        assert Decimal("1180") - Decimal("100") - Decimal("6") == p.bank
         db.rollback()
 
 
@@ -660,8 +659,7 @@ def test_payout_orders_already_paid_in_zoho():
         pay = got["payment"]
         assert pay.body["amount"] == 500.0 and pay.extra["advance"] == "0"  # P1 not in it, nothing left over as advance
         assert {x["invoice_id"] for x in pay.body["invoices"]} == {"I2", "I3"}  # PD-3 of last year is not this PD-3
-        j = got["journal"]
-        assert [(x["account_id"], x["amount"]) for x in j.body["line_items"] if x["account_id"] == "A2"] == [("A2", 4.0)]
+        assert "journal" not in got  # its TDS is the firm's to book
         assert "transfer" not in got
         db.rollback()
 

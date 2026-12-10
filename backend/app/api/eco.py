@@ -90,6 +90,7 @@ class SettingsIn(BaseModel):
     tds_account_id: int | None = None
     reimburse_account_id: int | None = None
     fee_refund_account_id: int | None = None
+    post_fees: bool = True
     reimbursement_rules: list[dict] = []
     apply_bills: bool = True
     gstins: list[str] = []
@@ -746,10 +747,36 @@ def settlement_to_fix(sid: int, ctx: Ctx = Depends(current_ctx)):
                         if w not in g["whats"]:
                             g["whats"].append(w)
     live = [p for p in rows if p.status != "skipped"]
-    return {"payouts": len(rows), "to_post": len(live), "posted": sum(1 for p in rows if p.status == "posted"),
+    left = clearing_left(live)
+    return {"left_for_you": left, "payouts": len(rows), "to_post": len(live), "posted": sum(1 for p in rows if p.status == "posted"),
             "set_aside": len(rows) - len(live), "to_fix": sorted(fix.values(), key=lambda g: -g["count"]),
             "no_action": [{**g, "amount": str(g["amount"])} for g in info.values()],
             "org_id": s.org_id, "marketplace": s.marketplace}
+
+
+def clearing_left(rows) -> dict:
+    """What the app doesn't post and the firm books itself, as the report gives it: the clearing account holds exactly
+    this after the receipts and the transfers to the bank (TCS + TDS + fees - reimbursements)."""
+    z = Decimal(0)
+    tcs = sum((p.tcs for p in rows), z)
+    tds = sum((p.tds for p in rows), z)
+    fees = sum((p.charges for p in rows), z)
+    back = sum((es.reimbursed(p) for p in rows), z)
+    types: dict[str, Decimal] = {}
+    for p in rows:
+        for x in p.others or []:
+            if not x.get("reimbursement"):
+                w = x["what"].split(" · ", 1)[-1][:60]
+                types[w] = types.get(w, z) - Decimal(str(x.get("net") or 0))
+    on_orders = fees - sum(types.values(), z)
+    top = sorted(types.items(), key=lambda kv: -kv[1])
+    shown = [{"what": "Fees on orders (referral, closing, shipping, FBA)", "amount": str(on_orders)}] + \
+        [{"what": k, "amount": str(v)} for k, v in top[:8] if v]
+    rest = sum((v for _, v in top[8:]), z)
+    if rest:
+        shown.append({"what": "Other charges", "amount": str(rest)})
+    return {"tcs": str(tcs), "tds": str(tds), "fees": str(fees), "fee_types": shown, "reimbursements": str(back),
+            "total": str(tcs + tds + fees - back)}
 
 
 class OneSetting(BaseModel):
@@ -787,3 +814,21 @@ def set_one(org_id: int, body: OneSetting, ctx: Ctx = Depends(current_ctx)):
     audit(ctx.db, ctx.user, "eco.settings", "org", o.id, client_id=o.client_id, org_id=o.id,
           before={body.key: before.get(body.key) if body.key in SETTABLE else None}, after=body.model_dump())
     return {"ok": True}
+
+
+@router.get("/eco-settlements/{sid}/clearing.csv")
+def clearing_csv(sid: int, ctx: Ctx = Depends(current_ctx)):
+    """Per payout: what reached the bank, the sales and refunds, and the TCS, TDS and fees the firm books itself."""
+    import csv
+    import io
+
+    s = _settlement(ctx, sid)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Payout", "Date", "Status", "Reached the bank", "Sales", "Refunds", "TCS (book from GSTR-2B)", "TDS (book from 26AS)",
+                "Fees", "Reimbursements and fee refunds", "Left in the clearing account"])
+    for p in ctx.db.scalars(select(EcoPayout).where(EcoPayout.settlement_id == s.id).order_by(EcoPayout.date, EcoPayout.id)):
+        w.writerow([p.ref, p.date.isoformat() if p.date else "", p.status, p.bank, p.sales, p.refunds, p.tcs, p.tds, p.charges, es.reimbursed(p),
+                    p.tcs + p.tds + p.charges - es.reimbursed(p)])
+    return Response(buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{s.marketplace} payouts {s.id}.csv"'})

@@ -56,7 +56,9 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("vendors", {})
     cfg.setdefault("tcs_account_id", None)
     cfg.setdefault("reimburse_account_id", None)  # where marketplace reimbursements (lost / damaged stock) are credited back
-    cfg.setdefault("fee_refund_account_id", None)  # the charges account a vendor credit for a fee reimbursement credits
+    cfg.setdefault("fee_refund_account_id", None)
+    if cfg.get("post_fees") is None:
+        cfg["post_fees"] = True  # the marketplace's fees paid against its bills from the payout; off: the firm books them  # the charges account a vendor credit for a fee reimbursement credits
     cfg["reimbursement_rules"] = cfg.get("reimbursement_rules") or [dict(r) for r in REIMBURSEMENT_RULES]
     cfg.setdefault("tds_account_id", None)
     cfg.setdefault("apply_bills", True)
@@ -73,7 +75,7 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
     if row is None:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
-    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "apply_bills", "gstins", "hsn_map", "item_map", "default_item")}
+    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "apply_bills", "gstins", "hsn_map", "item_map", "default_item")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -639,6 +641,12 @@ def reimbursed(p, cfg: dict | None = None, kind: str | None = None) -> Decimal:
                 and (cfg is None or reimbursement_kind(cfg, x.get("what")) == kind)), ZERO)
 
 
+# The firm's choice: the app posts a payout's receipts (full invoice value) and credit notes only. Fees, TCS, TDS,
+# reimbursements and fee refunds stay in the clearing account for the firm to book (TCS from GSTR-2B, TDS from 26AS).
+# The code that books them is kept, switched off here.
+BOOK_CHARGES = False
+
+
 def payout_problems(db: Session, s: EcoSettlement, p: EcoPayout) -> list[str]:
     out = []
     if p.duplicate_of:
@@ -647,6 +655,8 @@ def payout_problems(db: Session, s: EcoSettlement, p: EcoPayout) -> list[str]:
         out.append("Pick the bank account the payouts went to")
     if not (p.orders or p.others) and p.bank:
         out.append("No settlement lines for this payout in the file")
+    if not BOOK_CHARGES:
+        return out
     cfg = settings(db, s.org_id)
     for x in p.others or []:
         if x.get("reimbursement") and reimbursement_kind(cfg, x.get("what")) not in ("account", "vendor credit"):
@@ -661,9 +671,7 @@ def payout_problems(db: Session, s: EcoSettlement, p: EcoPayout) -> list[str]:
                        "Sales › Marketplaces › settings, pick an account in \"Charges account for vendor credits\", then Save")
         if not (cfg.get("vendors") or {}).get(s.marketplace):
             out.append(f"Fix once for all payouts: Sales › Marketplaces › settings, pick {s.marketplace}'s vendor, then Save")
-    if (p.tcs or p.tds) and not (cfg.get("tcs_account_id") and cfg.get("tds_account_id")):
-        out.append("Pick the TCS and TDS receivable accounts in Sales › Marketplaces")
-    if p.charges > 0 and not (cfg.get("vendors") or {}).get(s.marketplace):
+    if p.charges > 0 and cfg.get("post_fees", True) and not (cfg.get("vendors") or {}).get(s.marketplace):
         out.append(f"Pick the vendor {s.marketplace} is in Zoho (Sales › Marketplaces)")
     if p.charges < 0 and not cfg.get("fee_refund_account_id"):
         out.append(f"{s.marketplace} gave back {money(-p.charges)} more than it charged. Fix once for all payouts: Sales › Marketplaces › "
@@ -845,20 +853,15 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 for number, iid, a in apply.get((c, loc), []):
                     x = min(a, left)
                     if x > 0:
-                        w = min(withheld.get(iid, ZERO), x) if x == a else r2(withheld.get(iid, ZERO) * x / a)
-                        line = {"invoice_id": iid, "amount_applied": zp._f(x)}
-                        if w > 0:
-                            line["tax_amount_withheld"] = zp._f(w)
-                            tds_here += w
-                        alloc.append(line)
+                        # the full invoice value: TDS and TCS are the firm's to book (from 26AS and GSTR-2B)
+                        alloc.append({"invoice_id": iid, "amount_applied": zp._f(x)})
                         left -= x
                     if x < a:  # what the payment couldn't cover stays open for the credit notes
                         balances[norm_no(number)] += a - x
                 tds_on_payments += tds_here
-                # the bank gets the gross less the TDS withheld on these invoices (the agreed rule: TDS in the payment's tax deducted)
-                it.amount = amt - tds_here
+                it.amount = amt
                 it.path = "/customerpayments"
-                it.body = {"customer_id": c, "payment_mode": "Bank Transfer", "amount": zp._f(amt - tds_here), "date": when,
+                it.body = {"customer_id": c, "payment_mode": "Bank Transfer", "amount": zp._f(amt), "date": when,
                            "reference_number": ref, "description": f"{s.marketplace} payout {p.ref}"[:500],
                            "account_id": bank.external_account_id, "invoices": alloc}
                 if loc:
@@ -898,105 +901,107 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.problem = blocked
                 it.path, it.body = f"/creditnotes/{zc['creditnote_id']}/invoices", {"invoices": alloc}
                 out.append(it)
-        # 3. TCS, and any TDS not already withheld on a payment (orders with no invoice in Zoho)
-        # ... and reimbursements (lost / damaged stock) credited back to their account, received in the same bank
-        tds_left = p.tds - tds_on_payments
-        back = reimbursed(p, cfg, "account")
-        if p.tcs or tds_left or back:
-            label = " + ".join(x for x in (f"TCS {money(p.tcs)}" if p.tcs else "", f"TDS {money(tds_left)}" if tds_left else "") if x)
-            label = (label + " to receivable" if label else "") + (f"{'; ' if label else ''}reimbursement {money(back)}" if back else "")
-            it = item(p, "journal", label, p.tcs + tds_left + back)
-            it.problem = blocked
-            if not it.problem and (p.tcs or tds_left) and not (tcs_acc and tcs_acc.external_account_id and (not tds_left or (tds_acc and tds_acc.external_account_id))):
-                it.problem = "Pick the TCS and TDS receivable accounts in Sales › Marketplaces (and Sync from Zoho)"
-            if not it.problem and back and not (back_acc and back_acc.external_account_id):
-                it.problem = "Pick the account reimbursements are credited back to in Sales › Marketplaces (and Sync from Zoho)"
-            if not it.problem:
-                lines = []
-                for acc, amt, what in ((tcs_acc, p.tcs, "TCS"), (tds_acc, tds_left, "TDS u/s 194-O not on a receipt")):
-                    if amt:
-                        lines.append({"account_id": acc.external_account_id, "debit_or_credit": "debit" if amt > 0 else "credit",
-                                      "amount": zp._f(abs(amt)), "description": f"{what} deducted by {s.marketplace}, payout {p.ref}"[:500]})
-                if back:
-                    whats = "; ".join(x["what"].split(" · ", 1)[-1] for x in p.others
-                                      if x.get("reimbursement") and reimbursement_kind(cfg, x.get("what")) == "account")
-                    lines.append({"account_id": back_acc.external_account_id, "debit_or_credit": "credit" if back > 0 else "debit",
-                                  "amount": zp._f(abs(back)), "description": f"{s.marketplace} reimbursement, payout {p.ref}: {whats}"[:500]})
-                tot = p.tcs + tds_left - back
-                if tot:
-                    lines.append({"account_id": bank.external_account_id, "debit_or_credit": "credit" if tot > 0 else "debit",
-                                  "amount": zp._f(abs(tot)), "description": f"{s.marketplace} payout {p.ref}"[:500]})
-                it.path = "/journals"
-                it.body = {"journal_date": when, "reference_number": ref,
-                       "notes": f"{s.marketplace} {'TCS / TDS' if p.tcs or tds_left else ''}{' and ' if (p.tcs or tds_left) and back else ''}{'reimbursement' if back else ''} on payout {p.ref}"[:500],
-                           "line_items": lines}
-                if payout_loc:
-                    it.body["location_id"] = payout_loc
-            out.append(it)
-        # 3b. a refund of the marketplace's own charges: a vendor credit to it, refunded into the same bank
-        unknown = reimbursed(p, cfg, None)
-        if unknown:
-            it = item(p, "reimbursement", f"Reimbursement {money(unknown)} not yet classified", unknown)
-            it.problem = blocked or ("A reimbursement in this payout isn't classified: say in Sales › Marketplaces › Reimbursements "
-                                     "whether it goes back to an account or is a vendor credit")
-            out.append(it)
-        # ... and when the marketplace gave back more than it charged, that credit is a vendor credit too
-        fee_back = reimbursed(p, cfg, "vendor credit") + (-p.charges if p.charges < 0 else ZERO)
-        if fee_back:
-            whats = "; ".join(x["what"].split(" · ", 1)[-1] for x in p.others
-                              if x.get("reimbursement") and reimbursement_kind(cfg, x.get("what")) == "vendor credit")
-            if p.charges < 0:
-                whats = "; ".join(x for x in (whats, f"credits over charges {money(-p.charges)}") if x)
-            vc = item(p, "vendorcredit", f"Vendor credit {money(fee_back)} from {vendor.name if vendor else s.marketplace}", fee_back)
-            vc.problem = blocked
-            if not vc.problem and not (vendor and vendor.external_contact_id):
-                vc.problem = f"Pick the vendor {s.marketplace} is in Zoho (Sales › Marketplaces)"
-            elif not vc.problem and not (fee_acc and fee_acc.external_account_id):
-                vc.problem = "Pick the charges account for vendor credits in Sales › Marketplaces (and Sync from Zoho)"
-            if not vc.problem:
-                vc.path = "/vendorcredits"
-                vc.body = {"vendor_id": vendor.external_contact_id, "date": when, "reference_number": ref,
-                           "notes": f"{s.marketplace} refund of charges, payout {p.ref}: {whats}"[:500],
-                           "line_items": [{"account_id": fee_acc.external_account_id, "rate": zp._f(fee_back), "quantity": 1,
-                                           "description": whats[:2000]}]}
-                if payout_loc:
-                    vc.body["location_id"] = payout_loc
-            out.append(vc)
-            rf = item(p, "vcrefund", f"Refund of vendor credit {money(fee_back)} into the bank", fee_back)
-            rf.problem = vc.problem
-            if not rf.problem and not (vc.done and vc.done.get("zoho_id")):
-                rf.problem = "Goes in right after the vendor credit"
-            if not rf.problem:
-                rf.path = f"/vendorcredits/{vc.done['zoho_id']}/refunds"
-                rf.body = {"date": when, "refund_mode": "Bank Transfer", "reference_number": ref, "amount": zp._f(fee_back),
-                           "account_id": bank.external_account_id, "description": f"{s.marketplace} payout {p.ref}"[:500]}
-            out.append(rf)
-        # 4. the marketplace's charges, paid from the same bank
-        if p.charges > 0:
-            it = item(p, "vendorpayment", f"Charges {money(p.charges)} to {vendor.name if vendor else s.marketplace}", p.charges)
-            it.problem = blocked
-            if not it.problem and p.charges < 0:
-                it.problem = f"{s.marketplace} credited {money(-p.charges)} more than it charged: record it by hand"
-            elif not it.problem and not (vendor and vendor.external_contact_id):
-                it.problem = f"Pick the vendor {s.marketplace} is in Zoho (Sales › Marketplaces)"
-            if not it.problem:
-                left, alloc = p.charges, []
-                for b in bills:
-                    if left <= 0:
-                        break
-                    a = min(left, b["balance"])
-                    if a > 0:
-                        alloc.append({"bill_id": b["bill_id"], "amount_applied": zp._f(a)})
-                        b["balance"] -= a
-                        left -= a
-                it.path = "/vendorpayments"
-                it.body = {"vendor_id": vendor.external_contact_id, "amount": zp._f(p.charges), "date": when, "reference_number": ref,
-                           "payment_mode": "Bank Transfer", "paid_through_account_id": bank.external_account_id,
-                           "description": f"{s.marketplace} charges kept from payout {p.ref}"[:500], "bills": alloc}
-                if payout_loc:
-                    it.body["location_id"] = payout_loc
-                it.extra = {**it.extra, "bills_applied": len(alloc), "left_open": str(left)}
-            out.append(it)
+        if BOOK_CHARGES:
+            # 3. reimbursements (lost / damaged stock) credited back to their account, received in the same bank. TCS and TDS
+            # are not posted: the firm books them from GSTR-2B and 26AS; they stay in the clearing account until then.
+            tds_left = ZERO
+            tcs_here = ZERO
+            back = reimbursed(p, cfg, "account")
+            if back:
+                label = " + ".join(x for x in (f"TCS {money(tcs_here)}" if tcs_here else "", f"TDS {money(tds_left)}" if tds_left else "") if x)
+                label = (label + " to receivable" if label else "") + (f"{'; ' if label else ''}reimbursement {money(back)}" if back else "")
+                it = item(p, "journal", label, tcs_here + tds_left + back)
+                it.problem = blocked
+                if not it.problem and (tcs_here or tds_left) and not (tcs_acc and tcs_acc.external_account_id and (not tds_left or (tds_acc and tds_acc.external_account_id))):
+                    it.problem = "Pick the TCS and TDS receivable accounts in Sales › Marketplaces (and Sync from Zoho)"
+                if not it.problem and back and not (back_acc and back_acc.external_account_id):
+                    it.problem = "Pick the account reimbursements are credited back to in Sales › Marketplaces (and Sync from Zoho)"
+                if not it.problem:
+                    lines = []
+                    for acc, amt, what in ((tcs_acc, tcs_here, "TCS"), (tds_acc, tds_left, "TDS u/s 194-O not on a receipt")):
+                        if amt:
+                            lines.append({"account_id": acc.external_account_id, "debit_or_credit": "debit" if amt > 0 else "credit",
+                                          "amount": zp._f(abs(amt)), "description": f"{what} deducted by {s.marketplace}, payout {p.ref}"[:500]})
+                    if back:
+                        whats = "; ".join(x["what"].split(" · ", 1)[-1] for x in p.others
+                                          if x.get("reimbursement") and reimbursement_kind(cfg, x.get("what")) == "account")
+                        lines.append({"account_id": back_acc.external_account_id, "debit_or_credit": "credit" if back > 0 else "debit",
+                                      "amount": zp._f(abs(back)), "description": f"{s.marketplace} reimbursement, payout {p.ref}: {whats}"[:500]})
+                    tot = tcs_here + tds_left - back
+                    if tot:
+                        lines.append({"account_id": bank.external_account_id, "debit_or_credit": "credit" if tot > 0 else "debit",
+                                      "amount": zp._f(abs(tot)), "description": f"{s.marketplace} payout {p.ref}"[:500]})
+                    it.path = "/journals"
+                    it.body = {"journal_date": when, "reference_number": ref,
+                           "notes": f"{s.marketplace} {'TCS / TDS' if tcs_here or tds_left else ''}{' and ' if (tcs_here or tds_left) and back else ''}{'reimbursement' if back else ''} on payout {p.ref}"[:500],
+                               "line_items": lines}
+                    if payout_loc:
+                        it.body["location_id"] = payout_loc
+                out.append(it)
+            # 3b. a refund of the marketplace's own charges: a vendor credit to it, refunded into the same bank
+            unknown = reimbursed(p, cfg, None)
+            if unknown:
+                it = item(p, "reimbursement", f"Reimbursement {money(unknown)} not yet classified", unknown)
+                it.problem = blocked or ("A reimbursement in this payout isn't classified: say in Sales › Marketplaces › Reimbursements "
+                                         "whether it goes back to an account or is a vendor credit")
+                out.append(it)
+            # ... and when the marketplace gave back more than it charged, that credit is a vendor credit too
+            fee_back = reimbursed(p, cfg, "vendor credit") + (-p.charges if p.charges < 0 else ZERO)
+            if fee_back:
+                whats = "; ".join(x["what"].split(" · ", 1)[-1] for x in p.others
+                                  if x.get("reimbursement") and reimbursement_kind(cfg, x.get("what")) == "vendor credit")
+                if p.charges < 0:
+                    whats = "; ".join(x for x in (whats, f"credits over charges {money(-p.charges)}") if x)
+                vc = item(p, "vendorcredit", f"Vendor credit {money(fee_back)} from {vendor.name if vendor else s.marketplace}", fee_back)
+                vc.problem = blocked
+                if not vc.problem and not (vendor and vendor.external_contact_id):
+                    vc.problem = f"Pick the vendor {s.marketplace} is in Zoho (Sales › Marketplaces)"
+                elif not vc.problem and not (fee_acc and fee_acc.external_account_id):
+                    vc.problem = "Pick the charges account for vendor credits in Sales › Marketplaces (and Sync from Zoho)"
+                if not vc.problem:
+                    vc.path = "/vendorcredits"
+                    vc.body = {"vendor_id": vendor.external_contact_id, "date": when, "reference_number": ref,
+                               "notes": f"{s.marketplace} refund of charges, payout {p.ref}: {whats}"[:500],
+                               "line_items": [{"account_id": fee_acc.external_account_id, "rate": zp._f(fee_back), "quantity": 1,
+                                               "description": whats[:2000]}]}
+                    if payout_loc:
+                        vc.body["location_id"] = payout_loc
+                out.append(vc)
+                rf = item(p, "vcrefund", f"Refund of vendor credit {money(fee_back)} into the bank", fee_back)
+                rf.problem = vc.problem
+                if not rf.problem and not (vc.done and vc.done.get("zoho_id")):
+                    rf.problem = "Goes in right after the vendor credit"
+                if not rf.problem:
+                    rf.path = f"/vendorcredits/{vc.done['zoho_id']}/refunds"
+                    rf.body = {"date": when, "refund_mode": "Bank Transfer", "reference_number": ref, "amount": zp._f(fee_back),
+                               "account_id": bank.external_account_id, "description": f"{s.marketplace} payout {p.ref}"[:500]}
+                out.append(rf)
+            # 4. the marketplace's charges, paid from the same bank
+            if p.charges > 0 and cfg.get("post_fees", True):
+                it = item(p, "vendorpayment", f"Charges {money(p.charges)} to {vendor.name if vendor else s.marketplace}", p.charges)
+                it.problem = blocked
+                if not it.problem and p.charges < 0:
+                    it.problem = f"{s.marketplace} credited {money(-p.charges)} more than it charged: record it by hand"
+                elif not it.problem and not (vendor and vendor.external_contact_id):
+                    it.problem = f"Pick the vendor {s.marketplace} is in Zoho (Sales › Marketplaces)"
+                if not it.problem:
+                    left, alloc = p.charges, []
+                    for b in bills:
+                        if left <= 0:
+                            break
+                        a = min(left, b["balance"])
+                        if a > 0:
+                            alloc.append({"bill_id": b["bill_id"], "amount_applied": zp._f(a)})
+                            b["balance"] -= a
+                            left -= a
+                    it.path = "/vendorpayments"
+                    it.body = {"vendor_id": vendor.external_contact_id, "amount": zp._f(p.charges), "date": when, "reference_number": ref,
+                               "payment_mode": "Bank Transfer", "paid_through_account_id": bank.external_account_id,
+                               "description": f"{s.marketplace} charges kept from payout {p.ref}"[:500], "bills": alloc}
+                    if payout_loc:
+                        it.body["location_id"] = payout_loc
+                    it.extra = {**it.extra, "bills_applied": len(alloc), "left_open": str(left)}
+                out.append(it)
         if unapplied > 0:
             for it in out:
                 if it.entity_id == p.id and it.action.startswith("payment:") and it.extra is not None:
