@@ -71,6 +71,8 @@ def _inv_out(ctx: Ctx, inv: SalesInvoice) -> dict:
             "total": str(inv.total) if inv.total is not None else None, "computed": {"taxable": money(taxable), "tax": money(tax)},
             "notes": inv.notes, "suggestion": inv.suggestion or {}, "duplicate_of": inv.duplicate_of, "duplicate_ok": inv.duplicate_ok,
             "status": inv.status, "source": inv.source, "has_file": bool(inv.upload_id),
+            "doc_type": inv.doc_type or "invoice", "ref_invoice_no": inv.ref_invoice_no, "order_id": inv.order_id,
+            "marketplace": inv.marketplace,
             "problems": service.problems(ctx.db, inv) if inv.status == "draft" else []}
 
 
@@ -486,6 +488,8 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
         raise _zerr(e) from e
     want = set(body.refs)
     items = [i for i in zp.invoice_plan(ctx.db, _postable(ctx, b), taxes) if i.ref in want]
+    if any(i.action == "creditnote" for i in items):
+        _scope_check(ctx, b.org_id, "create credit notes", "creating credit notes")
 
     def mark(it, zoho_id):
         ctx.db.get(SalesInvoice, it.entity_id).status = "posted"

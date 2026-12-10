@@ -120,6 +120,10 @@ def _score(ex: Extracted) -> int:
 def read_batch(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     if b.source == "gstr1":
         return read_gstr1(db, b, progress)
+    if b.source == "eco":
+        from app.sales.eco_service import read_eco
+
+        return read_eco(db, b, progress)
     invs = db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id).order_by(SalesInvoice.id)).all()
     org, client = db.get(Org, b.org_id), db.get(Client, b.client_id)
     stop = {"private", "limited", "india", "business", "services", "solutions", "trading", "company"}
@@ -399,7 +403,9 @@ def mark_duplicates(db: Session, b: SalesBatch) -> int:
         for o in others:
             if o.id >= inv.id:
                 continue
-            if (inv.file_sha256 and o.file_sha256 == inv.file_sha256) or (norm_no(inv.invoice_no) and norm_no(o.invoice_no) == norm_no(inv.invoice_no)):
+            same_no = norm_no(inv.invoice_no) and norm_no(o.invoice_no) == norm_no(inv.invoice_no) and \
+                (o.doc_type or "invoice") == (inv.doc_type or "invoice")
+            if (inv.file_sha256 and o.file_sha256 == inv.file_sha256) or same_no:
                 inv.duplicate_of = o.id
                 n += 1
                 break

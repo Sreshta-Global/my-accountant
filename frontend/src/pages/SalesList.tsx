@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Plus, Users } from 'lucide-react'
+import { Plus, Store, Users } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -28,7 +28,10 @@ export function SalesListPage() {
           <h1 className="text-xl font-semibold">Sales</h1>
           <p className="text-sm text-muted-foreground">Sales invoices from GSTR-1 or a folder of invoices, mapped to a customer and income account, then posted to Zoho, for {client.name}.</p>
         </div>
-        {can('sales:prepare') && <Link to="/sales/new"><Button><Plus className="h-4 w-4" /> New sales batch</Button></Link>}
+        <div className="flex gap-2">
+          <Link to="/sales/settlements"><Button variant="outline"><Store className="h-4 w-4" /> Marketplace settlements</Button></Link>
+          {can('sales:prepare') && <Link to="/sales/new"><Button><Plus className="h-4 w-4" /> New sales batch</Button></Link>}
+        </div>
       </div>
       {org && <CustomerCount orgId={org.id} />}
       <Card className="overflow-x-auto">
@@ -51,7 +54,7 @@ export function SalesListPage() {
             {data?.map((b) => (
               <tr key={b.id} className="border-t border-border hover:bg-muted/40">
                 <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/sales/${b.id}`}>{b.name}</Link>
-                  <div className="text-xs font-normal text-muted-foreground">{b.org_name}{b.source === 'gstr1' ? ' · from GSTR-1' : ''}</div></td>
+                  <div className="text-xs font-normal text-muted-foreground">{b.org_name}{b.source === 'gstr1' ? ' · from GSTR-1' : b.source === 'eco' ? ` · ${b.stats?.marketplace ?? 'marketplace'} report` : ''}</div></td>
                 <td className="px-4 py-2.5">
                   {b.status === 'running' ? <Badge tone="info">Reading {b.job?.progress ?? 0}%</Badge> : b.status === 'failed' ? <Badge tone="low">Failed</Badge> : <Badge tone="high">Ready</Badge>}
                 </td>

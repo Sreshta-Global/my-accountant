@@ -1,0 +1,231 @@
+"""Marketplace sales: reading the reports through mappings, the sales batch, settlements and the Zoho entries per payout.
+All data here is made up."""
+
+import io
+import time
+from datetime import date
+from decimal import Decimal
+
+import openpyxl
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.main import app
+from app.sales import eco
+from app.sales.eco_formats import preset
+from app.sales.eco_read import EcoError
+from tests.test_bills import PW
+
+MTR_HEAD = ["Seller Gstin", "Invoice Number", "Invoice Date", "Transaction Type", "Order Id", "Shipment Item Id", "Quantity",
+            "Hsn/sac", "Ship To State", "Invoice Amount", "Tax Exclusive Gross", "Total Tax Amount", "Cgst Rate", "Sgst Rate",
+            "Igst Rate", "Cgst Tax", "Sgst Tax", "Igst Tax", "Tcs Igst Amount", "Credit Note No", "Credit Note Date"]
+
+
+def mtr_csv() -> bytes:
+    rows = [
+        ["29AAKFP5555L1ZI", "IN-101", "01-04-2026 10:00:00", "Shipment", "403-1", "S1", 1, "9207", "KARNATAKA", 1180, 1000, 180,
+         0.09, 0.09, 0, 90, 90, 0, 0, "", ""],
+        ["29AAKFP5555L1ZI", "IN-102", "02-04-2026 10:00:00", "Shipment", "403-2", "S2", 1, "9207", "MAHARASHTRA", 590, 500, 90,
+         0, 0, 0.18, 0, 0, 90, 5, "", ""],
+        ["29AAKFP5555L1ZI", "IN-103", "02-04-2026 11:00:00", "Cancel", "403-3", "S3", 1, "9207", "KERALA", 0, 0, 0, 0, 0, 0.18,
+         0, 0, 0, 0, "", ""],
+        ["29AAKFP5555L1ZI", "IN-102", "09-04-2026 10:00:00", "Refund", "403-2", "S2", 1, "9207", "MAHARASHTRA", -590, -500, -90,
+         0, 0, 0.18, 0, 0, -90, -5, "CN-7", "09-04-2026"],
+    ]
+    return ("\n".join(",".join(f'"{x}"' for x in r) for r in [MTR_HEAD] + rows)).encode()
+
+
+def test_amazon_mtr(tmp_path):
+    p = tmp_path / "mtr.csv"
+    p.write_bytes(mtr_csv())
+    assert eco.detect([p], {"amazon_mtr": preset("sales", "amazon_mtr")}) == "amazon_mtr"
+    docs, info = eco.read_sales([p], preset("sales", "amazon_mtr"))
+    by = {d.no: d for d in docs}
+    assert set(by) == {"IN-101", "IN-102", "CN-7"}
+    a, b, cn = by["IN-101"], by["IN-102"], by["CN-7"]
+    assert a.doc_type == "invoice" and a.date == date(2026, 4, 1) and a.state == "29" and a.lines == {"18": Decimal("1000")}
+    assert b.total == Decimal("590") and b.igst and b.tcs == Decimal("5") and b.order_ids == ["403-2"]
+    assert cn.doc_type == "credit_note" and cn.original_no == "IN-102" and cn.total == Decimal("590") and cn.tcs == Decimal("5")
+
+
+def test_missing_columns_named(tmp_path):
+    p = tmp_path / "x.csv"
+    p.write_bytes(b"Invoice Number,Something\nA,1\n")
+    try:
+        eco.read_sales([p], preset("sales", "amazon_mtr"))
+        raise AssertionError("should fail")
+    except EcoError as e:
+        assert "Tax Exclusive Gross" in str(e) or e.missing
+
+
+def template_xlsx(invoices, cns=(), payments=()) -> bytes:
+    from app.sales.eco_template import build_template
+
+    wb = openpyxl.load_workbook(io.BytesIO(build_template()))
+    for title, rows in (("Invoices", invoices), ("Credit notes", cns), ("Payments", payments)):
+        ws = wb[title]
+        head = [c.value for c in ws[1]]
+        for r in rows:
+            ws.append([r.get(h) for h in head])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def settlement_csv() -> bytes:
+    """Amazon's transaction report: settlement S2's Transfer pays settlement S1 (fees of 100 and TCS 5, TDS 6)."""
+    head = ["date/time", "settlement id", "type", "order id", "description", "product sales", "shipping credits", "gift wrap credits",
+            "promotional rebates", "Total sales tax liable", "TCS-CGST", "TCS-SGST", "TCS-IGST", "TDS (Section 194-O)", "selling fees",
+            "other", "total"]
+    rows = [
+        ["01 Apr 2026 10:00:00 UTC", "S1", "Order", "403-1", "x", 1000, 0, 0, 0, 180, 0, 0, 0, -6, -60, 0, 1114],
+        ["02 Apr 2026 10:00:00 UTC", "S1", "Order", "403-2", "x", 500, 0, 0, 0, 90, 0, 0, -5, 0, -40, 0, 545],
+        ["09 Apr 2026 10:00:00 UTC", "S1", "Refund", "403-2", "x", -500, 0, 0, 0, -90, 0, 0, 5, 0, 0, 0, -585],
+        ["15 Apr 2026 10:00:00 UTC", "S2", "Transfer", "", "To account ending with: 1234", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1074],
+    ]
+    return ("\n".join(",".join(f'"{x}"' for x in r) for r in [head] + rows)).encode()
+
+
+def test_amazon_payout(tmp_path):
+    p = tmp_path / "tx.csv"
+    p.write_bytes(settlement_csv())
+    pays, info = eco.read_settlement([p], preset("settlement", "amazon_transactions"))
+    (po,) = pays
+    assert po.bank == Decimal("1074") and po.sales == Decimal("1770") and po.refunds == Decimal("590")
+    assert po.tcs == Decimal("0") and po.tds == Decimal("6")
+    # charges are what is left: value - TCS - TDS - net
+    assert po.charges == Decimal("1180") - Decimal("6") - Decimal("1074")
+
+
+# ---- API ------------------------------------------------------------------------------------------
+def _wait(c, h, bid):
+    for _ in range(300):
+        b = c.get(f"/api/sales-batches/{bid}", headers=h).json()
+        if b["status"] in ("ready", "failed"):
+            return b
+        time.sleep(0.1)
+    return b
+
+
+def test_template_batch_and_settlement():
+    c = TestClient(app)
+    h = {"Authorization": "Bearer " + c.post("/api/auth/login", json={"email": "admin@sreshta.local", "password": PW}).json()["token"]}
+    cid = c.post("/api/admin/clients", headers=h, json={"name": "Eco Test Traders", "gstin": "29AAKFE7777L1ZI"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=h, json={"name": "Eco Test (Zoho Books)"}).json()["id"]
+    # settings: defaults, then the common B2C customer
+    st = c.get(f"/api/orgs/{oid}/eco-settings", headers=h).json()
+    assert st["settings"]["customer_mode"] == "marketplace" and st["b2c"]["Amazon"]["name"] == "Amazon B2C"
+    r = c.put(f"/api/orgs/{oid}/eco-settings", headers=h, json={"customer_mode": "common", "common_name": "Online B2C"})
+    assert r.status_code == 200 and r.json()["b2c"]["Flipkart"]["name"] == "Online B2C"
+    assert c.put(f"/api/orgs/{oid}/eco-settings", headers=h, json={"customer_mode": "nope"}).status_code == 400
+    assert c.get("/api/eco-template", headers=h).status_code == 200
+
+    inv = [{"Invoice Number": "D-1", "Invoice Date": "01-04-2026", "Customer Name": "Ravi Traders", "Ship-to State": "Karnataka",
+            "Taxable Value": 1000, "GST Rate %": 18, "CGST": 90, "SGST": 90, "Invoice Value": 1180},
+           {"Invoice Number": "D-2", "Invoice Date": "02-04-2026", "Ship-to State": "Kerala", "Taxable Value": 500, "GST Rate %": 18,
+            "IGST": 90, "Invoice Value": 590}]
+    cns = [{"Credit Note Number": "DC-1", "Credit Note Date": "05-04-2026", "Original Invoice Number": "D-2", "Ship-to State": "Kerala",
+            "Taxable Value": 100, "GST Rate %": 18, "IGST": 18, "Invoice Value": 118}]
+    pays = [{"Payment Reference (UTR)": "UTR1", "Payment Date": "10-04-2026", "Invoice Number": "D-1",
+             "Amount Settled Against Invoice": 1180, "TDS Deducted": 10, "Amount Received in Bank": 1150}]
+    data = template_xlsx(inv, cns, pays)
+    x = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    r = c.post(f"/api/clients/{cid}/eco/inspect", headers=h, data={"org_id": str(oid), "kind": "sales"},
+               files=[("files", ("sales.xlsx", data, x))])
+    assert r.status_code == 200, r.text
+    ins = r.json()
+    assert ins["format_key"] == "template_sales" and ins["summary"]["invoices"] == 2 and ins["summary"]["credit_notes"] == 1, ins
+    r = c.post(f"/api/clients/{cid}/eco/sales-batches", headers=h,
+               json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_sales"})
+    assert r.status_code == 200, r.text
+    b = _wait(c, h, r.json()["id"])
+    assert b["status"] == "ready", b
+    rv = c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()
+    by = {i["invoice_no"]: i for i in rv["invoices"]}
+    assert by["D-1"]["customer_name"] == "Ravi Traders" and by["D-1"]["inter_state"] is False
+    assert by["D-2"]["customer_name"] == "Online B2C" and by["D-2"]["inter_state"] is True and by["D-2"]["place_of_supply"] == "32"
+    assert by["DC-1"]["doc_type"] == "credit_note" and by["DC-1"]["ref_invoice_no"] == "D-2" and by["DC-1"]["total"] == "118.00"
+    # a column the template doesn't know: the columns come back for mapping
+    r = c.post(f"/api/clients/{cid}/eco/inspect", headers=h, data={"org_id": str(oid), "kind": "sales"},
+               files=[("files", ("odd.csv", b"Bill,Amt\nA,1\n", "text/csv"))])
+    assert r.json()["format_key"] is None and r.json()["tables"]
+    # the same workbook's Payments tab as a settlement
+    r = c.post(f"/api/clients/{cid}/eco/inspect", headers=h, data={"org_id": str(oid), "kind": "settlement"},
+               files=[("files", ("sales.xlsx", data, x))])
+    ins = r.json()
+    assert ins["format_key"] == "template_payments", ins
+    r = c.post(f"/api/clients/{cid}/eco/settlements", headers=h,
+               json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_payments"})
+    assert r.status_code == 200, r.text
+    s = c.get(f"/api/eco-settlements/{r.json()['id']}", headers=h).json()
+    (p,) = s["payouts"]
+    assert (p["ref"], p["bank"], p["sales"], p["tds"], p["charges"]) == ("UTR1", "1150.00", "1180.00", "10.00", "20.00"), p
+    assert any("bank account" in x for x in p["problems"]) and p["orders_found"] == 1
+    # reading the same payouts again sets them aside
+    r2 = c.post(f"/api/clients/{cid}/eco/settlements", headers=h,
+                json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_payments"}).json()
+    (p2,) = c.get(f"/api/eco-settlements/{r2['id']}", headers=h).json()["payouts"]
+    assert p2["status"] == "skipped" and p2["duplicate_of"] == p["id"]
+    assert c.delete(f"/api/eco-settlements/{r2['id']}", headers=h).json() == {"ok": True}
+
+
+def test_payout_plan():
+    """The four Zoho entries of one payout, against made-up open documents."""
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Customer, DepositAccount, EcoPayout, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice, User, Vendor
+    from app.sales import eco_service as es
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        o = db.scalar(select(Org).join(Client, Client.id == Org.client_id).where(Client.name == "Eco Test Traders"))
+        f = o.firm_id
+        bank = DepositAccount(firm_id=f, org_id=o.id, name="Eco Bank", external_account_id="B1")
+        tcs = LedgerAccount(firm_id=f, org_id=o.id, name="TCS receivable", account_type="other current asset", external_account_id="A1")
+        tds = LedgerAccount(firm_id=f, org_id=o.id, name="TDS receivable", account_type="other current asset", external_account_id="A2")
+        v = Vendor(firm_id=f, org_id=o.id, name="Amazon Seller Services", external_contact_id="V1")
+        cu = Customer(firm_id=f, org_id=o.id, name="Online B2C", external_contact_id="C1")
+        db.add_all([bank, tcs, tds, v, cu])
+        db.flush()
+        es.save_settings(db, o, {"customer_mode": "common", "common_name": "Online B2C", "vendors": {"Amazon": v.id},
+                                 "tcs_account_id": tcs.id, "tds_account_id": tds.id, "apply_bills": True})
+        uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+        sb = SalesBatch(firm_id=f, client_id=o.client_id, org_id=o.id, name="t", status="ready", source="eco", created_by=uid)
+        db.add(sb)
+        db.flush()
+        for no, typ, orig in (("AZ-1", "invoice", None), ("AZ-2", "invoice", None), ("AZ-CN", "credit_note", "AZ-2")):
+            db.add(SalesInvoice(firm_id=f, client_id=o.client_id, org_id=o.id, batch_id=sb.id, source="eco", filename=no, invoice_no=no, doc_type=typ,
+                                ref_invoice_no=orig, order_id={"AZ-1": "O1"}.get(no, "O2"), marketplace="Amazon", status="posted",
+                                extracted={"order_ids": [{"AZ-1": "O1"}.get(no, "O2")]}))
+        s = EcoSettlement(firm_id=f, client_id=o.client_id, org_id=o.id, marketplace="Amazon", format_key="amazon_transactions",
+                          name="t", bank_account_id=bank.id, upload_ids=[],
+                          created_by=db.scalar(select(User.id).where(User.email == "admin@sreshta.local")))
+        db.add(s)
+        db.flush()
+        p = EcoPayout(firm_id=f, org_id=o.id, settlement_id=s.id, ref="T-1", date=date(2026, 4, 15), bank=Decimal("1074"),
+                      sales=Decimal("1770"), refunds=Decimal("590"), tcs=Decimal("0"), tds=Decimal("6"), charges=Decimal("100"),
+                      orders=[{"order_id": "O1", "value": "1180"}, {"order_id": "O2", "value": "590"}, {"order_id": "O2", "value": "-590"}],
+                      others=[], problems=[], status="approved")
+        db.add(p)
+        db.flush()
+        live = es.Live(
+            invoices={"AZ1": {"invoice_id": "I1", "customer_id": "C1", "balance": Decimal("1180"), "number": "AZ-1"},
+                      "AZ2": {"invoice_id": "I2", "customer_id": "C1", "balance": Decimal("590"), "number": "AZ-2"}},
+            credits={"AZCN": {"creditnote_id": "CN1", "customer_id": "C1", "balance": Decimal("590")}},
+            bills=[{"bill_id": "BL1", "number": "F-1", "date": "2026-04-01", "balance": Decimal("60")},
+                   {"bill_id": "BL2", "number": "F-2", "date": "2026-04-05", "balance": Decimal("500")}])
+        items = es.payout_plan(db, s, [p], live)
+        got = {i.action.split(":")[0]: i for i in items}
+        assert all(not i.problem for i in items), [(i.action, i.problem) for i in items]
+        pay = got["payment"]
+        assert pay.path == "/customerpayments" and pay.body["amount"] == 1180.0 and pay.body["account_id"] == "B1"
+        assert pay.body["invoices"] == [{"invoice_id": "I1", "amount_applied": 1180.0}]
+        cn = got["cn"]
+        assert cn.path == "/creditnotes/CN1/invoices" and cn.body == {"invoices": [{"invoice_id": "I2", "amount_applied": 590.0}]}
+        j = got["journal"]
+        assert [(x["account_id"], x["debit_or_credit"], x["amount"]) for x in j.body["line_items"]] == [("A2", "debit", 6.0), ("B1", "credit", 6.0)]
+        vp = got["vendorpayment"]
+        assert vp.body["vendor_id"] == "V1" and vp.body["paid_through_account_id"] == "B1" and vp.body["amount"] == 100.0
+        assert vp.body["bills"] == [{"bill_id": "BL1", "amount_applied": 60.0}, {"bill_id": "BL2", "amount_applied": 40.0}]
+        # the bank moves by what reached it: receipt - TDS journal - charges
+        assert Decimal("1180") - Decimal("6") - Decimal("100") == p.bank
+        db.rollback()

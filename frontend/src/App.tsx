@@ -13,6 +13,7 @@ import { LoginPage } from './pages/Login'
 import { NewBankingPage } from './pages/NewBanking'
 import { NewBillsPage } from './pages/NewBills'
 import { NewRecoPage } from './pages/NewReco'
+import { MarketplaceSettingsPage, SettlementReviewPage, SettlementsPage } from './pages/Marketplace'
 import { NewSalesPage } from './pages/NewSales'
 import { RecoListPage } from './pages/RecoList'
 import { ReviewPage } from './pages/Review'
@@ -42,6 +43,9 @@ export default function App() {
         <Route path="/bills/:id" element={<BillsReviewPage />} />
         <Route path="/sales" element={<SalesListPage />} />
         <Route path="/sales/new" element={<NewSalesPage />} />
+        <Route path="/sales/settlements" element={<SettlementsPage />} />
+        <Route path="/sales/settlements/:id" element={<SettlementReviewPage />} />
+        <Route path="/sales/marketplaces" element={<MarketplaceSettingsPage />} />
         <Route path="/sales/:id" element={<SalesReviewPage />} />
         <Route path="/compliance" element={<Navigate to="/audit" replace />} />
         <Route path="/audit" element={<AuditChecksPage />} />

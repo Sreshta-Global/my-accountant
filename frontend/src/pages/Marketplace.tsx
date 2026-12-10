@@ -1,0 +1,510 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Download, FileSpreadsheet, Settings2, Trash2, UploadCloud } from 'lucide-react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import { useDropzone } from 'react-dropzone'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { PostToZoho } from '@/components/Zoho'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input, Label, Select } from '@/components/ui/input'
+import { api, download } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
+import { cn, fmtDateTime, money } from '@/lib/utils'
+
+type Kind = 'sales' | 'settlement'
+type Field = [string, string, boolean]
+type Table = { file: string; sheet: string; header_row: number; columns: string[] }
+type Inspect = {
+  upload_ids: number[]; files: string[]; formats: { key: string; name: string; marketplace: string | null; saved: boolean }[]
+  format_key: string | null; format_name?: string; marketplace?: string; summary?: Record<string, any>; error?: string
+  missing?: string[]; tables?: Table[]; fields: Field[]
+}
+const EXT = ['.csv', '.xlsx', '.xlsm', '.txt', '.tsv']
+const MARKETS = ['Amazon', 'Flipkart', 'Myntra', 'Meesho', 'JioMart', 'Nykaa', 'Website', 'Direct']
+
+// ---- upload a report: the format is found, or the columns are mapped once ---------------------------------
+export function EcoUpload({ kind, onReady }: { kind: Kind; onReady: (x: { upload_ids: number[]; format_key: string; marketplace: string; summary: Record<string, any> }) => void }) {
+  const { client, org, can } = useAuth()
+  const [files, setFiles] = useState<File[]>([])
+  const [ins, setIns] = useState<Inspect | null>(null)
+  const [key, setKey] = useState('')
+  const [mp, setMp] = useState('')
+  const [summary, setSummary] = useState<Record<string, any> | null>(null)
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const add = (list: File[]) => {
+    const good = list.filter((f) => EXT.some((e) => f.name.toLowerCase().endsWith(e)))
+    if (good.length < list.length) setErr('Upload the report as downloaded: Excel (.xlsx) or CSV.')
+    setFiles((fs) => [...fs, ...good])
+    setIns(null)
+    setSummary(null)
+  }
+  const dz = useDropzone({ multiple: true, onDrop: add })
+
+  async function inspect() {
+    if (!client || !org || !files.length) return
+    setBusy(true)
+    setErr('')
+    try {
+      const form = new FormData()
+      form.append('org_id', String(org.id))
+      form.append('kind', kind)
+      files.forEach((f) => form.append('files', f))
+      const r = await api<Inspect>(`/api/clients/${client.id}/eco/inspect`, { form })
+      setIns(r)
+      setKey(r.format_key ?? '')
+      setMp(r.marketplace ?? '')
+      setSummary(r.summary ?? null)
+      if (r.error && r.format_key === null && !r.tables?.length) setErr(r.error)
+    } catch (e: any) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function tryFormat(k: string) {
+    if (!client || !ins) return
+    setKey(k)
+    setSummary(null)
+    if (!k) return
+    setMp(ins.formats.find((f) => f.key === k)?.marketplace ?? mp)
+    try {
+      setSummary(await api(`/api/clients/${client.id}/eco/preview`, { body: { kind, upload_ids: ins.upload_ids, format_key: k } }))
+      setErr('')
+    } catch (e: any) {
+      setErr(e.message)
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div {...dz.getRootProps()} className={cn('flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed px-4 py-7 text-center',
+        dz.isDragActive ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50')}>
+        <input {...dz.getInputProps()} aria-label={kind === 'sales' ? 'Marketplace sales report' : 'Settlement report'} />
+        <UploadCloud className="h-7 w-7 text-muted-foreground" />
+        <div className="text-sm font-medium">{files.length ? files.map((f) => f.name).join(', ') : kind === 'sales' ? 'Drop the sales report here (Amazon MTR, Flipkart Sales Report, Myntra, or the template)' : 'Drop the settlement / payment report here'}</div>
+        <div className="text-xs text-muted-foreground">{kind === 'sales' ? 'Excel or CSV as downloaded from the seller panel. Invoices and credit notes are read together.' : 'Amazon: the transaction report (both Electronic and COD files together). Flipkart: Settled transactions. Myntra: settlement report. Or the template\'s Payments tab.'}</div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={!files.length || busy || !can('sales:prepare')} onClick={inspect}><FileSpreadsheet className="h-4 w-4" /> {busy ? 'Reading…' : 'Read the report'}</Button>
+        {files.length > 0 && <button className="cursor-pointer text-xs text-muted-foreground hover:underline" onClick={() => { setFiles([]); setIns(null); setSummary(null); setErr('') }}>Clear</button>}
+        <button className="ml-auto inline-flex cursor-pointer items-center gap-1 text-xs text-primary hover:underline" onClick={() => download('/api/eco-template', 'Sales upload template.xlsx')}>
+          <Download className="h-3.5 w-3.5" /> Template for direct / other sales</button>
+      </div>
+      {ins && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><Label>Format</Label>
+            <Select value={key} onChange={(e) => tryFormat(e.target.value)} aria-label="Format">
+              <option value="">{ins.format_key ? 'Pick the format' : 'Not recognised: map the columns below'}</option>
+              {ins.formats.map((f) => <option key={f.key} value={f.key}>{f.name}{f.saved ? ' (saved for this client)' : ''}</option>)}
+            </Select></div>
+          <div><Label>Marketplace</Label>
+            <Input list="eco-markets" value={mp} onChange={(e) => setMp(e.target.value)} placeholder="Amazon, Flipkart …" aria-label="Marketplace" />
+            <datalist id="eco-markets">{MARKETS.map((m) => <option key={m} value={m} />)}</datalist></div>
+        </div>
+      )}
+      {ins && !key && ins.tables && ins.tables.length > 0 && (
+        <MapReport kind={kind} ins={ins} marketplace={mp} onSaved={(k, s) => { setIns({ ...ins, formats: [{ key: k, name: 'Saved mapping', marketplace: mp, saved: true }, ...ins.formats] }); setKey(k); setSummary(s) }} />
+      )}
+      {summary && <Summary kind={kind} s={summary} />}
+      {err && <p className="text-sm text-danger">{err}</p>}
+      {ins && key && summary && (
+        <div className="flex justify-end">
+          <Button disabled={!mp.trim()} onClick={() => onReady({ upload_ids: ins.upload_ids, format_key: key, marketplace: mp.trim(), summary })}>
+            {kind === 'sales' ? `Create the sales batch (${summary.invoices} invoices, ${summary.credit_notes} credit notes)` : `Read ${summary.payouts} payouts`}</Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Summary({ kind, s }: { kind: Kind; s: Record<string, any> }) {
+  const cell = (k: string, v: any) => <div className="rounded-md border border-border px-3 py-2"><div className="text-xs text-muted-foreground">{k}</div><div className="font-medium tabular-nums">{v}</div></div>
+  return (
+    <div className="space-y-2">
+      {kind === 'sales' ? (
+        <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+          {cell('Invoices', `${s.invoices} · ${money(s.invoice_total)}`)}
+          {cell('Credit notes', `${s.credit_notes} · ${money(s.credit_total)}`)}
+          {cell('TCS · TDS', `${money(s.tcs)} · ${money(s.tds)}`)}
+          {cell('Warnings', s.warnings)}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+          {cell('Payouts', `${s.payouts}${s.with_problems ? ` (${s.with_problems} to check)` : ''}`)}
+          {cell('Reached the bank', money(s.bank))}
+          {cell('Sales · refunds', `${money(s.sales)} · ${money(s.refunds)}`)}
+          {cell('TCS · TDS · charges', `${money(s.tcs)} · ${money(s.tds)} · ${money(s.charges)}`)}
+        </div>
+      )}
+      {s.sample?.length > 0 && (
+        <div className="overflow-x-auto rounded-md border border-border">
+          <table className="w-full text-xs">
+            <thead className="bg-muted/60 text-left text-muted-foreground"><tr>{Object.keys(s.sample[0]).map((k) => <th key={k} className="px-2 py-1 font-medium">{k}</th>)}</tr></thead>
+            <tbody>{s.sample.map((r: any, i: number) => <tr key={i} className="border-t border-border">{Object.values(r).map((v: any, j) => <td key={j} className="px-2 py-1 tabular-nums">{v ?? '—'}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ---- map a report's columns once; kept for the client -------------------------------------------------
+function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspect; marketplace: string; onSaved: (key: string, summary: Record<string, any>) => void }) {
+  const { client } = useAuth()
+  const [t, setT] = useState(0)
+  const table = ins.tables![t]
+  const [map, setMap] = useState<Record<string, string>>({})
+  const [typeCol, setTypeCol] = useState('')
+  const [cnValues, setCnValues] = useState('')
+  const [name, setName] = useState('')
+  const [summary, setSummary] = useState<Record<string, any> | null>(null)
+  const [err, setErr] = useState('')
+  useEffect(() => {  // guess: a column whose name is the field's label
+    const g: Record<string, string> = {}
+    for (const [k, label] of ins.fields) {
+      const c = table.columns.find((c) => c.toLowerCase().replace(/[^a-z]/g, '') === label.toLowerCase().replace(/[^a-z]/g, ''))
+      if (c) g[k] = c
+    }
+    setMap(g)
+  }, [t]) // eslint-disable-line react-hooks/exhaustive-deps
+  const config = useMemo(() => {
+    const fields = Object.fromEntries(Object.entries(map).filter(([, v]) => v))
+    const req = ins.fields.filter(([k, , r]) => r && fields[k]).map(([k]) => k)
+    const part: Record<string, any> = { label: table.sheet, fields, required: req }
+    if ((ins.tables?.length ?? 0) > 1) part.sheet = table.sheet
+    if (kind === 'sales') {
+      part.doc_type = typeCol
+        ? { column: typeCol, default: 'invoice', map: Object.fromEntries(cnValues.split(',').map((v) => v.trim()).filter(Boolean).map((v) => [v, 'credit_note'])) }
+        : { fixed: 'invoice' }
+    } else part.need = ['payout_ref']
+    return { parts: [part] }
+  }, [map, typeCol, cnValues, t]) // eslint-disable-line react-hooks/exhaustive-deps
+  async function tryIt() {
+    try {
+      setSummary(await api(`/api/clients/${client!.id}/eco/preview`, { body: { kind, upload_ids: ins.upload_ids, config } }))
+      setErr('')
+    } catch (e: any) {
+      setErr(e.message)
+      setSummary(null)
+    }
+  }
+  async function save() {
+    try {
+      const r = await api<{ key: string; summary: Record<string, any> }>(`/api/clients/${client!.id}/eco/formats`,
+        { body: { kind, upload_ids: ins.upload_ids, config, name: name.trim(), marketplace: marketplace.trim() } })
+      onSaved(r.key, r.summary)
+    } catch (e: any) {
+      setErr(e.message)
+    }
+  }
+  return (
+    <Card>
+      <CardHeader><CardTitle>Map the columns</CardTitle></CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        <p className="text-xs text-muted-foreground">{ins.error} Pick the column for each item; leave out what the report doesn't have. {kind === 'settlement' && 'The marketplace\'s charges are worked out as sale value − TCS − TDS − amount paid, so fee columns are not needed.'}</p>
+        {(ins.tables?.length ?? 0) > 1 && (
+          <div className="max-w-sm"><Label>Table</Label>
+            <Select value={t} onChange={(e) => setT(Number(e.target.value))} aria-label="Table">
+              {ins.tables!.map((x, i) => <option key={i} value={i}>{x.file} · {x.sheet} ({x.columns.length} columns)</option>)}
+            </Select></div>
+        )}
+        <div className="grid gap-2 sm:grid-cols-2">
+          {ins.fields.map(([k, label, req]) => (
+            <div key={k} className="flex items-center gap-2">
+              <span className="w-48 shrink-0 text-xs">{label}{req && <span className="text-danger"> *</span>}</span>
+              <Select className="h-8 text-xs" value={map[k] ?? ''} onChange={(e) => setMap({ ...map, [k]: e.target.value })} aria-label={label}>
+                <option value="">—</option>
+                {table.columns.map((c) => <option key={c} value={c}>{c}</option>)}
+              </Select>
+            </div>
+          ))}
+        </div>
+        {kind === 'sales' && (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div><Label hint="Leave empty if every row is an invoice">Column telling invoice from return</Label>
+              <Select className="h-8 text-xs" value={typeCol} onChange={(e) => setTypeCol(e.target.value)} aria-label="Document type column">
+                <option value="">Every row is an invoice</option>
+                {table.columns.map((c) => <option key={c} value={c}>{c}</option>)}
+              </Select></div>
+            {typeCol && <div><Label hint="Comma separated, e.g. Return, Refund">Values that mean a credit note</Label>
+              <Input className="h-8 text-xs" value={cnValues} onChange={(e) => setCnValues(e.target.value)} aria-label="Credit note values" /></div>}
+          </div>
+        )}
+        <div className="flex flex-wrap items-end gap-2">
+          <Button size="sm" variant="outline" onClick={tryIt}>Try it</Button>
+          <div className="min-w-56 flex-1"><Label>Save as</Label><Input className="h-8 text-xs" value={name} placeholder="e.g. Meesho sales report" onChange={(e) => setName(e.target.value)} aria-label="Format name" /></div>
+          <Button size="sm" disabled={!summary || !name.trim() || !marketplace.trim()} onClick={save}>Save the mapping</Button>
+        </div>
+        {!marketplace.trim() && <p className="text-xs text-muted-foreground">Name the marketplace above to save.</p>}
+        {summary && <Summary kind={kind} s={summary} />}
+        {err && <p className="text-sm text-danger">{err}</p>}
+      </CardContent>
+    </Card>
+  )
+}
+
+// ---- the marketplace tab of New sales batch -------------------------------------------------------------
+export function EcoSalesNew() {
+  const { client, org } = useAuth()
+  const nav = useNavigate()
+  const [name, setName] = useState('')
+  const [err, setErr] = useState('')
+  const { data: st } = useQuery<any>({ queryKey: ['eco-settings', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/eco-settings`), enabled: !!org })
+  async function go(x: { upload_ids: number[]; format_key: string; marketplace: string }) {
+    try {
+      const b = await api<any>(`/api/clients/${client!.id}/eco/sales-batches`, { body: { org_id: org!.id, name, ...x } })
+      nav(`/sales/${b.id}`)
+    } catch (e: any) {
+      setErr(e.message)
+    }
+  }
+  const modeText: Record<string, string> = { marketplace: 'one B2C customer per marketplace', common: `one B2C customer for every marketplace (${st?.settings?.common_name})`, individual: 'the buyer\'s own name where the report gives one' }
+  return (
+    <Card>
+      <CardHeader><CardTitle>Marketplace sales</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        {st && (
+          <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+            <Settings2 className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+            <div className="flex-1">{st.settings.configured ? 'B2C sales are billed to ' : 'Not set yet: B2C sales will be billed to '}{modeText[st.settings.customer_mode]}. B2B sales (with the buyer\'s GSTIN) go to that buyer.
+              {' '}<Link to="/sales/marketplaces" className="text-primary hover:underline">Change in Marketplace settings</Link></div>
+          </div>
+        )}
+        <EcoUpload kind="sales" onReady={go} />
+        <div className="max-w-sm"><Label>Batch name</Label><Input value={name} placeholder="e.g. Amazon April 2026" onChange={(e) => setName(e.target.value)} /></div>
+        {err && <p className="text-sm text-danger">{err}</p>}
+        <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+          <li>Invoices and credit notes (returns, refunds, cash back) are read together and reviewed like other sales, then posted to Zoho as invoices and credit notes.</li>
+          <li>A cancelled order whose invoice is in the same report is dropped with it. Invoices Zoho already has are set aside.</li>
+          <li>Payments come from the settlement report: <Link to="/sales/settlements" className="text-primary hover:underline">Settlements</Link>.</li>
+        </ul>
+      </CardContent>
+    </Card>
+  )
+}
+
+// ---- settings -------------------------------------------------------------------------------------------
+export function MarketplaceSettingsPage() {
+  const { org, can } = useAuth()
+  const qc = useQueryClient()
+  const { data } = useQuery<any>({ queryKey: ['eco-settings', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/eco-settings`), enabled: !!org })
+  const [f, setF] = useState<any>(null)
+  const [msg, setMsg] = useState('')
+  useEffect(() => { if (data) setF(data.settings) }, [data])
+  const save = useMutation({
+    mutationFn: () => api(`/api/orgs/${org!.id}/eco-settings`, { method: 'PUT', body: f }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['eco-settings', org?.id] }); setMsg('Saved.') },
+    onError: (e: Error) => setMsg(e.message),
+  })
+  if (!org) return <p className="text-sm text-muted-foreground">Pick a client in the top bar.</p>
+  if (!data || !f) return <p className="text-sm text-muted-foreground">Loading…</p>
+  const assets = data.accounts.filter((a: any) => /asset|receivable/i.test(a.account_type ?? '') || /tcs|tds/i.test(a.name))
+  return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      <div><h1 className="text-xl font-semibold">Marketplace settings</h1><p className="text-sm text-muted-foreground">{org.name}</p></div>
+      <Card>
+        <CardHeader><CardTitle>Who B2C sales are billed to</CardTitle></CardHeader>
+        <CardContent className="space-y-2 text-sm">
+          {[['marketplace', 'One customer per marketplace', 'Amazon B2C, Flipkart B2C …'], ['common', 'One customer for all marketplaces', 'Every marketplace\'s B2C sales to one account'],
+            ['individual', 'The buyer\'s own name', 'Where the report gives a real name; otherwise the marketplace\'s B2C customer']].map(([v, l, h]) => (
+            <label key={v} className="flex cursor-pointer items-start gap-2"><input type="radio" className="mt-1" checked={f.customer_mode === v} onChange={() => setF({ ...f, customer_mode: v })} />
+              <span><span className="font-medium">{l}</span><span className="block text-xs text-muted-foreground">{h}</span></span></label>
+          ))}
+          {f.customer_mode === 'common'
+            ? <div className="max-w-sm"><Label>Customer name in Zoho</Label><Input value={f.common_name} onChange={(e) => setF({ ...f, common_name: e.target.value })} /></div>
+            : <div className="grid gap-2 sm:grid-cols-3">{data.marketplaces.map((m: string) => (
+              <div key={m}><Label>{m}</Label><Input value={f.names?.[m] ?? ''} onChange={(e) => setF({ ...f, names: { ...f.names, [m]: e.target.value } })} aria-label={`${m} B2C customer`} /></div>))}</div>}
+          <p className="text-xs text-muted-foreground">Sales with the buyer's GSTIN (B2B) always go to that buyer's own customer. Status in Zoho: {data.marketplaces.map((m: string) => `${data.b2c[m].name} ${data.b2c[m].in_zoho ? '✓' : '(not in Zoho yet)'}`).join(' · ')}. A missing one can be created from the sales review.</p>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader><CardTitle>Payouts</CardTitle></CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <p className="text-xs text-muted-foreground">The marketplace's commission, fees, shipping and ads are not booked as expenses here: they are paid to the marketplace (its vendor account) from the same bank the payout reached, and set against its open bills (fee invoices) or left open to knock off later.</p>
+          <div className="grid gap-2 sm:grid-cols-3">{data.marketplaces.map((m: string) => (
+            <div key={m}><Label>{m} as a vendor</Label>
+              <Select value={f.vendors?.[m] ?? ''} onChange={(e) => setF({ ...f, vendors: { ...f.vendors, [m]: e.target.value ? Number(e.target.value) : null } })} aria-label={`${m} vendor`}>
+                <option value="">—</option>{data.vendors.map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}
+              </Select></div>))}</div>
+          <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={f.apply_bills} onChange={(e) => setF({ ...f, apply_bills: e.target.checked })} /> Set the charges against the vendor's open bills, oldest first</label>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {[['tcs_account_id', 'TCS receivable account'], ['tds_account_id', 'TDS receivable account (194-O)']].map(([k, l]) => (
+              <div key={k}><Label>{l}</Label>
+                <Select value={f[k] ?? ''} onChange={(e) => setF({ ...f, [k]: e.target.value ? Number(e.target.value) : null })} aria-label={l}>
+                  <option value="">—</option>{(assets.length ? assets : data.accounts).map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </Select></div>))}
+          </div>
+        </CardContent>
+      </Card>
+      <div className="flex items-center justify-end gap-3">
+        {msg && <span className="text-sm text-muted-foreground">{msg}</span>}
+        <Button disabled={!can('sales:approve') || save.isPending} onClick={() => save.mutate()}>Save</Button>
+      </div>
+    </div>
+  )
+}
+
+// ---- settlements ------------------------------------------------------------------------------------------
+export function SettlementsPage() {
+  const { client, org, can } = useAuth()
+  const nav = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [bank, setBank] = useState('')
+  const [err, setErr] = useState('')
+  const { data = [] } = useQuery<any[]>({ queryKey: ['eco-settlements', client?.id], queryFn: () => api(`/api/clients/${client!.id}/eco/settlements`), enabled: !!client })
+  const { data: st } = useQuery<any>({ queryKey: ['eco-settings', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/eco-settings`), enabled: !!org })
+  if (!client) return <p className="text-sm text-muted-foreground">Pick a client in the top bar.</p>
+  async function go(x: { upload_ids: number[]; format_key: string; marketplace: string }) {
+    try {
+      const s = await api<any>(`/api/clients/${client!.id}/eco/settlements`, { body: { org_id: org!.id, bank_account_id: bank ? Number(bank) : null, ...x } })
+      nav(`/sales/settlements/${s.id}`)
+    } catch (e: any) {
+      setErr(e.message)
+    }
+  }
+  return (
+    <div className="mx-auto max-w-6xl space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div><h1 className="text-xl font-semibold">Marketplace settlements</h1>
+          <p className="text-sm text-muted-foreground">Each payout becomes a receipt against its invoices, the refunds' credit notes set off, a TCS / TDS entry, and a payment of the marketplace's charges, all from the bank it reached.</p></div>
+        <div className="flex gap-2">
+          <Link to="/sales/marketplaces"><Button variant="outline"><Settings2 className="h-4 w-4" /> Settings</Button></Link>
+          {can('sales:prepare') && <Button onClick={() => setOpen(!open)}><UploadCloud className="h-4 w-4" /> Upload a settlement</Button>}
+        </div>
+      </div>
+      {open && (
+        <Card><CardContent className="space-y-3 pt-4">
+          <div className="max-w-sm"><Label>Bank account the payouts reached</Label>
+            <Select value={bank} onChange={(e) => setBank(e.target.value)} aria-label="Bank account">
+              <option value="">Pick later</option>{(st?.banks ?? []).map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </Select></div>
+          <EcoUpload kind="settlement" onReady={go} />
+          {err && <p className="text-sm text-danger">{err}</p>}
+        </CardContent></Card>
+      )}
+      <Card className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/60 text-left text-xs text-muted-foreground"><tr>
+            <th className="px-4 py-2 font-medium">Settlement</th><th className="px-4 py-2 text-right font-medium">Payouts</th>
+            <th className="px-4 py-2 text-right font-medium">To bank</th><th className="px-4 py-2 text-right font-medium">Charges</th>
+            <th className="px-4 py-2 text-right font-medium">In Zoho</th><th className="px-4 py-2 font-medium">Created</th></tr></thead>
+          <tbody>
+            {data.length === 0 && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={6}>No settlements yet.</td></tr>}
+            {data.map((s) => (
+              <tr key={s.id} className="border-t border-border hover:bg-muted/40">
+                <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/sales/settlements/${s.id}`}>{s.name}</Link>
+                  <div className="text-xs font-normal text-muted-foreground">{s.marketplace} · {s.bank_name ?? 'no bank picked'}</div></td>
+                <td className="px-4 py-2.5 text-right tabular-nums">{s.stats.payouts ?? 0}</td>
+                <td className="px-4 py-2.5 text-right tabular-nums">{money(s.stats.bank)}</td>
+                <td className="px-4 py-2.5 text-right tabular-nums">{money(s.stats.charges)}</td>
+                <td className="px-4 py-2.5 text-right tabular-nums">{s.stats.posted ?? 0}</td>
+                <td className="px-4 py-2.5 text-xs text-muted-foreground">{fmtDateTime(s.created_at)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+    </div>
+  )
+}
+
+export function SettlementReviewPage() {
+  const { id } = useParams()
+  const { can } = useAuth()
+  const qc = useQueryClient()
+  const nav = useNavigate()
+  const [msg, setMsg] = useState('')
+  const [tab, setTab] = useState<'payouts' | 'zoho'>('payouts')
+  const [open, setOpen] = useState<number | null>(null)
+  const key = ['eco-settlement', id]
+  const { data } = useQuery<any>({ queryKey: key, queryFn: () => api(`/api/eco-settlements/${id}`) })
+  const refresh = () => { qc.invalidateQueries({ queryKey: key }); qc.invalidateQueries({ queryKey: ['eco-zoho', id] }) }
+  const act = useMutation({
+    mutationFn: ({ path, body, method }: { path: string; body?: any; method?: string }) => api<any>(`/api/eco-settlements/${id}${path}`, { body, method }),
+    onSuccess: (r: any) => { refresh(); if (r?.approved !== undefined) setMsg(`Approved ${r.approved}${r.need_fixing ? `; ${r.need_fixing} still need fixing` : ''}.`) },
+    onError: (e: Error) => setMsg(e.message),
+  })
+  if (!data) return <p className="text-sm text-muted-foreground">Loading…</p>
+  const s = data.settlement
+  const tone = (st: string) => (st === 'posted' || st === 'approved' ? 'high' : st === 'skipped' ? 'neutral' : 'medium') as any
+  return (
+    <div className="mx-auto max-w-6xl space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div><h1 className="text-xl font-semibold">{s.name}</h1>
+          <p className="text-sm text-muted-foreground">{s.marketplace} · {s.org_name} · {(s.stats.files ?? []).join(', ')}</p></div>
+        <div className="flex items-end gap-2">
+          <div><Label>Bank account</Label>
+            <Select value={s.bank_account_id ?? ''} disabled={!can('sales:prepare')} aria-label="Bank account"
+              onChange={(e) => act.mutate({ path: '', method: 'PUT', body: { bank_account_id: e.target.value ? Number(e.target.value) : null } })}>
+              <option value="">Pick the bank</option>{data.banks.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </Select></div>
+          {can('sales:prepare') && !s.stats.posted && <Button variant="outline" onClick={async () => { if (confirm('Delete this settlement upload?')) { await api(`/api/eco-settlements/${id}`, { method: 'DELETE' }); nav('/sales/settlements') } }}><Trash2 className="h-4 w-4" /></Button>}
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-6">
+        {[['Reached the bank', s.stats.bank], ['Sales', s.stats.sales], ['Refunds', s.stats.refunds], ['TCS', s.stats.tcs], ['TDS', s.stats.tds], ['Charges', s.stats.charges]].map(([k, v]) => (
+          <div key={k} className="rounded-md border border-border px-3 py-2"><div className="text-xs text-muted-foreground">{k}</div><div className="font-medium tabular-nums">{money(v)}</div></div>))}
+      </div>
+      {(s.stats.not_paid_out ?? []).length > 0 && <p className="text-xs text-muted-foreground">Not paid out in this file (they will be in a later one): {s.stats.not_paid_out.length} settlement group(s).</p>}
+      <div className="flex items-center gap-2">
+        <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
+          {([['payouts', `Payouts (${data.payouts.length})`], ['zoho', 'Post to Zoho']] as const).map(([v, l]) => (
+            <button key={v} role="tab" aria-selected={tab === v} onClick={() => setTab(v)}
+              className={cn('cursor-pointer rounded px-3 py-1', tab === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>))}
+        </div>
+        {tab === 'payouts' && can('sales:approve') && <Button size="sm" className="ml-auto" disabled={act.isPending} onClick={() => act.mutate({ path: '/approve', body: { ids: [] } })}>Approve all ready</Button>}
+      </div>
+      {msg && <p className="text-sm text-muted-foreground">{msg}</p>}
+      {tab === 'payouts' ? (
+        <Card className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/60 text-left text-xs text-muted-foreground"><tr>
+              <th className="px-3 py-2 font-medium">Payout</th><th className="px-3 py-2 font-medium">Date</th>
+              <th className="px-3 py-2 text-right font-medium">To bank</th><th className="px-3 py-2 text-right font-medium">Sales</th>
+              <th className="px-3 py-2 text-right font-medium">Refunds</th><th className="px-3 py-2 text-right font-medium">TCS · TDS</th>
+              <th className="px-3 py-2 text-right font-medium">Charges</th><th className="px-3 py-2 font-medium">Invoices found</th>
+              <th className="px-3 py-2 font-medium">Status</th><th className="px-3 py-2"></th></tr></thead>
+            <tbody>
+              {data.payouts.map((p: any) => (
+                <Fragment key={p.id}>
+                  <tr className="cursor-pointer border-t border-border hover:bg-muted/40" onClick={() => setOpen(open === p.id ? null : p.id)}>
+                    <td className="px-3 py-2 font-mono text-xs">{p.ref}</td><td className="px-3 py-2 text-xs">{p.date}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{money(p.bank)}</td><td className="px-3 py-2 text-right tabular-nums">{money(p.sales)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{money(p.refunds)}</td><td className="px-3 py-2 text-right tabular-nums">{money(p.tcs)} · {money(p.tds)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{money(p.charges)}</td>
+                    <td className="px-3 py-2 text-xs">{p.orders_found ?? 0}{p.orders_missing ? <span className="text-danger"> · {p.orders_missing} not uploaded</span> : ''}</td>
+                    <td className="px-3 py-2">{p.status === 'draft' && p.problems.length ? <Badge tone="medium">{p.problems.length} to fix</Badge> : <Badge tone={tone(p.status)}>{p.status === 'posted' ? 'in Zoho' : p.status === 'draft' ? 'ready' : p.status}</Badge>}</td>
+                    <td className="px-3 py-2 text-right text-xs" onClick={(e) => e.stopPropagation()}>
+                      {p.status === 'draft' && can('sales:prepare') && <button className="cursor-pointer text-muted-foreground hover:underline" onClick={() => act.mutate({ path: '/skip', body: { ids: [p.id] } })}>Set aside</button>}
+                      {(p.status === 'approved' || (p.status === 'skipped' && !p.duplicate_of)) && can('sales:approve') && <button className="cursor-pointer text-muted-foreground hover:underline" onClick={() => act.mutate({ path: '/reopen', body: { ids: [p.id] } })}>Reopen</button>}
+                    </td>
+                  </tr>
+                  {open === p.id && (
+                    <tr className="bg-muted/20"><td colSpan={10} className="space-y-2 px-3 py-2 text-xs">
+                      {[...p.problems, ...p.notes].map((x: string) => <div key={x} className="text-[oklch(0.45_0.1_70)]">{x}</div>)}
+                      {p.missing?.length > 0 && <div>Not in any uploaded sales report: {p.missing.join(', ')}. Upload that period's sales report first, or the receipt stays partly as an advance.</div>}
+                      <div className="grid gap-1 sm:grid-cols-2">
+                        <div><div className="font-medium">Orders ({p.orders.length})</div>
+                          {p.orders.slice(0, 30).map((o: any, i: number) => <div key={i} className="flex gap-2 tabular-nums"><span className="flex-1 truncate font-mono">{o.doc_no ?? o.order_id}</span><span>{money(o.value)}</span><span className="text-muted-foreground">net {money(o.net)}</span></div>)}
+                          {p.orders.length > 30 && <div className="text-muted-foreground">and {p.orders.length - 30} more</div>}</div>
+                        <div><div className="font-medium">Other lines</div>
+                          {p.others.map((o: any, i: number) => <div key={i} className="flex gap-2 tabular-nums"><span className="flex-1 truncate">{o.what}</span><span>{money(o.net)}</span></div>)}
+                          {!p.others.length && <div className="text-muted-foreground">none</div>}</div>
+                      </div>
+                    </td></tr>
+                  )}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      ) : (
+        <PostToZoho previewUrl={`/api/eco-settlements/${id}/zoho-preview`} postUrl={`/api/eco-settlements/${id}/zoho-post`} queryKey={['eco-zoho', id]}
+          canPost={can('sales:post')} onPosted={refresh}
+          intro={`Each approved payout is posted as: a customer payment into ${s.bank_name ?? 'the bank'} applied to its invoices; its credit notes applied to the invoices they reduce; a journal moving TCS and TDS to their receivable accounts; and a vendor payment of ${s.marketplace}'s charges from the same bank, set against its open bills. Post the invoices and credit notes from the sales batch first.`} />
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,539 @@
+"""Marketplace sales (Amazon, Flipkart, Myntra, or any channel through the common template): settings, reading the reports
+through column mappings, sales batches of invoices and credit notes, and settlements posted as receipts, credit-note
+applications, a TCS / TDS journal and a vendor payment for the marketplace's charges."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import httpx
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from app.core.audit import audit
+from app.core.config import get_settings
+from app.core.deps import Ctx, current_ctx, require
+from app.core.storage import scan_for_viruses, storage
+from app.models import (Customer, DepositAccount, EcoPayout, EcoSettlement, Job, LedgerAccount, Org, SalesBatch, SourceProfile, Upload,
+                        Vendor, ZohoPost)
+from app.sales import eco, eco_service as es
+from app.sales.eco_formats import MARKETPLACES, SALES_FIELDS, SETTLEMENT_FIELDS
+from app.sales.eco_read import EcoError, columns_of
+from app.sales.eco_template import TEMPLATE_NAME, build_template
+from app.zoho import client as zc
+from app.zoho import post as zp
+from app.zoho.connection import client_for
+
+router = APIRouter(prefix="/api", tags=["marketplace"])
+MOD = "sales"
+EXT = (".csv", ".xlsx", ".xlsm", ".txt", ".tsv")
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _org(ctx: Ctx, org_id: int, action: str = "view") -> Org:
+    o = ctx.db.get(Org, org_id)
+    if not o:
+        raise HTTPException(404, "Org not found")
+    require(ctx, o.client_id, MOD, action)
+    return o
+
+
+def _org_of_client(ctx: Ctx, client_id: int, org_id: int, action: str) -> Org:
+    require(ctx, client_id, MOD, action)
+    o = ctx.db.get(Org, org_id)
+    if not o or o.client_id != client_id:
+        raise HTTPException(400, "Org does not belong to this client")
+    return o
+
+
+def _kind(kind: str) -> str:
+    if kind not in ("sales", "settlement"):
+        raise HTTPException(400, "kind is sales or settlement")
+    return kind
+
+
+# ---- settings -----------------------------------------------------------------------------------
+@router.get("/orgs/{org_id}/eco-settings")
+def get_settings_(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    o = _org(ctx, org_id)
+    cfg = es.settings(ctx.db, o.id)
+    customers = {c.name: c for c in ctx.db.scalars(select(Customer).where(Customer.org_id == o.id, Customer.is_active))}
+    used = sorted(set(MARKETPLACES) | set((cfg.get("names") or {}).keys()) | set((cfg.get("vendors") or {}).keys()))
+    return {
+        "settings": cfg, "marketplaces": used, "modes": list(es.MODES),
+        "b2c": {m: {"name": es.b2c_name(cfg, m), "in_zoho": es.b2c_name(cfg, m) in customers} for m in used},
+        "vendors": [{"id": v.id, "name": v.name, "gstin": v.gstin} for v in ctx.db.scalars(
+            select(Vendor).where(Vendor.org_id == o.id, Vendor.is_active).order_by(Vendor.name))],
+        "accounts": [{"id": a.id, "name": a.name, "account_type": a.account_type} for a in ctx.db.scalars(
+            select(LedgerAccount).where(LedgerAccount.org_id == o.id, LedgerAccount.is_active).order_by(LedgerAccount.account_type, LedgerAccount.name))],
+        "banks": [{"id": d.id, "name": d.name} for d in ctx.db.scalars(
+            select(DepositAccount).where(DepositAccount.org_id == o.id, DepositAccount.is_active).order_by(DepositAccount.name))],
+    }
+
+
+class SettingsIn(BaseModel):
+    customer_mode: str = "marketplace"
+    common_name: str = "E-commerce B2C"
+    names: dict[str, str] = {}
+    vendors: dict[str, int | None] = {}
+    tcs_account_id: int | None = None
+    tds_account_id: int | None = None
+    apply_bills: bool = True
+
+
+@router.put("/orgs/{org_id}/eco-settings")
+def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx)):
+    o = _org(ctx, org_id, "approve")
+    if body.customer_mode not in es.MODES:
+        raise HTTPException(400, "Pick how marketplace sales are billed")
+    for vid in body.vendors.values():
+        if vid is not None:
+            v = ctx.db.get(Vendor, vid)
+            if not v or v.org_id != o.id:
+                raise HTTPException(400, "Pick the vendor from this company's vendor list")
+    for aid in (body.tcs_account_id, body.tds_account_id):
+        if aid is not None:
+            a = ctx.db.get(LedgerAccount, aid)
+            if not a or a.org_id != o.id:
+                raise HTTPException(400, "Pick the account from this company's Chart of Accounts")
+    before = es.settings(ctx.db, o.id)
+    cfg = body.model_dump()
+    cfg["names"] = {k.strip(): v.strip()[:200] for k, v in body.names.items() if k.strip() and v.strip()}
+    cfg["vendors"] = {k: v for k, v in body.vendors.items() if v}
+    cfg["common_name"] = body.common_name.strip()[:200] or "E-commerce B2C"
+    out = es.save_settings(ctx.db, o, cfg)
+    audit(ctx.db, ctx.user, "eco.settings", "org", o.id, client_id=o.client_id, org_id=o.id,
+          before={k: before.get(k) for k in cfg}, after={k: out.get(k) for k in cfg})
+    return get_settings_(org_id, ctx)
+
+
+# ---- files and formats ---------------------------------------------------------------------------
+def _uploads(ctx: Ctx, client_id: int, ids: list[int]) -> list[Path]:
+    if not ids:
+        raise HTTPException(400, "Upload the report first")
+    out = []
+    for i in ids:
+        u = ctx.db.get(Upload, i)
+        if not u or u.client_id != client_id:
+            raise HTTPException(404, "Upload not found")
+        out.append(storage.path(u.storage_key))
+    return out
+
+
+def _formats_out(ctx: Ctx, client_id: int, kind: str) -> list[dict]:
+    return [{"key": k, "name": f.get("name") or k, "marketplace": f.get("marketplace"), "saved": k.startswith("profile:")}
+            for k, f in es.all_formats(ctx.db, client_id, kind).items()]
+
+
+def _summary(kind: str, paths: list[Path], fmt: dict) -> dict:
+    if kind == "sales":
+        docs, info = eco.read_sales(paths, fmt)
+        inv = [d for d in docs if d.doc_type == "invoice"]
+        cns = [d for d in docs if d.doc_type == "credit_note"]
+        return {"invoices": len(inv), "credit_notes": len(cns), "debit_notes": sum(d.doc_type == "debit_note" for d in docs),
+                "invoice_total": str(sum((d.total for d in inv), eco.ZERO)), "credit_total": str(sum((d.total for d in cns), eco.ZERO)),
+                "tcs": str(sum((d.tcs for d in docs), eco.ZERO)), "tds": str(sum((d.tds for d in docs), eco.ZERO)),
+                "warnings": sum(len(d.warnings) for d in docs), "info": info,
+                "sample": [{"type": d.doc_type, "no": d.no, "date": d.date.isoformat() if d.date else None, "original": d.original_no,
+                            "state": d.state, "taxable": str(d.taxable), "tax": str(d.tax), "total": str(d.total)} for d in docs[:8]]}
+    pays, info = eco.read_settlement(paths, fmt)
+    good = [p for p in pays if not p.problems]
+    return {"payouts": len(pays), "bank": str(sum((p.bank for p in good), eco.ZERO)), "sales": str(sum((p.sales for p in good), eco.ZERO)),
+            "refunds": str(sum((p.refunds for p in good), eco.ZERO)), "tcs": str(sum((p.tcs for p in good), eco.ZERO)),
+            "tds": str(sum((p.tds for p in good), eco.ZERO)), "charges": str(sum((p.charges for p in good), eco.ZERO)),
+            "with_problems": len(pays) - len(good), "info": {k: (len(v) if isinstance(v, list) else v) for k, v in info.items()},
+            "sample": [{"ref": p.ref, "date": p.date.isoformat() if p.date else None, "bank": str(p.bank), "sales": str(p.sales),
+                        "charges": str(p.charges)} for p in pays[:8]]}
+
+
+@router.post("/clients/{client_id}/eco/inspect")
+async def inspect(client_id: int, org_id: int = Form(...), kind: str = Form("sales"), files: list[UploadFile] = File(...),
+                  ctx: Ctx = Depends(current_ctx)):
+    """Keep the files and say which format reads them (the client's own mappings first). When none does, the columns of
+    each table are returned for the Map columns screen."""
+    _org_of_client(ctx, client_id, org_id, "prepare")
+    _kind(kind)
+    limit = get_settings().max_upload_mb * 1024 * 1024
+    ids, paths = [], []
+    for f in files:
+        data = await f.read()
+        name = Path(f.filename or "report.csv").name
+        if Path(name).suffix.lower() not in EXT:
+            raise HTTPException(400, f"{name}: upload the report as Excel (.xlsx) or CSV")
+        if len(data) > limit:
+            raise HTTPException(413, f"{name} is larger than {get_settings().max_upload_mb} MB")
+        key, sha = storage.save(ctx.user.firm_id or 0, name, data)
+        u = Upload(firm_id=ctx.user.firm_id, client_id=client_id, filename=name, storage_key=key, sha256=sha, size=len(data),
+                   scan_status=scan_for_viruses(data), uploaded_by=ctx.user.id)
+        ctx.db.add(u)
+        ctx.db.flush()
+        ids.append(u.id)
+        paths.append(storage.path(key))
+    try:
+        formats = es.all_formats(ctx.db, client_id, kind)
+        key = eco.detect(paths, formats)
+    except EcoError as e:
+        raise HTTPException(400, str(e)) from e
+    out = {"upload_ids": ids, "files": [Path(p).name for p in paths], "formats": _formats_out(ctx, client_id, kind),
+           "format_key": key, "fields": SALES_FIELDS if kind == "sales" else SETTLEMENT_FIELDS}
+    if key:
+        fmt = formats[key]
+        out.update(format_name=fmt.get("name"), marketplace=fmt.get("marketplace"))
+        try:
+            out["summary"] = _summary(kind, paths, fmt)
+        except EcoError as e:
+            out.update(format_key=None, error=str(e), missing=e.missing)
+    if not out.get("format_key"):
+        out["tables"] = columns_of(paths)
+        out.setdefault("error", "None of the known formats reads this file. Map its columns once; the mapping is kept for next time.")
+    return out
+
+
+@router.get("/clients/{client_id}/eco/formats")
+def list_formats(client_id: int, kind: str = "sales", ctx: Ctx = Depends(current_ctx)):
+    require(ctx, client_id, MOD, "view")
+    return _formats_out(ctx, client_id, _kind(kind))
+
+
+@router.get("/clients/{client_id}/eco/formats/{key}")
+def get_format(client_id: int, key: str, kind: str = "sales", ctx: Ctx = Depends(current_ctx)):
+    require(ctx, client_id, MOD, "view")
+    try:
+        return es.get_format(ctx.db, client_id, _kind(kind), key)
+    except EcoError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+class TryIn(BaseModel):
+    kind: str = "sales"
+    upload_ids: list[int]
+    format_key: str | None = None
+    config: dict | None = None  # a mapping being made on the Map columns screen
+
+
+def _fmt(ctx: Ctx, client_id: int, body: TryIn) -> dict:
+    if body.config:
+        parts = body.config.get("parts")
+        if not isinstance(parts, list) or not parts:
+            raise HTTPException(400, "The mapping has no tables")
+        return body.config
+    if not body.format_key:
+        raise HTTPException(400, "Pick the format")
+    try:
+        return es.get_format(ctx.db, client_id, body.kind, body.format_key)
+    except EcoError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.post("/clients/{client_id}/eco/preview")
+def preview(client_id: int, body: TryIn, ctx: Ctx = Depends(current_ctx)):
+    require(ctx, client_id, MOD, "prepare")
+    _kind(body.kind)
+    paths = _uploads(ctx, client_id, body.upload_ids)
+    try:
+        return _summary(body.kind, paths, _fmt(ctx, client_id, body))
+    except EcoError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+class FormatIn(TryIn):
+    name: str
+    marketplace: str
+    profile_id: int | None = None
+
+
+@router.post("/clients/{client_id}/eco/formats")
+def save_format(client_id: int, body: FormatIn, ctx: Ctx = Depends(current_ctx)):
+    """A client's own mapping, checked on the uploaded file before it is kept. Tried before the built-in ones."""
+    require(ctx, client_id, MOD, "prepare")
+    _kind(body.kind)
+    name, mp = body.name.strip()[:200], body.marketplace.strip()[:30]
+    if not name or not mp:
+        raise HTTPException(400, "Name the format and the marketplace")
+    cfg = {**_fmt(ctx, client_id, body), "marketplace": mp}
+    cfg.pop("name", None)
+    try:
+        summary = _summary(body.kind, _uploads(ctx, client_id, body.upload_ids), cfg)
+    except EcoError as e:
+        raise HTTPException(400, str(e)) from e
+    kind = es.KINDS[body.kind]
+    if body.profile_id:
+        p = ctx.db.get(SourceProfile, body.profile_id)
+        if not p or p.client_id != client_id or p.kind != kind:
+            raise HTTPException(404, "Format not found")
+        before = {"name": p.name, "config": p.config}
+        p.name, p.config = name, cfg
+        audit(ctx.db, ctx.user, "profile.update", "source_profile", p.id, client_id=client_id, before=before, after={"name": name, "config": cfg})
+    else:
+        p = SourceProfile(firm_id=ctx.user.firm_id, client_id=client_id, key=f"eco_{body.kind}_{mp}".lower().replace(" ", "_")[:80],
+                          name=name, kind=kind, config=cfg)
+        ctx.db.add(p)
+        ctx.db.flush()
+        audit(ctx.db, ctx.user, "profile.create", "source_profile", p.id, client_id=client_id, after={"name": name, "kind": kind, "config": cfg})
+    return {"key": f"profile:{p.id}", "summary": summary}
+
+
+@router.get("/eco-template")
+def template(ctx: Ctx = Depends(current_ctx)):
+    return Response(build_template(), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{TEMPLATE_NAME}"'})
+
+
+# ---- sales batch ------------------------------------------------------------------------------------
+class SalesIn(BaseModel):
+    org_id: int
+    upload_ids: list[int]
+    format_key: str
+    name: str = ""
+    marketplace: str | None = None
+
+
+@router.post("/clients/{client_id}/eco/sales-batches")
+def create_sales(client_id: int, body: SalesIn, ctx: Ctx = Depends(current_ctx)):
+    from app.api.sales import _batch_out, _new_job, _start
+
+    o = _org_of_client(ctx, client_id, body.org_id, "prepare")
+    paths = _uploads(ctx, client_id, body.upload_ids)
+    try:
+        fmt = es.get_format(ctx.db, client_id, "sales", body.format_key)
+        eco.read_sales(paths, fmt)  # refuse now, not in the background, if the mapping doesn't read the file
+    except EcoError as e:
+        raise HTTPException(400, str(e)) from e
+    mp = (body.marketplace or fmt.get("marketplace") or "Marketplace").strip()[:30]
+    job = _new_job(ctx, client_id)
+    names = [ctx.db.get(Upload, i).filename for i in body.upload_ids]
+    b = SalesBatch(firm_id=ctx.user.firm_id, client_id=client_id, org_id=o.id, name=body.name.strip() or f"{mp} sales {date.today():%d %b %Y}",
+                   status="running", source="eco", source_upload_id=body.upload_ids[0], job_id=job.id, created_by=ctx.user.id,
+                   stats={"uploads": body.upload_ids, "files": names, "format": body.format_key, "format_name": fmt.get("name"),
+                          "marketplace": mp})
+    ctx.db.add(b)
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "sales.create", "sales_batch", b.id, client_id=client_id, org_id=o.id,
+          after={"name": b.name, "source": "eco", "marketplace": mp, "files": names, "format": fmt.get("name")})
+    return _start(ctx, b, job)
+
+
+# ---- settlements --------------------------------------------------------------------------------------
+def _settlement(ctx: Ctx, sid: int, action: str = "view") -> EcoSettlement:
+    s = ctx.db.get(EcoSettlement, sid)
+    if not s:
+        raise HTTPException(404, "Settlement not found")
+    require(ctx, s.client_id, MOD, action)
+    return s
+
+
+def _s_out(ctx: Ctx, s: EcoSettlement) -> dict:
+    bank = ctx.db.get(DepositAccount, s.bank_account_id) if s.bank_account_id else None
+    org = ctx.db.get(Org, s.org_id)
+    return {"id": s.id, "name": s.name, "client_id": s.client_id, "org_id": s.org_id, "org_name": org.name if org else None,
+            "marketplace": s.marketplace, "format_key": s.format_key, "bank_account_id": s.bank_account_id,
+            "bank_name": bank.name if bank else None, "stats": s.stats or {}, "created_at": s.created_at.isoformat()}
+
+
+def _p_out(ctx: Ctx, s: EcoSettlement, p: EcoPayout, links: dict | None = None) -> dict:
+    return {"id": p.id, "ref": p.ref, "date": p.date.isoformat() if p.date else None, "bank": str(p.bank), "sales": str(p.sales),
+            "refunds": str(p.refunds), "tcs": str(p.tcs), "tds": str(p.tds), "charges": str(p.charges), "orders": p.orders or [],
+            "others": p.others or [], "status": p.status, "duplicate_of": p.duplicate_of, "notes": p.problems or [],
+            "problems": es.payout_problems(ctx.db, s, p) if p.status == "draft" else [], **((links or {}).get(p.id) or {})}
+
+
+class SettlementIn(BaseModel):
+    org_id: int
+    upload_ids: list[int]
+    format_key: str
+    name: str = ""
+    bank_account_id: int | None = None
+    marketplace: str | None = None
+
+
+@router.post("/clients/{client_id}/eco/settlements")
+def create_settlement(client_id: int, body: SettlementIn, ctx: Ctx = Depends(current_ctx)):
+    o = _org_of_client(ctx, client_id, body.org_id, "prepare")
+    paths = _uploads(ctx, client_id, body.upload_ids)
+    if body.bank_account_id:
+        d = ctx.db.get(DepositAccount, body.bank_account_id)
+        if not d or d.org_id != o.id:
+            raise HTTPException(400, "Pick the bank account from this company's list")
+    try:
+        fmt = es.get_format(ctx.db, client_id, "settlement", body.format_key)
+        pays, info = eco.read_settlement(paths, fmt)
+    except EcoError as e:
+        raise HTTPException(400, str(e)) from e
+    mp = (body.marketplace or fmt.get("marketplace") or "Marketplace").strip()[:30]
+    names = [ctx.db.get(Upload, i).filename for i in body.upload_ids]
+    s = EcoSettlement(firm_id=ctx.user.firm_id, client_id=client_id, org_id=o.id, marketplace=mp, format_key=body.format_key,
+                      name=body.name.strip()[:200] or f"{mp} settlement {date.today():%d %b %Y}", bank_account_id=body.bank_account_id,
+                      upload_ids=body.upload_ids, created_by=ctx.user.id,
+                      stats={"files": names, "format_name": fmt.get("name"), "read": {k: v for k, v in info.items() if k != "not_paid_out"},
+                             "not_paid_out": (info.get("not_paid_out") or [])[:200]})
+    ctx.db.add(s)
+    ctx.db.flush()
+    es.store_payouts(ctx.db, s, pays)
+    es.settlement_stats(ctx.db, s)
+    audit(ctx.db, ctx.user, "eco_settlement.create", "eco_settlement", s.id, client_id=client_id, org_id=o.id,
+          after={"name": s.name, "marketplace": mp, "files": names, "payouts": len(pays)})
+    return _s_out(ctx, s)
+
+
+@router.get("/clients/{client_id}/eco/settlements")
+def list_settlements(client_id: int, ctx: Ctx = Depends(current_ctx)):
+    require(ctx, client_id, MOD, "view")
+    return [_s_out(ctx, s) for s in ctx.db.scalars(select(EcoSettlement).where(EcoSettlement.client_id == client_id).order_by(EcoSettlement.id.desc()))]
+
+
+@router.get("/eco-settlements/{sid}")
+def get_settlement(sid: int, ctx: Ctx = Depends(current_ctx)):
+    s = _settlement(ctx, sid)
+    rows = ctx.db.scalars(select(EcoPayout).where(EcoPayout.settlement_id == s.id).order_by(EcoPayout.date, EcoPayout.id)).all()
+    links = es.payout_links(ctx.db, s, rows)
+    cfg = es.settings(ctx.db, s.org_id)
+    banks = [{"id": d.id, "name": d.name} for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == s.org_id,
+                                                                                            DepositAccount.is_active).order_by(DepositAccount.name))]
+    return {"settlement": _s_out(ctx, s), "payouts": [_p_out(ctx, s, p, links) for p in rows], "banks": banks,
+            "settings": {"b2c": es.b2c_name(cfg, s.marketplace), "vendor_id": (cfg.get("vendors") or {}).get(s.marketplace),
+                         "tcs_account_id": cfg.get("tcs_account_id"), "tds_account_id": cfg.get("tds_account_id")}}
+
+
+class BankIn(BaseModel):
+    bank_account_id: int | None
+
+
+@router.put("/eco-settlements/{sid}")
+def set_bank(sid: int, body: BankIn, ctx: Ctx = Depends(current_ctx)):
+    s = _settlement(ctx, sid, "prepare")
+    if body.bank_account_id:
+        d = ctx.db.get(DepositAccount, body.bank_account_id)
+        if not d or d.org_id != s.org_id:
+            raise HTTPException(400, "Pick the bank account from this company's list")
+    if ctx.db.scalar(select(ZohoPost.id).join(EcoPayout, EcoPayout.id == ZohoPost.entity_id).where(
+            ZohoPost.entity_type == "eco_payout", EcoPayout.settlement_id == s.id, ZohoPost.status.in_(("posting", "posted"))).limit(1)):
+        raise HTTPException(409, "Some payouts are already in Zoho, so the bank account can no longer change")
+    before = s.bank_account_id
+    s.bank_account_id = body.bank_account_id
+    audit(ctx.db, ctx.user, "eco_settlement.bank", "eco_settlement", s.id, client_id=s.client_id, org_id=s.org_id,
+          before={"bank_account_id": before}, after={"bank_account_id": s.bank_account_id})
+    return _s_out(ctx, s)
+
+
+class IdsIn(BaseModel):
+    ids: list[int] = []
+
+
+def _pick(ctx: Ctx, s: EcoSettlement, ids: list[int], statuses: tuple) -> list[EcoPayout]:
+    q = select(EcoPayout).where(EcoPayout.settlement_id == s.id, EcoPayout.status.in_(statuses)).order_by(EcoPayout.id)
+    if ids:
+        q = q.where(EcoPayout.id.in_(ids))
+    return list(ctx.db.scalars(q))
+
+
+@router.post("/eco-settlements/{sid}/approve")
+def approve(sid: int, body: IdsIn, ctx: Ctx = Depends(current_ctx)):
+    s = _settlement(ctx, sid, "approve")
+    n = left = 0
+    for p in _pick(ctx, s, body.ids, ("draft",)):
+        if es.payout_problems(ctx.db, s, p):
+            left += 1
+            continue
+        p.status, p.approved_by, p.approved_at = "approved", ctx.user.id, es_now()
+        n += 1
+    audit(ctx.db, ctx.user, "eco_settlement.approve", "eco_settlement", s.id, client_id=s.client_id, org_id=s.org_id,
+          after={"approved": n, "ids": body.ids[:200]})
+    es.settlement_stats(ctx.db, s)
+    return {"approved": n, "need_fixing": left}
+
+
+def es_now():
+    from app.sales.service import now
+
+    return now()
+
+
+@router.post("/eco-settlements/{sid}/skip")
+def skip(sid: int, body: IdsIn, ctx: Ctx = Depends(current_ctx)):
+    s = _settlement(ctx, sid, "prepare")
+    rows = _pick(ctx, s, body.ids, ("draft", "approved"))
+    for p in rows:
+        p.status = "skipped"
+    audit(ctx.db, ctx.user, "eco_settlement.skip", "eco_settlement", s.id, client_id=s.client_id, org_id=s.org_id,
+          after={"skipped": [p.ref for p in rows][:200]})
+    es.settlement_stats(ctx.db, s)
+    return {"skipped": len(rows)}
+
+
+@router.post("/eco-settlements/{sid}/reopen")
+def reopen(sid: int, body: IdsIn, ctx: Ctx = Depends(current_ctx)):
+    s = _settlement(ctx, sid, "approve")
+    rows = [p for p in _pick(ctx, s, body.ids, ("approved", "skipped")) if not p.duplicate_of]
+    for p in rows:
+        p.status, p.approved_by, p.approved_at = "draft", None, None
+    es.settlement_stats(ctx.db, s)
+    return {"reopened": len(rows)}
+
+
+@router.delete("/eco-settlements/{sid}")
+def delete_settlement(sid: int, ctx: Ctx = Depends(current_ctx)):
+    s = _settlement(ctx, sid, "prepare")
+    if ctx.db.scalar(select(ZohoPost.id).join(EcoPayout, EcoPayout.id == ZohoPost.entity_id).where(
+            ZohoPost.entity_type == "eco_payout", EcoPayout.settlement_id == s.id, ZohoPost.status.in_(("posting", "posted"))).limit(1)):
+        raise HTTPException(409, "Some payouts are already in Zoho, so this settlement is kept")
+    audit(ctx.db, ctx.user, "eco_settlement.delete", "eco_settlement", s.id, client_id=s.client_id, org_id=s.org_id,
+          before={"name": s.name, "marketplace": s.marketplace, "stats": s.stats})
+    ctx.db.delete(s)
+    return {"ok": True}
+
+
+def _plan(ctx: Ctx, s: EcoSettlement, z) -> list:
+    rows = _pick(ctx, s, [], ("approved", "posted"))
+    live = es.live_state(ctx.db, z, s) if z is not None and rows else None
+    return es.payout_plan(ctx.db, s, rows, live)
+
+
+@router.get("/eco-settlements/{sid}/zoho-preview")
+def zoho_preview(sid: int, ctx: Ctx = Depends(current_ctx)):
+    from app.api.sales import _zerr
+
+    s = _settlement(ctx, sid)
+    try:
+        z = client_for(ctx.db, s.org_id)
+        items = _plan(ctx, s, z)
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        return {"items": [], "ready": 0, "posted": 0, "error": str(_zerr(e).detail)}
+    return {"items": [i.out() for i in items], "ready": sum(1 for i in items if not i.problem and not i.done),
+            "posted": sum(1 for i in items if i.done)}
+
+
+class PostIn(BaseModel):
+    refs: list[str]
+
+
+@router.post("/eco-settlements/{sid}/zoho-post")
+def zoho_post(sid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
+    from app.api.sales import _scope_check, _zerr
+
+    s = _settlement(ctx, sid, "post")
+    if not body.refs:
+        raise HTTPException(400, "Choose what to post")
+    for label, what in (("apply credit notes to invoices", "applying credit notes"), ("create journals", "journals for TCS and TDS")):
+        _scope_check(ctx, s.org_id, label, what)
+    try:
+        z = client_for(ctx.db, s.org_id)
+        items = _plan(ctx, s, z)
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    want = set(body.refs)
+    # receipts first, then the credit notes they leave room for, then the journal and the charges
+    order = {"payment": 0, "cn": 1, "journal": 2, "vendorpayment": 3}
+    items = sorted([i for i in items if i.ref in want], key=lambda i: (i.entity_id, order.get(i.action.split(":")[0], 9)))
+    results = zp.execute(ctx.db, z, items, user=ctx.user, client_id=s.client_id, org_id=s.org_id, firm_id=s.firm_id,
+                         platform=ctx.is_platform_admin, on_posted=lambda it, zid: None)
+    # a payout is posted once every entry it needs is in Zoho
+    after = {i.ref: i for i in _plan(ctx, s, z)}
+    for p in _pick(ctx, s, [], ("approved",)):
+        mine = [i for i in after.values() if i.entity_id == p.id]
+        if mine and all(i.done for i in mine):
+            p.status = "posted"
+    es.settlement_stats(ctx.db, s)
+    return {"results": results, "posted": sum(1 for r in results if r["result"] == "posted"),
+            "failed": sum(1 for r in results if r["result"] in ("failed", "unknown"))}

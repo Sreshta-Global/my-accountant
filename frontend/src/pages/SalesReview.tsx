@@ -137,6 +137,8 @@ function InvoiceList({ invs, sel, onSel, data }: { invs: SalesInvoiceT[]; sel: n
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">{b.invoice_no ?? b.filename}</span>
+            {b.doc_type === 'credit_note' && <Badge tone="medium">credit note</Badge>}
+            {b.doc_type === 'debit_note' && <Badge tone="neutral">debit note</Badge>}
             {b.kind && <span>{b.kind}</span>}
             {b.status === 'draft' ? (b.problems.length ? <Badge tone="medium">{b.problems.length} to fix</Badge> : <Badge tone="high">ready</Badge>)
               : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? 'in Zoho' : b.status}</Badge>}
@@ -297,7 +299,39 @@ function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: str
 }
 
 function Preview({ inv }: { inv: SalesInvoiceT }) {
+  if (inv.source === 'eco') return <EcoDetails inv={inv} />
   return inv.has_file ? <FilePreview inv={inv} /> : <Gstr1Details inv={inv} />
+}
+
+function EcoDetails({ inv }: { inv: SalesInvoiceT }) {
+  const ex = inv.extracted ?? {}
+  const row = (k: string, v: any) => <div className="flex gap-2 border-b border-border py-1 last:border-0"><span className="w-36 shrink-0 text-muted-foreground">{k}</span><span className="min-w-0 flex-1">{v ?? '—'}</span></div>
+  const z = ex.in_zoho
+  const cn = inv.doc_type === 'credit_note'
+  return (
+    <Card className="flex min-h-[40vh] flex-col overflow-hidden">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <span className="min-w-0 flex-1 truncate font-medium">From the {inv.marketplace ?? 'marketplace'} report{ex.sheet ? ` · ${ex.sheet}` : ''}</span>
+        <Badge tone={cn ? 'medium' : 'info'}>{cn ? 'Credit note' : inv.doc_type === 'debit_note' ? 'Debit note' : 'Invoice'}</Badge>
+      </div>
+      <div className="space-y-3 p-3 text-xs">
+        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Zoho already has this invoice: {z.invoice_number} for {z.customer ?? 'the customer'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
+        {inv.doc_type === 'debit_note' && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Debit notes are listed but not posted from here: enter it in Zoho.</div>}
+        <div>
+          {row(cn ? 'Credit note' : 'Invoice', `${inv.invoice_no ?? ''}${inv.invoice_date ? ` · ${inv.invoice_date}` : ''}`)}
+          {cn && row('Against invoice', inv.ref_invoice_no)}
+          {row('Order IDs', (ex.order_ids ?? []).slice(0, 6).join(', ') + ((ex.order_ids ?? []).length > 6 ? ` and ${(ex.order_ids ?? []).length - 6} more` : ''))}
+          {row('Buyer', ex.buyer ? `${ex.buyer} · ${inv.customer_gstin}` : inv.customer_gstin ? inv.customer_gstin : 'Consumer (B2C)')}
+          {row('Place of supply', inv.place_of_supply)}
+          {row('HSN', (ex.hsn ?? []).join(', '))}
+          {row('Taxable · tax', `${money(ex.taxable)} · ${money(ex.tax)}`)}
+          {row('Value', money(inv.total))}
+          {(Number(ex.tcs) !== 0 || Number(ex.tds) !== 0) && row('TCS · TDS', `${money(ex.tcs)} · ${money(ex.tds)} (booked when the payout is posted)`)}
+          {row('Report rows', ex.rows)}
+        </div>
+      </div>
+    </Card>
+  )
 }
 
 function Gstr1Details({ inv }: { inv: SalesInvoiceT }) {

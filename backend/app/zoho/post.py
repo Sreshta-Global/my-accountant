@@ -281,13 +281,17 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
     customers = {c.id: c for c in db.scalars(select(Customer).where(Customer.org_id == org_id))}
     for inv in invs:
         c = customers.get(inv.customer_id)
-        it = Item(f"invoice:{inv.id}", "sales_invoice", inv.id, "invoice", f"{inv.invoice_no or inv.filename} · {c.name if c else '?'}",
-                  inv.total or Decimal(0))
+        doc = getattr(inv, "doc_type", None) or "invoice"
+        what = {"credit_note": "Credit note ", "debit_note": "Debit note "}.get(doc, "")
+        it = Item(f"invoice:{inv.id}", "sales_invoice", inv.id, "creditnote" if doc == "credit_note" else "invoice",
+                  f"{what}{inv.invoice_no or inv.filename} · {c.name if c else '?'}", inv.total or Decimal(0))
         it.done = _existing(db, "sales_invoice", inv.id)
         it.last_error = None if it.done else _last_error(db, "sales_invoice", inv.id)
         acc = accounts.get(inv.account_id)
         if inv.status not in ("approved", "posted"):
             it.problem = "Approve it first"
+        elif doc == "debit_note":
+            it.problem = "Debit notes aren't posted from here; enter it in Zoho"
         elif not c or not c.external_contact_id:
             it.problem = "The customer has no Zoho id; run Sync from Zoho"
         elif not acc or not acc.external_account_id:
@@ -309,7 +313,7 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
                 if not tid:
                     it.problem = f"No Zoho tax found for {'IGST' if inv.inter_state else 'GST'} {rate}% (Settings › Taxes)"
                     break
-            line = {"account_id": acc.external_account_id, "name": f"Invoice {inv.invoice_no}"[:100],
+            line = {"account_id": acc.external_account_id, "name": f"{what or 'Invoice '}{inv.invoice_no}"[:100],
                     "description": f"{acc.name} · {inv.customer_name or c.name}"[:200], "rate": float(Decimal(ln["taxable"])), "quantity": 1}
             if tid:
                 line["tax_id"] = tid
@@ -318,11 +322,21 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
             lines.append(line)
         if it.problem:
             continue
-        it.path = "/invoices"
         it.params = {"ignore_auto_number_generation": "true"}
-        it.body = {"customer_id": c.external_contact_id, "invoice_number": inv.invoice_no, "date": inv.invoice_date.isoformat(),
+        it.body = {"customer_id": c.external_contact_id, "date": inv.invoice_date.isoformat(),
                    "place_of_supply": STATES[inv.place_of_supply], "is_inclusive_tax": False, "line_items": lines,
                    "adjustment": _f(inv.adjustment or 0), "adjustment_description": "Round off", "notes": inv.notes or ""}
+        if doc == "credit_note":
+            it.path = "/creditnotes"
+            it.body["creditnote_number"] = inv.invoice_no
+            it.body["reference_number"] = (getattr(inv, "ref_invoice_no", None) or "")[:50]
+            if inv.ref_invoice_no:
+                it.body["notes"] = (f"Against invoice {inv.ref_invoice_no}. " + (inv.notes or "")).strip()
+            continue
+        it.path = "/invoices"
+        it.body["invoice_number"] = inv.invoice_no
+        if getattr(inv, "order_id", None):
+            it.body["reference_number"] = inv.order_id[:50]
         if inv.due_date:
             it.body["due_date"] = inv.due_date.isoformat()
         if (inv.extracted or {}).get("reverse_charge"):
@@ -344,7 +358,8 @@ def plain_error(msg: str, it) -> str:
 
 def _zoho_id(d: dict) -> str | None:
     for k, idk in (("customerpayment", "payment_id"), ("vendorpayment", "payment_id"), ("expense", "expense_id"),
-                   ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id"), ("invoice", "invoice_id")):
+                   ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id"), ("invoice", "invoice_id"),
+                   ("creditnote", "creditnote_id"), ("journal", "journal_id")):
         if isinstance(d.get(k), dict) and d[k].get(idk):
             return str(d[k][idk])
     return None

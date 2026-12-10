@@ -1,0 +1,468 @@
+"""Marketplace sales and settlements in the app: settings, reading into a sales batch, payouts, and the Zoho entries.
+
+Billing (asked once per org, Sales › Marketplaces):
+  marketplace   one B2C customer per marketplace ("Amazon B2C")              the default
+  common        one B2C customer for every marketplace ("E-commerce B2C")
+  individual    the buyer's name where the report gives a real one; else the marketplace's B2C customer
+A sale with a buyer GSTIN (Amazon Business, Flipkart's Business GST Number) is B2B: it goes to that buyer's own customer.
+
+Each payout is posted as (all against the bank account picked for the settlement):
+  1. customer payment(s): the sale value less refunds, applied to the payout's invoices
+  2. the refunds' credit notes applied to what is still open on those invoices
+  3. one journal: TCS receivable and TDS receivable debited, the bank credited
+  4. a vendor payment to the marketplace for its charges, applied to its open bills (its fee invoices), or left open
+so the bank in Zoho moves by exactly the amount that reached the bank.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.bills.extract import money
+from app.bills.service import norm_no
+from app.core.storage import storage
+from app.models import (Customer, DepositAccount, EcoPayout, EcoSettings, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice,
+                        SourceProfile, Upload, Vendor, ZohoPost)
+from app.sales import eco
+from app.sales.eco_formats import MARKETPLACES, SALES_FORMATS, SETTLEMENT_FORMATS, preset
+from app.sales.eco_read import EcoError
+from app.sales.service import TOLERANCE, computed, in_zoho_check, kind_of, mark_duplicates, own_state, stats, suggest_all
+
+ZERO = Decimal(0)
+KINDS = {"sales": "eco_sales", "settlement": "eco_settlement"}
+MODES = ("marketplace", "common", "individual")
+
+
+# ---- settings ------------------------------------------------------------------------------------
+def settings(db: Session, org_id: int) -> dict:
+    row = db.scalar(select(EcoSettings).where(EcoSettings.org_id == org_id))
+    cfg = dict(row.config or {}) if row else {}
+    cfg.setdefault("customer_mode", "marketplace")
+    cfg.setdefault("common_name", "E-commerce B2C")
+    names = {m: f"{m} B2C" for m in MARKETPLACES}
+    names.update(cfg.get("names") or {})
+    cfg["names"] = names
+    cfg.setdefault("vendors", {})
+    cfg.setdefault("tcs_account_id", None)
+    cfg.setdefault("tds_account_id", None)
+    cfg.setdefault("apply_bills", True)
+    cfg["configured"] = row is not None
+    return cfg
+
+
+def save_settings(db: Session, org: Org, cfg: dict) -> dict:
+    row = db.scalar(select(EcoSettings).where(EcoSettings.org_id == org.id))
+    if row is None:
+        row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
+        db.add(row)
+    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "apply_bills")}
+    row.config = keep
+    db.flush()
+    return settings(db, org.id)
+
+
+def b2c_name(cfg: dict, marketplace: str) -> str:
+    if cfg["customer_mode"] == "common":
+        return cfg.get("common_name") or "E-commerce B2C"
+    return (cfg.get("names") or {}).get(marketplace) or f"{marketplace} B2C"
+
+
+def real_name(s: str | None) -> bool:
+    """A person's or firm's name, not a code (Myntra gives a scrambled id)."""
+    return bool(s) and bool(re.fullmatch(r"[A-Za-z][A-Za-z .&'()-]{2,80}", s.strip())) and " " in s.strip()
+
+
+# ---- formats -----------------------------------------------------------------------------------
+def saved_formats(db: Session, client_id: int, kind: str) -> dict[str, dict]:
+    out = {}
+    for p in db.scalars(select(SourceProfile).where(SourceProfile.client_id == client_id, SourceProfile.kind == KINDS[kind])
+                        .order_by(SourceProfile.id.desc())):
+        out[f"profile:{p.id}"] = {**p.config, "name": p.name}
+    return out
+
+
+def all_formats(db: Session, client_id: int, kind: str) -> dict[str, dict]:
+    return {**saved_formats(db, client_id, kind), **(SALES_FORMATS if kind == "sales" else SETTLEMENT_FORMATS)}
+
+
+def get_format(db: Session, client_id: int, kind: str, key: str) -> dict:
+    if key.startswith("profile:"):
+        p = db.get(SourceProfile, int(key.split(":", 1)[1]))
+        if not p or p.client_id != client_id or p.kind != KINDS[kind]:
+            raise EcoError("That saved format isn't this client's")
+        return {**p.config, "name": p.name}
+    if key not in (SALES_FORMATS if kind == "sales" else SETTLEMENT_FORMATS):
+        raise EcoError("Unknown format")
+    return preset(kind, key)
+
+
+def paths_of(db: Session, upload_ids: list[int]) -> list[Path]:
+    return [storage.path(db.get(Upload, u).storage_key) for u in upload_ids]
+
+
+# ---- sales batch -----------------------------------------------------------------------------------
+def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
+    st = b.stats or {}
+    paths = paths_of(db, st["uploads"])
+    fmt = get_format(db, b.client_id, "sales", st["format"])
+    mp = st.get("marketplace") or fmt.get("marketplace") or "Marketplace"
+    progress(10, f"Reading the {mp} report")
+    docs, info = eco.read_sales(paths, fmt)
+    cfg = settings(db, b.org_id)
+    b.stats = {**st, "read": info, "customer_mode": cfg["customer_mode"]}
+    made = []
+    for d in docs:
+        inv = SalesInvoice(firm_id=b.firm_id, client_id=b.client_id, org_id=b.org_id, batch_id=b.id, source="eco",
+                           filename=f"{mp} {d.no}"[:300], read_method="eco", read_quality="good", invoice_no=d.no, invoice_date=d.date,
+                           place_of_supply=d.state, lines=[{"taxable": money(t), "rate": r} for r, t in d.lines.items()],
+                           cess=d.cess, adjustment=ZERO, total=d.total, doc_type=d.doc_type, ref_invoice_no=d.original_no,
+                           order_id=(d.order_ids[0] if d.order_ids else None), marketplace=mp, warnings=list(d.warnings))
+        if d.buyer_gstin:
+            inv.customer_gstin, inv.customer_name = d.buyer_gstin, d.customer_name
+        elif (cfg["customer_mode"] == "individual" and real_name(d.customer_name)) or (fmt.get("own_customers") and d.customer_name):
+            inv.customer_name = d.customer_name
+        else:
+            inv.customer_name = b2c_name(cfg, mp)
+        db.add(inv)
+        db.flush()
+        mine = own_state(db, inv)
+        if d.igst:
+            inv.inter_state = True
+        elif d.cgst:
+            inv.inter_state = False
+        else:
+            inv.inter_state = bool(inv.place_of_supply and mine and inv.place_of_supply != mine)
+        taxable, tax = computed(inv)
+        diff = (d.total or ZERO) - (taxable + tax + (d.cess or ZERO))
+        if abs(diff) <= TOLERANCE:
+            inv.adjustment = diff
+        inv.kind = kind_of(inv)
+        inv.extracted = {"source": "eco", "marketplace": mp, "sheet": d.sheet, "order_ids": d.order_ids[:50], "item_ids": d.item_ids[:50],
+                         "hsn": d.hsn[:10], "tcs": str(d.tcs), "tds": str(d.tds), "eco_gstin": d.eco_gstin, "rows": d.rows,
+                         "taxable": str(d.taxable), "tax": str(d.tax), "buyer": d.customer_name if d.buyer_gstin else None}
+        if d.doc_type == "debit_note":
+            inv.status = "skipped"
+        made.append(inv)
+    db.flush()
+    progress(60, "Checking which invoices are already in Zoho")
+    in_zoho_check(db, b, [x for x in made if x.doc_type == "invoice"])
+    progress(85, "Proposing customers and accounts")
+    suggest_all(db, b)
+    mark_duplicates(db, b)
+    out = stats(db, b)
+    invs = [x for x in made if x.status != "skipped"]
+    b.stats = {**(b.stats or {}), "credit_notes": sum(1 for x in invs if x.doc_type == "credit_note"),
+               "tcs": money(sum((Decimal(x.extracted.get("tcs") or 0) for x in invs), ZERO)),
+               "tds": money(sum((Decimal(x.extracted.get("tds") or 0) for x in invs), ZERO))}
+    return out
+
+
+# ---- settlements -----------------------------------------------------------------------------------
+def store_payouts(db: Session, s: EcoSettlement, payouts: list[eco.Payout]) -> list[EcoPayout]:
+    prev = {p.ref: p for p in db.scalars(select(EcoPayout).where(EcoPayout.org_id == s.org_id, EcoPayout.status != "skipped",
+                                                                 EcoPayout.settlement_id != s.id))}
+    out = []
+    for p in payouts:
+        row = EcoPayout(firm_id=s.firm_id, org_id=s.org_id, settlement_id=s.id, ref=p.ref, date=p.date, bank=p.bank, sales=p.sales,
+                        refunds=p.refunds, tcs=p.tcs, tds=p.tds, charges=p.charges, orders=p.orders, others=p.others,
+                        problems=list(p.problems))
+        old = prev.get(p.ref)
+        if old:
+            row.duplicate_of, row.status = old.id, "skipped"
+            row.problems = row.problems + [f"Already read in an earlier upload (payout {old.ref}, {old.status}); set aside"]
+        elif p.problems:
+            row.status = "skipped"
+        db.add(row)
+        out.append(row)
+    db.flush()
+    return out
+
+
+def invoices_by_order(db: Session, org_id: int, marketplace: str) -> tuple[dict, dict]:
+    """(by order id, by number): the org's marketplace documents not skipped, newest last."""
+    by_order: dict[str, list[SalesInvoice]] = defaultdict(list)
+    by_no: dict[str, SalesInvoice] = {}
+    for inv in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == org_id, SalesInvoice.source == "eco",
+                                                     SalesInvoice.marketplace == marketplace, SalesInvoice.status != "skipped")
+                          .order_by(SalesInvoice.id)):
+        for o in (inv.extracted or {}).get("order_ids") or ([inv.order_id] if inv.order_id else []):
+            by_order[o].append(inv)
+        if inv.invoice_no:
+            by_no[norm_no(inv.invoice_no)] = inv
+    return by_order, by_no
+
+
+def docs_for(order: dict, by_order: dict, by_no: dict, doc_type: str) -> list[SalesInvoice]:
+    hit = by_no.get(norm_no(order.get("doc_no"))) if order.get("doc_no") else None
+    out = [hit] if hit and hit.doc_type == doc_type else []
+    for inv in by_order.get(order.get("order_id") or "", []):
+        if inv.doc_type == doc_type and inv not in out:
+            out.append(inv)
+    return out
+
+
+def sold(o: dict) -> Decimal:
+    return Decimal(o["sold"]) if "sold" in o else max(Decimal(o["value"]), ZERO)
+
+
+def refunded(o: dict) -> Decimal:
+    return Decimal(o["refunded"]) if "refunded" in o else max(-Decimal(o["value"]), ZERO)
+
+
+def payout_links(db: Session, s: EcoSettlement, rows: list[EcoPayout]) -> dict[int, dict]:
+    by_order, by_no = invoices_by_order(db, s.org_id, s.marketplace)
+    out = {}
+    for p in rows:
+        found = missing = 0
+        miss: list[str] = []
+        for o in p.orders or []:
+            for typ, amt in (("invoice", sold(o)), ("credit_note", refunded(o))):
+                if not amt:
+                    continue
+                if docs_for(o, by_order, by_no, typ):
+                    found += 1
+                else:
+                    missing += 1
+                    if len(miss) < 20:
+                        miss.append(("CN " if typ == "credit_note" else "") + (o.get("doc_no") or o.get("order_id") or "?"))
+        out[p.id] = {"orders_found": found, "orders_missing": missing, "missing": miss}
+    return out
+
+
+def payout_problems(db: Session, s: EcoSettlement, p: EcoPayout) -> list[str]:
+    out = []
+    if p.duplicate_of:
+        out.append("Already read in an earlier upload")
+    if not s.bank_account_id:
+        out.append("Pick the bank account the payouts went to")
+    if not (p.orders or p.others) and p.bank:
+        out.append("No settlement lines for this payout in the file")
+    cfg = settings(db, s.org_id)
+    if (p.tcs or p.tds) and not (cfg.get("tcs_account_id") and cfg.get("tds_account_id")):
+        out.append("Pick the TCS and TDS receivable accounts in Sales › Marketplaces")
+    if p.charges > 0 and not (cfg.get("vendors") or {}).get(s.marketplace):
+        out.append(f"Pick the vendor {s.marketplace} is in Zoho (Sales › Marketplaces)")
+    if p.charges < 0:
+        out.append(f"{s.marketplace} paid {money(-p.charges)} more than the sales it settles (a credit): record that by hand")
+    return out
+
+
+# ---- Zoho entries ---------------------------------------------------------------------------------
+@dataclass
+class Live:
+    invoices: dict  # number -> {invoice_id, customer_id, balance}
+    credits: dict  # number -> {creditnote_id, customer_id, balance}
+    bills: list  # the marketplace vendor's open bills, oldest first
+
+
+def live_state(db: Session, z, s: EcoSettlement) -> Live:
+    from app.zoho.sync import _open_docs
+
+    inv = {}
+    for r in _open_docs(z, "/invoices", "invoices", ["Status.Unpaid", "Status.PartiallyPaid", "Status.OverDue"]):
+        if r.get("invoice_number"):
+            inv[norm_no(r["invoice_number"])] = {"invoice_id": str(r["invoice_id"]), "customer_id": str(r.get("customer_id")),
+                                                 "balance": Decimal(str(r.get("balance") or 0)), "number": r["invoice_number"]}
+    cns = {}
+    for r in z.get_all("/creditnotes", "creditnotes", filter_by="Status.Open"):
+        if r.get("creditnote_number"):
+            cns[norm_no(r["creditnote_number"])] = {"creditnote_id": str(r["creditnote_id"]), "customer_id": str(r.get("customer_id")),
+                                                    "balance": Decimal(str(r.get("balance") or r.get("total") or 0))}
+    bills = []
+    cfg = settings(db, s.org_id)
+    vid = (cfg.get("vendors") or {}).get(s.marketplace)
+    v = db.get(Vendor, vid) if vid else None
+    if cfg.get("apply_bills") and v and v.external_contact_id:
+        seen = {}
+        for f in ("Status.Unpaid", "Status.PartiallyPaid", "Status.OverDue"):
+            for r in z.get_all("/bills", "bills", vendor_id=v.external_contact_id, filter_by=f):
+                seen[str(r["bill_id"])] = r
+        bills = sorted(({"bill_id": k, "number": r.get("bill_number"), "date": r.get("date"), "balance": Decimal(str(r.get("balance") or 0))}
+                        for k, r in seen.items()), key=lambda x: (x["date"] or "", x["number"] or ""))
+        bills = [b for b in bills if b["balance"] > 0]
+    return Live(inv, cns, bills)
+
+
+def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live | None) -> list:
+    """The Zoho entries for the given payouts, worked out against Zoho's open documents now (each payout uses what the
+    ones before it leave open)."""
+    from app.zoho import post as zp
+
+    cfg = settings(db, s.org_id)
+    bank = db.get(DepositAccount, s.bank_account_id) if s.bank_account_id else None
+    accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == s.org_id))}
+    tcs_acc, tds_acc = accounts.get(cfg.get("tcs_account_id")), accounts.get(cfg.get("tds_account_id"))
+    vid = (cfg.get("vendors") or {}).get(s.marketplace)
+    vendor = db.get(Vendor, vid) if vid else None
+    cname = b2c_name(cfg, s.marketplace)
+    cust = db.scalar(select(Customer).where(Customer.org_id == s.org_id, Customer.name == cname, Customer.is_active))
+    by_order, by_no = invoices_by_order(db, s.org_id, s.marketplace)
+    balances = {k: v["balance"] for k, v in (live.invoices if live else {}).items()}
+    credits = {k: v["balance"] for k, v in (live.credits if live else {}).items()}
+    bills = [dict(b) for b in (live.bills if live else [])]
+    out = []
+
+    def item(p: EcoPayout, action: str, label: str, amount: Decimal) -> zp.Item:
+        it = zp.Item(f"payout:{p.id}:{action}", "eco_payout", p.id, action[:40], label, amount)
+        prev = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "eco_payout", ZohoPost.entity_id == p.id,
+                                                ZohoPost.action == action[:40], ZohoPost.status.in_(("posting", "posted"))))
+        it.done = {"status": prev.status, "zoho_id": prev.zoho_id, "at": prev.created_at.isoformat()} if prev else None
+        if not it.done:
+            last = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "eco_payout", ZohoPost.entity_id == p.id,
+                                                    ZohoPost.action == action[:40]).order_by(ZohoPost.id.desc()).limit(1))
+            it.last_error = last.error if last and last.status == "failed" else None
+        it.extra = {"payout": p.ref, "date": p.date.isoformat() if p.date else None}
+        return it
+
+    for p in rows:
+        ref, when = p.ref[:50], p.date.isoformat() if p.date else None
+        blocked = None
+        if live is None:
+            blocked = "Not connected to Zoho for this company"
+        elif not bank or not bank.external_account_id:
+            blocked = "The bank account has no Zoho id; run Sync from Zoho in Admin"
+        elif p.status not in ("approved", "posted"):
+            blocked = "Approve the payout first"
+        # 1. receipts, per Zoho customer, applied to the payout's invoices
+        apply: dict[str, list] = defaultdict(list)  # customer_id -> [(number, invoice_id, amount)]
+        unapplied = ZERO
+        for o in p.orders or []:
+            v = sold(o)
+            if v <= 0:
+                continue
+            left = v
+            for inv in docs_for(o, by_order, by_no, "invoice"):
+                k = norm_no(inv.invoice_no)
+                z = (live.invoices if live else {}).get(k)
+                if not z or balances.get(k, ZERO) <= 0 or left <= 0:
+                    continue
+                a = min(left, balances[k])
+                apply[z["customer_id"]].append((z["number"], z["invoice_id"], a))
+                balances[k] -= a
+                left -= a
+            unapplied += left
+        receipts = p.sales - p.refunds
+        main = cust.external_contact_id if cust and cust.external_contact_id else None
+        others = {c: sum((a for _, _, a in xs), ZERO) for c, xs in apply.items() if c != main}
+        main_amount = receipts - sum(others.values(), ZERO)
+        pays = [(c, amt) for c, amt in others.items()] + ([(main, main_amount)] if main_amount else [])
+        for c, amt in pays:
+            it = item(p, f"payment:{c or 'b2c'}", f"Receipt {money(amt)} · {cname if c == main else 'B2B customer'}", amt)
+            it.problem = blocked
+            if not it.problem and c is None:
+                it.problem = f"{cname} isn't a customer in Zoho yet: create it (Sales › Marketplaces) and run Sync from Zoho"
+            elif not it.problem and amt <= 0:
+                it.problem = "The refunds in this payout are more than its sales: record it by hand"
+            if not it.problem:
+                left, alloc = amt, []
+                for number, iid, a in apply.get(c, []):
+                    x = min(a, left)
+                    if x > 0:
+                        alloc.append({"invoice_id": iid, "amount_applied": zp._f(x)})
+                        left -= x
+                    if x < a:  # what the payment couldn't cover stays open for the credit notes
+                        balances[norm_no(number)] += a - x
+                it.path = "/customerpayments"
+                it.body = {"customer_id": c, "payment_mode": "Bank Transfer", "amount": zp._f(amt), "date": when, "reference_number": ref,
+                           "description": f"{s.marketplace} payout {p.ref}"[:500], "account_id": bank.external_account_id,
+                           "invoices": alloc}
+                it.extra = {**it.extra, "applied": len(alloc), "advance": str(max(left, ZERO))}
+            out.append(it)
+        # 2. refunds: apply each credit note to what is open on its invoice, then on the payout's other invoices
+        open_here = [(n, iid, c) for c, xs in apply.items() for n, iid, _ in xs]
+        for o in p.orders or []:
+            if refunded(o) <= 0:
+                continue
+            for cn in docs_for(o, by_order, by_no, "credit_note"):
+                k = norm_no(cn.invoice_no)
+                zc = (live.credits if live else {}).get(k)
+                if not zc or credits.get(k, ZERO) <= 0:
+                    continue
+                targets = []
+                if cn.ref_invoice_no and norm_no(cn.ref_invoice_no) in (live.invoices if live else {}):
+                    zi = live.invoices[norm_no(cn.ref_invoice_no)]
+                    targets.append((zi["number"], zi["invoice_id"], zi["customer_id"]))
+                targets += [t for t in open_here if t[0] != (targets[0][0] if targets else None)]
+                left, alloc = credits[k], []
+                for number, iid, c in targets:
+                    if c != zc["customer_id"] or left <= 0:
+                        continue
+                    a = min(left, balances.get(norm_no(number), ZERO))
+                    if a > 0:
+                        alloc.append({"invoice_id": iid, "amount_applied": zp._f(a)})
+                        balances[norm_no(number)] -= a
+                        left -= a
+                if not alloc:
+                    continue
+                credits[k] = left
+                it = item(p, f"cn:{cn.invoice_no}", f"Apply credit note {cn.invoice_no}", credits.get(k, ZERO) + sum(Decimal(str(x["amount_applied"])) for x in alloc))
+                it.problem = blocked
+                it.path, it.body = f"/creditnotes/{zc['creditnote_id']}/invoices", {"invoices": alloc}
+                out.append(it)
+        # 3. TCS and TDS
+        if p.tcs or p.tds:
+            it = item(p, "journal", f"TCS {money(p.tcs)} + TDS {money(p.tds)} to receivable", p.tcs + p.tds)
+            it.problem = blocked
+            if not it.problem and not (tcs_acc and tcs_acc.external_account_id and tds_acc and tds_acc.external_account_id):
+                it.problem = "Pick the TCS and TDS receivable accounts in Sales › Marketplaces (and Sync from Zoho)"
+            if not it.problem:
+                lines = []
+                for acc, amt, what in ((tcs_acc, p.tcs, "TCS"), (tds_acc, p.tds, "TDS u/s 194-O")):
+                    if amt:
+                        lines.append({"account_id": acc.external_account_id, "debit_or_credit": "debit" if amt > 0 else "credit",
+                                      "amount": zp._f(abs(amt)), "description": f"{what} deducted by {s.marketplace}, payout {p.ref}"[:500]})
+                tot = p.tcs + p.tds
+                if tot:
+                    lines.append({"account_id": bank.external_account_id, "debit_or_credit": "credit" if tot > 0 else "debit",
+                                  "amount": zp._f(abs(tot)), "description": f"{s.marketplace} payout {p.ref}"[:500]})
+                it.path = "/journals"
+                it.body = {"journal_date": when, "reference_number": ref, "notes": f"{s.marketplace} TCS / TDS on payout {p.ref}"[:500],
+                           "line_items": lines}
+            out.append(it)
+        # 4. the marketplace's charges, paid from the same bank
+        if p.charges:
+            it = item(p, "vendorpayment", f"Charges {money(p.charges)} to {vendor.name if vendor else s.marketplace}", p.charges)
+            it.problem = blocked
+            if not it.problem and p.charges < 0:
+                it.problem = f"{s.marketplace} credited {money(-p.charges)} more than it charged: record it by hand"
+            elif not it.problem and not (vendor and vendor.external_contact_id):
+                it.problem = f"Pick the vendor {s.marketplace} is in Zoho (Sales › Marketplaces)"
+            if not it.problem:
+                left, alloc = p.charges, []
+                for b in bills:
+                    if left <= 0:
+                        break
+                    a = min(left, b["balance"])
+                    if a > 0:
+                        alloc.append({"bill_id": b["bill_id"], "amount_applied": zp._f(a)})
+                        b["balance"] -= a
+                        left -= a
+                it.path = "/vendorpayments"
+                it.body = {"vendor_id": vendor.external_contact_id, "amount": zp._f(p.charges), "date": when, "reference_number": ref,
+                           "payment_mode": "Bank Transfer", "paid_through_account_id": bank.external_account_id,
+                           "description": f"{s.marketplace} charges kept from payout {p.ref}"[:500], "bills": alloc}
+                it.extra = {**it.extra, "bills_applied": len(alloc), "left_open": str(left)}
+            out.append(it)
+        if unapplied > 0:
+            for it in out:
+                if it.entity_id == p.id and it.action.startswith("payment:") and it.extra is not None:
+                    it.extra["not_found"] = str(unapplied)
+    return out
+
+
+def settlement_stats(db: Session, s: EcoSettlement) -> dict:
+    rows = db.scalars(select(EcoPayout).where(EcoPayout.settlement_id == s.id)).all()
+    live = [p for p in rows if p.status != "skipped"]
+    out = {"payouts": len(rows), "draft": sum(p.status == "draft" for p in rows), "approved": sum(p.status == "approved" for p in rows),
+           "posted": sum(p.status == "posted" for p in rows), "skipped": sum(p.status == "skipped" for p in rows)}
+    for k in ("bank", "sales", "refunds", "tcs", "tds", "charges"):
+        out[k] = money(sum((getattr(p, k) or ZERO for p in live), ZERO))
+    s.stats = {**(s.stats or {}), **out}
+    return out
