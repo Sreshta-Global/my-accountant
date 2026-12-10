@@ -305,7 +305,7 @@ export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPo
               <span><Badge tone="info">{ACTION_LABEL[i.action] ?? ACTION_LABEL[i.action.split(':')[0]] ?? i.action}</Badge></span>
               <span className="truncate">{i.label}{i.attach && <span className="ml-1 text-xs text-muted-foreground">+ file</span>}</span>
               <span className="text-right tabular-nums">{money(i.amount)}</span>
-              <span className="text-xs">{i.posted ? <Badge tone={i.posted.status === 'posted' ? 'high' : 'medium'}>{i.posted.status === 'posted' ? `In Zoho${i.posted.zoho_id ? ` · ${i.posted.zoho_id}` : ''}` : 'No answer from Zoho: check Admin › Zoho'}</Badge>
+              <span className="text-xs">{i.posted ? <Badge tone={['posted', 'in_zoho'].includes(i.posted.status) ? 'high' : 'medium'}>{i.posted.status === 'in_zoho' ? 'Already in Zoho' : i.posted.status === 'posted' ? `In Zoho${i.posted.zoho_id ? ` · ${i.posted.zoho_id}` : ''}` : 'No answer from Zoho: check Admin › Zoho'}</Badge>
                 : i.problem ? <span className="text-danger">{i.problem}</span>
                 : i.last_error ? <span className="text-danger">Zoho refused it last time: {i.last_error}</span> : <span className="text-muted-foreground">Ready</span>}</span>
               <span>{reopen && !i.posted && (i.problem || i.last_error) && (

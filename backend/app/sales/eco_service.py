@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -662,6 +662,7 @@ class Live:
     invoices: dict  # number -> {invoice_id, customer_id, balance}
     credits: dict  # number -> {creditnote_id, customer_id, balance}
     bills: list  # the marketplace vendor's open bills, oldest first
+    paid: set = field(default_factory=set)  # (number, date) of the marketplace customer's invoices Zoho has as paid
 
 
 def live_state(db: Session, z, s: EcoSettlement) -> Live:
@@ -690,7 +691,18 @@ def live_state(db: Session, z, s: EcoSettlement) -> Live:
         bills = sorted(({"bill_id": k, "number": r.get("bill_number"), "date": r.get("date"), "balance": Decimal(str(r.get("balance") or 0))}
                         for k, r in seen.items()), key=lambda x: (x["date"] or "", x["number"] or ""))
         bills = [b for b in bills if b["balance"] > 0]
-    return Live(inv, cns, bills)
+    # invoices already paid in Zoho (the firm booked those receipts itself): an order on one is already received.
+    # Keyed by number and date: marketplaces restart their numbering each year.
+    paid = set()
+    cust = db.scalar(select(Customer).where(Customer.org_id == s.org_id, Customer.name == b2c_name(cfg, s.marketplace),
+                                            Customer.is_active))
+    days = [d for d in db.scalars(select(EcoPayout.date).where(EcoPayout.settlement_id == s.id)) if d] if s.id else []
+    if cust and cust.external_contact_id and days:
+        for r in z.get_all("/invoices", "invoices", customer_id=cust.external_contact_id, filter_by="Status.Paid",
+                           date_start=(min(days) - timedelta(days=120)).isoformat(), date_end=max(days).isoformat()):
+            if r.get("invoice_number") and str(r.get("customer_id")) == str(cust.external_contact_id):
+                paid.add((norm_no(r["invoice_number"]), r.get("date")))
+    return Live(inv, cns, bills, paid)
 
 
 def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live | None) -> list:
@@ -739,9 +751,17 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         apply: dict[tuple, list] = defaultdict(list)  # (customer_id, Zoho location or None) -> [(number, invoice_id, amount)]
         withheld: dict[str, Decimal] = defaultdict(lambda: ZERO)  # invoice_id -> TDS 194-O shown on the payment as tax deducted
         unapplied = ZERO
+        # orders whose invoices Zoho already has as paid: received already, so neither the sale nor its refund is in the receipt
+        paid = live.paid if live else set()
+        got, got_n = ZERO, set()
+        for o in p.orders or []:
+            ds = docs_for(o, by_order, by_no, "invoice")
+            if ds and all((norm_no(d.invoice_no), d.invoice_date.isoformat() if d.invoice_date else None) in paid for d in ds):
+                got += sold(o) - refunded(o)
+                got_n.add(o.get("order_id") or o.get("doc_no"))
         for o in p.orders or []:
             v = sold(o)
-            if v <= 0:
+            if v <= 0 or (o.get("order_id") or o.get("doc_no")) in got_n:
                 continue
             tds_o = Decimal(o.get("tds") or 0) if Decimal(o.get("tds") or 0) > 0 else ZERO
             left = v
@@ -756,7 +776,13 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 balances[k] -= a
                 left -= a
             unapplied += left
-        receipts = p.sales - p.refunds
+        receipts = p.sales - p.refunds - got
+        if got_n:
+            it = item(p, "received", f"Already received in Zoho: {len(got_n)} order{'s' if len(got_n) != 1 else ''}, "
+                                     f"{money(got)} (invoices paid there; not posted)", got)
+            it.done = {"status": "in_zoho", "zoho_id": None, "at": None}
+            it.extra = {**it.extra, "orders": len(got_n)}
+            out.append(it)
         tds_on_payments = ZERO
         main = cust.external_contact_id if cust and cust.external_contact_id else None
         sums = {k: sum((a for _, _, a in xs), ZERO) for k, xs in apply.items()}
@@ -859,7 +885,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.problem = "Pick the account reimbursements are credited back to in Sales › Marketplaces (and Sync from Zoho)"
             if not it.problem:
                 lines = []
-                for acc, amt, what in ((tcs_acc, p.tcs, "TCS"), (tds_acc, tds_left, "TDS u/s 194-O on orders without an invoice")):
+                for acc, amt, what in ((tcs_acc, p.tcs, "TCS"), (tds_acc, tds_left, "TDS u/s 194-O not on a receipt")):
                     if amt:
                         lines.append({"account_id": acc.external_account_id, "debit_or_credit": "debit" if amt > 0 else "credit",
                                       "amount": zp._f(abs(amt)), "description": f"{what} deducted by {s.marketplace}, payout {p.ref}"[:500]})

@@ -604,3 +604,58 @@ def test_fee_refunds_are_vendor_credits():
     cfg = {"reimbursement_rules": es.REIMBURSEMENT_RULES}
     assert es.reimbursement_kind(cfg, "Reimbursement · Fulfillment Fee Refund") == "vendor credit"
     assert es.reimbursement_kind(cfg, "Reimbursement · Amazon Easy Ship Weight Handling Fee Reversal") == "vendor credit"
+
+
+def test_payout_orders_already_paid_in_zoho():
+    """An order whose invoice Zoho has as paid is already received: left out of the receipt (no advance), its TDS goes to
+    the journal. The same number on another date (last year's numbering) is not that invoice."""
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Customer, DepositAccount, EcoPayout, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice, User, Vendor
+    from app.sales import eco_service as es
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        o = db.scalar(select(Org).join(Client, Client.id == Org.client_id).where(Client.name == "Eco Test Traders"))
+        f = o.firm_id
+        bank = DepositAccount(firm_id=f, org_id=o.id, name="Amazon clearing", external_account_id="B1")
+        tcs = LedgerAccount(firm_id=f, org_id=o.id, name="TCS receivable", account_type="other current asset", external_account_id="A1")
+        tds = LedgerAccount(firm_id=f, org_id=o.id, name="TDS receivable", account_type="other current asset", external_account_id="A2")
+        v = Vendor(firm_id=f, org_id=o.id, name="Amazon Seller Services", external_contact_id="V1")
+        cu = Customer(firm_id=f, org_id=o.id, name="Online B2C", external_contact_id="C1")
+        db.add_all([bank, tcs, tds, v, cu])
+        db.flush()
+        es.save_settings(db, o, {"customer_mode": "common", "common_name": "Online B2C", "vendors": {"Amazon": v.id},
+                                 "tcs_account_id": tcs.id, "tds_account_id": tds.id, "apply_bills": True})
+        uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+        sb = SalesBatch(firm_id=f, client_id=o.client_id, org_id=o.id, name="t", status="ready", source="eco", created_by=uid)
+        db.add(sb)
+        db.flush()
+        for no, oid in (("PD-1", "P1"), ("PD-2", "P2"), ("PD-3", "P3")):
+            db.add(SalesInvoice(firm_id=f, client_id=o.client_id, org_id=o.id, batch_id=sb.id, source="eco", filename=no, invoice_no=no,
+                                doc_type="invoice", order_id=oid, marketplace="Amazon", status="skipped", invoice_date=date(2026, 4, 10),
+                                extracted={"order_ids": [oid], "in_zoho": True}))
+        s = EcoSettlement(firm_id=f, client_id=o.client_id, org_id=o.id, marketplace="Amazon", format_key="amazon_transactions",
+                          name="t", bank_account_id=bank.id, upload_ids=[], created_by=uid)
+        db.add(s)
+        db.flush()
+        p = EcoPayout(firm_id=f, org_id=o.id, settlement_id=s.id, ref="T-2", date=date(2026, 4, 20), bank=Decimal("1386"),
+                      sales=Decimal("1500"), refunds=Decimal("0"), tcs=Decimal("0"), tds=Decimal("4"), charges=Decimal("110"),
+                      orders=[{"order_id": "P1", "value": "1000", "tds": "4"}, {"order_id": "P2", "value": "300"},
+                              {"order_id": "P3", "value": "200"}],
+                      others=[], problems=[], status="approved")
+        db.add(p)
+        db.flush()
+        live = es.Live(invoices={"PD2": {"invoice_id": "I2", "customer_id": "C1", "balance": Decimal("300"), "number": "PD-2"},
+                                 "PD3": {"invoice_id": "I3", "customer_id": "C1", "balance": Decimal("200"), "number": "PD-3"}},
+                       credits={}, bills=[{"bill_id": "BL1", "number": "F-1", "date": "2026-04-01", "balance": Decimal("500")}],
+                       paid={("PD1", "2026-04-10"), ("PD3", "2025-04-10")})
+        items = es.payout_plan(db, s, [p], live)
+        got = {i.action.split(":")[0]: i for i in items}
+        assert got["received"].done and got["received"].amount == Decimal("1000")
+        pay = got["payment"]
+        assert pay.body["amount"] == 500.0 and pay.extra["advance"] == "0"  # P1 not in it, nothing left over as advance
+        assert {x["invoice_id"] for x in pay.body["invoices"]} == {"I2", "I3"}  # PD-3 of last year is not this PD-3
+        j = got["journal"]
+        assert [(x["account_id"], x["amount"]) for x in j.body["line_items"] if x["account_id"] == "A2"] == [("A2", 4.0)]
+        assert "transfer" not in got
+        db.rollback()
