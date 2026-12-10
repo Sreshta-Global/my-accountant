@@ -5,6 +5,7 @@ applications, a TCS / TDS journal and a vendor payment for the marketplace's cha
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from datetime import date
 from pathlib import Path
 
@@ -692,3 +693,97 @@ def read_settlement_again(sid: int, ctx: Ctx = Depends(current_ctx)):
     audit(ctx.db, ctx.user, "eco_settlement.read_again", "eco_settlement", s.id, client_id=s.client_id, org_id=s.org_id,
           before={"payouts": len(old)}, after={"payouts": len(rows)})
     return _s_out(ctx, s)
+
+
+# ---- "To fix" on a settlement: each reason once, with its fix right beside it ---------------------------------
+FIXES = [  # (text in the problem, key, what the fix picks, the plain reason)
+    ("Reimbursements credited back to", "reimburse_account_id", "account",
+     "Stock lost or damaged that the marketplace paid for: pick the account to credit it back to"),
+    ("Charges account for vendor credits", "fee_refund_account_id", "account",
+     "Fees the marketplace gave back (a vendor credit): pick the fees account to credit"),
+    ("TCS and TDS receivable", "tcs_tds", "account", "TCS and TDS kept by the marketplace: pick their receivable accounts"),
+    ("vendor", "vendor", "vendor", "Pick the marketplace's vendor in Zoho (its fees are paid to it)"),
+    ("whether it goes back to an account or is a vendor credit", "kind", "kind",
+     "A kind of reimbursement the app hasn't seen: say where it goes"),
+]
+SETTABLE = {"reimburse_account_id", "fee_refund_account_id", "tcs_account_id", "tds_account_id"}
+
+
+def _fix_key(text: str) -> tuple[str, str, str]:
+    for needle, key, kind, plain in FIXES:
+        if needle in text:
+            return key, kind, plain
+    return "other:" + re.sub(r"[\d.,]+", "…", text)[:200], "none", text
+
+
+@router.get("/eco-settlements/{sid}/to-fix")
+def settlement_to_fix(sid: int, ctx: Ctx = Depends(current_ctx)):
+    """What stops the payouts from being posted, each reason once with how many payouts and the fix; and what is set
+    aside with no action needed."""
+    s = _settlement(ctx, sid)
+    rows = ctx.db.scalars(select(EcoPayout).where(EcoPayout.settlement_id == s.id).order_by(EcoPayout.date)).all()
+    fix: dict[str, dict] = {}
+    info: dict[str, dict] = {}
+    for p in rows:
+        if p.status == "skipped":
+            for t in (p.problems or ["Same payout as in another upload" if p.duplicate_of else "Set aside"]):
+                k = re.sub(r"[\d.,]+", "…", t)[:200]
+                g = info.setdefault(k, {"text": t, "count": 0, "amount": Decimal(0)})
+                g["count"] += 1
+                g["amount"] += p.bank or 0
+            continue
+        for t in es.payout_problems(ctx.db, s, p):
+            key, kind, plain = _fix_key(t)
+            g = fix.setdefault(key, {"key": key, "kind": kind, "text": plain, "count": 0, "examples": []})
+            g["count"] += 1
+            if t not in g["examples"] and len(g["examples"]) < 3:
+                g["examples"].append(t)
+            if kind == "kind":
+                g.setdefault("whats", [])
+                for x in p.others or []:
+                    if x.get("reimbursement") and es.reimbursement_kind(es.settings(ctx.db, s.org_id), x.get("what")) is None:
+                        w = x["what"].split(" · ", 1)[-1]
+                        if w not in g["whats"]:
+                            g["whats"].append(w)
+    live = [p for p in rows if p.status != "skipped"]
+    return {"payouts": len(rows), "to_post": len(live), "posted": sum(1 for p in rows if p.status == "posted"),
+            "set_aside": len(rows) - len(live), "to_fix": sorted(fix.values(), key=lambda g: -g["count"]),
+            "no_action": [{**g, "amount": str(g["amount"])} for g in info.values()],
+            "org_id": s.org_id, "marketplace": s.marketplace}
+
+
+class OneSetting(BaseModel):
+    key: str
+    value: int | None = None
+    marketplace: str | None = None
+    match: str | None = None  # for key "kind": the reimbursement text
+    to: str | None = None  # for key "kind": "account" or "vendor credit"
+
+
+@router.patch("/orgs/{org_id}/eco-settings")
+def set_one(org_id: int, body: OneSetting, ctx: Ctx = Depends(current_ctx)):
+    """One marketplace setting, fixed from where it was asked for (a settlement's To fix list)."""
+    o = _org(ctx, org_id, "approve")
+    cfg = dict(es.settings(ctx.db, o.id))
+    if body.key in SETTABLE:
+        if body.value is not None:
+            a = ctx.db.get(LedgerAccount, body.value)
+            if not a or a.org_id != o.id:
+                raise HTTPException(400, "Pick the account from this company's chart of accounts")
+        cfg[body.key] = body.value
+    elif body.key == "vendor":
+        v = ctx.db.get(Vendor, body.value) if body.value else None
+        if not v or v.org_id != o.id or not body.marketplace:
+            raise HTTPException(400, "Pick the vendor from this company's list")
+        cfg["vendors"] = {**(cfg.get("vendors") or {}), body.marketplace: v.id}
+    elif body.key == "kind":
+        if body.to not in ("account", "vendor credit") or not (body.match or "").strip():
+            raise HTTPException(400, "Say whether it goes back to an account or is a vendor credit")
+        cfg["reimbursement_rules"] = [{"match": body.match.strip()[:200], "to": body.to}] + list(cfg.get("reimbursement_rules") or [])
+    else:
+        raise HTTPException(400, "This setting can't be changed here")
+    before = es.settings(ctx.db, o.id)
+    es.save_settings(ctx.db, o, cfg)
+    audit(ctx.db, ctx.user, "eco.settings", "org", o.id, client_id=o.client_id, org_id=o.id,
+          before={body.key: before.get(body.key) if body.key in SETTABLE else None}, after=body.model_dump())
+    return {"ok": True}

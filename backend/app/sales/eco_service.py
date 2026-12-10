@@ -665,8 +665,9 @@ def payout_problems(db: Session, s: EcoSettlement, p: EcoPayout) -> list[str]:
         out.append("Pick the TCS and TDS receivable accounts in Sales › Marketplaces")
     if p.charges > 0 and not (cfg.get("vendors") or {}).get(s.marketplace):
         out.append(f"Pick the vendor {s.marketplace} is in Zoho (Sales › Marketplaces)")
-    if p.charges < 0:
-        out.append(f"{s.marketplace} paid {money(-p.charges)} more than the sales it settles (a credit): record that by hand")
+    if p.charges < 0 and not cfg.get("fee_refund_account_id"):
+        out.append(f"{s.marketplace} gave back {money(-p.charges)} more than it charged. Fix once for all payouts: Sales › Marketplaces › "
+                   "settings, pick an account in \"Charges account for vendor credits\", then Save")
     return out
 
 
@@ -929,10 +930,13 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             it.problem = blocked or ("A reimbursement in this payout isn't classified: say in Sales › Marketplaces › Reimbursements "
                                      "whether it goes back to an account or is a vendor credit")
             out.append(it)
-        fee_back = reimbursed(p, cfg, "vendor credit")
+        # ... and when the marketplace gave back more than it charged, that credit is a vendor credit too
+        fee_back = reimbursed(p, cfg, "vendor credit") + (-p.charges if p.charges < 0 else ZERO)
         if fee_back:
             whats = "; ".join(x["what"].split(" · ", 1)[-1] for x in p.others
                               if x.get("reimbursement") and reimbursement_kind(cfg, x.get("what")) == "vendor credit")
+            if p.charges < 0:
+                whats = "; ".join(x for x in (whats, f"credits over charges {money(-p.charges)}") if x)
             vc = item(p, "vendorcredit", f"Vendor credit {money(fee_back)} from {vendor.name if vendor else s.marketplace}", fee_back)
             vc.problem = blocked
             if not vc.problem and not (vendor and vendor.external_contact_id):
@@ -958,7 +962,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                            "account_id": bank.external_account_id, "description": f"{s.marketplace} payout {p.ref}"[:500]}
             out.append(rf)
         # 4. the marketplace's charges, paid from the same bank
-        if p.charges:
+        if p.charges > 0:
             it = item(p, "vendorpayment", f"Charges {money(p.charges)} to {vendor.name if vendor else s.marketplace}", p.charges)
             it.problem = blocked
             if not it.problem and p.charges < 0:

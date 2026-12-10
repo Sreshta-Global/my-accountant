@@ -518,6 +518,7 @@ export function SettlementReviewPage() {
         {[['Reached the bank', s.stats.bank], ['Sales', s.stats.sales], ['Refunds', s.stats.refunds], ['TCS', s.stats.tcs], ['TDS', s.stats.tds], ['Charges', s.stats.charges]].map(([k, v]) => (
           <div key={k} className="rounded-md border border-border px-3 py-2"><div className="text-xs text-muted-foreground">{k}</div><div className="font-medium tabular-nums">{money(v)}</div></div>))}
       </div>
+      <ToFix id={id} onFixed={refresh} canFix={can('sales:approve')} />
       {(s.stats.not_paid_out ?? []).length > 0 && <p className="text-xs text-muted-foreground">Not paid out in this file (they will be in a later one): {s.stats.not_paid_out.length} settlement group(s).</p>}
       <div className="flex items-center gap-2">
         <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
@@ -628,4 +629,58 @@ function GstRegistrations({ gstins, main, onChange, zohoGstins, locations, tied,
       </CardContent>
     </Card>
   )
+}
+
+
+// What stops payouts from going to Zoho, each reason once, with its fix right here
+function ToFix({ id, onFixed, canFix }: { id: string | number; onFixed: () => void; canFix: boolean }) {
+  const qc = useQueryClient()
+  const { data: f } = useQuery<any>({ queryKey: ['eco-tofix', id], queryFn: () => api(`/api/eco-settlements/${id}/to-fix`) })
+  const { data: st } = useQuery<any>({ queryKey: ['eco-settings', f?.org_id], enabled: !!f?.org_id, queryFn: () => api(`/api/orgs/${f.org_id}/eco-settings`) })
+  const [pick, setPick] = useState<Record<string, string>>({})
+  const [err, setErr] = useState('')
+  if (!f) return null
+  const save = async (body: any) => {
+    setErr('')
+    try {
+      await api(`/api/orgs/${f.org_id}/eco-settings`, { method: 'PATCH', body })
+      qc.invalidateQueries({ queryKey: ['eco-tofix', id] }); qc.invalidateQueries({ queryKey: ['eco-settings', f.org_id] }); onFixed()
+    } catch (e: any) { setErr(e.message) }
+  }
+  const accounts = (st?.accounts ?? []) as any[]
+  const acc = (k: string) => (
+    <Select className="w-64" value={pick[k] ?? ''} onChange={(e) => setPick({ ...pick, [k]: e.target.value })} aria-label={k}>
+      <option value="">Pick an account…</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.account_type})</option>)}
+    </Select>)
+  return (
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+        {[['Payouts', f.payouts], ['To post', f.to_post], ['Set aside (no action needed)', f.set_aside], ['To fix', f.to_fix.length ? `${f.to_fix.length} thing${f.to_fix.length > 1 ? 's' : ''}` : 'nothing']].map(([k, v]) => (
+          <div key={k} className="rounded-md border border-border px-3 py-2"><div className="text-xs text-muted-foreground">{k}</div><div className="font-medium">{v}</div></div>))}
+      </div>
+      {f.to_fix.length > 0 && <Card><CardHeader><CardTitle className="flex items-center gap-2 text-base"><AlertTriangle className="h-4 w-4 text-warning" />To fix (each fix applies to all payouts at once)</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {f.to_fix.map((g: any) => (
+            <div key={g.key} className="space-y-1 border-b border-border pb-3 last:border-0">
+              <div className="text-sm font-medium">{g.text} <span className="text-muted-foreground">· {g.count} payout{g.count > 1 ? 's' : ''}</span></div>
+              {canFix && g.kind === 'account' && g.key !== 'tcs_tds' && <div className="flex gap-2">{acc(g.key)}<Button size="sm" disabled={!pick[g.key]} onClick={() => save({ key: g.key, value: Number(pick[g.key]) })}>Save</Button></div>}
+              {canFix && g.key === 'tcs_tds' && <div className="flex flex-wrap gap-2">TCS {acc('tcs_account_id')} TDS {acc('tds_account_id')}
+                <Button size="sm" disabled={!pick.tcs_account_id || !pick.tds_account_id} onClick={async () => { await save({ key: 'tcs_account_id', value: Number(pick.tcs_account_id) }); await save({ key: 'tds_account_id', value: Number(pick.tds_account_id) }) }}>Save</Button></div>}
+              {canFix && g.kind === 'vendor' && <div className="flex gap-2">
+                <Select className="w-64" value={pick.vendor ?? ''} onChange={(e) => setPick({ ...pick, vendor: e.target.value })} aria-label="Vendor">
+                  <option value="">Pick the vendor…</option>{(st?.vendors ?? []).map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}
+                </Select><Button size="sm" disabled={!pick.vendor} onClick={() => save({ key: 'vendor', value: Number(pick.vendor), marketplace: f.marketplace })}>Save</Button></div>}
+              {canFix && g.kind === 'kind' && (g.whats ?? []).map((w: string) => (
+                <div key={w} className="flex flex-wrap items-center gap-2 text-sm"><span>"{w}"</span>
+                  <Button size="sm" variant="outline" onClick={() => save({ key: 'kind', match: w, to: 'account' })}>Back to an account</Button>
+                  <Button size="sm" variant="outline" onClick={() => save({ key: 'kind', match: w, to: 'vendor credit' })}>Vendor credit (fees given back)</Button></div>))}
+              {g.kind === 'none' && <ul className="list-disc pl-5 text-xs text-muted-foreground">{g.examples.map((e: string) => <li key={e}>{e}</li>)}</ul>}
+            </div>))}
+          {err && <p className="text-sm text-danger">{err}</p>}
+        </CardContent></Card>}
+      {f.no_action.length > 0 && <details className="rounded-md border border-border px-3 py-2 text-xs text-muted-foreground">
+        <summary className="cursor-pointer">No action needed: {f.set_aside} payout{f.set_aside === 1 ? '' : 's'} set aside</summary>
+        <ul className="mt-1 list-disc pl-5">{f.no_action.map((g: any) => <li key={g.text}>{g.count} × {g.text}</li>)}</ul>
+        <p className="mt-1">These are outside the report's dates: their money is already in Zoho through your transfers. A report covering those dates brings them in.</p></details>}
+    </div>)
 }

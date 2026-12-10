@@ -170,6 +170,8 @@ def test_template_batch_and_settlement():
                 json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_payments"}).json()
     (p2,) = c.get(f"/api/eco-settlements/{r2['id']}", headers=h).json()["payouts"]
     assert p2["status"] == "skipped" and p2["duplicate_of"] == p["id"]
+    tf = c.get(f"/api/eco-settlements/{r2['id']}/to-fix", headers=h)
+    assert tf.status_code == 200 and tf.json()["payouts"] == 1, tf.text
     again = c.post(f"/api/eco-settlements/{r2['id']}/read-again", headers=h, json={})
     assert again.status_code == 200, again.text
     assert len(c.get(f"/api/eco-settlements/{r2['id']}", headers=h).json()["payouts"]) == 1
@@ -675,3 +677,11 @@ def test_every_file_of_a_part_is_read(tmp_path):
     fmt = {"parts": [{"label": "Invoices", "fields": {"doc_no": "Inv No", "value": "Amount"}}]}
     rows, _ = read_format([a, b], fmt)
     assert len(rows) == 3
+
+
+def test_fix_keys():
+    from app.api.eco import _fix_key
+
+    assert _fix_key('Amazon reimbursed 9.00 ... pick an account in "Reimbursements credited back to", then Save')[0] == "reimburse_account_id"
+    assert _fix_key('Flipkart gave back 14.52 ... pick an account in "Charges account for vendor credits", then Save')[0] == "fee_refund_account_id"
+    assert _fix_key("Something else 12.50")[1] == "none"
