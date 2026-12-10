@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronLeft, Download, ChevronRight, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
-import { api } from '@/lib/api'
+import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { BillLineT, CustomerT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
 import { cn, money } from '@/lib/utils'
@@ -75,9 +75,13 @@ export function SalesReviewPage() {
           <h1 className="text-xl font-semibold">{b.name}</h1>
           <p className="text-xs text-muted-foreground">{b.org_name} · each invoice goes to Zoho as a sales invoice with its own number</p>
         </div>
-        {tab === 'review' && can('sales:approve') && (
-          <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => download(`/api/sales-batches/${b.id}/excel`, `${b.name}.xlsx`)}>
+            <Download className="h-4 w-4" /> Download Excel</Button>
+          {tab === 'review' && can('sales:approve') && (
+            <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>
+          )}
+        </div>
         {tab === 'done' && can('sales:prepare') && skipped > 0 && (delAll ? (
           <span className="flex items-center gap-1 text-xs">Delete the {skipped} skipped invoice{skipped === 1 ? '' : 's'}?
             <Button size="sm" variant="outline" onClick={() => setDelAll(false)}>Cancel</Button>

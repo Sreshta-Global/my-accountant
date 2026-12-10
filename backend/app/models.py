@@ -91,6 +91,9 @@ class Org(Base):
     provider: Mapped[str] = mapped_column(String(20), default="zoho")  # zoho | tally
     external_org_id: Mapped[str | None] = mapped_column(String(64))
     fy_start_month: Mapped[int] = mapped_column(Integer, default=4)
+    # Zoho Locations (one per GST registration where Zoho has several): [{"location_id", "name", "is_primary", "gstin"}], from Sync
+    locations: Mapped[list | None] = mapped_column(JSON)
+    gst_locations: Mapped[dict | None] = mapped_column(JSON)  # GSTIN -> Zoho location_id: documents of that GSTIN post there
 
     client: Mapped[Client] = relationship(back_populates="orgs")
 

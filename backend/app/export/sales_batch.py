@@ -1,0 +1,126 @@
+"""A sales batch as an Excel workbook: a Summary sheet, then one sheet per document type (Invoices, Credit notes,
+Debit notes), each row with its status in the app and in Zoho, and why it was held or skipped."""
+
+from __future__ import annotations
+
+import io
+from collections import Counter
+from decimal import Decimal
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.export.zoho_bills import STATES
+from app.models import Customer, LedgerAccount, Org, SalesBatch, SalesInvoice, ZohoPost
+from app.sales import service
+
+STATUS = {"draft": "To review", "approved": "Approved", "skipped": "Skipped (rejected)", "posted": "Posted to Zoho"}
+SHEETS = [("invoice", "Invoices"), ("credit_note", "Credit notes"), ("debit_note", "Debit notes")]
+HEAD = ["#", "Number", "Date", "Original invoice", "Order ID", "Customer", "Customer GSTIN", "Seller GSTIN", "Place of supply",
+        "Inter-state", "Taxable value", "GST", "Cess", "Round off", "Total", "TCS", "TDS", "Income account", "Status",
+        "Zoho", "Zoho error", "Why held / skipped", "Warnings"]
+MONEY = {"Taxable value", "GST", "Cess", "Round off", "Total", "TCS", "TDS"}
+FILL = {"Approved": "E8F5E9", "Posted to Zoho": "D7EEDB", "Skipped (rejected)": "FDECEA", "To review": "FFF8E1"}
+
+
+def _n(x) -> float | None:
+    if x in (None, ""):
+        return None
+    return float(Decimal(str(x)))
+
+
+def _why(db: Session, inv: SalesInvoice) -> str:
+    out = []
+    if inv.duplicate_of and not inv.duplicate_ok:
+        out.append("Duplicate of another document in the app")
+    ex = inv.extracted or {}
+    if ex.get("in_zoho"):
+        out.append("Already in Zoho")
+    if inv.status == "draft":
+        out += service.problems(db, inv)
+    if inv.status == "skipped" and inv.notes:
+        out.append(f"Note: {inv.notes}")
+    return "; ".join(dict.fromkeys(out))
+
+
+def build(db: Session, b: SalesBatch) -> bytes:
+    invs = db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id).order_by(SalesInvoice.id)).all()
+    customers = {c.id: c.name for c in db.scalars(select(Customer).where(Customer.org_id == b.org_id))}
+    accounts = {a.id: a.name for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == b.org_id))}
+    posts: dict[int, ZohoPost] = {}
+    if invs:
+        for p in db.scalars(select(ZohoPost).where(ZohoPost.entity_type == "sales_invoice",
+                                                   ZohoPost.entity_id.in_([i.id for i in invs])).order_by(ZohoPost.id)):
+            posts[p.entity_id] = p  # the latest attempt wins
+    org = db.get(Org, b.org_id)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    bold = Font(bold=True)
+    ws.append([b.name])
+    ws["A1"].font = Font(bold=True, size=13)
+    st = b.stats or {}
+    ws.append(["Company (Zoho org)", org.name if org else ""])
+    ws.append(["Source", {"eco": f"Marketplace report ({st.get('marketplace') or ''})", "gstr1": "GSTR-1", "upload": "Invoice files"}.get(b.source, b.source)])
+    ws.append(["Files", ", ".join(st.get("files") or [])])
+    ws.append(["Created", b.created_at.strftime("%d-%m-%Y %H:%M") if b.created_at else ""])
+    ws.append([])
+    ws.append(["Document", "Status", "Count", "Total"])
+    for c in ws[ws.max_row]:
+        c.font = bold
+    tally: Counter = Counter()
+    totals: dict = {}
+    for inv in invs:
+        k = (inv.doc_type or "invoice", STATUS.get(inv.status, inv.status))
+        tally[k] += 1
+        totals[k] = totals.get(k, Decimal(0)) + (inv.total or Decimal(0))
+    names = dict(SHEETS)
+    for (doc, s), n in sorted(tally.items()):
+        ws.append([names.get(doc, doc), s, n, float(totals[(doc, s)])])
+        ws.cell(ws.max_row, 4).number_format = "#,##0.00"
+    ws.column_dimensions["A"].width = 22
+    ws.column_dimensions["B"].width = 40
+    ws.column_dimensions["D"].width = 16
+
+    head_fill = PatternFill("solid", fgColor="E8EEF7")
+    for doc, title in SHEETS:
+        rows = [x for x in invs if (x.doc_type or "invoice") == doc]
+        if not rows and doc == "debit_note":
+            continue
+        sh = wb.create_sheet(title)
+        sh.append(HEAD)
+        for c in sh[1]:
+            c.font, c.fill, c.alignment = bold, head_fill, Alignment(wrap_text=True, vertical="top")
+        sh.freeze_panes = "C2"
+        for i, inv in enumerate(rows, 1):
+            taxable, tax = service.computed(inv)
+            ex = inv.extracted or {}
+            p = posts.get(inv.id)
+            status = STATUS.get(inv.status, inv.status)
+            sh.append([i, inv.invoice_no, inv.invoice_date, inv.ref_invoice_no, inv.order_id,
+                       customers.get(inv.customer_id) or inv.customer_name, inv.customer_gstin, ex.get("seller_gstin"),
+                       STATES.get(inv.place_of_supply or "", inv.place_of_supply), "Yes" if inv.inter_state else "No",
+                       _n(taxable), _n(tax), _n(inv.cess), _n(inv.adjustment), _n(inv.total), _n(ex.get("tcs")), _n(ex.get("tds")),
+                       accounts.get(inv.account_id), status,
+                       {"posted": "Posted", "posting": "Posting (unconfirmed)", "failed": "Failed"}.get(p.status, p.status) if p else "",
+                       (p.error or "") if p and p.status == "failed" else "", _why(db, inv), "; ".join(inv.warnings or [])])
+            r = sh.max_row
+            sh.cell(r, 3).number_format = "DD-MM-YYYY"
+            for j, h in enumerate(HEAD, 1):
+                if h in MONEY:
+                    sh.cell(r, j).number_format = "#,##0.00"
+            if status in FILL:
+                sh.cell(r, HEAD.index("Status") + 1).fill = PatternFill("solid", fgColor=FILL[status])
+        widths = {"#": 5, "Number": 18, "Date": 11, "Customer": 26, "Why held / skipped": 50, "Warnings": 50, "Zoho error": 40,
+                  "Income account": 22, "Original invoice": 18, "Order ID": 20, "Customer GSTIN": 17, "Seller GSTIN": 17}
+        for j, h in enumerate(HEAD, 1):
+            sh.column_dimensions[get_column_letter(j)].width = widths.get(h, 13)
+        if rows:
+            sh.auto_filter.ref = f"A1:{get_column_letter(len(HEAD))}{sh.max_row}"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

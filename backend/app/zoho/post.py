@@ -276,13 +276,18 @@ def _seller_problem(db: Session, inv) -> str | None:
     return seller_problem(db, inv)
 
 
-def _other_registration(db: Session, inv) -> str | None:
-    """The seller GSTIN, when it is one of the org's extra registrations rather than the company's own GSTIN."""
-    from app.models import Client
+def _location_problem(db: Session, inv) -> str | None:
+    from app.sales.eco_service import location_problem
 
-    sg = ((inv.extracted or {}).get("seller_gstin") or "").strip().upper()
-    c = db.get(Client, inv.client_id)
-    return sg if sg and c and c.gstin and sg != c.gstin.strip().upper() else None
+    return location_problem(db, inv)
+
+
+def sales_location(db: Session, inv) -> str | None:
+    """The Zoho location a sales document is posted under: the one tied to the GSTIN it was sold under."""
+    from app.models import Org
+    from app.sales.eco_service import location_of
+
+    return location_of(db, db.get(Org, inv.org_id), (getattr(inv, "extracted", None) or {}).get("seller_gstin"))
 
 
 def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
@@ -309,9 +314,8 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
             it.problem = "Debit notes aren't posted from here; enter it in Zoho"
         elif inv.source == "eco" and (sp := _seller_problem(db, inv)):
             it.problem = sp
-        elif inv.source == "eco" and _other_registration(db, inv):
-            it.problem = (f"Sold under GSTIN {_other_registration(db, inv)}, not the company's main GSTIN. Posting under a second "
-                          "registration of one Zoho org isn't done from here yet: enter it in Zoho, picking that GSTIN")
+        elif not it.done and (lp := _location_problem(db, inv)):
+            it.problem = lp
         elif not c or not c.external_contact_id:
             it.problem = "The customer has no Zoho id; run Sync from Zoho"
         elif not acc or not acc.external_account_id:
@@ -346,6 +350,9 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
         it.body = {"customer_id": c.external_contact_id, "date": inv.invoice_date.isoformat(),
                    "place_of_supply": STATES[inv.place_of_supply], "is_inclusive_tax": False, "line_items": lines,
                    "adjustment": _f(inv.adjustment or 0), "adjustment_description": "Round off", "notes": inv.notes or ""}
+        loc = sales_location(db, inv)
+        if loc:
+            it.body["location_id"] = loc
         if doc == "credit_note":
             it.path = "/creditnotes"
             it.body["creditnote_number"] = inv.invoice_no

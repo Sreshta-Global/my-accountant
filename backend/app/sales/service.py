@@ -104,6 +104,14 @@ def own_gstins(db: Session, b: SalesBatch, exs: list[Extracted]) -> set[str]:
 
 
 def own_state(db: Session, inv: SalesInvoice) -> str | None:
+    """The state the company sells from: the registration the document was sold under (a marketplace report names it;
+    a company may hold one GSTIN per state), else the company's GSTIN."""
+    sg = ((inv.extracted or {}).get("seller_gstin") or "").strip().upper() if isinstance(inv.extracted, dict) else ""
+    if sg and getattr(inv, "source", None) == "eco":
+        from app.sales.eco_service import registrations
+
+        if sg in registrations(db, inv.org_id):
+            return sg[:2]
     c = db.get(Client, inv.client_id)
     if c and c.gstin and len(c.gstin) == 15:
         return c.gstin[:2]

@@ -322,7 +322,7 @@ export function MarketplaceSettingsPage() {
   const { data } = useQuery<any>({ queryKey: ['eco-settings', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/eco-settings`), enabled: !!org })
   const [f, setF] = useState<any>(null)
   const [msg, setMsg] = useState('')
-  useEffect(() => { if (data) setF(data.settings) }, [data])
+  useEffect(() => { if (data) setF({ ...data.settings, gst_locations: data.gst_locations ?? {} }) }, [data])
   const save = useMutation({
     mutationFn: () => api(`/api/orgs/${org!.id}/eco-settings`, { method: 'PUT', body: f }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['eco-settings', org?.id] }); setMsg('Saved.') },
@@ -334,7 +334,9 @@ export function MarketplaceSettingsPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-4">
       <div><h1 className="text-xl font-semibold">Marketplace settings</h1><p className="text-sm text-muted-foreground">{org.name}</p></div>
-      <GstRegistrations gstins={f.gstins ?? []} main={data.company_gstin} onChange={(g) => setF({ ...f, gstins: g })} />
+      <GstRegistrations gstins={f.gstins ?? []} main={data.company_gstin} onChange={(g) => setF({ ...f, gstins: g })}
+        zohoGstins={(data.registrations ?? []).filter((g: string) => g !== data.company_gstin && !(f.gstins ?? []).includes(g))}
+        locations={data.locations ?? []} tied={f.gst_locations ?? {}} onTie={(g, id) => setF({ ...f, gst_locations: { ...(f.gst_locations ?? {}), [g]: id || null } })} />
       <Card>
         <CardHeader><CardTitle>Who B2C sales are billed to</CardTitle></CardHeader>
         <CardContent className="space-y-2 text-sm">
@@ -540,8 +542,13 @@ export function SettlementReviewPage() {
   )
 }
 
-function GstRegistrations({ gstins, main, onChange }: { gstins: string[]; main: string | null; onChange: (g: string[]) => void }) {
+type Loc = { location_id: string; name: string; is_primary: boolean; gstin: string | null }
+function GstRegistrations({ gstins, main, onChange, zohoGstins, locations, tied, onTie }: {
+  gstins: string[]; main: string | null; onChange: (g: string[]) => void; zohoGstins: string[]; locations: Loc[]
+  tied: Record<string, string | null>; onTie: (gstin: string, locationId: string) => void
+}) {
   const [add, setAdd] = useState('')
+  const all = [...(main ? [main] : []), ...gstins, ...zohoGstins]
   const g = add.trim().toUpperCase()
   const bad = g && (g.length !== 15 || (main && g.slice(2, 12) !== main.slice(2, 12)))
   return (
@@ -559,6 +566,25 @@ function GstRegistrations({ gstins, main, onChange }: { gstins: string[]; main: 
             <Input className="font-mono" value={add} placeholder={`27${main.slice(2, 12)}1Z…`} onChange={(e) => setAdd(e.target.value)} aria-label="GSTIN to add" /></div>
           <Button variant="outline" size="sm" disabled={!g || !!bad || gstins.includes(g) || g === main} onClick={() => { onChange([...gstins, g]); setAdd('') }}>Add</Button>
         </div>}
+        {all.length > 0 && (
+          <div className="space-y-1.5 border-t border-border pt-2">
+            <div className="text-xs font-medium">Zoho location each GSTIN is posted under</div>
+            {locations.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No Zoho locations read yet. If this Zoho org keeps its GSTINs as locations (head office plus other states), run Sync from Zoho in Admin; the locations then show here. Until then everything is posted under Zoho's default (head office), and documents sold under another GSTIN are held.</p>
+            ) : all.map((g) => (
+              <div key={g} className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-40 font-mono">{g}</span>
+                <Select className="h-8 max-w-xs text-xs" value={tied[g] ?? ''} onChange={(e) => onTie(g, e.target.value)} aria-label={`Zoho location for ${g}`}>
+                  <option value="">{g === main ? 'Zoho default (head office)' : 'Pick the location'}</option>
+                  {locations.map((l) => <option key={l.location_id} value={l.location_id}>{l.name}{l.gstin ? ` · ${l.gstin}` : ''}{l.is_primary ? ' (head office)' : ''}</option>)}
+                </Select>
+                {zohoGstins.includes(g) && <span className="text-muted-foreground">from Zoho</span>}
+                {tied[g] && locations.find((l) => l.location_id === tied[g])?.gstin && locations.find((l) => l.location_id === tied[g])?.gstin !== g &&
+                  <span className="text-danger">that location shows another GSTIN in Zoho</span>}
+              </div>
+            ))}
+          </div>
+        )}
         {bad && <p className="text-xs text-danger">{g.length !== 15 ? 'A GSTIN has 15 characters.' : `This GSTIN's PAN isn't the company's (${main!.slice(2, 12)}): it is another business.`}</p>}
         <p className="text-xs text-muted-foreground">Save at the bottom of the page.</p>
       </CardContent>

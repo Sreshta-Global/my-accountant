@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import mimetypes
+import re
 import zipfile
 from datetime import date
 from decimal import Decimal
@@ -235,6 +236,17 @@ def review(bid: int, ctx: Ctx = Depends(current_ctx)):
                           "income": (a.account_type or "").lower() in service.INCOME_TYPES} for a in accounts],
             "states": [{"code": k, "name": v} for k, v in sorted(STATES.items())],
             "rates": [format(r.normalize(), "f") for r in GST_RATES]}
+
+
+@router.get("/sales-batches/{bid}/excel")
+def batch_excel(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """The batch as Excel: a summary, then invoices, credit notes (and debit notes), each with its status."""
+    from app.export import sales_batch
+
+    b = _batch(ctx, bid)
+    name = re.sub(r"[^A-Za-z0-9 ._-]+", "", b.name or f"Sales batch {b.id}").strip() or f"Sales batch {b.id}"
+    return Response(sales_batch.build(ctx.db, b), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
 
 @router.get("/sales-invoices/{inv_id}/file")

@@ -66,6 +66,8 @@ def get_settings_(org_id: int, ctx: Ctx = Depends(current_ctx)):
         "settings": cfg, "marketplaces": used, "modes": list(es.MODES),
         "company_gstin": (lambda c: c.gstin.strip().upper() if c and c.gstin and len(c.gstin.strip()) == 15 else None)(
             ctx.db.get(Client, o.client_id)),
+        "registrations": es.registrations(ctx.db, o.id),
+        "locations": o.locations or [], "gst_locations": {g: es.location_of(ctx.db, o, g) for g in es.registrations(ctx.db, o.id)},
         "b2c": {m: {"name": es.b2c_name(cfg, m), "in_zoho": es.b2c_name(cfg, m) in customers} for m in used},
         "vendors": [{"id": v.id, "name": v.name, "gstin": v.gstin} for v in ctx.db.scalars(
             select(Vendor).where(Vendor.org_id == o.id, Vendor.is_active).order_by(Vendor.name))],
@@ -85,6 +87,7 @@ class SettingsIn(BaseModel):
     tds_account_id: int | None = None
     apply_bills: bool = True
     gstins: list[str] = []
+    gst_locations: dict[str, str | None] | None = None  # GSTIN -> Zoho location_id its documents are posted under
 
 
 @router.put("/orgs/{org_id}/eco-settings")
@@ -108,6 +111,20 @@ def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
     cfg["vendors"] = {k: v for k, v in body.vendors.items() if v}
     cfg["common_name"] = body.common_name.strip()[:200] or "E-commerce B2C"
     cfg["gstins"] = _gstins(ctx, o, body.gstins)
+    cfg.pop("gst_locations", None)
+    if body.gst_locations is not None:
+        ids = {str(x.get("location_id")) for x in o.locations or []}
+        m = {}
+        for g, lid in body.gst_locations.items():
+            if not lid:
+                continue
+            if str(lid) not in ids:
+                raise HTTPException(400, "Pick the location from this org's Zoho locations (run Sync from Zoho first)")
+            m[g.strip().upper()] = str(lid)
+        before_loc = dict(o.gst_locations or {})
+        o.gst_locations = m
+        if before_loc != m:
+            audit(ctx.db, ctx.user, "eco.gst_locations", "org", o.id, client_id=o.client_id, org_id=o.id, before=before_loc, after=m)
     out = es.save_settings(ctx.db, o, cfg)
     audit(ctx.db, ctx.user, "eco.settings", "org", o.id, client_id=o.client_id, org_id=o.id,
           before={k: before.get(k) for k in cfg}, after={k: out.get(k) for k in cfg})

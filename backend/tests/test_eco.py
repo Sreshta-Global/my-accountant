@@ -267,3 +267,81 @@ def test_seller_gstin_must_be_the_companys():
     assert c.put(f"/api/orgs/{oid}/eco-settings", headers=h, json={"gstins": [mh]}).status_code == 200
     by = {i["invoice_no"]: i for i in c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()["invoices"]}
     assert not any("GSTIN" in p for p in by["G-3"]["problems"])
+
+
+def test_locations_and_batch_excel():
+    """One Zoho org with several GSTINs: each document goes under its GSTIN's Zoho location; the payout's receipt is
+    split per location. The batch downloads as Excel with each document's status."""
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Customer, DepositAccount, EcoPayout, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice, User
+    from app.export import sales_batch
+    from app.sales import eco_service as es
+    from app.zoho import post as zp
+
+    ka, mh = "29AAKFL7777L1ZD", "27AAKFL7777L1ZH"
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+        f = db.get(User, uid).firm_id
+        c = Client(firm_id=f, name="Loc Traders", gstin=ka)
+        db.add(c)
+        db.flush()
+        o = Org(firm_id=f, client_id=c.id, name="Loc Traders (Zoho Books)",
+                locations=[{"location_id": "L-HO", "name": "Head Office", "is_primary": True, "gstin": ka},
+                           {"location_id": "L-MH", "name": "Bhiwandi", "is_primary": False, "gstin": None}])
+        db.add(o)
+        db.flush()
+        bank = DepositAccount(firm_id=f, org_id=o.id, name="Bank", external_account_id="B1")
+        cu = Customer(firm_id=f, org_id=o.id, name="Online B2C", external_contact_id="C1")
+        inc = LedgerAccount(firm_id=f, org_id=o.id, name="Sales", account_type="income", external_account_id="S1")
+        db.add_all([bank, cu, inc])
+        db.flush()
+        es.save_settings(db, o, {"customer_mode": "common", "common_name": "Online B2C", "gstins": [mh], "vendors": {}})
+        sb = SalesBatch(firm_id=f, client_id=c.id, org_id=o.id, name="Loc April", status="ready", source="eco", created_by=uid)
+        db.add(sb)
+        db.flush()
+        invs = {}
+        for no, g, st, pos in (("K-1", ka, "approved", "29"), ("M-1", mh, "approved", "27"), ("M-2", mh, "skipped", "27")):
+            invs[no] = SalesInvoice(firm_id=f, client_id=c.id, org_id=o.id, batch_id=sb.id, source="eco", filename=no, invoice_no=no,
+                                    invoice_date=date(2026, 4, 2), doc_type="invoice", order_id=f"O-{no}", marketplace="Amazon", status=st,
+                                    place_of_supply=pos, customer_id=cu.id, account_id=inc.id, total=Decimal("118"),
+                                    lines=[{"taxable": "100", "rate": "18"}], notes="Wrong file" if st == "skipped" else None,
+                                    extracted={"order_ids": [f"O-{no}"], "seller_gstin": g})
+            db.add(invs[no])
+        db.flush()
+        taxes = {("intra", Decimal("18")): "T18"}
+        # the Maharashtra GSTIN has no location tied yet: held with a reason; the main GSTIN goes to its location
+        plan = {i.label.split(" ")[0]: i for i in zp.invoice_plan(db, [invs["K-1"], invs["M-1"]], taxes)}
+        assert plan["K-1"].body["location_id"] == "L-HO" and not plan["K-1"].problem
+        assert "pick its Zoho location" in plan["M-1"].problem
+        o.gst_locations = {mh: "L-MH"}
+        db.flush()
+        plan = {i.label.split(" ")[0]: i for i in zp.invoice_plan(db, [invs["K-1"], invs["M-1"]], taxes)}
+        assert plan["M-1"].body.get("location_id") == "L-MH" and not plan["M-1"].problem, (plan["M-1"].problem, plan["M-1"].body, o.gst_locations)
+        # the payout: one receipt per location
+        s = EcoSettlement(firm_id=f, client_id=c.id, org_id=o.id, marketplace="Amazon", format_key="amazon_transactions", name="t",
+                          bank_account_id=bank.id, upload_ids=[], created_by=uid)
+        db.add(s)
+        db.flush()
+        p = EcoPayout(firm_id=f, org_id=o.id, settlement_id=s.id, ref="P-1", date=date(2026, 4, 20), bank=Decimal("236"),
+                      sales=Decimal("236"), refunds=Decimal("0"), tcs=Decimal("0"), tds=Decimal("0"), charges=Decimal("0"),
+                      orders=[{"order_id": "O-K-1", "value": "118"}, {"order_id": "O-M-1", "value": "118"}], others=[], problems=[],
+                      status="approved")
+        db.add(p)
+        db.flush()
+        live = es.Live(invoices={"K1": {"invoice_id": "IK", "customer_id": "C1", "balance": Decimal("118"), "number": "K-1"},
+                                 "M1": {"invoice_id": "IM", "customer_id": "C1", "balance": Decimal("118"), "number": "M-1"}},
+                       credits={}, bills=[])
+        pays = [i for i in es.payout_plan(db, s, [p], live) if i.action.startswith("payment")]
+        assert sorted((i.body["location_id"], i.body["amount"], i.body["invoices"][0]["invoice_id"]) for i in pays) == \
+            [("L-HO", 118.0, "IK"), ("L-MH", 118.0, "IM")]
+        assert len({i.action for i in pays}) == 2 and all(len(i.action) <= 40 for i in pays)
+        # Excel
+        wb = openpyxl.load_workbook(io.BytesIO(sales_batch.build(db, sb)))
+        assert wb.sheetnames == ["Summary", "Invoices", "Credit notes"]
+        ws = wb["Invoices"]
+        head = [x.value for x in ws[1]]
+        rows = {r[1]: dict(zip(head, r)) for r in ws.iter_rows(min_row=2, values_only=True)}
+        assert rows["K-1"]["Status"] == "Approved" and rows["K-1"]["Seller GSTIN"] == ka and rows["K-1"]["Total"] == 118
+        assert rows["M-2"]["Status"] == "Skipped (rejected)" and "Wrong file" in rows["M-2"]["Why held / skipped"]
+        db.rollback()

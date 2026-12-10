@@ -81,7 +81,46 @@ def registrations(db: Session, org_id: int) -> list[str]:
     for g in settings(db, org_id).get("gstins") or []:
         if g not in out:
             out.append(g)
+    # Zoho Locations of this org that carry a GSTIN of the same company (same PAN)
+    for loc in (org.locations or []) if org else []:
+        g = (loc.get("gstin") or "").upper()
+        if out and len(g) == 15 and g[2:12] == out[0][2:12] and g not in out:
+            out.append(g)
     return out
+
+
+def location_of(db: Session, org: Org | None, gstin: str | None) -> str | None:
+    """The Zoho location (location_id) documents of this GSTIN are posted under: the one picked for it in Marketplace
+    settings, else the location Zoho shows with that GSTIN. None = Zoho's default (the head office)."""
+    g = (gstin or "").strip().upper()
+    if not org or not g:
+        return None
+    ids = {x.get("location_id") for x in org.locations or []}
+    hit = (org.gst_locations or {}).get(g)
+    if hit and hit in ids:
+        return str(hit)
+    for loc in org.locations or []:
+        if (loc.get("gstin") or "").upper() == g and loc.get("location_id"):
+            return str(loc["location_id"])
+    return None
+
+
+def location_problem(db: Session, inv) -> str | None:
+    """A document sold under one of the org's other registrations needs that GSTIN's Zoho location to be posted there.
+    The company's main GSTIN goes to Zoho's default (head office) when no location is tied to it."""
+    sg = ((inv.extracted or {}).get("seller_gstin") or "").strip().upper()
+    if not sg:
+        return None
+    org = db.get(Org, inv.org_id)
+    if location_of(db, org, sg):
+        return None
+    c = db.get(Client, inv.client_id)
+    if c and c.gstin and sg == c.gstin.strip().upper():
+        return None
+    if not (org and org.locations):
+        return (f"Sold under GSTIN {sg}, another registration of the company: run Sync from Zoho (Admin) so the app reads "
+                "Zoho's locations, then tie this GSTIN to its location in Sales › Marketplace settings")
+    return f"Sold under GSTIN {sg}: pick its Zoho location in Sales › Marketplace settings › GST registrations"
 
 
 def seller_problem(db: Session, inv: SalesInvoice) -> str | None:
@@ -372,7 +411,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         elif p.status not in ("approved", "posted"):
             blocked = "Approve the payout first"
         # 1. receipts, per Zoho customer, applied to the payout's invoices
-        apply: dict[str, list] = defaultdict(list)  # customer_id -> [(number, invoice_id, amount)]
+        apply: dict[tuple, list] = defaultdict(list)  # (customer_id, Zoho location or None) -> [(number, invoice_id, amount)]
         withheld: dict[str, Decimal] = defaultdict(lambda: ZERO)  # invoice_id -> TDS 194-O shown on the payment as tax deducted
         unapplied = ZERO
         for o in p.orders or []:
@@ -387,7 +426,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 if not z or balances.get(k, ZERO) <= 0 or left <= 0:
                     continue
                 a = min(left, balances[k])
-                apply[z["customer_id"]].append((z["number"], z["invoice_id"], a))
+                apply[(z["customer_id"], zp.sales_location(db, inv))].append((z["number"], z["invoice_id"], a))
                 withheld[z["invoice_id"]] += r2(tds_o * a / v)
                 balances[k] -= a
                 left -= a
@@ -395,11 +434,29 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         receipts = p.sales - p.refunds
         tds_on_payments = ZERO
         main = cust.external_contact_id if cust and cust.external_contact_id else None
-        others = {c: sum((a for _, _, a in xs), ZERO) for c, xs in apply.items() if c != main}
+        sums = {k: sum((a for _, _, a in xs), ZERO) for k, xs in apply.items()}
+        others = {k: v for k, v in sums.items() if k[0] != main}
         main_amount = receipts - sum(others.values(), ZERO)
-        pays = [(c, amt) for c, amt in others.items()] + ([(main, main_amount)] if main_amount else [])
-        for c, amt in pays:
-            it = item(p, f"payment:{c or 'b2c'}", f"Receipt {money(amt)} · {cname if c == main else 'B2B customer'}", amt)
+        # the B2C receipt, one per Zoho location (GSTIN) its invoices are under; what isn't applied goes with the largest
+        mains = sorted(((k, v) for k, v in sums.items() if k[0] == main), key=lambda kv: -kv[1]) or [((main, None), ZERO)]
+        diff = main_amount - sum((v for _, v in mains), ZERO)
+        split = []
+        for k, v in mains:
+            x = v
+            if k == mains[0][0] or diff < 0:
+                x = max(v + diff, ZERO)
+                diff -= x - v
+            split.append((k, x))
+        if main_amount < 0:  # refunds over sales: shown as a problem on the one receipt
+            split = [((main, None), main_amount)]
+        pays = list(others.items()) + [(k, x) for k, x in split if x]
+        locs: dict = defaultdict(lambda: ZERO)
+        for (_, loc), x in pays:
+            locs[loc] += x
+        payout_loc = max(locs.items(), key=lambda kv: kv[1])[0] if locs else None
+        for (c, loc), amt in pays:
+            tag = f"{c or 'b2c'}@{loc[-8:]}" if loc else f"{c or 'b2c'}"
+            it = item(p, f"payment:{tag}", f"Receipt {money(amt)} · {cname if c == main else 'B2B customer'}", amt)
             it.problem = blocked
             if not it.problem and c is None:
                 it.problem = f"{cname} isn't a customer in Zoho yet: create it (Sales › Marketplaces) and run Sync from Zoho"
@@ -407,7 +464,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.problem = "The refunds in this payout are more than its sales: record it by hand"
             if not it.problem:
                 left, alloc, tds_here = amt, [], ZERO
-                for number, iid, a in apply.get(c, []):
+                for number, iid, a in apply.get((c, loc), []):
                     x = min(a, left)
                     if x > 0:
                         w = min(withheld.get(iid, ZERO), x) if x == a else r2(withheld.get(iid, ZERO) * x / a)
@@ -426,10 +483,12 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.body = {"customer_id": c, "payment_mode": "Bank Transfer", "amount": zp._f(amt - tds_here), "date": when,
                            "reference_number": ref, "description": f"{s.marketplace} payout {p.ref}"[:500],
                            "account_id": bank.external_account_id, "invoices": alloc}
+                if loc:
+                    it.body["location_id"] = loc
                 it.extra = {**it.extra, "applied": len(alloc), "advance": str(max(left, ZERO)), "tds_withheld": str(tds_here)}
             out.append(it)
         # 2. refunds: apply each credit note to what is open on its invoice, then on the payout's other invoices
-        open_here = [(n, iid, c) for c, xs in apply.items() for n, iid, _ in xs]
+        open_here = [(n, iid, c) for (c, _), xs in apply.items() for n, iid, _ in xs]
         for o in p.orders or []:
             if refunded(o) <= 0:
                 continue
@@ -479,6 +538,8 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.path = "/journals"
                 it.body = {"journal_date": when, "reference_number": ref, "notes": f"{s.marketplace} TCS / TDS on payout {p.ref}"[:500],
                            "line_items": lines}
+                if payout_loc:
+                    it.body["location_id"] = payout_loc
             out.append(it)
         # 4. the marketplace's charges, paid from the same bank
         if p.charges:
@@ -502,6 +563,8 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.body = {"vendor_id": vendor.external_contact_id, "amount": zp._f(p.charges), "date": when, "reference_number": ref,
                            "payment_mode": "Bank Transfer", "paid_through_account_id": bank.external_account_id,
                            "description": f"{s.marketplace} charges kept from payout {p.ref}"[:500], "bills": alloc}
+                if payout_loc:
+                    it.body["location_id"] = payout_loc
                 it.extra = {**it.extra, "bills_applied": len(alloc), "left_open": str(left)}
             out.append(it)
         if unapplied > 0:

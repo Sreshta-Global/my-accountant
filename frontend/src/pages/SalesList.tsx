@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Plus, Store, Users } from 'lucide-react'
+import { Download, Plus, Store, Users } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { api } from '@/lib/api'
+import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { CustomerT, SalesBatchT } from '@/lib/types'
 import { fmtDateTime, money } from '@/lib/utils'
@@ -46,11 +46,12 @@ export function SalesListPage() {
               <th className="px-4 py-2 text-right font-medium">In Zoho</th>
               <th className="px-4 py-2 text-right font-medium">Total</th>
               <th className="px-4 py-2 font-medium">Created</th>
+              <th className="px-4 py-2 font-medium"><span className="sr-only">Excel</span></th>
             </tr>
           </thead>
           <tbody>
-            {isLoading && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={8}>Loading…</td></tr>}
-            {data?.length === 0 && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={8}>No sales yet.</td></tr>}
+            {isLoading && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={9}>Loading…</td></tr>}
+            {data?.length === 0 && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={9}>No sales yet.</td></tr>}
             {data?.map((b) => (
               <tr key={b.id} className="border-t border-border hover:bg-muted/40">
                 <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/sales/${b.id}`}>{b.name}</Link>
@@ -64,6 +65,9 @@ export function SalesListPage() {
                 <td className="px-4 py-2.5 text-right tabular-nums">{(b.stats?.posted ?? 0) + (b.stats?.in_zoho ?? 0)}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{money(b.stats?.total)}</td>
                 <td className="px-4 py-2.5 text-xs text-muted-foreground">{fmtDateTime(b.created_at)}</td>
+                <td className="px-4 py-2.5">{b.status !== 'running' && (
+                  <button className="inline-flex cursor-pointer items-center gap-1 text-xs text-primary hover:underline" title="Download as Excel"
+                    onClick={() => download(`/api/sales-batches/${b.id}/excel`, `${b.name}.xlsx`)}><Download className="h-3.5 w-3.5" /> Excel</button>)}</td>
               </tr>
             ))}
           </tbody>
