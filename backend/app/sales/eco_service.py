@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from app.bills.extract import money
 from app.bills.service import norm_no
 from app.core.storage import storage
+from app.export.zoho_bills import STATES
 from app.models import (Client, Customer, DepositAccount, EcoPayout, EcoSettings, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice,
                         SourceProfile, Upload, Vendor, ZohoPost)
 from app.sales import eco
@@ -398,6 +399,13 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
             r = max(before or cands, key=lambda h: str(h.get("date") or ""), default=None)
             if r is not None:
                 cn.extracted = {**(cn.extracted or {}), "original_zoho": zinfo(r)}
+                try:  # Zoho takes a credit note against an invoice only with the invoice's place of supply
+                    pos = (z.get(f"/invoices/{r.get('invoice_id')}").get("invoice") or {}).get("place_of_supply")
+                except Exception:  # noqa: BLE001
+                    pos = None
+                mine = STATES.get(cn.place_of_supply or "")
+                if pos and mine and pos != mine:
+                    cn.extracted = {**cn.extracted, "pos_mismatch": {"invoice": r.get("invoice_number"), "zoho": pos, "report": mine}}
                 if Decimal(str(r.get("balance") or 0)) <= 0:
                     cn.extracted = {**cn.extracted, "original_paid": True}
                     n_paid += 1
@@ -415,6 +423,9 @@ def zoho_problems(inv: SalesInvoice) -> list[str]:
     if c := ex.get("cn_clash"):
         out.append(f"Zoho credit note {c.get('creditnote_number')} has this reference but another customer, total or invoice "
                    f"({c.get('customer')}, {c.get('total')}, against {c.get('applied') or 'no invoice'}): check it")
+    if m := ex.get("pos_mismatch"):
+        out.append(f"Place of supply {m['report']} differs from the original invoice {m['invoice']} in Zoho ({m['zoho']}): "
+                   "Zoho won't apply it to that invoice; needs decision")
     if ex.get("original_paid"):
         out.append("Original invoice already paid: needs decision")
     return out

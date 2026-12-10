@@ -414,6 +414,8 @@ def test_zoho_check_marketplace(monkeypatch):
             return [r for r in zinv if kw["date_start"] <= r["date"] <= kw["date_end"]]
 
         def get(self, path, **kw):
+            if path.startswith("/invoices/"):
+                return {"invoice": {"place_of_supply": "KA" if path.endswith("/2") else "MH"}}
             if path == "/invoices":
                 return {"invoices": [r for r in zinv if r["invoice_number"] == kw["invoice_number"]]}
             return {"creditnotes": [r for r in zcn if r["reference_number"] == kw["reference_number"]]}
@@ -421,7 +423,7 @@ def test_zoho_check_marketplace(monkeypatch):
     monkeypatch.setattr(connection, "client_for", lambda db, org: Z())
     mk = lambda no, d, total, typ="invoice", orig=None: SalesInvoice(  # noqa: E731
         invoice_no=no, invoice_date=date.fromisoformat(d), total=Decimal(total), doc_type=typ, ref_invoice_no=orig, status="draft",
-        customer_name="Amazon B2C", extracted={}, warnings=[], org_id=1)
+        customer_name="Amazon B2C", extracted={}, warnings=[], org_id=1, place_of_supply="27")
     same, clash, new = mk("IN-1", "2026-07-01", "118"), mk("IN-3", "2026-07-01", "2862"), mk("IN-4", "2026-07-03", "50")
     cn_in, cn_paid, cn_open = (mk("C-1", "2026-07-05", "118", "credit_note", "IN-1"), mk("C-2", "2026-07-06", "118", "credit_note", "IN-1"),
                                mk("C-3", "2026-07-06", "100", "credit_note", "IN-2"))
@@ -432,7 +434,9 @@ def test_zoho_check_marketplace(monkeypatch):
     assert new.status == "draft" and es.zoho_problems(new) == []
     assert cn_in.status == "skipped" and "CN-00103" in cn_in.warnings[0]
     assert es.zoho_problems(cn_paid) == ["Original invoice already paid: needs decision"]
-    assert es.zoho_problems(cn_open) == [] and cn_open.extracted["original_zoho"]["invoice_id"] == "2"
+    assert cn_open.extracted["original_zoho"]["invoice_id"] == "2"
+    assert es.zoho_problems(cn_open) == ["Place of supply MH differs from the original invoice IN-2 in Zoho (KA): Zoho won't apply it "
+                                         "to that invoice; needs decision"]
     assert (b.stats["in_zoho"], b.stats["number_clash"], b.stats["credit_notes_in_zoho"], b.stats["original_paid"]) == (1, 1, 1, 1)
 
 
