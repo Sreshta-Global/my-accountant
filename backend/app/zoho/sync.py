@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import re
+
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -73,6 +75,14 @@ def sync_accounts(db: Session, org: Org, z: ZohoClient) -> dict:
     return {"accounts": len(seen), "added": added, "updated": updated, "deactivated": gone}
 
 
+def clean_pan(v) -> str | None:
+    """A PAN as Zoho holds it, if it is one: anything else typed into the field (longer text, a GSTIN) is left out."""
+    t = re.sub(r"[^A-Za-z0-9]", "", str(v or "")).upper()
+    if len(t) == 15 and re.fullmatch(r"\d{2}[A-Z]{5}\d{4}[A-Z]\w{3}", t):
+        t = t[2:12]  # a GSTIN typed as the PAN
+    return t if re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", t) else None
+
+
 def sync_bank_accounts(db: Session, org: Org, z: ZohoClient) -> dict:
     rows = z.get_all("/bankaccounts", "bankaccounts")
     deps = db.scalars(select(DepositAccount).where(DepositAccount.org_id == org.id)).all()
@@ -115,7 +125,7 @@ def sync_vendors(db: Session, org: Org, z: ZohoClient) -> dict:
             added += 1
         gstin = clean_gstin(r.get("gst_no"))
         v.name, v.external_contact_id, v.company_name = name, ext, r.get("company_name") or None
-        v.gstin, v.pan = gstin, (r.get("pan_no") or (gstin[2:12] if gstin else None))
+        v.gstin, v.pan = gstin, clean_pan(r.get("pan_no")) or (gstin[2:12] if gstin else None)
         v.gst_treatment, v.place = r.get("gst_treatment") or None, r.get("place_of_contact") or None
         v.is_active = (r.get("status") or "active") == "active"
         if "tds_tax_id" in r:
@@ -157,7 +167,7 @@ def sync_customers(db: Session, org: Org, z: ZohoClient) -> dict:
             added += 1
         gstin = clean_gstin(r.get("gst_no"))
         c.name, c.external_contact_id, c.company_name = name, ext, r.get("company_name") or None
-        c.gstin, c.pan = gstin, (r.get("pan_no") or (gstin[2:12] if gstin else None))
+        c.gstin, c.pan = gstin, clean_pan(r.get("pan_no")) or (gstin[2:12] if gstin else None)
         c.gst_treatment, c.place = r.get("gst_treatment") or None, r.get("place_of_contact") or None
         c.is_active = (r.get("status") or "active") == "active"
     gone = 0
