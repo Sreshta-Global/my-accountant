@@ -87,6 +87,8 @@ class SettingsIn(BaseModel):
     tcs_account_id: int | None = None
     tds_account_id: int | None = None
     reimburse_account_id: int | None = None
+    fee_refund_account_id: int | None = None
+    reimbursement_rules: list[dict] = []
     apply_bills: bool = True
     gstins: list[str] = []
     hsn_map: dict[str, str] = {}
@@ -105,7 +107,10 @@ def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
             v = ctx.db.get(Vendor, vid)
             if not v or v.org_id != o.id:
                 raise HTTPException(400, "Pick the vendor from this company's vendor list")
-    for aid in (body.tcs_account_id, body.tds_account_id, body.reimburse_account_id):
+    for r in body.reimbursement_rules:
+        if (r.get("to") or "") not in ("account", "vendor credit") or not str(r.get("match") or "").strip():
+            raise HTTPException(400, "Each reimbursement rule needs some text to match and goes to an account or a vendor credit")
+    for aid in (body.tcs_account_id, body.tds_account_id, body.reimburse_account_id, body.fee_refund_account_id):
         if aid is not None:
             a = ctx.db.get(LedgerAccount, aid)
             if not a or a.org_id != o.id:
@@ -607,10 +612,18 @@ def zoho_post(sid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
         raise _zerr(e) from e
     want = set(body.refs)
     # receipts first, then the credit notes they leave room for, then the journal and the charges
-    order = {"payment": 0, "cn": 1, "journal": 2, "vendorpayment": 3}
+    if any(i.action in ("vendorcredit", "vcrefund") for i in items if i.ref in set(body.refs)):
+        _scope_check(ctx, s.org_id, "create vendor credits", "vendor credits for refunded charges")
+    order = {"payment": 0, "cn": 1, "journal": 2, "vendorcredit": 3, "vcrefund": 4, "vendorpayment": 5}
     items = sorted([i for i in items if i.ref in want], key=lambda i: (i.entity_id, order.get(i.action.split(":")[0], 9)))
     results = zp.execute(ctx.db, z, items, user=ctx.user, client_id=s.client_id, org_id=s.org_id, firm_id=s.firm_id,
                          platform=ctx.is_platform_admin, on_posted=lambda it, zid: None)
+    # a vendor credit's refund needs its Zoho id: post those now
+    made = {i.entity_id for i in items if i.action == "vendorcredit"}
+    if made:
+        refunds = [i for i in _plan(ctx, s, z) if i.action == "vcrefund" and i.entity_id in made and not i.done and not i.problem]
+        results += zp.execute(ctx.db, z, refunds, user=ctx.user, client_id=s.client_id, org_id=s.org_id, firm_id=s.firm_id,
+                              platform=ctx.is_platform_admin, on_posted=lambda it, zid: None)
     # a payout is posted once every entry it needs is in Zoho
     after = {i.ref: i for i in _plan(ctx, s, z)}
     for p in _pick(ctx, s, [], ("approved",)):

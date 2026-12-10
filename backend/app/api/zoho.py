@@ -107,10 +107,10 @@ SCOPE_LABELS = {"ZohoBooks.contacts.CREATE": "create vendors and customers", "Zo
                 "ZohoBooks.creditnotes.READ": "read credit notes", "ZohoBooks.debitnotes.READ": "read vendor credits",
                 "ZohoBooks.reports.READ": "read reports (the trial balance)", "ZohoBooks.creditnotes.CREATE": "create credit notes",
                 "ZohoBooks.creditnotes.UPDATE": "apply credit notes to invoices", "ZohoBooks.accountants.CREATE": "create journals",
-                "ZohoBooks.invoices.UPDATE": "update draft invoices"}
+                "ZohoBooks.invoices.UPDATE": "update draft invoices", "ZohoBooks.debitnotes.CREATE": "create vendor credits"}
 LATER = {"ZohoBooks.contacts.CREATE", "ZohoBooks.invoices.CREATE", "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ",
          "ZohoBooks.reports.READ", "ZohoBooks.creditnotes.CREATE", "ZohoBooks.creditnotes.UPDATE", "ZohoBooks.accountants.CREATE",
-         "ZohoBooks.invoices.UPDATE"}
+         "ZohoBooks.invoices.UPDATE", "ZohoBooks.debitnotes.CREATE"}
 
 
 def missing_scopes(login: ZohoLogin) -> list[str]:

@@ -568,3 +568,22 @@ def test_reimbursement_is_not_a_charge():
     assert p.bank == Decimal("1093.77") and p.charges == Decimal("194.00")
     (r,) = [x for x in p.others if x.get("reimbursement")]
     assert Decimal(str(r["net"])) == Decimal("293.77") and r["orders"] == ["O-2"]
+
+
+def test_reimbursement_rules():
+    """Stock lost or damaged goes back to an account; a refund of the marketplace's charges is a vendor credit; any other
+    reimbursement is asked about."""
+    from types import SimpleNamespace as NS
+
+    from app.sales import eco_service as es
+
+    cfg = {"reimbursement_rules": es.REIMBURSEMENT_RULES}
+    assert es.reimbursement_kind(cfg, "Reimbursement · FBA Inventory Reimbursement - Customer Return") == "account"
+    assert es.reimbursement_kind(cfg, "Reimbursement · SAFE-T Claim ID: 1") == "account"
+    assert es.reimbursement_kind(cfg, "Reimbursement · Referral fee reimbursement") == "vendor credit"
+    assert es.reimbursement_kind(cfg, "Reimbursement · Something new") is None
+    p = NS(others=[{"what": "Reimbursement · Reimbursement issued for lost or damaged package", "net": "670.20", "reimbursement": True},
+                   {"what": "Reimbursement · Referral fee reimbursement", "net": "50", "reimbursement": True},
+                   {"what": "Reimbursement · Something new", "net": "10", "reimbursement": True}])
+    assert (es.reimbursed(p, cfg, "account"), es.reimbursed(p, cfg, "vendor credit"), es.reimbursed(p, cfg, None)) == \
+        (Decimal("670.20"), Decimal("50"), Decimal("10"))

@@ -394,6 +394,16 @@ export function MarketplaceSettingsPage() {
                 <option value="">—</option>{data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </Select>
               <p className="mt-1 text-xs text-muted-foreground">Money the marketplace pays back for lost or damaged stock: credited to this account (where the loss was booked), not to income.</p></div>
+            <div><Label>Charges account for vendor credits</Label>
+              <Select value={f.fee_refund_account_id ?? ''} onChange={(e) => setF({ ...f, fee_refund_account_id: e.target.value ? Number(e.target.value) : null })} aria-label="Charges account for vendor credits">
+                <option value="">—</option>{data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </Select>
+              <p className="mt-1 text-xs text-muted-foreground">A reimbursement of the marketplace's own charges goes in as a vendor credit to its vendor, crediting this account, and refunded into the payout's bank.</p></div>
+            <div className="sm:col-span-2"><Label>Reimbursements: text in the line = account or vendor credit, one per line</Label>
+              <textarea className="h-28 w-full rounded-md border border-border bg-background p-2 font-mono text-xs" aria-label="Reimbursement rules"
+                defaultValue={(f.reimbursement_rules ?? []).map((r: any) => `${r.match} = ${r.to}`).join('\n')}
+                onChange={(e) => setF({ ...f, reimbursement_rules: e.target.value.split('\n').map((l) => { const i = l.lastIndexOf('='); return i < 0 ? null : { match: l.slice(0, i).trim(), to: l.slice(i + 1).trim().toLowerCase() } }).filter((r) => r && r.match && (r.to === 'account' || r.to === 'vendor credit')) })} />
+              <p className="mt-1 text-xs text-muted-foreground">"account": credited back to the reimbursements account above. "vendor credit": a refund of the marketplace's charges. A reimbursement no line matches is held and asked about.</p></div>
           </div>
         </CardContent>
       </Card>

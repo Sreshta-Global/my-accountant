@@ -43,6 +43,7 @@ SCOPES = ",".join([
     "ZohoBooks.creditnotes.CREATE", "ZohoBooks.creditnotes.UPDATE",  # marketplace returns, and setting them against invoices
     "ZohoBooks.accountants.CREATE",  # journals: TCS / TDS kept back from marketplace payouts
     "ZohoBooks.invoices.UPDATE",  # items and descriptions on invoices still a draft
+    "ZohoBooks.debitnotes.CREATE",  # vendor credits: a marketplace refunding its own charges
 ])
 MAX_PAGES = 100
 
