@@ -247,6 +247,16 @@ def callback(request: Request):
             if login is None:  # the same Zoho account signing in again is recognised by what it sees
                 same = login = next((lg for lg in existing if lg.accounts_domain == tok["accounts_domain"] and ids
                                      and {o["organization_id"] for o in lg.organizations or []} == ids), None)
+            if login is not None and not same:  # signing in again: it must be the account the links were made with
+                linked = {c.zoho_org_id: c for c in db.scalars(select(ZohoConnection).where(ZohoConnection.login_id == login.id))}
+                lost = [k for k in linked if k not in ids]
+                if lost:
+                    names = {o.get("organization_id"): o.get("name") for o in login.organizations or []}
+                    db.rollback()
+                    return _back(zoho="error", msg=(
+                        f"Zoho signed in an account ({tok['accounts_domain'].replace('https://', '')}) that doesn't see "
+                        f"{', '.join(names.get(k) or k for k in lost[:4])}{' and more' if len(lost) > 4 else ''}. Nothing was changed. "
+                        "Sign out of Zoho in this browser (or use a private window), then Sign in again as the account that owns them."))
             if login is None:
                 login = ZohoLogin(firm_id=st["firm"], connected_by=user.id, api_domain="", accounts_domain="", refresh_token_enc="")
                 db.add(login)

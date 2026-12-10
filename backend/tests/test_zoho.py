@@ -1318,6 +1318,13 @@ def test_second_zoho_account(c, admin, staff, org, zoho):
     assert "zoho=same" in r.headers["location"] and "mshco" in r.headers["location"]
     ov = c.get("/api/admin/zoho", headers=admin).json()
     assert [lg["label"] for lg in ov["logins"]] == [india["label"], "mshco (US)"]
+    # "sign in again" to the India account that Zoho answers with the US account: refused, the India sign-in kept
+    url = c.post("/api/admin/zoho/connect", headers=admin, json={"login_id": india["id"]}).json()["url"]
+    r = c.get("/api/zoho/callback", params={"code": "us-code", "state": parse_qs(urlparse(url).query)["state"][0],
+                                            "accounts-server": "https://accounts.zoho.com"}, follow_redirects=False)
+    assert "zoho=error" in r.headers["location"] and "Nothing+was+changed" in r.headers["location"], r.headers["location"]
+    assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "connected"
+    assert c.get("/api/admin/zoho", headers=admin).json()["logins"][0]["data_center"] == india["data_center"]
     # signing out of one leaves the other
     ov = c.delete(f"/api/admin/zoho/logins/{us['id']}", headers=admin).json()
     assert [lg["id"] for lg in ov["logins"]] == [india["id"]]
