@@ -694,3 +694,40 @@ def test_open_invoice_of_another_year_is_not_this_one():
     assert es.same_day({"date": "2026-04-17"}, inv)
     assert not es.same_day({"date": "2024-04-18"}, inv)
     assert es.same_day({}, inv)
+
+
+def test_payout_order_matched_by_the_reports_invoice_number():
+    """No sales report in the app, but the settlement names the invoice: the receipt goes to that Zoho invoice of the
+    marketplace customer; one Zoho has as paid is left out."""
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Customer, DepositAccount, EcoPayout, EcoSettlement, Org, User
+    from app.sales import eco_service as es
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        o = db.scalar(select(Org).join(Client, Client.id == Org.client_id).where(Client.name == "Eco Test Traders"))
+        f = o.firm_id
+        bank = DepositAccount(firm_id=f, org_id=o.id, name="Flipkart clearing", external_account_id="B9")
+        cu = Customer(firm_id=f, org_id=o.id, name="Flipkart B2C", external_contact_id="CF")
+        db.add_all([bank, cu])
+        db.flush()
+        es.save_settings(db, o, {"customer_mode": "marketplace", "names": {"Flipkart": "Flipkart B2C"}})
+        uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+        s = EcoSettlement(firm_id=f, client_id=o.client_id, org_id=o.id, marketplace="Flipkart", format_key="flipkart_settlement",
+                          name="t", bank_account_id=bank.id, upload_ids=[], created_by=uid)
+        db.add(s)
+        db.flush()
+        p = EcoPayout(firm_id=f, org_id=o.id, settlement_id=s.id, ref="F-1", date=date(2026, 9, 20), bank=Decimal("900"),
+                      sales=Decimal("1000"), refunds=Decimal("0"), tcs=Decimal("0"), tds=Decimal("0"), charges=Decimal("100"),
+                      orders=[{"order_id": "OD1", "doc_no": "FK-1", "value": "600"}, {"order_id": "OD2", "doc_no": "FK-2", "value": "400"}],
+                      others=[], problems=[], status="approved")
+        db.add(p)
+        db.flush()
+        live = es.Live(invoices={"FK1": {"invoice_id": "Z1", "customer_id": "CF", "balance": Decimal("600"), "number": "FK-1", "date": "2026-09-13"}},
+                       credits={}, bills=[], paid={("FK2", "2026-09-14")})
+        items = es.payout_plan(db, s, [p], live)
+        got = {i.action.split(":")[0]: i for i in items}
+        assert got["received"].amount == Decimal("400")
+        assert got["payment"].body["invoices"] == [{"invoice_id": "Z1", "amount_applied": 600.0}] and got["payment"].body["customer_id"] == "CF"
+        assert got["payment"].extra["advance"] == "0"
+        db.rollback()

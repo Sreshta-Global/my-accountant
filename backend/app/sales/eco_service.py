@@ -696,7 +696,7 @@ def live_state(db: Session, z, s: EcoSettlement) -> Live:
         if r.get("invoice_number"):
             inv[norm_no(r["invoice_number"])] = {"invoice_id": str(r["invoice_id"]), "customer_id": str(r.get("customer_id")),
                                                  "balance": Decimal(str(r.get("balance") or 0)), "number": r["invoice_number"],
-                                                 "date": r.get("date")}
+                                                 "date": r.get("date"), "location_id": r.get("location_id") or None}
     cns = {}
     for r in z.get_all("/creditnotes", "creditnotes", filter_by="Status.Open"):
         if r.get("creditnote_number"):
@@ -783,11 +783,16 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         withheld: dict[str, Decimal] = defaultdict(lambda: ZERO)  # invoice_id -> TDS 194-O shown on the payment as tax deducted
         unapplied = ZERO
         # orders whose invoices Zoho already has as paid: received already, so neither the sale nor its refund is in the receipt
+        # A report that names each order's invoice (Flipkart does) is matched to Zoho by that number when the app has
+        # no sales report for it: only the marketplace customer's invoices count.
         paid = live.paid if live else set()
+        paid_nos = {n for n, _ in paid}
+        main = cust.external_contact_id if cust and cust.external_contact_id else None
         got, got_n = ZERO, set()
         for o in p.orders or []:
             ds = docs_for(o, by_order, by_no, "invoice")
-            if ds and all((norm_no(d.invoice_no), d.invoice_date.isoformat() if d.invoice_date else None) in paid for d in ds):
+            direct = not ds and o.get("doc_no") and norm_no(o["doc_no"]) in paid_nos
+            if direct or ds and all((norm_no(d.invoice_no), d.invoice_date.isoformat() if d.invoice_date else None) in paid for d in ds):
                 got += sold(o) - refunded(o)
                 got_n.add(o.get("order_id") or o.get("doc_no"))
         for o in p.orders or []:
@@ -806,6 +811,14 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 withheld[z["invoice_id"]] += r2(tds_o * a / v)
                 balances[k] -= a
                 left -= a
+            if not docs_for(o, by_order, by_no, "invoice") and o.get("doc_no") and live and left > 0:
+                k = norm_no(o["doc_no"])
+                z = live.invoices.get(k)
+                if z and z["customer_id"] == str(main) and balances.get(k, ZERO) > 0:
+                    a = min(left, balances[k])
+                    apply[(z["customer_id"], z.get("location_id"))].append((z["number"], z["invoice_id"], a))
+                    balances[k] -= a
+                    left -= a
             unapplied += left
         receipts = p.sales - p.refunds - got
         if got_n:
@@ -815,7 +828,6 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             it.extra = {**it.extra, "orders": len(got_n)}
             out.append(it)
         tds_on_payments = ZERO
-        main = cust.external_contact_id if cust and cust.external_contact_id else None
         sums = {k: sum((a for _, _, a in xs), ZERO) for k, xs in apply.items()}
         others = {k: v for k, v in sums.items() if k[0] != main}
         main_amount = receipts - sum(others.values(), ZERO)
