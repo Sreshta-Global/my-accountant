@@ -28,8 +28,21 @@ function BatchLock({ b, onErr }: { b: SalesBatchT; onErr: (m: string) => void })
       qc.invalidateQueries()
     } catch (e: any) { onErr(e.message); setAsk(false) }
   }
+  const [checking, setChecking] = useState(false)
+  const recheck = async () => {
+    setChecking(true)
+    try {
+      const r = await api<any>(`/api/sales-batches/${b.id}/zoho-recheck`, { body: {} })
+      const gone = (r.released ?? 0) + (r.released_elsewhere ?? 0)
+      onErr('')
+      alert(`Checked against Zoho: ${r.stats.in_zoho ?? 0} already in Zoho, ${r.stats.number_clash ?? 0} number clashes, ${r.stats.credit_notes_in_zoho ?? 0} credit notes already in Zoho, ${r.stats.original_paid ?? 0} on paid invoices${gone ? `; ${gone} posted earlier were deleted in Zoho and let go` : ''}.`)
+      qc.invalidateQueries()
+    } catch (e: any) { onErr(e.message) } finally { setChecking(false) }
+  }
   return (
     <>
+      {b.source === 'eco' && !b.locked && can('sales:prepare') && <Button size="sm" variant="outline" disabled={checking} onClick={recheck}
+        title="Runs the checks against Zoho again without uploading the file again">{checking ? 'Checking…' : 'Check against Zoho again'}</Button>}
       {b.locked
         ? <span className="flex items-center gap-1 text-xs"><Badge tone="info">Locked by {b.locked.by} · {b.locked.at.slice(0, 10)}</Badge>
           {can('sales:approve') && <Button size="sm" variant="outline" onClick={() => run('/unlock')}>Unlock</Button>}</span>

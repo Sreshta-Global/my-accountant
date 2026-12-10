@@ -427,8 +427,8 @@ def test_zoho_check_marketplace(monkeypatch):
     same, clash, new = mk("IN-1", "2026-07-01", "118"), mk("IN-3", "2026-07-01", "2862"), mk("IN-4", "2026-07-03", "50")
     cn_in, cn_paid, cn_open = (mk("C-1", "2026-07-05", "118", "credit_note", "IN-1"), mk("C-2", "2026-07-06", "118", "credit_note", "IN-1"),
                                mk("C-3", "2026-07-06", "100", "credit_note", "IN-2"))
-    b = NS(org_id=1, stats={})
-    es.zoho_check(NS(flush=lambda: None), b, [same, clash, new, cn_in, cn_paid, cn_open], "Amazon")
+    b = NS(org_id=1, stats={}, id=0)
+    es.zoho_check(NS(flush=lambda: None, scalars=lambda q: []), b, [same, clash, new, cn_in, cn_paid, cn_open], "Amazon")
     assert same.status == "skipped" and same.extracted["in_zoho"]["invoice_id"] == "1"
     assert clash.status == "draft" and es.zoho_problems(clash) == ["Number clash: Zoho invoice IN-3 dated 2026-02-13 for Vishal Industries"]
     assert new.status == "draft" and es.zoho_problems(new) == []
@@ -507,4 +507,50 @@ def test_mark_open_once():
             assert zp.mark_open(db, Z(), posts, user=u, client_id=c.id, org_id=o.id, firm_id=f, platform=True) == [] and len(calls) == 2
         finally:
             zp._commit = orig
+        db.rollback()
+
+
+def test_zoho_decides_duplicates():
+    """Marketplace batches: a document posted from here and deleted in Zoho since is let go (its posting kept as
+    "deleted"); the same number in another upload is held only while Zoho still has it, else it is just a warning."""
+    from types import SimpleNamespace as NS
+
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Org, SalesBatch, SalesInvoice, User, ZohoPost
+    from app.sales import eco_service as es
+    from app.sales.service import mark_duplicates
+    from app.zoho.client import ZohoError
+
+    class Z:
+        def get(self, path, **kw):
+            if path.endswith("/GONE"):
+                raise ZohoError("The invoice does not exist.", 404, 5)
+            return {"invoice": {"invoice_id": path.rsplit("/", 1)[-1]}}
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        o = db.scalar(select(Org).join(Client, Client.id == Org.client_id).where(Client.name == "Eco Test Traders"))
+        f, uid = o.firm_id, db.scalars(select(User)).first().id
+        b1 = SalesBatch(firm_id=f, client_id=o.client_id, org_id=o.id, name="Oct", status="ready", source="eco", created_by=uid)
+        b2 = SalesBatch(firm_id=f, client_id=o.client_id, org_id=o.id, name="Oct again", status="ready", source="eco", created_by=uid)
+        db.add_all([b1, b2])
+        db.flush()
+        mk = lambda b, no, st: SalesInvoice(firm_id=f, client_id=o.client_id, org_id=o.id, batch_id=b.id, source="eco", filename=no,  # noqa: E731
+                                           invoice_no=no, doc_type="invoice", status=st, total=Decimal("100"), extracted={}, warnings=[])
+        gone, kept, wait = mk(b1, "DZ-1", "posted"), mk(b1, "DZ-2", "posted"), mk(b1, "DZ-3", "approved")
+        db.add_all([gone, kept, wait])
+        db.flush()
+        for inv, zid in ((gone, "GONE"), (kept, "KEPT")):
+            db.add(ZohoPost(firm_id=f, client_id=o.client_id, org_id=o.id, entity_type="sales_invoice", entity_id=inv.id, action="invoice",
+                            request={}, status="posted", zoho_id=zid, posted_by=uid))
+        db.flush()
+        assert es.release_deleted(db, Z(), [gone, kept]) == 1
+        assert gone.status == "skipped" and gone.extracted["deleted_in_zoho"]["zoho_id"] == "GONE" and kept.status == "posted"
+        assert db.scalar(select(ZohoPost).where(ZohoPost.entity_id == gone.id)).status == "deleted"
+        again = {no: mk(b2, no, "draft") for no in ("DZ-1", "DZ-2", "DZ-3")}
+        db.add_all(again.values())
+        db.flush()
+        mark_duplicates(db, b2)
+        assert again["DZ-1"].duplicate_of is None and again["DZ-2"].duplicate_of == kept.id and again["DZ-3"].duplicate_of is None
+        assert any(w.startswith("Also in another upload") for w in again["DZ-3"].warnings)
         db.rollback()

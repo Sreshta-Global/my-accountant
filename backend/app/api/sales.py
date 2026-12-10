@@ -544,6 +544,8 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
         raise _zerr(e) from e
     want = set(body.refs)
     items = [i for i in zp.invoice_plan(ctx.db, _postable(ctx, b), taxes, ops, zitems) if i.ref in want]
+    if b.source == "eco":
+        zp.credit_notes_in_zoho(z, items)
     if any(i.action == "creditnote" for i in items):
         _scope_check(ctx, b.org_id, "create credit notes", "creating credit notes")
 
@@ -560,6 +562,23 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
     return {"results": results, "posted": sum(1 for r in results if r["result"] == "posted"),
             "failed": sum(1 for r in results if r["result"] in ("failed", "unknown")),
             "sent": sum(1 for r in opened if r["result"] == "sent"), "not_sent": [r for r in opened if r["result"] != "sent"]}
+
+
+@router.post("/sales-batches/{bid}/zoho-recheck")
+def zoho_recheck(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """Check a marketplace batch against Zoho again, without uploading the file again."""
+    b = _batch(ctx, bid, "prepare")
+    if b.source != "eco":
+        raise HTTPException(400, "Checking again is for marketplace batches")
+    from app.sales import eco_service
+
+    try:
+        out = eco_service.recheck(ctx.db, b, ctx.user)
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    audit(ctx.db, ctx.user, "sales.zoho_recheck", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id,
+          after={k: b.stats.get(k) for k in ("in_zoho", "number_clash", "credit_notes_in_zoho", "original_paid", "released", "released_elsewhere")})
+    return {"stats": b.stats, "released": out.get("released", 0), "released_elsewhere": out.get("released_elsewhere", 0)}
 
 
 @router.post("/sales-batches/{bid}/zoho-mark-sent")

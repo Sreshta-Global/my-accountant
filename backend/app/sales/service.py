@@ -403,8 +403,23 @@ def refresh_org(db: Session, org_id: int) -> int:
 
 # ---- duplicates --------------------------------------------------------------------------
 def mark_duplicates(db: Session, b: SalesBatch) -> int:
-    """Same file, or the same invoice number, already in this org (any batch, not skipped). Our invoice numbers are unique."""
+    """Same file, or the same invoice number, already in this org (any batch, not skipped). Our invoice numbers are unique.
+    Marketplace reports: Zoho decides. A repeat inside the batch, or of a document posted from here that Zoho still has,
+    holds it; the same number waiting in another upload is only a warning."""
     others = db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == b.org_id, SalesInvoice.status != "skipped")).all()
+    if b.source == "eco":
+        mine = [x for x in others if x.batch_id == b.id]
+        waiting = {}
+        for x in others:
+            if x.batch_id != b.id and x.status != "posted" and x.invoice_no:
+                waiting.setdefault(((x.doc_type or "invoice"), norm_no(x.invoice_no)), x)
+        tag = "Also in another upload, not yet in Zoho: "
+        for inv in mine:
+            inv.warnings = [w for w in (inv.warnings or []) if not w.startswith(tag)]
+            if inv.status != "posted" and (o := waiting.get(((inv.doc_type or "invoice"), norm_no(inv.invoice_no)))):
+                bt = db.get(SalesBatch, o.batch_id)
+                inv.warnings.append(f"{tag}{bt.name if bt else 'batch ' + str(o.batch_id)} ({o.status}). Post only one of them")
+        others = [x for x in others if x.batch_id == b.id or x.status == "posted"]
     n = 0
     for inv in [x for x in others if x.batch_id == b.id]:
         inv.duplicate_of = None

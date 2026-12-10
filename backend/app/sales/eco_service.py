@@ -324,6 +324,13 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
     except ZohoError:
         b.stats = {**(b.stats or {}), "zoho_check": "This org isn't linked to Zoho, so nothing was checked against Zoho"}
         return
+    nos = {norm_no(x.invoice_no) for x in made if x.invoice_no}
+    earlier = [x for x in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == b.org_id, SalesInvoice.status == "posted",
+                                                                SalesInvoice.batch_id != b.id)) if norm_no(x.invoice_no) in nos]
+    try:  # an earlier upload's documents deleted in Zoho since don't count any more
+        released = release_deleted(db, z, earlier)
+    except Exception:  # noqa: BLE001
+        released = 0
     invs = [x for x in made if x.doc_type == "invoice" and x.invoice_no and x.status == "draft"]
     cns = [x for x in made if x.doc_type == "credit_note" and x.status == "draft"]
     dates = [x.invoice_date for x in invs + cns if x.invoice_date]
@@ -414,7 +421,7 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
         if cn.status == "draft" and cn.ref_invoice_no and not (cn.extracted or {}).get("original_zoho") and (o := here.get(norm_no(cn.ref_invoice_no))):
             align_to_original(db, cn, o.place_of_supply, o.invoice_no)
     b.stats = {**(b.stats or {}), "zoho_check": "Checked against Zoho's invoices and credit notes", "in_zoho": n_in,
-               "number_clash": n_clash, "credit_notes_in_zoho": n_cn, "original_paid": n_paid}
+               "number_clash": n_clash, "credit_notes_in_zoho": n_cn, "original_paid": n_paid, "released_elsewhere": released}
     db.flush()
 
 
@@ -434,6 +441,72 @@ def align_to_original(db: Session, cn: SalesInvoice, code: str | None, invoice_n
     cn.warnings = [w for w in (cn.warnings or []) if not w.startswith("Place of supply set to")] + [
         f"Place of supply set to {STATES.get(code, code)}, the original invoice {invoice_no}'s (the report gave {STATES.get(was or '', was)})"]
     return True
+
+
+def release_deleted(db: Session, z, invs: list[SalesInvoice], user=None) -> int:
+    """Documents posted from here that were deleted in Zoho since: checked one by one in Zoho (not found), then let go,
+    the posting row kept as "deleted" for the record, so the same numbers can be posted again and the batch deleted."""
+    from app.core.audit import audit
+    from app.zoho.client import ZohoError
+
+    posted = [x for x in invs if x.status == "posted"]
+    if not posted:
+        return 0
+    rows = db.scalars(select(ZohoPost).where(ZohoPost.entity_type == "sales_invoice", ZohoPost.entity_id.in_([x.id for x in posted]),
+                                             ZohoPost.status == "posted")).all()
+    by_doc: dict[int, list] = defaultdict(list)
+    for r in rows:
+        by_doc[r.entity_id].append(r)
+    n = 0
+    for inv in posted:
+        made = next((r for r in by_doc.get(inv.id, []) if r.action in ("invoice", "creditnote") and r.zoho_id), None)
+        if not made:
+            continue
+        kind = "invoice" if made.action == "invoice" else "creditnote"
+        try:
+            z.get(f"/{kind}s/{made.zoho_id}")
+            continue  # still there
+        except ZohoError as e:
+            gone = e.status == 404 or "does not exist" in str(e).lower()
+            if not gone:
+                continue
+        today = date.today().isoformat()
+        for r in by_doc[inv.id]:
+            r.status = "deleted"
+            r.error = f"Deleted in Zoho (found missing on {today})"
+        inv.status = "skipped"
+        inv.notes = f"Deleted in Zoho (found on {today})"
+        inv.extracted = {**(inv.extracted or {}), "deleted_in_zoho": {"date": today, "zoho_id": made.zoho_id}}
+        audit(db, user, "sales.deleted_in_zoho", "sales_invoice", inv.id, firm_id=inv.firm_id, client_id=inv.client_id,
+              org_id=inv.org_id, after={"invoice_no": inv.invoice_no, "zoho_id": made.zoho_id})
+        n += 1
+    db.flush()
+    return n
+
+
+def recheck(db: Session, b: SalesBatch, user=None) -> dict:
+    """Check a marketplace batch against Zoho again without reading the file again: documents posted from here and
+    since deleted in Zoho are let go (in this batch, and earlier uploads with the same numbers); then what isn't posted
+    is checked again (already in Zoho, number clashes, credit notes, paid originals); then the in-app duplicates."""
+    from app.zoho.connection import client_for
+
+    z = client_for(db, b.org_id)
+    invs = db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id)).all()
+    released = release_deleted(db, z, invs, user)
+    keys = ("in_zoho", "clash", "cn_clash", "original_zoho", "original_paid", "pos_mismatch")
+    for x in invs:
+        ex = x.extracted or {}
+        if x.status == "skipped" and ex.get("in_zoho") or x.status == "draft":
+            if x.status == "skipped":
+                x.status = "draft"
+            x.extracted = {k: v for k, v in ex.items() if k not in keys}
+            x.warnings = [w for w in (x.warnings or []) if not w.startswith("Already in Zoho")]
+    db.flush()
+    zoho_check(db, b, invs, (b.stats or {}).get("marketplace") or "Marketplace")
+    mark_duplicates(db, b)
+    out = stats(db, b)
+    b.stats = {**(b.stats or {}), "released": released, "rechecked_at": date.today().isoformat()}
+    return {**out, "released": released, "released_elsewhere": b.stats.get("released_elsewhere") or 0}
 
 
 def zoho_problems(inv: SalesInvoice) -> list[str]:

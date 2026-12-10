@@ -382,6 +382,22 @@ def original_states(db: Session, z: ZohoClient, invs: list) -> None:
                 inv.extracted = {**inv.extracted, "original_zoho": {**o, "place_of_supply": pos}}
 
 
+def credit_notes_in_zoho(z: ZohoClient, items: list[Item]) -> None:
+    """Just before posting: a marketplace credit note whose reference ("Amazon BLR8-C-47") Zoho already has is not posted
+    again (another upload of the same report may have posted it)."""
+    for it in items:
+        ref = (it.body or {}).get("reference_number") if it.action == "creditnote" else None
+        if it.problem or it.done or not ref or "creditnote_number" in it.body:
+            continue
+        try:
+            hits = [h for h in z.get("/creditnotes", reference_number=ref).get("creditnotes") or []
+                    if (h.get("reference_number") or "").strip() == ref and str(h.get("status") or "").lower() != "void"]
+        except ZohoError:
+            continue
+        if hits:
+            it.problem = f"Already in Zoho as credit note {hits[0].get('creditnote_number')} ({ref})"
+
+
 def _align_cn(db: Session, inv) -> None:
     """A marketplace credit note goes in with its original invoice's place of supply (Zoho refuses it otherwise)."""
     from app.models import SalesInvoice
