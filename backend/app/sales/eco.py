@@ -348,7 +348,8 @@ def build_payouts(rows: list[Row], fmt: dict) -> tuple[list[Payout], dict]:
             used.add(g)
             p = _payout(f"Amazon settlement {g}", t.date, groups[g], group=g)
             p.bank = amount
-            p.charges = p.sales - p.refunds - p.tcs - p.tds - p.bank
+            back = sum((Decimal(str(x["net"])) for x in p.others if x.get("reimbursement")), ZERO)
+            p.charges = p.sales - p.refunds - p.tcs - p.tds - (p.bank - back)
             out.append(p)
         pending = [g for g in groups if g not in used]
         info["not_paid_out"] = [{"group": g, "net": str(nets[g]), "lines": len(groups[g])} for g in pending]
