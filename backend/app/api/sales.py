@@ -502,6 +502,7 @@ def zoho_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
             taxes = zp.tax_ids(z)
             if b.source == "eco":
                 ops, zitems = zp.merchants(z), zp.zoho_items(z)
+                zp.original_states(ctx.db, z, invs)
     except (zc.ZohoError, httpx.HTTPError) as e:
         return {"items": [], "ready": 0, "posted": 0, "error": str(_zerr(e).detail)}
     items = zp.invoice_plan(ctx.db, invs, taxes, ops, zitems)
@@ -538,6 +539,7 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
         ops = zitems = None
         if b.source == "eco":
             ops, zitems = zp.merchants(z), zp.zoho_items(z)
+            zp.original_states(ctx.db, z, _postable(ctx, b))
     except (zc.ZohoError, httpx.HTTPError) as e:
         raise _zerr(e) from e
     want = set(body.refs)

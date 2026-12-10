@@ -368,6 +368,20 @@ def _gross_lines(inv) -> list[Decimal]:
     return out
 
 
+def original_states(db: Session, z: ZohoClient, invs: list) -> None:
+    """Look up in Zoho the place of supply of the original invoices that marketplace credit notes reduce, where not known yet."""
+    for inv in invs:
+        o = (inv.extracted or {}).get("original_zoho") or {}
+        if (inv.doc_type == "credit_note" and inv.source == "eco" and inv.status == "approved" and o.get("invoice_id")
+                and not o.get("place_of_supply")):
+            try:
+                pos = (z.get(f"/invoices/{o['invoice_id']}").get("invoice") or {}).get("place_of_supply")
+            except ZohoError:
+                continue
+            if pos:
+                inv.extracted = {**inv.extracted, "original_zoho": {**o, "place_of_supply": pos}}
+
+
 def _align_cn(db: Session, inv) -> None:
     """A marketplace credit note goes in with its original invoice's place of supply (Zoho refuses it otherwise)."""
     from app.models import SalesInvoice
