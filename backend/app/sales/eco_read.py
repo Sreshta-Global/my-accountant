@@ -114,7 +114,7 @@ def day(v: Any) -> date | None:
     return None
 
 
-_ABBR = {"TG": "36", "TS": "36", "CT": "22", "CG": "22", "OD": "21", "OR": "21", "UT": "05", "UK": "05", "UA": "05", "JK": "01",
+_ABBR = {"TG": "36", "TS": "36", "AP": "37", "AD": "37", "CT": "22", "CG": "22", "OD": "21", "OR": "21", "UT": "05", "UK": "05", "UA": "05", "JK": "01",
          "LA": "38", "LD": "31", "DD": "26", "DN": "26", "PY": "34", "PO": "34", "AN": "35", "CH": "04", "GJ": "24"}
 _NAMES = {
     "jammu and kashmir": "01", "jammu & kashmir": "01", "himachal pradesh": "02", "punjab": "03", "chandigarh": "04",

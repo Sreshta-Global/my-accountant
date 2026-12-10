@@ -448,6 +448,11 @@ def problems(db: Session, inv: SalesInvoice) -> list[str]:
 
         if sp := seller_problem(db, inv):
             out.append(sp)
+        from app.sales.eco_service import hsn_problem, zoho_problems
+
+        out += zoho_problems(inv)
+        if hp := hsn_problem(db, inv):
+            out.append(hp)
     c = db.get(Customer, inv.customer_id) if inv.customer_id else None
     if not c or c.org_id != inv.org_id or not c.is_active:
         out.append("Pick the customer from this org's customer list (or create it in Zoho)")

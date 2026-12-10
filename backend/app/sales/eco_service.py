@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -55,7 +56,8 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("tcs_account_id", None)
     cfg.setdefault("tds_account_id", None)
     cfg.setdefault("apply_bills", True)
-    cfg.setdefault("gstins", [])  # more GST registrations this Zoho org books, besides the company's GSTIN
+    cfg.setdefault("gstins", [])
+    cfg["hsn_map"] = {**HSN_MAP, **(cfg.get("hsn_map") or {})}  # more GST registrations this Zoho org books, besides the company's GSTIN
     cfg["configured"] = row is not None
     return cfg
 
@@ -65,10 +67,33 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
     if row is None:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
-    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "apply_bills", "gstins")}
+    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "apply_bills", "gstins", "hsn_map")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
+
+
+# ---- HSN ------------------------------------------------------------------------------------------
+# Zoho / the e-invoice need 6 digits or more; marketplace reports often give 4. A firm adds its own in Marketplace settings.
+HSN_MAP = {"3305": "33059090", "330510": "33051090"}
+
+
+def hsn_codes(db: Session, inv: SalesInvoice) -> list[str]:
+    m = settings(db, inv.org_id)["hsn_map"]
+    out = []
+    for h in (inv.extracted or {}).get("hsn") or []:
+        h = re.sub(r"\D", "", str(h))
+        h = m.get(h, h)
+        if h and h not in out:
+            out.append(h)
+    return out
+
+
+def hsn_problem(db: Session, inv: SalesInvoice) -> str | None:
+    short = [h for h in hsn_codes(db, inv) if len(h) < 6]
+    if short:
+        return (f"HSN {', '.join(short)} has fewer than 6 digits: add its full code in Sales › Marketplace settings › HSN codes")
+    return None
 
 
 # ---- the company's own GST registrations ----------------------------------------------------------
@@ -210,15 +235,22 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
             inv.customer_name = b2c_name(cfg, mp)
         db.add(inv)
         db.flush()
-        mine = own_state(db, inv)
-        if d.seller_gstin:  # the state of the registration it was sold under (a warehouse in another state)
-            mine = d.seller_gstin[:2]
-        if d.igst:
+        # the seller's state is the registration it was sold under (a warehouse state), never assumed: intra-state
+        # (CGST + SGST) when the place of supply is that state, IGST otherwise
+        mine = d.seller_gstin[:2] if d.seller_gstin else own_state(db, inv)
+        if inv.place_of_supply and mine:
+            inv.inter_state = inv.place_of_supply != mine
+            if (d.igst and not inv.inter_state) or (d.cgst and inv.inter_state):
+                inv.warnings = (inv.warnings or []) + [
+                    f"The report charged {'IGST' if d.igst else 'CGST + SGST'}, but the place of supply {inv.place_of_supply} "
+                    f"{'is' if not inv.inter_state else 'is not'} the seller's state {mine}: posted as "
+                    f"{'IGST' if inv.inter_state else 'CGST + SGST'}"]
+        elif d.igst:
             inv.inter_state = True
         elif d.cgst:
             inv.inter_state = False
         else:
-            inv.inter_state = bool(inv.place_of_supply and mine and inv.place_of_supply != mine)
+            inv.inter_state = False
         taxable, tax = computed(inv)
         diff = (d.total or ZERO) - (taxable + tax + (d.cess or ZERO))
         if abs(diff) <= TOLERANCE:
@@ -231,8 +263,8 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
             inv.status = "skipped"
         made.append(inv)
     db.flush()
-    progress(60, "Checking which invoices are already in Zoho")
-    in_zoho_check(db, b, [x for x in made if x.doc_type == "invoice"])
+    progress(60, "Checking the invoices and credit notes against Zoho")
+    zoho_check(db, b, made, mp)
     progress(85, "Proposing customers and accounts")
     suggest_all(db, b)
     mark_duplicates(db, b)
@@ -241,6 +273,138 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     b.stats = {**(b.stats or {}), "credit_notes": sum(1 for x in invs if x.doc_type == "credit_note"),
                "tcs": money(sum((Decimal(x.extracted.get("tcs") or 0) for x in invs), ZERO)),
                "tds": money(sum((Decimal(x.extracted.get("tds") or 0) for x in invs), ZERO))}
+    return out
+
+
+# ---- against Zoho -----------------------------------------------------------------------------------
+CLASH_DAYS = 60  # Amazon starts its invoice numbers again every 1 April: the same number months apart is another invoice
+
+
+def cn_reference(marketplace: str | None, no: str | None) -> str:
+    """The reference a marketplace credit note carries in Zoho: "Amazon BLR8-C-47"."""
+    return f"{marketplace or 'Marketplace'} {no or ''}".strip()[:50]
+
+
+def _zday(s) -> date | None:
+    try:
+        return date.fromisoformat(str(s)[:10])
+    except ValueError:
+        return None
+
+
+def _same_customer(z: dict, inv: SalesInvoice) -> bool:
+    return (z.get("customer_name") or "").strip().lower() == (inv.customer_name or "").strip().lower()
+
+
+def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace: str) -> None:
+    """Each document against Zoho, before it is put up for review:
+      invoice: Zoho has the number for the same customer on the same date -> set aside, "Already in Zoho";
+               the number for another customer, or another date -> held, "Number clash" (Amazon restarts numbers each April)
+      credit note: a Zoho credit note with reference "<Marketplace> <number>" for the same customer, the same original
+               invoice and the same total -> set aside, "Already in Zoho";
+               else the original invoice in Zoho fully paid -> held, "Original invoice already paid: needs decision"."""
+    from app.zoho.client import ZohoError
+    from app.zoho.connection import client_for
+
+    try:
+        z = client_for(db, b.org_id)
+    except ZohoError:
+        b.stats = {**(b.stats or {}), "zoho_check": "This org isn't linked to Zoho, so nothing was checked against Zoho"}
+        return
+    invs = [x for x in made if x.doc_type == "invoice" and x.invoice_no and x.status == "draft"]
+    cns = [x for x in made if x.doc_type == "credit_note" and x.status == "draft"]
+    dates = [x.invoice_date for x in invs + cns if x.invoice_date]
+    known: dict[str, list[dict]] = defaultdict(list)  # Zoho invoices by number
+    try:
+        if dates:
+            for r in z.get_all("/invoices", "invoices", date_start=(min(dates) - timedelta(days=CLASH_DAYS + 60)).isoformat(),
+                               date_end=max(dates).isoformat()):
+                if str(r.get("status") or "").lower() != "void":
+                    known[norm_no(r.get("invoice_number"))].append(r)
+    except Exception as e:  # noqa: BLE001 - the check is a nicety; the documents still read
+        b.stats = {**(b.stats or {}), "zoho_check": f"Couldn't read Zoho's invoices: {e}"}
+        return
+    looked: set[str] = set()
+
+    def by_number(no: str) -> list[dict]:
+        k = norm_no(no)
+        if k not in known and k not in looked:  # older than the window: ask Zoho for that number
+            looked.add(k)
+            for r in z.get("/invoices", invoice_number=no).get("invoices") or []:
+                if str(r.get("status") or "").lower() != "void" and norm_no(r.get("invoice_number")) == k:
+                    known[k].append(r)
+        return known.get(k, [])
+
+    def zinfo(r: dict) -> dict:
+        return {"invoice_id": str(r.get("invoice_id")), "invoice_number": r.get("invoice_number"), "date": r.get("date"),
+                "total": r.get("total"), "balance": r.get("balance"), "customer": r.get("customer_name")}
+
+    n_in = n_clash = n_cn = n_paid = 0
+    for inv in invs:
+        hits = by_number(inv.invoice_no)
+        same = [r for r in hits if _same_customer(r, inv) and _zday(r.get("date")) == inv.invoice_date]
+        if same:
+            r = same[0]
+            inv.status = "skipped"
+            inv.extracted = {**(inv.extracted or {}), "in_zoho": zinfo(r)}
+            inv.warnings = (inv.warnings or []) + [f"Already in Zoho as invoice {r.get('invoice_number')} ({r.get('customer_name')}, "
+                                                   f"{r.get('date')}, {r.get('total')}); set aside"]
+            n_in += 1
+        elif hits:
+            r = min(hits, key=lambda h: abs(((_zday(h.get("date")) or inv.invoice_date) - inv.invoice_date).days) if inv.invoice_date else 0)
+            inv.extracted = {**(inv.extracted or {}), "clash": zinfo(r)}
+            n_clash += 1
+    for cn in cns:
+        ref = cn_reference(marketplace, cn.invoice_no)
+        hits = [h for h in z.get("/creditnotes", reference_number=ref).get("creditnotes") or []
+                if (h.get("reference_number") or "").strip() == ref and str(h.get("status") or "").lower() != "void"]
+        orig = norm_no(cn.ref_invoice_no) if cn.ref_invoice_no else None
+
+        def same_cn(h: dict) -> bool:
+            applied = {norm_no(x) for x in str(h.get("applied_invoices") or "").split(",") if x.strip()}
+            return (_same_customer(h, cn) and abs(Decimal(str(h.get("total") or 0)) - (cn.total or ZERO)) <= Decimal("0.01")
+                    and (not orig or not applied or orig in applied))
+
+        match = [h for h in hits if same_cn(h)]
+        if match:
+            h = match[0]
+            cn.status = "skipped"
+            cn.extracted = {**(cn.extracted or {}), "in_zoho": {"creditnote_id": str(h.get("creditnote_id")),
+                            "creditnote_number": h.get("creditnote_number"), "date": h.get("date"), "total": h.get("total"),
+                            "customer": h.get("customer_name"), "applied": h.get("applied_invoices")}}
+            cn.warnings = (cn.warnings or []) + [f"Already in Zoho as credit note {h.get('creditnote_number')} ({ref}, {h.get('total')})"]
+            n_cn += 1
+            continue
+        if hits:
+            h = hits[0]
+            cn.extracted = {**(cn.extracted or {}), "cn_clash": {"creditnote_number": h.get("creditnote_number"), "total": h.get("total"),
+                            "customer": h.get("customer_name"), "applied": h.get("applied_invoices")}}
+            continue
+        if cn.ref_invoice_no:
+            cands = [r for r in by_number(cn.ref_invoice_no) if _same_customer(r, cn)]
+            before = [r for r in cands if not cn.invoice_date or (_zday(r.get("date")) or cn.invoice_date) <= cn.invoice_date]
+            r = max(before or cands, key=lambda h: str(h.get("date") or ""), default=None)
+            if r is not None:
+                cn.extracted = {**(cn.extracted or {}), "original_zoho": zinfo(r)}
+                if Decimal(str(r.get("balance") or 0)) <= 0:
+                    cn.extracted = {**cn.extracted, "original_paid": True}
+                    n_paid += 1
+    b.stats = {**(b.stats or {}), "zoho_check": "Checked against Zoho's invoices and credit notes", "in_zoho": n_in,
+               "number_clash": n_clash, "credit_notes_in_zoho": n_cn, "original_paid": n_paid}
+    db.flush()
+
+
+def zoho_problems(inv: SalesInvoice) -> list[str]:
+    """What holds a marketplace document back after the Zoho check (it can't be approved or posted)."""
+    ex = inv.extracted or {}
+    out = []
+    if c := ex.get("clash"):
+        out.append(f"Number clash: Zoho invoice {c.get('invoice_number')} dated {c.get('date')} for {c.get('customer')}")
+    if c := ex.get("cn_clash"):
+        out.append(f"Zoho credit note {c.get('creditnote_number')} has this reference but another customer, total or invoice "
+                   f"({c.get('customer')}, {c.get('total')}, against {c.get('applied') or 'no invoice'}): check it")
+    if ex.get("original_paid"):
+        out.append("Original invoice already paid: needs decision")
     return out
 
 

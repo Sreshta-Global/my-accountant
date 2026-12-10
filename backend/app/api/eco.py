@@ -4,6 +4,7 @@ applications, a TCS / TDS journal and a vendor payment for the marketplace's cha
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from pathlib import Path
 
@@ -87,6 +88,7 @@ class SettingsIn(BaseModel):
     tds_account_id: int | None = None
     apply_bills: bool = True
     gstins: list[str] = []
+    hsn_map: dict[str, str] = {}
     gst_locations: dict[str, str | None] | None = None  # GSTIN -> Zoho location_id its documents are posted under
 
 
@@ -111,6 +113,15 @@ def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
     cfg["vendors"] = {k: v for k, v in body.vendors.items() if v}
     cfg["common_name"] = body.common_name.strip()[:200] or "E-commerce B2C"
     cfg["gstins"] = _gstins(ctx, o, body.gstins)
+    hm = {}
+    for k, v in body.hsn_map.items():
+        k, v = re.sub(r"\D", "", k), re.sub(r"\D", "", v)
+        if not k:
+            continue
+        if len(v) < 6 or len(v) > 8:
+            raise HTTPException(400, f"HSN {k}: the full code has 6 to 8 digits")
+        hm[k] = v
+    cfg["hsn_map"] = hm
     cfg.pop("gst_locations", None)
     if body.gst_locations is not None:
         ids = {str(x.get("location_id")) for x in o.locations or []}

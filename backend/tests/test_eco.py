@@ -342,7 +342,7 @@ def test_locations_and_batch_excel():
         ws = wb["Invoices"]
         head = [x.value for x in ws[1]]
         rows = {r[1]: dict(zip(head, r)) for r in ws.iter_rows(min_row=2, values_only=True)}
-        assert rows["K-1"]["Status"] == "Approved" and rows["K-1"]["Seller GSTIN"] == ka and rows["K-1"]["Total"] == 118
+        assert rows["K-1"]["Status"] == "Approved" and rows["K-1"]["Seller GSTIN"] == ka and rows["K-1"]["Report total"] == 118
         assert rows["M-2"]["Status"] == "Skipped (rejected)" and "Wrong file" in rows["M-2"]["Why held / skipped"]
         db.rollback()
 
@@ -392,3 +392,55 @@ def test_lock_and_delete_batch():
     assert c.post(f"/api/sales-batches/{b['id']}/unlock", headers=h).json()["locked"] is None
     assert c.delete(f"/api/sales-batches/{b['id']}", headers=h).json() == {"ok": True, "deleted": 1}
     assert c.get(f"/api/sales-batches/{b['id']}", headers=h).status_code == 404
+
+
+def test_zoho_check_marketplace(monkeypatch):
+    """Already in Zoho only when the customer, number and date match; a number from last year is a clash; a credit
+    note is already in Zoho by its reference, customer, original invoice and total; a refund on a paid invoice is held."""
+    from types import SimpleNamespace as NS
+
+    from app.models import SalesInvoice
+    from app.sales import eco_service as es
+    from app.zoho import connection
+
+    zinv = [{"invoice_id": "1", "invoice_number": "IN-1", "date": "2026-07-01", "customer_name": "Amazon B2C", "total": 118, "balance": 0},
+            {"invoice_id": "2", "invoice_number": "IN-2", "date": "2026-07-02", "customer_name": "Amazon B2C", "total": 236, "balance": 236},
+            {"invoice_id": "9", "invoice_number": "IN-3", "date": "2026-02-13", "customer_name": "Vishal Industries", "total": 489, "balance": 489}]
+    zcn = [{"creditnote_id": "c1", "creditnote_number": "CN-00103", "reference_number": "Amazon C-1", "customer_name": "Amazon B2C",
+            "total": 118, "applied_invoices": "IN-1", "status": "closed", "date": "2026-07-05"}]
+
+    class Z:
+        def get_all(self, path, key, **kw):
+            return [r for r in zinv if kw["date_start"] <= r["date"] <= kw["date_end"]]
+
+        def get(self, path, **kw):
+            if path == "/invoices":
+                return {"invoices": [r for r in zinv if r["invoice_number"] == kw["invoice_number"]]}
+            return {"creditnotes": [r for r in zcn if r["reference_number"] == kw["reference_number"]]}
+
+    monkeypatch.setattr(connection, "client_for", lambda db, org: Z())
+    mk = lambda no, d, total, typ="invoice", orig=None: SalesInvoice(  # noqa: E731
+        invoice_no=no, invoice_date=date.fromisoformat(d), total=Decimal(total), doc_type=typ, ref_invoice_no=orig, status="draft",
+        customer_name="Amazon B2C", extracted={}, warnings=[], org_id=1)
+    same, clash, new = mk("IN-1", "2026-07-01", "118"), mk("IN-3", "2026-07-01", "2862"), mk("IN-4", "2026-07-03", "50")
+    cn_in, cn_paid, cn_open = (mk("C-1", "2026-07-05", "118", "credit_note", "IN-1"), mk("C-2", "2026-07-06", "118", "credit_note", "IN-1"),
+                               mk("C-3", "2026-07-06", "100", "credit_note", "IN-2"))
+    b = NS(org_id=1, stats={})
+    es.zoho_check(NS(flush=lambda: None), b, [same, clash, new, cn_in, cn_paid, cn_open], "Amazon")
+    assert same.status == "skipped" and same.extracted["in_zoho"]["invoice_id"] == "1"
+    assert clash.status == "draft" and es.zoho_problems(clash) == ["Number clash: Zoho invoice IN-3 dated 2026-02-13 for Vishal Industries"]
+    assert new.status == "draft" and es.zoho_problems(new) == []
+    assert cn_in.status == "skipped" and "CN-00103" in cn_in.warnings[0]
+    assert es.zoho_problems(cn_paid) == ["Original invoice already paid: needs decision"]
+    assert es.zoho_problems(cn_open) == [] and cn_open.extracted["original_zoho"]["invoice_id"] == "2"
+    assert (b.stats["in_zoho"], b.stats["number_clash"], b.stats["credit_notes_in_zoho"], b.stats["original_paid"]) == (1, 1, 1, 1)
+
+
+def test_inclusive_lines_match_the_report_total():
+    from types import SimpleNamespace as NS
+
+    from app.zoho.post import _gross_lines
+
+    inv = NS(lines=[{"taxable": "100.00", "rate": "18"}, {"taxable": "33.33", "rate": "5"}], total=Decimal("153.00"))
+    g = _gross_lines(inv)
+    assert sum(g) == Decimal("153.00") and g[0] == Decimal("118.00")

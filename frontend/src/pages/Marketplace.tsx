@@ -334,6 +334,15 @@ export function MarketplaceSettingsPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-4">
       <div><h1 className="text-xl font-semibold">Marketplace settings</h1><p className="text-sm text-muted-foreground">{org.name}</p></div>
+      <Card>
+        <CardHeader><CardTitle>HSN codes</CardTitle></CardHeader>
+        <CardContent className="space-y-2 text-sm">
+          <p className="text-xs text-muted-foreground">Zoho needs 6 digits or more. Reports that give a short HSN are posted with the full code set here; one without a full code is held. One per line: report HSN = full code.</p>
+          <textarea className="h-24 w-full max-w-sm rounded-md border border-border bg-background p-2 font-mono text-xs" aria-label="HSN codes"
+            defaultValue={Object.entries(f.hsn_map ?? {}).map(([k, v]) => `${k} = ${v}`).join('\n')}
+            onChange={(e) => setF({ ...f, hsn_map: Object.fromEntries(e.target.value.split('\n').map((l) => l.split('=').map((x) => x.trim())).filter((p) => p[0] && p[1])) })} />
+        </CardContent>
+      </Card>
       <GstRegistrations gstins={f.gstins ?? []} main={data.company_gstin} onChange={(g) => setF({ ...f, gstins: g })}
         zohoGstins={(data.registrations ?? []).filter((g: string) => g !== data.company_gstin && !(f.gstins ?? []).includes(g))}
         locations={data.locations ?? []} tied={f.gst_locations ?? {}} onTie={(g, id) => setF({ ...f, gst_locations: { ...(f.gst_locations ?? {}), [g]: id || null } })} />
