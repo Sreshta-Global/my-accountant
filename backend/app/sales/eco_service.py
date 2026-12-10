@@ -826,7 +826,10 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             if not it.problem and c is None:
                 it.problem = f"{cname} isn't a customer in Zoho yet: create it (Sales › Marketplaces) and run Sync from Zoho"
             elif not it.problem and amt <= 0:
-                it.problem = "The refunds in this payout are more than its sales: record it by hand"
+                it.problem = ((f"Leaving out {money(got)} already received in Zoho, this payout's refunds are more than its sales: "
+                               "they are refunds on invoices paid earlier. Post their credit notes from the sales batch first, "
+                               "or record this receipt by hand") if got else
+                              "The refunds in this payout are more than its sales: record it by hand")
 
             if not it.problem:
                 left, alloc, tds_here = amt, [], ZERO
