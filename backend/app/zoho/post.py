@@ -368,6 +368,24 @@ def _gross_lines(inv) -> list[Decimal]:
     return out
 
 
+def _align_cn(db: Session, inv) -> None:
+    """A marketplace credit note goes in with its original invoice's place of supply (Zoho refuses it otherwise)."""
+    from app.models import SalesInvoice
+    from app.sales.eco_service import ZOHO_TO_GST, align_to_original
+
+    ex = inv.extracted or {}
+    z = ex.get("pos_mismatch", {}).get("zoho") or (ex.get("original_zoho") or {}).get("place_of_supply")
+    if z:
+        align_to_original(db, inv, ZOHO_TO_GST.get(z), (ex.get("original_zoho") or {}).get("invoice_number") or inv.ref_invoice_no)
+        return
+    if inv.ref_invoice_no:
+        o = db.scalar(select(SalesInvoice).where(SalesInvoice.org_id == inv.org_id, SalesInvoice.invoice_no == inv.ref_invoice_no,
+                                                 SalesInvoice.doc_type == "invoice", SalesInvoice.status.in_(("approved", "posted")))
+                      .order_by(SalesInvoice.id.desc()).limit(1))
+        if o is not None:
+            align_to_original(db, inv, o.place_of_supply, o.invoice_no)
+
+
 def _original_zoho_id(db: Session, inv) -> str | None:
     """The Zoho id of the invoice a credit note reduces: found in Zoho when the batch was read, or posted from here since."""
     from app.models import SalesInvoice
@@ -483,6 +501,8 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
     for inv in invs:
         c = customers.get(inv.customer_id)
         doc = getattr(inv, "doc_type", None) or "invoice"
+        if doc == "credit_note" and inv.source == "eco" and inv.status == "approved" and not _existing(db, "sales_invoice", inv.id):
+            _align_cn(db, inv)
         what = {"credit_note": "Credit note ", "debit_note": "Debit note "}.get(doc, "")
         it = Item(f"invoice:{inv.id}", "sales_invoice", inv.id, "creditnote" if doc == "credit_note" else "invoice",
                   f"{what}{inv.invoice_no or inv.filename} · {c.name if c else '?'}", inv.total or Decimal(0))

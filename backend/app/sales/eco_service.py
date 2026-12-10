@@ -403,15 +403,37 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
                     pos = (z.get(f"/invoices/{r.get('invoice_id')}").get("invoice") or {}).get("place_of_supply")
                 except Exception:  # noqa: BLE001
                     pos = None
-                mine = STATES.get(cn.place_of_supply or "")
-                if pos and mine and pos != mine:
-                    cn.extracted = {**cn.extracted, "pos_mismatch": {"invoice": r.get("invoice_number"), "zoho": pos, "report": mine}}
+                if pos:
+                    cn.extracted = {**cn.extracted, "original_zoho": {**cn.extracted["original_zoho"], "place_of_supply": pos}}
+                    align_to_original(db, cn, ZOHO_TO_GST.get(pos), r.get("invoice_number"))
                 if Decimal(str(r.get("balance") or 0)) <= 0:
                     cn.extracted = {**cn.extracted, "original_paid": True}
                     n_paid += 1
+    here = {norm_no(x.invoice_no): x for x in made if x.doc_type == "invoice" and x.invoice_no}
+    for cn in cns:  # the original is in this batch, not yet in Zoho
+        if cn.status == "draft" and cn.ref_invoice_no and not (cn.extracted or {}).get("original_zoho") and (o := here.get(norm_no(cn.ref_invoice_no))):
+            align_to_original(db, cn, o.place_of_supply, o.invoice_no)
     b.stats = {**(b.stats or {}), "zoho_check": "Checked against Zoho's invoices and credit notes", "in_zoho": n_in,
                "number_clash": n_clash, "credit_notes_in_zoho": n_cn, "original_paid": n_paid}
     db.flush()
+
+
+ZOHO_TO_GST = {v: k for k, v in STATES.items()}
+
+
+def align_to_original(db: Session, cn: SalesInvoice, code: str | None, invoice_no: str | None) -> bool:
+    """A credit note takes its original invoice's place of supply (and so its IGST / CGST + SGST), whatever state the
+    return row gives: Zoho applies it to that invoice only then. True when it changed."""
+    if not code or code == cn.place_of_supply:
+        return False
+    was = cn.place_of_supply
+    seller = ((cn.extracted or {}).get("seller_gstin") or "")[:2] or own_state(db, cn)
+    cn.place_of_supply = code
+    if seller:
+        cn.inter_state = code != seller
+    cn.warnings = [w for w in (cn.warnings or []) if not w.startswith("Place of supply set to")] + [
+        f"Place of supply set to {STATES.get(code, code)}, the original invoice {invoice_no}'s (the report gave {STATES.get(was or '', was)})"]
+    return True
 
 
 def zoho_problems(inv: SalesInvoice) -> list[str]:
@@ -423,9 +445,6 @@ def zoho_problems(inv: SalesInvoice) -> list[str]:
     if c := ex.get("cn_clash"):
         out.append(f"Zoho credit note {c.get('creditnote_number')} has this reference but another customer, total or invoice "
                    f"({c.get('customer')}, {c.get('total')}, against {c.get('applied') or 'no invoice'}): check it")
-    if m := ex.get("pos_mismatch"):
-        out.append(f"Place of supply {m['report']} differs from the original invoice {m['invoice']} in Zoho ({m['zoho']}): "
-                   "Zoho won't apply it to that invoice; needs decision")
     if ex.get("original_paid"):
         out.append("Original invoice already paid: needs decision")
     return out
