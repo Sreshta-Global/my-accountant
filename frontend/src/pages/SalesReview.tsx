@@ -85,8 +85,12 @@ export function SalesReviewPage() {
         ) : <Button size="sm" variant="outline" onClick={() => setDelAll(true)}><Trash2 className="h-4 w-4" /> Delete {skipped} skipped</Button>)}
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
-        <Stat label="Invoices" value={st.invoices ?? 0} sub={money(st.total)} />
-        {b.source === 'gstr1'
+        {b.source === 'eco'
+          ? <Stat label="Invoices" value={(st.invoices ?? 0) - (st.credit_notes ?? 0)} sub={`net of credit notes ${money(st.total)}`} />
+          : <Stat label="Invoices" value={st.invoices ?? 0} sub={money(st.total)} />}
+        {b.source === 'eco'
+          ? <Stat label="Credit notes" value={st.credit_notes ?? 0} sub={`${st.in_zoho ?? 0} documents already in Zoho`} />
+          : b.source === 'gstr1'
           ? <Stat label="Already in Zoho" value={st.in_zoho ?? 0} sub="set aside, found in Zoho's invoices" />
           : <Stat label="Read well" value={st.read_good ?? 0} sub={`${st.read_partial ?? 0} partly · ${st.unread ?? 0} to type`} tone="high" />}
         <Stat label="To review" value={st.draft ?? 0} sub={`${ready} ready to approve`} tone="medium" />
@@ -137,6 +141,7 @@ function InvoiceList({ invs, sel, onSel, data }: { invs: SalesInvoiceT[]; sel: n
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">{b.invoice_no ?? b.filename}</span>
+            {b.extracted?.doc_type === 'credit_note' && <Badge tone="info">credit note</Badge>}
             {b.kind && <span>{b.kind}</span>}
             {b.status === 'draft' ? (b.problems.length ? <Badge tone="medium">{b.problems.length} to fix</Badge> : <Badge tone="high">ready</Badge>)
               : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? 'in Zoho' : b.status}</Badge>}
@@ -150,6 +155,19 @@ function InvoiceList({ invs, sel, onSel, data }: { invs: SalesInvoiceT[]; sel: n
 
 function SourceNote({ stats, source }: { stats: Record<string, any>; source: string }) {
   const [open, setOpen] = useState<string | null>(null)
+  if (source === 'eco') return (
+    <div className="space-y-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+      {(stats.reports ?? []).map((r: any, i: number) => (
+        <div key={i}>
+          <span className="font-medium">{r.file}</span>: {r.fits ? `${r.layout} · ${r.documents} documents` : 'no layout fits; nothing read'}
+          {r.tabs?.map((t: any) => ` · ${t.tab}: ${t.used} rows booked${t.ignored ? `, ${t.ignored} not booked (cancelled etc.)` : ''}${t.zero ? `, ${t.zero} with no amount` : ''}`).join('')}
+          {Object.keys(r.unknown_events ?? {}).length > 0 && <span className="text-[oklch(0.45_0.1_70)]"> · left out, type not known: {Object.entries(r.unknown_events).map(([w, n]) => `${w} (${n})`).join(', ')}</span>}
+          {(r.notes ?? []).map((n: string) => <div key={n} className="text-muted-foreground">{n}</div>)}
+        </div>
+      ))}
+      <div className="text-muted-foreground">B2C sales go to: {({ per_eco: 'one customer per marketplace', common: 'one customer for all marketplaces', per_buyer: 'a customer per buyer' } as Record<string, string>)[stats.b2c] ?? stats.b2c}. {stats.zoho_check}{stats.in_zoho ? `: ${stats.in_zoho} already there, set aside.` : '.'}</div>
+    </div>
+  )
   if (source !== 'gstr1') return stats.zoho_check ? <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">{stats.zoho_check}{stats.in_zoho ? `: ${stats.in_zoho} already there, set aside under Approved / skipped.` : '.'}</div> : null
   const groups: [string, string, any[], number][] = [
     ['b2cs', 'B2CS summaries (rate and state, not invoices)', stats.b2cs ?? [], stats.b2cs_count ?? 0],
@@ -297,7 +315,37 @@ function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: str
 }
 
 function Preview({ inv }: { inv: SalesInvoiceT }) {
-  return inv.has_file ? <FilePreview inv={inv} /> : <Gstr1Details inv={inv} />
+  return inv.has_file ? <FilePreview inv={inv} /> : inv.source === 'eco' ? <EcoDetails inv={inv} /> : <Gstr1Details inv={inv} />
+}
+
+function EcoDetails({ inv }: { inv: SalesInvoiceT }) {
+  const ex = inv.extracted ?? {}
+  const z = ex.in_zoho
+  const cn = ex.doc_type === 'credit_note'
+  const row = (k: string, v: any) => <div className="flex gap-2 border-b border-border py-1 last:border-0"><span className="w-36 shrink-0 text-muted-foreground">{k}</span><span className="min-w-0 flex-1 break-words">{v ?? '—'}</span></div>
+  return (
+    <Card className="flex min-h-[40vh] flex-col overflow-hidden">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <span className="min-w-0 flex-1 truncate font-medium">From {ex.eco}'s report{ex.tabs?.length ? ` · ${ex.tabs.join(', ')}` : ''}</span>
+        <Badge tone="info">{cn ? 'Credit note' : 'Invoice'}</Badge>
+      </div>
+      <div className="space-y-3 p-3 text-xs">
+        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Zoho already has this {cn ? 'credit note' : 'invoice'}: {z.invoice_number ?? z.number} for {z.customer ?? 'the customer'}, dated {z.date}. It was set aside.</div>}
+        {ex.applied && <div className="rounded-md border border-border bg-muted/30 px-3 py-2">In Zoho: {ex.applied}.</div>}
+        <div>
+          {row(cn ? 'Credit note' : 'Invoice', `${inv.invoice_no ?? ''}${inv.invoice_date ? ` · ${inv.invoice_date}` : ''}`)}
+          {cn && row('Against invoice', ex.original_invoice ?? 'not found; posted as open credit for the customer')}
+          {row('Order IDs', (ex.order_ids ?? []).join(', '))}
+          {row('Rows in the report', ex.rows)}
+          {row('GST in the report', money(ex.tax))}
+          {row('TCS collected by ' + (ex.eco ?? 'the marketplace'), money(ex.tcs))}
+          {row('TDS 194-O', money(ex.tds))}
+          {ex.buyer_name && row('Buyer in the report', ex.buyer_name)}
+        </div>
+        <p className="text-muted-foreground">TCS and TDS are booked when the {ex.eco ?? 'marketplace'} settlement is uploaded, not on the {cn ? 'credit note' : 'invoice'}.</p>
+      </div>
+    </Card>
+  )
 }
 
 function Gstr1Details({ inv }: { inv: SalesInvoiceT }) {
@@ -460,8 +508,8 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
       <Card>
         <CardHeader>
           <div className="flex w-full items-center gap-2">
-            <CardTitle>Sales invoice</CardTitle>
-            <span className="text-xs text-muted-foreground">Zoho › Sales › Invoices</span>
+            <CardTitle>{ex.doc_type === 'credit_note' ? 'Credit note' : 'Sales invoice'}</CardTitle>
+            <span className="text-xs text-muted-foreground">Zoho › Sales › {ex.doc_type === 'credit_note' ? 'Credit Notes' : 'Invoices'}</span>
             <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
               <button aria-label="Previous invoice" disabled={!nav.prev} onClick={nav.prev} className="cursor-pointer rounded p-1 hover:bg-muted disabled:opacity-30"><ChevronLeft className="h-4 w-4" /></button>
               {nav.pos}
@@ -472,7 +520,7 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
         <CardContent className="space-y-3">
           <fieldset disabled={!editable || busy} className="space-y-3">
             <div className="rounded-md bg-muted/50 px-3 py-2 text-xs">
-              <div>{inv.source === 'gstr1' ? 'In GSTR-1' : 'On the invoice'}: <span className="font-medium">{inv.customer_name ?? (inv.source === 'gstr1' ? 'no name in GSTR-1' : 'name not read')}</span>{inv.customer_gstin && <> · GSTIN <span className="font-mono">{inv.customer_gstin}</span></>}{inv.kind && <> · {inv.kind}</>}</div>
+              <div>{inv.source === 'gstr1' ? 'In GSTR-1' : inv.source === 'eco' ? `${ex.eco} sale, booked to` : 'On the invoice'}: <span className="font-medium">{inv.customer_name ?? (inv.source === 'gstr1' ? 'no name in GSTR-1' : 'name not read')}</span>{inv.customer_gstin && <> · GSTIN <span className="font-mono">{inv.customer_gstin}</span></>}{inv.kind && <> · {inv.kind}</>}</div>
               {(ex.hsn?.length ?? 0) > 0 && <div className="mt-0.5 text-muted-foreground">HSN/SAC: <span className="font-mono">{ex.hsn.join(', ')}</span></div>}
               {inv.warnings.map((w, i) => <div key={i} className="mt-0.5 flex items-start gap-1 text-[oklch(0.45_0.1_70)]"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</div>)}
             </div>

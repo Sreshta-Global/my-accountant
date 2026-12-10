@@ -479,22 +479,54 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
     if not body.refs:
         raise HTTPException(400, "Choose what to post")
     _scope_check(ctx, b.org_id, "create sales invoices", "creating invoices")
+    if any((x.extracted or {}).get("doc_type") == "credit_note" for x in _postable(ctx, b) if f"invoice:{x.id}" in set(body.refs)):
+        _scope_check(ctx, b.org_id, "create credit notes", "creating credit notes")
     try:
         z = client_for(ctx.db, b.org_id)
         taxes = zp.tax_ids(z)
     except (zc.ZohoError, httpx.HTTPError) as e:
         raise _zerr(e) from e
     want = set(body.refs)
-    items = [i for i in zp.invoice_plan(ctx.db, _postable(ctx, b), taxes) if i.ref in want]
+    plan = [i for i in zp.invoice_plan(ctx.db, _postable(ctx, b), taxes) if i.ref in want]
+    items = [i for i in plan if i.action != "creditnote"]  # invoices first, so their credit notes can be applied to them
+    notes = [i for i in plan if i.action == "creditnote"]
 
     def mark(it, zoho_id):
-        ctx.db.get(SalesInvoice, it.entity_id).status = "posted"
+        inv = ctx.db.get(SalesInvoice, it.entity_id)
+        inv.status = "posted"
+        if it.action == "creditnote" and zoho_id:
+            orig = (it.params or {}).get("invoice_id")
+            msg = zp.apply_credit(z, zoho_id, orig, it.amount) if orig else "no invoice to apply it to; the credit stays open for the customer"
+            inv.extracted = {**(inv.extracted or {}), "applied": msg}
 
     results = zp.execute(ctx.db, z, items, user=ctx.user, client_id=b.client_id, org_id=b.org_id, firm_id=b.firm_id,
                          platform=ctx.is_platform_admin, on_posted=mark)
+    if notes:  # re-plan: invoices posted a moment ago now have Zoho ids
+        notes = [i for i in zp.invoice_plan(ctx.db, [ctx.db.get(SalesInvoice, i.entity_id) for i in notes], taxes)]
+        for it in notes:
+            if not (it.params or {}).get("invoice_id") and not it.problem and not it.done:
+                found = _find_invoice(z, (ctx.db.get(SalesInvoice, it.entity_id).extracted or {}).get("original_invoice"))
+                if found:
+                    it.params["invoice_id"] = found
+        results += zp.execute(ctx.db, z, notes, user=ctx.user, client_id=b.client_id, org_id=b.org_id, firm_id=b.firm_id,
+                              platform=ctx.is_platform_admin, on_posted=mark)
     service.stats(ctx.db, b)
     return {"results": results, "posted": sum(1 for r in results if r["result"] == "posted"),
             "failed": sum(1 for r in results if r["result"] in ("failed", "unknown"))}
+
+
+def _find_invoice(z, number: str | None) -> str | None:
+    """Zoho id of an invoice by its number (one made outside this app)."""
+    if not number:
+        return None
+    try:
+        d = z.get("/invoices", invoice_number=number)
+    except (zc.ZohoError, httpx.HTTPError):
+        return None
+    hit = [x for x in d.get("invoices") or [] if str(x.get("invoice_number")) == number and str(x.get("status")).lower() != "void"]
+    return str(hit[0]["invoice_id"]) if len(hit) == 1 else None
+
+
 
 
 @router.get("/sales-batches/{bid}/missing-customers")
@@ -536,3 +568,6 @@ def create_customers(bid: int, body: CustomersIn, ctx: Ctx = Depends(current_ctx
     service.stats(ctx.db, b)
     return {"results": results, "created": sum(1 for r in results if r["result"] == "created"),
             "found": sum(1 for r in results if r["result"] == "found")}
+
+
+from app.api import eco  # noqa: E402,F401  (registers the marketplace routes on this router)

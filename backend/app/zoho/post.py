@@ -318,16 +318,69 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
             lines.append(line)
         if it.problem:
             continue
+        ex = inv.extracted or {}
+        if ex.get("doc_type") == "credit_note":
+            for ln in lines:
+                ln["name"] = f"Credit note {inv.invoice_no}"[:100]
+            it.action, it.path = "creditnote", "/creditnotes"
+            it.params = {"ignore_auto_number_generation": "true"}
+            it.body = {"customer_id": c.external_contact_id, "creditnote_number": inv.invoice_no, "date": inv.invoice_date.isoformat(),
+                       "place_of_supply": STATES[inv.place_of_supply], "is_inclusive_tax": False, "line_items": lines,
+                       "adjustment": _f(inv.adjustment or 0), "adjustment_description": "Round off", "notes": inv.notes or "",
+                       "reference_number": (f"Against {ex['original_invoice']}" if ex.get("original_invoice") else "")[:100]}
+            orig = original_invoice_id(db, inv)
+            if orig:
+                it.params["invoice_id"] = orig
+            it.extra = {"doc_type": "credit_note", "original_invoice": ex.get("original_invoice"), "original_zoho_id": orig}
+            continue
         it.path = "/invoices"
         it.params = {"ignore_auto_number_generation": "true"}
         it.body = {"customer_id": c.external_contact_id, "invoice_number": inv.invoice_no, "date": inv.invoice_date.isoformat(),
                    "place_of_supply": STATES[inv.place_of_supply], "is_inclusive_tax": False, "line_items": lines,
                    "adjustment": _f(inv.adjustment or 0), "adjustment_description": "Round off", "notes": inv.notes or ""}
+        if ex.get("source") == "eco":
+            it.body["reference_number"] = ", ".join(ex.get("order_ids") or [])[:100]
+            it.extra = {"doc_type": "invoice"}
         if inv.due_date:
             it.body["due_date"] = inv.due_date.isoformat()
         if (inv.extracted or {}).get("reverse_charge"):
             it.body["is_reverse_charge_applied"] = True
     return out
+
+
+def original_invoice_id(db: Session, inv) -> str | None:
+    """Zoho id of the invoice a credit note reduces, if the app posted it or found it in Zoho; else None."""
+    from app.bills.service import norm_no
+    from app.models import SalesInvoice
+
+    no = norm_no((inv.extracted or {}).get("original_invoice"))
+    if not no:
+        return None
+    for o in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == inv.org_id, SalesInvoice.id != inv.id,
+                                                   SalesInvoice.status.in_(("posted", "skipped")))):
+        if norm_no(o.invoice_no) != no or (o.extracted or {}).get("doc_type") == "credit_note":
+            continue
+        zid = ((o.extracted or {}).get("in_zoho") or {}).get("invoice_id")
+        done = _existing(db, "sales_invoice", o.id)
+        if done and done.get("zoho_id"):
+            return done["zoho_id"]
+        if zid:
+            return str(zid)
+    return None
+
+
+def apply_credit(z: ZohoClient, creditnote_id: str, invoice_id: str, amount: Decimal) -> str:
+    """Apply a posted credit note to its invoice, up to what the invoice still owes. Returns a short note."""
+    try:
+        d = z.get(f"/invoices/{invoice_id}")
+        due = Decimal(str((d.get("invoice") or {}).get("balance") or 0))
+        amt = min(due, Decimal(amount))
+        if amt <= 0:
+            return "the invoice is already fully paid, so the credit stays open for the customer"
+        z.post(f"/creditnotes/{creditnote_id}/invoices", {"invoices": [{"invoice_id": invoice_id, "amount_applied": _f(amt)}]})
+        return f"applied {amt} to the invoice" + ("" if amt == Decimal(amount) else "; the rest stays as open credit")
+    except (ZohoError, httpx.HTTPError) as e:
+        return f"posted, but not applied to the invoice: {e}"
 
 
 # ---- executing -------------------------------------------------------------------------
@@ -344,7 +397,8 @@ def plain_error(msg: str, it) -> str:
 
 def _zoho_id(d: dict) -> str | None:
     for k, idk in (("customerpayment", "payment_id"), ("vendorpayment", "payment_id"), ("expense", "expense_id"),
-                   ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id"), ("invoice", "invoice_id")):
+                   ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id"), ("invoice", "invoice_id"),
+                   ("creditnote", "creditnote_id")):
         if isinstance(d.get(k), dict) and d[k].get(idk):
             return str(d[k][idk])
     return None

@@ -120,6 +120,8 @@ def _score(ex: Extracted) -> int:
 def read_batch(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     if b.source == "gstr1":
         return read_gstr1(db, b, progress)
+    if b.source == "eco":
+        return read_eco(db, b, progress)
     invs = db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id).order_by(SalesInvoice.id)).all()
     org, client = db.get(Org, b.org_id), db.get(Client, b.client_id)
     stop = {"private", "limited", "india", "business", "services", "solutions", "trading", "company"}
@@ -250,26 +252,115 @@ def read_gstr1(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     return stats(db, b)
 
 
+def doc_type(inv: SalesInvoice) -> str:
+    """invoice | credit_note (marketplace credit notes live in the same table)."""
+    return (inv.extracted or {}).get("doc_type") or "invoice"
+
+
+def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
+    """Marketplace reports (Amazon / Flipkart / Myntra / a mapped layout) -> invoices and credit notes."""
+    from app.sales import marketplace as mp
+
+    client = db.get(Client, b.client_id)
+    own = client.gstin[:2] if client and client.gstin and len(client.gstin) == 15 else None
+    choice = (b.stats or {}).get("b2c") or mp.settings(db, b.client_id)["b2c"]
+    layouts = mp.layouts_for(db, b.client_id)
+    known = mp.known_items(db, b.org_id)
+    files = (b.stats or {}).get("files") or []
+    made: list[SalesInvoice] = []
+    report = []
+    for k, f in enumerate(files):
+        up = db.get(Upload, f["upload_id"])
+        progress(5 + int(50 * k / max(len(files), 1)), f"Reading {up.filename}")
+        r = mp.detect(storage.path(up.storage_key), layouts)
+        if r is None:
+            report.append({"file": up.filename, "fits": False})
+            continue
+        s = mp.summary(r)
+        eco = s["eco"] or "Marketplace"
+        docs = mp.documents(r, eco, known)
+        report.append({"file": up.filename, "fits": True, **s, "documents": len(docs)})
+        for d in docs:
+            warn = list(d.warnings)
+            if d.buyer_gstin:
+                name = d.buyer_name or d.buyer_gstin
+            else:
+                name, w = mp.b2c_customer(eco, choice, d.buyer_name)
+                if w and w not in report[-1].setdefault("notes", []):
+                    report[-1]["notes"].append(w)
+            lines = [{"taxable": money(t), "rate": None if r_ is None else format(r_.normalize(), "f")} for r_, t in d.by_rate.items()]
+            inv = SalesInvoice(firm_id=b.firm_id, client_id=b.client_id, org_id=b.org_id, batch_id=b.id, source="eco",
+                               filename=f"{eco} {'credit note' if d.doc_type == 'credit_note' else 'invoice'} {d.number or ''}".strip()[:300],
+                               read_method="eco", read_quality="good", customer_name=name[:200], customer_gstin=d.buyer_gstin,
+                               invoice_no=(d.number or "")[:60] or None, invoice_date=d.date, place_of_supply=d.state or own,
+                               lines=lines, cess=d.cess, adjustment=Decimal(0), total=d.total, extracted=d.as_extracted(s["layout_key"]))
+            if d.inter_state is not None:
+                inv.inter_state = d.inter_state
+            else:
+                inv.inter_state = bool(inv.place_of_supply and own and inv.place_of_supply != own)
+            if not d.state:
+                warn.append("The report gives no ship-to state; the place of supply was set to your state. Check it")
+            taxable, tax = computed(inv)
+            diff = d.total - (taxable + tax + d.cess)
+            if abs(diff) <= TOLERANCE:
+                inv.adjustment = diff
+            else:
+                warn.append(f"{eco} shows {money(d.total)}, but taxable {money(taxable)} + GST {money(tax)} is {money(taxable + tax + d.cess)}; check")
+            inv.warnings = warn
+            inv.kind = kind_of(inv)
+            db.add(inv)
+            made.append(inv)
+            if d.doc_type == "invoice" and d.number:
+                for key in d.item_ids + d.order_ids:
+                    known.setdefault(key, d.number)
+    b.stats = {**(b.stats or {}), "source": "eco", "b2c": choice, "reports": report, "own_gstins": [client.gstin] if own else []}
+    db.flush()
+    progress(60, "Checking which invoices and credit notes are already in Zoho")
+    in_zoho_check(db, b, made)
+    progress(85, "Proposing customers and accounts")
+    suggest_all(db, b)
+    mark_duplicates(db, b)
+    return stats(db, b)
+
+
 def in_zoho_check(db: Session, b: SalesBatch, invs: list[SalesInvoice]) -> None:
     """Set aside invoices Zoho already has (same invoice number). They can be brought back."""
     from app.zoho.client import ZohoError
     from app.zoho.connection import client_for
 
-    invs = [x for x in invs if x.invoice_no]
-    if not invs:
+    notes = [x for x in invs if x.invoice_no and doc_type(x) == "credit_note"]
+    invs = [x for x in invs if x.invoice_no and doc_type(x) == "invoice"]
+    if not invs and not notes:
         return
     try:
         zc = client_for(db, b.org_id)
     except ZohoError:
         b.stats = {**(b.stats or {}), "zoho_check": "This org isn't linked to Zoho, so the invoices weren't checked against Zoho"}
         return
-    dates = [x.invoice_date for x in invs if x.invoice_date]
+    dates = [x.invoice_date for x in invs + notes if x.invoice_date]
     params = {"date_start": min(dates).isoformat(), "date_end": max(dates).isoformat()} if dates else {}
     try:
-        zinv = zc.get_all("/invoices", "invoices", **params)
+        zinv = zc.get_all("/invoices", "invoices", **params) if invs else []
     except Exception as e:  # noqa: BLE001 - the check is a nicety; the invoices still read
         b.stats = {**(b.stats or {}), "zoho_check": f"Couldn't read Zoho's invoices: {e}"}
         return
+    cn_found = 0
+    if notes:
+        try:
+            zcn = zc.get_all("/creditnotes", "creditnotes", **params)
+        except Exception as e:  # noqa: BLE001
+            zcn = []
+            b.stats = {**(b.stats or {}), "zoho_check_cn": f"Couldn't read Zoho's credit notes: {e}"}
+        cn_by_no = {norm_no(z.get("creditnote_number")): z for z in zcn if str(z.get("status") or "").lower() != "void"}
+        for inv in notes:
+            z = cn_by_no.get(norm_no(inv.invoice_no))
+            if z and inv.status == "draft":
+                inv.status = "skipped"
+                inv.extracted = {**(inv.extracted or {}), "in_zoho": {"creditnote_id": z.get("creditnote_id"), "number": z.get("creditnote_number"),
+                                                                       "date": z.get("date"), "total": z.get("total"), "customer": z.get("customer_name")}}
+                inv.warnings = (inv.warnings or []) + [f"Already in Zoho as credit note {z.get('creditnote_number')} ({z.get('customer_name')}, "
+                                                       f"{z.get('date')}); set aside"]
+                cn_found += 1
     by_no = {norm_no(z.get("invoice_number")): z for z in zinv if str(z.get("status") or "").lower() != "void"}
     n = 0
     for inv in invs:
@@ -281,7 +372,8 @@ def in_zoho_check(db: Session, b: SalesBatch, invs: list[SalesInvoice]) -> None:
             inv.warnings = (inv.warnings or []) + [f"Already in Zoho as invoice {z.get('invoice_number')} ({z.get('customer_name')}, "
                                                    f"{z.get('date')}); set aside"]
             n += 1
-    b.stats = {**(b.stats or {}), "zoho_check": f"Checked against {len(zinv)} invoices in Zoho", "in_zoho": n}
+    b.stats = {**(b.stats or {}), "zoho_check": f"Checked against {len(zinv)} invoices in Zoho" + (" and its credit notes" if notes else ""),
+               "in_zoho": n + cn_found}
     db.flush()
 
 
@@ -399,7 +491,8 @@ def mark_duplicates(db: Session, b: SalesBatch) -> int:
         for o in others:
             if o.id >= inv.id:
                 continue
-            if (inv.file_sha256 and o.file_sha256 == inv.file_sha256) or (norm_no(inv.invoice_no) and norm_no(o.invoice_no) == norm_no(inv.invoice_no)):
+            if (inv.file_sha256 and o.file_sha256 == inv.file_sha256) or (norm_no(inv.invoice_no) and norm_no(o.invoice_no) == norm_no(inv.invoice_no)
+                                                                          and doc_type(o) == doc_type(inv)):
                 inv.duplicate_of = o.id
                 n += 1
                 break
@@ -495,6 +588,8 @@ def stats(db: Session, b: SalesBatch) -> dict:
     out = {"invoices": len(invs), "draft": st["draft"], "approved": st["approved"], "skipped": st["skipped"], "posted": st["posted"],
            "read_good": q["good"], "read_partial": q["partial"], "unread": q["unread"],
            "duplicates": sum(1 for x in invs if x.duplicate_of and x.status != "skipped"),
-           "total": money(sum(((x.total or Decimal(0)) for x in invs if x.status != "skipped"), Decimal(0)))}
+           "total": money(sum(((x.total or Decimal(0)) * (-1 if doc_type(x) == "credit_note" else 1) for x in invs if x.status != "skipped"),
+                              Decimal(0))),
+           "credit_notes": sum(1 for x in invs if doc_type(x) == "credit_note")}
     b.stats = {**(b.stats or {}), **out}
     return out

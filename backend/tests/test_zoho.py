@@ -1,10 +1,13 @@
 """Zoho Books: firm API client, connecting an org, syncing masters, banking from Zoho and posting, all against a stand-in Zoho."""
 
+from decimal import Decimal
+
 import json
 import time
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import openpyxl
 import pytest
 from sqlalchemy import select
 from fastapi.testclient import TestClient
@@ -53,6 +56,7 @@ class FakeZoho:
         self.books: dict | None = None  # {"bill": {id: doc}, "invoice": {...}, "expense": {...}}: served for date-range lists
         self.tds: list[dict] = []  # TDS rates set up in Zoho (Settings > Taxes > TDS)
         self.endless_customers = False  # a retail org with more customers than a sync reads
+        self.zcredits: list[dict] = []  # credit notes the app posted
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -155,6 +159,11 @@ class FakeZoho:
             k, i = kinds["/" + p.split("/")[1]], p.split("/")[2]
             if i in self.books.get(k, {}):
                 return ok(**{keys.get(k, (None, k))[1]: self.books[k][i]})
+        if p == "/creditnotes":
+            return ok(creditnotes=self.zcredits, page_context={"has_more_page": False})
+        if p.startswith("/invoices/"):
+            zi = next((x for x in self.zinvoices if x["invoice_id"] == p.split("/")[2]), None)
+            return ok(invoice=zi) if zi else httpx.Response(404, json={"code": 1002, "message": "Invoice does not exist"})
         if p == "/invoices":
             inv = {"invoice_id": "I1", "invoice_number": "INV-101", "customer_name": "Acme Trading Pvt Ltd", "customer_id": "C1",
                    "date": "2026-09-28", "total": 11800, "balance": 11800}
@@ -207,9 +216,22 @@ class FakeZoho:
         if p == "/invoices":
             assert q.get("ignore_auto_number_generation") == "true"  # our own invoice numbers are kept
             iid = f"SI{len(self.zinvoices) + 1}"
+            due = sum(ln["rate"] for ln in body["line_items"])
             self.zinvoices.append({"invoice_id": iid, "invoice_number": body["invoice_number"], "customer_id": body["customer_id"],
-                                   "date": body["date"], "status": "sent", "total": 0})
+                                   "date": body["date"], "status": "sent", "total": due, "balance": due})
             return ok(message="The invoice has been created", invoice={"invoice_id": iid})
+        if p == "/creditnotes":
+            assert q.get("ignore_auto_number_generation") == "true"
+            cn = {"creditnote_id": f"CR{len(self.zcredits) + 1}", "creditnote_number": body["creditnote_number"], "date": body["date"],
+                  "invoice_id": q.get("invoice_id"), "status": "open", "customer_name": "x"}
+            self.zcredits.append(cn)
+            return ok(message="The credit note has been created", creditnote=cn)
+        if p.startswith("/creditnotes/") and p.endswith("/invoices"):
+            for a in body["invoices"]:
+                zi = next(x for x in self.zinvoices if x["invoice_id"] == a["invoice_id"])
+                assert a["amount_applied"] <= zi["balance"]
+                zi["balance"] -= a["amount_applied"]
+            return ok(message="Credits have been applied to the invoice(s)")
         if p == "/contacts":
             assert body["contact_type"] == "vendor"
             c = {"contact_id": f"VN{len(self.contacts) + 1}", "status": "active", **body}
@@ -690,7 +712,7 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
         lg = db.scalars(select(ZohoLogin)).one()
         keep, lg.scopes = lg.scopes, None
         db.commit()
-    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors and customers", "create sales invoices", "read credit notes", "read vendor credits", "read reports (the trial balance)"]
+    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors and customers", "create sales invoices", "read credit notes", "read vendor credits", "read reports (the trial balance)", "create credit notes"]
     r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin, json=ask)
     assert r.status_code == 409 and "Sign in again" in r.json()["detail"]
     with session_factory()() as db:
@@ -910,6 +932,133 @@ def test_sales_from_gstr1_and_post(c, admin, staff, org, zoho):
     assert b2["stats"]["in_zoho"] == 3, b2["stats"]
     acts = {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
     assert {"sales.create", "sales.read", "sales_invoice.approve", "zoho.post"} <= acts
+
+
+AMZ_HEAD = ["Seller Gstin", "Invoice Number", "Invoice Date", "Transaction Type", "Order Id", "Shipment Item Id", "Quantity", "Hsn/sac",
+            "Ship To State", "Invoice Amount", "Tax Exclusive Gross", "Total Tax Amount", "Cgst Rate", "Sgst Rate", "Utgst Rate", "Igst Rate",
+            "Igst Tax", "Tcs Cgst Amount", "Tcs Sgst Amount", "Tcs Igst Amount", "Credit Note No", "Credit Note Date"]
+
+
+def amazon_csv(extra: str = "") -> bytes:
+    rows = [
+        f"{BUYER},AMZ-1,2026-10-02 10:00:00,Shipment,402-1,I-1,1,33051090,KARNATAKA,1180,1000,180,0.09,0.09,0,0,0,2.5,2.5,0,,",
+        f"{BUYER},AMZ-2,2026-10-03 11:00:00,Shipment,402-2,I-2,1,33051090,MAHARASHTRA,590,500,90,0,0,0,0.18,90,0,0,2.5,,",
+        f"{BUYER},,2026-10-03 12:00:00,Cancel,402-3,I-3,0,33051090,DELHI,0,0,0,0,0,0,0,0,0,0,0,,",
+        f"{BUYER},AMZ-2,2026-10-03 11:00:00,Refund,402-2,I-2,1,33051090,MAHARASHTRA,-590,-500,-90,0,0,0,0.18,-90,0,0,-2.5,CN-1,2026-10-09 09:00:00",
+    ] + ([extra] if extra else [])
+    return (",".join(AMZ_HEAD) + "\n" + "\n".join(rows) + "\n").encode()
+
+
+def test_marketplace_sales_and_post(c, admin, org, zoho):
+    """Amazon report -> invoices and a credit note; an unknown row type is asked about; B2C customer per marketplace;
+    posted to Zoho with the credit note applied to its invoice; the same report again is found in Zoho."""
+    o, cid = org["org"], org["client"]
+    c.post(f"/api/orgs/{o}/zoho/sync", headers=admin)
+    data = amazon_csv(f"{BUYER},AMZ-9,2026-10-04 10:00:00,Liquidations,402-9,I-9,1,33051090,KARNATAKA,118,100,18,0.09,0.09,0,0,0,0,0,0,,")
+    (chk,) = c.post(f"/api/clients/{cid}/eco-files", headers=admin, files=[("files", ("MTR_B2C Oct.csv", data, "text/csv"))]).json()
+    assert chk["fits"] and chk["eco"] == "Amazon" and chk["invoices"] == 2 and chk["credit_notes"] == 1, chk
+    assert chk["unknown_events"] == {"Liquidations": 1} and "Say what each one is" in chk["message"]
+    (meesho,) = c.post(f"/api/clients/{cid}/eco-files", headers=admin,
+                       files=[("files", ("meesho.csv", b"Sub Order No,Bill No,Bill Date,State,Taxable,GST %,Gross\nS1,M-1,05-10-2026,Kerala,200,5,210\n",
+                                         "text/csv"))]).json()
+    assert meesho["fits"] is False
+    # the user says what the unknown row type is: a copy of the built-in layout is saved for this client
+    r = c.post(f"/api/clients/{cid}/eco-layouts/events", headers=admin, json={"layout_key": "eco_amazon_mtr", "words": {"Liquidations": "ignore"}})
+    assert r.status_code == 200, r.text
+    chk = c.post(f"/api/clients/{cid}/eco-files/{chk['upload_id']}/check", headers=admin).json()
+    assert chk["unknown_events"] == {} and chk["own_layout"] and chk["invoices"] == 2
+    # a marketplace the app doesn't know: map its columns once
+    cols = c.get(f"/api/clients/{cid}/eco-files/{meesho['upload_id']}/columns", headers=admin).json()
+    assert cols["sheets"][0]["columns"][:3] == ["Sub Order No", "Bill No", "Bill Date"]
+    lay = {"name": "Meesho tax report", "eco": "Meesho", "upload_id": meesho["upload_id"],
+           "tabs": [{"name": "Sales", "columns": {"doc_no": ["Bill No"], "doc_date": ["Bill Date"], "state": ["State"], "taxable": ["Taxable"],
+                                                  "rate": ["GST %"], "total": ["Gross"], "order_id": ["Sub Order No"]}}]}
+    pv = c.post(f"/api/clients/{cid}/eco-layouts/preview", headers=admin, json=lay).json()
+    assert pv["invoices"] == 1 and pv["sample"][0]["state"] == "32" and pv["sample"][0]["rates"] == ["5"], pv
+    assert c.post(f"/api/clients/{cid}/eco-layouts", headers=admin, json=lay).status_code == 200
+    assert c.post(f"/api/clients/{cid}/eco-files/{meesho['upload_id']}/check", headers=admin).json()["eco"] == "Meesho"
+
+    r = c.post(f"/api/clients/{cid}/sales-batches/eco", headers=admin, json={"org_id": o, "upload_ids": [chk["upload_id"]], "b2c": "per_eco"})
+    assert r.status_code == 200, r.text
+    b = wait(c, admin, f"/api/sales-batches/{r.json()['id']}")
+    assert b["status"] == "ready" and b["source"] == "eco" and b["stats"]["credit_notes"] == 1, b
+    assert c.get(f"/api/clients/{cid}/eco-settings", headers=admin).json()["b2c"] == "per_eco"
+    rv = c.get(f"/api/sales-batches/{b['id']}/review", headers=admin).json()
+    by = {x["invoice_no"]: x for x in rv["invoices"]}
+    assert set(by) == {"AMZ-1", "AMZ-2", "CN-1"}
+    a1, a2, cn = by["AMZ-1"], by["AMZ-2"], by["CN-1"]
+    assert a1["customer_name"] == "Amazon B2C" and a1["place_of_supply"] == "29" and a1["inter_state"] is False
+    assert a1["lines"] == [{"taxable": "1000.00", "rate": "18"}] and a1["total"] == "1180.00" and a1["extracted"]["tcs"] == "5.00"
+    assert a2["inter_state"] is True and a2["place_of_supply"] == "27"
+    assert cn["extracted"]["doc_type"] == "credit_note" and cn["extracted"]["original_invoice"] == "AMZ-2" and cn["invoice_date"] == "2026-10-09"
+    assert cn["total"] == "590.00" and cn["lines"] == [{"taxable": "500.00", "rate": "18"}]
+    # the B2C customer isn't in Zoho yet: created on confirm, as a consumer
+    (mc,) = c.get(f"/api/sales-batches/{b['id']}/missing-customers", headers=admin).json()["customers"]
+    assert mc["name"] == "Amazon B2C" and mc["gst_treatment"] == "consumer" and len(mc["invoice_ids"]) == 3
+    r = c.post(f"/api/sales-batches/{b['id']}/create-customers", headers=admin, json={"customers": [{"gstin": None, "name": "Amazon B2C"}]}).json()
+    assert r.get("created") == 1, r
+    assert c.post(f"/api/sales-batches/{b['id']}/approve-ready", headers=admin, json={}).json() == {"approved": 3, "need_fixing": 0}
+    pv = c.get(f"/api/sales-batches/{b['id']}/zoho-preview", headers=admin).json()
+    assert pv["ready"] == 3 and {i.get("doc_type") for i in pv["items"]} == {"invoice", "credit_note"}, pv
+    r = c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [i["ref"] for i in pv["items"]]}).json()
+    assert r["posted"] == 3, r
+    amz2 = next(x for x in zoho.zinvoices if x["invoice_number"] == "AMZ-2")
+    (credit,) = zoho.zcredits
+    assert credit["creditnote_number"] == "CN-1" and credit["invoice_id"] == amz2["invoice_id"]
+    assert amz2["balance"] == 0  # the 500 taxable the fake owes was cleared by the credit note
+    body = zoho.posts("/creditnotes")[0][3]
+    assert body["reference_number"] == "Against AMZ-2" and body["place_of_supply"] == "MH" and body["line_items"][0]["tax_id"] == "TI18"
+    assert "applied" in c.get(f"/api/sales-batches/{b['id']}/review", headers=admin).json()["invoices"][2]["extracted"]["applied"]
+    # the same report again: Zoho already has every invoice and the credit note
+    r = c.post(f"/api/clients/{cid}/sales-batches/eco", headers=admin, json={"org_id": o, "upload_ids": [chk["upload_id"]]})
+    b2 = wait(c, admin, f"/api/sales-batches/{r.json()['id']}")
+    assert b2["stats"]["in_zoho"] == 3, b2["stats"]
+
+
+def test_marketplace_reader_flipkart_and_myntra(tmp_path):
+    """Flipkart: values stored as text, a sale tab and a cash-back credit-note tab linked by order item; Myntra: ISO dates, state codes."""
+    from app.sales import marketplace as mp
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Help"
+    ws.append(["How to read this report"])
+    s = wb.create_sheet("Sales Report")
+    s.append(["Seller GSTIN", "Order ID", "Order Item ID", "HSN Code", "Event Type", "Event Sub Type",
+              "Final Invoice Amount (Price after discount+Shipping Charges)", "Taxable Value (Final Invoice Amount -Taxes)", "IGST Rate",
+              "IGST Amount", "CGST Rate", "CGST Amount", "SGST Rate (or UTGST as applicable)", "SGST Amount (Or UTGST as applicable)",
+              "Total TCS Deducted", "Buyer Invoice ID", "Buyer Invoice Date", "Buyer Invoice Amount", "Customer's Delivery State", "TDS Amount",
+              "Business GST Number"])
+    s.append([BUYER, "OD1", "4371", "33051090", "Sale", "Sale", "368.0", "350.48", "5.0", "17.52", "0", "0", "0", "0", "1.75", "FK-1",
+              "2026-04-22 00:00:00.0", "368.0", "Andhra Pradesh", "0.35", "NA"])
+    s.append([BUYER, "OD2", "4372", "33051090", "Cancellation", "Cancellation", "0", "0", "0", "0", "0", "0", "0", "0", "0", "NA", "NA", "0",
+              "Karnataka", "0", "NA"])
+    cb = wb.create_sheet("Cash Back Report")
+    cb.append(["Seller GSTIN", "Order ID", "Order Item ID", "Document Type", "Document Sub Type", "Credit Note ID/ Debit Note ID",
+               "Invoice Amount", "Invoice Date", "Taxable Value", "IGST Rate", "IGST Amount", "CGST Rate", "CGST Amount",
+               "SGST Rate (or UTGST as applicable)", "SGST Amount (Or UTGST as applicable)", "Total TCS Deducted", "Customer's Delivery State",
+               "TDS Amount"])
+    cb.append([BUYER, "OD1", "4371", "Credit Note", "Sale", "FKC-1", "12.0", "2026-04-22 00:00:00.0", "11.43", "5.0", "0.57", "0", "0", "0",
+               "0", "0.06", "Andhra Pradesh", "0.011"])
+    p = tmp_path / "Flipkart Apr.xlsx"
+    wb.save(p)
+    r = mp.detect(p, mp.BUILTIN)
+    assert r and r.layout["eco"] == "Flipkart" and [t["tab"] for t in r.tabs] == ["Sales Report", "Cash Back Report"]
+    docs = {d.number: d for d in mp.documents(r, "Flipkart")}
+    fk, fkc = docs["FK-1"], docs["FKC-1"]
+    assert fk.total == Decimal("368.0") and fk.by_rate == {Decimal(5): Decimal("350.48")} and fk.state == "37" and fk.inter_state
+    assert fk.tds == Decimal("0.35") and fkc.doc_type == "credit_note" and fkc.original == "FK-1" and fkc.total == Decimal("12.0")
+    assert r.tabs[0]["ignored"] == 1
+
+    myn = tmp_path / "myntra.csv"
+    myn.write_text("Invoice_Number,Order_Created_Date,Packing_Date,Customer_State,Taxable_Amount,Igst_Rate,Cgst_Rate,Sgst_Rate,Igst_Amount,"
+                   "Cgst_Amount,Sgst_Amount,Total_Amount,Tcs_Igst_Amount,Tcs_Cgst_Amount,Tcs_Sgst_Amount,tds_amount,Hsn\n"
+                   "I29-1,2026-04-16T10:54:27.000+05:30,16-04-2026 12:46,KA,397.14,0,2.5,2.5,0,9.93,9.93,417,0,0.99285,0.99285,0.39714,33051090\n"
+                   "I29-1,2026-04-16T10:54:27.000+05:30,16-04-2026 12:46,KA,100,0,9,9,0,9,9,118,0,0.25,0.25,0.1,33051090\n")
+    r = mp.detect(myn, mp.BUILTIN)
+    (d,) = mp.documents(r, r.layout["eco"])
+    assert r.layout["eco"] == "Myntra" and d.date.isoformat() == "2026-04-16" and d.state == "29" and d.inter_state is False
+    assert d.by_rate == {Decimal(5): Decimal("397.14"), Decimal(18): Decimal("100")} and d.total == Decimal("535")
 
 
 def test_gstr2b_excel(tmp_path):
@@ -1360,3 +1509,4 @@ def test_zoho_bank_direction():
     assert is_deposit({"debit_or_credit": "debit"}) and not is_deposit({"debit_or_credit": "credit"})
     assert is_deposit({"transaction_type": "deposit", "debit_or_credit": "credit"})  # the type wins when Zoho gives one
     assert not is_deposit({"transaction_type": "withdrawal", "debit_or_credit": "debit"})
+
