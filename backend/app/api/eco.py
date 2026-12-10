@@ -89,6 +89,8 @@ class SettingsIn(BaseModel):
     apply_bills: bool = True
     gstins: list[str] = []
     hsn_map: dict[str, str] = {}
+    item_map: dict[str, str] = {}
+    default_item: str | None = None
     gst_locations: dict[str, str | None] | None = None  # GSTIN -> Zoho location_id its documents are posted under
 
 
@@ -122,6 +124,8 @@ def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
             raise HTTPException(400, f"HSN {k}: the full code has 6 to 8 digits")
         hm[k] = v
     cfg["hsn_map"] = hm
+    cfg["item_map"] = {k.strip()[:100]: v.strip()[:200] for k, v in body.item_map.items() if k.strip() and v.strip()}
+    cfg["default_item"] = (body.default_item or "").strip()[:200] or None
     cfg.pop("gst_locations", None)
     if body.gst_locations is not None:
         ids = {str(x.get("location_id")) for x in o.locations or []}

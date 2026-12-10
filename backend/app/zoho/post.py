@@ -78,14 +78,15 @@ def _f(d: Decimal) -> float:
 
 
 def _last_error(db: Session, etype: str, eid: int) -> str | None:
-    p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid, ZohoPost.action != "attach")
-                  .order_by(ZohoPost.id.desc()).limit(1))
+    p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid,
+                                         ZohoPost.action.notin_(("attach", "open"))).order_by(ZohoPost.id.desc()).limit(1))
     return p.error if p and p.status == "failed" else None
 
 
-def _existing(db: Session, etype: str, eid: int) -> dict | None:
-    p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid,
-                                         ZohoPost.status.in_(("posting", "posted")), ZohoPost.action != "attach"))
+def _existing(db: Session, etype: str, eid: int, action: str | None = None) -> dict | None:
+    q = select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid, ZohoPost.status.in_(("posting", "posted")))
+    q = q.where(ZohoPost.action == action) if action else q.where(ZohoPost.action.notin_(("attach", "open")))
+    p = db.scalar(q.limit(1))
     return {"status": p.status, "zoho_id": p.zoho_id, "at": p.created_at.isoformat()} if p else None
 
 
@@ -381,15 +382,97 @@ def _original_zoho_id(db: Session, inv) -> str | None:
         if (o.extracted or {}).get("in_zoho", {}).get("invoice_id"):
             return o.extracted["in_zoho"]["invoice_id"]
         p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "sales_invoice", ZohoPost.entity_id == o.id,
-                                             ZohoPost.status == "posted").order_by(ZohoPost.id.desc()).limit(1))
+                                             ZohoPost.action == "invoice", ZohoPost.status == "posted").order_by(ZohoPost.id.desc()).limit(1))
         if p and p.zoho_id:
             return p.zoho_id
     return None
 
 
-def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | None = None) -> list[Item]:
+OPEN_PATHS = {"invoice": "/invoices/{id}/status/sent", "creditnote": "/creditnotes/{id}/status/open"}
+
+
+def mark_open(db: Session, z: ZohoClient, posts: list, *, user: User, client_id: int, org_id: int, firm_id: int,
+              platform: bool) -> list[dict]:
+    """Zoho keeps an invoice or credit note made through the API as a draft: mark each posted one sent / open, once
+    (a ZohoPost "open" row per document)."""
+    out = []
+    for p in posts:
+        path = OPEN_PATHS.get(p.action)
+        if not path or not p.zoho_id or _existing(db, p.entity_type, p.entity_id, "open"):
+            continue
+        it = Item(f"open:{p.entity_id}", p.entity_type, p.entity_id, "open", (p.response or {}).get("number") or p.zoho_id,
+                  Decimal(0), path=path.format(id=p.zoho_id))
+        rec = ZohoPost(firm_id=firm_id, client_id=client_id, org_id=org_id, entity_type=p.entity_type, entity_id=p.entity_id,
+                       action="open", request={"path": it.path}, status="posting", posted_by=user.id)
+        db.add(rec)
+        try:
+            _commit(db, firm_id, platform)
+        except IntegrityError:
+            db.rollback()
+            set_tenant(db, firm_id, platform)
+            continue
+        try:
+            d = z.post(it.path, {})
+            rec.status, rec.zoho_id, rec.response = "posted", p.zoho_id, {"message": d.get("message")}
+            out.append({"number": it.label, "result": "sent"})
+        except ZohoError as e:
+            msg = str(e)
+            kind = "invoice" if p.action == "invoice" else "creditnote"
+            try:  # a credit note applied in full is already closed: then there is nothing to do
+                now = (z.get(path.format(id=p.zoho_id).rsplit("/status", 1)[0]).get(kind) or {}).get("status")
+            except ZohoError:
+                now = None
+            if now and str(now).lower() != "draft":
+                rec.status, rec.zoho_id, rec.response = "posted", p.zoho_id, {"message": f"Already {now} in Zoho"}
+                out.append({"number": it.label, "result": "sent", "message": f"Already {now}"})
+            else:
+                rec.status, rec.error = "failed", msg[:2000]
+                out.append({"number": it.label, "result": "failed", "message": msg[:200]})
+        _commit(db, firm_id, platform)
+    return out
+
+
+def zoho_items(z: ZohoClient) -> list[dict]:
+    """Zoho's active sales items: [{id, name, sku}]."""
+    out = []
+    for r in z.get_all("/items", "items"):
+        if str(r.get("status") or "active").lower() == "active":
+            out.append({"id": str(r.get("item_id")), "name": (r.get("name") or "").strip(), "sku": (r.get("sku") or "").strip()})
+    return out
+
+
+def item_for(db: Session, inv, ln: dict, zitems: list[dict], acc) -> tuple[dict | None, str | None]:
+    """The Zoho item of a marketplace line: the SKU's mapping in Marketplace settings, else the Zoho item with that SKU
+    or that name, else the default item (Marketplace settings; or the item named like the income account, "Sales")."""
+    from app.sales.eco_service import settings
+
+    cfg = settings(db, inv.org_id)
+    by_id = {x["id"]: x for x in zitems}
+    by_name = {x["name"].lower(): x for x in zitems if x["name"]}
+    by_sku = {x["sku"].lower(): x for x in zitems if x["sku"]}
+
+    def find(key: str | None) -> dict | None:
+        k = (key or "").strip()
+        return by_id.get(k) or by_name.get(k.lower()) if k else None
+
+    sku, name = ln.get("sku"), ln.get("name")
+    if sku and (hit := find((cfg.get("item_map") or {}).get(sku))):
+        return hit, None
+    if sku and (hit := by_sku.get(sku.lower()) or by_name.get(sku.lower())):
+        return hit, None
+    if name and (hit := by_name.get(name.lower())):
+        return hit, None
+    if hit := find(cfg.get("default_item")) if cfg.get("default_item") else (find(acc.name) if acc else None):
+        return hit, None
+    want = cfg.get("default_item") or (acc.name if acc else "")
+    return None, (f"No Zoho item for SKU {sku or '(none)'} and no item named \"{want}\" in Zoho: map the SKU or pick a default item "
+                  f"in Sales › Marketplace settings › Items")
+
+
+def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | None = None,
+                 zitems: list[dict] | None = None) -> list[Item]:
     """Approved sales invoices -> Zoho invoices, keeping our own invoice numbers. No files are attached.
-    ops: Zoho's e-commerce operators, for marketplace documents (None: not looked up)."""
+    ops: Zoho's e-commerce operators, zitems: Zoho's items, for marketplace documents (None: not looked up)."""
     from app.models import Customer
     from app.sales.service import gst_problems as sales_gst_problems
 
@@ -446,6 +529,14 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
                     "rate": float(gross[li]) if eco else float(Decimal(ln["taxable"])), "quantity": 1}
             if tid:
                 line["tax_id"] = tid
+            if eco and zitems is not None:
+                zi, ip = item_for(db, inv, ln, zitems, acc)
+                if ip:
+                    it.problem = ip
+                    break
+                line["item_id"] = zi["id"]
+                line.pop("name")
+                line["description"] = (ln.get("name") or ln.get("sku") or line["description"])[:2000]
             if eco and ln.get("hsn"):
                 line["hsn_or_sac"] = _eco_hsn_one(db, inv, ln["hsn"])
             elif len(codes) == 1:

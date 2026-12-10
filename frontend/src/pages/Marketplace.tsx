@@ -343,6 +343,18 @@ export function MarketplaceSettingsPage() {
             onChange={(e) => setF({ ...f, hsn_map: Object.fromEntries(e.target.value.split('\n').map((l) => l.split('=').map((x) => x.trim())).filter((p) => p[0] && p[1])) })} />
         </CardContent>
       </Card>
+      <Card>
+        <CardHeader><CardTitle>Items</CardTitle></CardHeader>
+        <CardContent className="space-y-2 text-sm">
+          <p className="text-xs text-muted-foreground">Each line goes to Zoho with an item: the Zoho item mapped to the report's SKU here, else the Zoho item with that SKU or name, else the default item. The report's product description goes on the line.</p>
+          <Label>Default item (its Zoho name)</Label>
+          <Input className="max-w-sm" value={f.default_item ?? ''} placeholder="the item named like the income account, e.g. Sales" onChange={(e) => setF({ ...f, default_item: e.target.value })} />
+          <Label>SKU = Zoho item name, one per line</Label>
+          <textarea className="h-24 w-full max-w-lg rounded-md border border-border bg-background p-2 font-mono text-xs" aria-label="SKU items"
+            defaultValue={Object.entries(f.item_map ?? {}).map(([k, v]) => `${k} = ${v}`).join('\n')}
+            onChange={(e) => setF({ ...f, item_map: Object.fromEntries(e.target.value.split('\n').map((l) => { const i = l.indexOf('='); return i < 0 ? ['', ''] : [l.slice(0, i).trim(), l.slice(i + 1).trim()] }).filter((p) => p[0] && p[1])) })} />
+        </CardContent>
+      </Card>
       <GstRegistrations gstins={f.gstins ?? []} main={data.company_gstin} onChange={(g) => setF({ ...f, gstins: g })}
         zohoGstins={(data.registrations ?? []).filter((g: string) => g !== data.company_gstin && !(f.gstins ?? []).includes(g))}
         locations={data.locations ?? []} tied={f.gst_locations ?? {}} onTie={(g, id) => setF({ ...f, gst_locations: { ...(f.gst_locations ?? {}), [g]: id || null } })} />

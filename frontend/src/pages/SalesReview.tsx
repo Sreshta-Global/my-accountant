@@ -137,10 +137,13 @@ export function SalesReviewPage() {
         { value: 'zoho', label: 'Post to Zoho' },
       ]} />
       {tab === 'zoho' ? (
+        <div className="space-y-3">
+        {can('sales:post') && <MarkSent id={id!} onMsg={setMsg} onErr={setErr} />}
         <PostToZoho previewUrl={`/api/sales-batches/${id}/zoho-preview`} postUrl={`/api/sales-batches/${id}/zoho-post`} queryKey={['sales-zoho', id]}
           canPost={can('sales:post')} onPosted={() => qc.invalidateQueries({ queryKey: ['sales-review', id] })}
           reopen={can('sales:approve') ? async (it) => { await api(`/api/sales-invoices/${it.entity_id}/reopen`, { body: {} }); setMsg(`${it.label}: back to review. Fix it in To review, approve, and post again.`) } : undefined}
-          intro="Approved invoices are created in Zoho as sales invoices, keeping your invoice numbers. No files are attached. GST is taken from the org's taxes in Zoho, and the place of supply decides IGST or CGST+SGST." />
+          intro="Approved invoices are created in Zoho as sales invoices, keeping your invoice numbers, and marked sent (credit notes: open). No files are attached. GST is taken from the org's taxes in Zoho, and the place of supply decides IGST or CGST+SGST." />
+        </div>
       ) : (
         <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
           <InvoiceList invs={list} sel={sel} onSel={setSel} data={data} />
@@ -635,6 +638,28 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
           </div>
         </CardContent>
       </Card>
+    </div>
+  )
+}
+
+
+function MarkSent({ id, onMsg, onErr }: { id: string; onMsg: (m: string) => void; onErr: (m: string) => void }) {
+  const qc = useQueryClient()
+  const { data } = useQuery({ queryKey: ['sales-zoho', id], queryFn: () => api<any>(`/api/sales-batches/${id}/zoho-preview`) })
+  const m = useMutation({
+    mutationFn: () => api<any>(`/api/sales-batches/${id}/zoho-mark-sent`, { body: {} }),
+    onSuccess: (r) => {
+      onMsg(`${r.sent} marked sent in Zoho${r.failed.length ? `; ${r.failed.length} not: ${r.failed.slice(0, 3).map((x: any) => `${x.number}: ${x.message}`).join('; ')}` : ''}.`)
+      qc.invalidateQueries({ queryKey: ['sales-zoho', id] })
+    },
+    onError: (e: any) => onErr(e.message),
+  })
+  if (!data?.drafts) return null
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+      <span>{data.drafts} document{data.drafts === 1 ? ' posted from here is' : 's posted from here are'} still a draft in Zoho.</span>
+      <Button size="sm" disabled={m.isPending} onClick={() => { if (confirm(`Mark ${data.drafts} draft${data.drafts === 1 ? '' : 's'} in Zoho as sent (credit notes: open)?`)) m.mutate() }}>
+        {m.isPending ? 'Marking…' : 'Mark them sent in Zoho'}</Button>
     </div>
   )
 }

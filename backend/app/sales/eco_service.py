@@ -57,7 +57,9 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("tds_account_id", None)
     cfg.setdefault("apply_bills", True)
     cfg.setdefault("gstins", [])
-    cfg["hsn_map"] = {**HSN_MAP, **(cfg.get("hsn_map") or {})}  # more GST registrations this Zoho org books, besides the company's GSTIN
+    cfg["hsn_map"] = {**HSN_MAP, **(cfg.get("hsn_map") or {})}
+    cfg.setdefault("item_map", {})  # report SKU -> Zoho item (id or name)
+    cfg.setdefault("default_item", None)  # the Zoho item for a SKU not mapped (None: the item named like the income account)
     cfg["configured"] = row is not None
     return cfg
 
@@ -67,7 +69,7 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
     if row is None:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
-    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "apply_bills", "gstins", "hsn_map")}
+    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "apply_bills", "gstins", "hsn_map", "item_map", "default_item")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -279,9 +281,11 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
 def _lines_of(d) -> list[dict]:
     """A line per GST rate and HSN, with the report's own tax-inclusive amount (so the posted total is the report's)."""
     parts = {k: v for k, v in d.parts.items() if money(v[0]) != "0.00"}
-    if len({r for r, _ in parts}) != len(d.lines) or not parts:
+    if len({k[0] for k in parts}) != len(d.lines) or not parts:
         return [{"taxable": money(t), "rate": r} for r, t in d.lines.items()]
-    return [{"taxable": money(t), "rate": r, "hsn": h or None, "gross": money(g)} for (r, h), (t, g) in parts.items()]
+    return [{"taxable": money(t), "rate": r, "hsn": h or None, "gross": money(g), "sku": sku, "name": (name or "")[:200] or None,
+             "qty": str(q.normalize()) if q else None}
+            for (r, h, sku, name), (t, g, q) in parts.items()]
 
 
 # ---- against Zoho -----------------------------------------------------------------------------------

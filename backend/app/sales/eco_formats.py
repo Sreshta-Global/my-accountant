@@ -3,7 +3,7 @@ from the Map columns screen) is tried first, so a renamed column is fixed on scr
 
 Sales fields: doc_no, doc_date, original_no (a credit note's invoice), order_id, item_id, customer_name, buyer_gstin,
 state (ship-to), hsn, qty, taxable, tax, igst, cgst, sgst, cess, rate (added up over the columns; 0.18 or 18), total,
-tcs, tds, eco_gstin.
+tcs, tds, eco_gstin, sku and item_name (the Zoho item of each line).
 
 Settlement fields: payout_ref (UTR / NEFT id), payout_date, group (Amazon's settlement id), line_type, order_id, doc_no,
 value (the sale value settled: + a sale, - a refund), tcs and tds (+ deducted), net (+ paid to the seller).
@@ -25,7 +25,7 @@ _FK_SALES_COMMON = {
     "order_id": "Order ID", "item_id": "Order Item ID", "state": ["Customer's Delivery State", "Customer's Billing State"],
     "taxable": "Taxable Value", "igst": "IGST Amount", "cgst": "CGST Amount", "sgst": "SGST Amount",
     "rate": ["IGST Rate", "CGST Rate", "SGST Rate"], "tcs": "Total TCS Deducted", "tds": "TDS Amount",
-    "buyer_gstin": "Business GST Number", "seller_gstin": "Seller GSTIN",
+    "buyer_gstin": "Business GST Number", "seller_gstin": "Seller GSTIN", "sku": "SKU", "item_name": "Product Title/Description",
 }
 
 SALES_FORMATS: dict[str, dict] = {
@@ -42,7 +42,7 @@ SALES_FORMATS: dict[str, dict] = {
                 "rate": ["Igst Rate", "Cgst Rate", "Sgst Rate", "Utgst Rate"], "total": "Invoice Amount",
                 "tcs": ["Tcs Cgst Amount", "Tcs Sgst Amount", "Tcs Utgst Amount", "Tcs Igst Amount"],
                 "buyer_gstin": ["Customer Bill To Gstid", "Buyer Gstin"], "customer_name": ["Buyer Name", "Customer Name"],
-                "seller_gstin": "Seller Gstin",
+                "seller_gstin": "Seller Gstin", "sku": "Sku", "item_name": "Item Description",
             },
             "cn_fields": {"doc_no": "Credit Note No", "doc_date": "Credit Note Date", "original_no": "Invoice Number"},
             "doc_type": {"column": "Transaction Type",
@@ -75,6 +75,7 @@ SALES_FORMATS: dict[str, dict] = {
                 "igst": "Igst_Amount", "cgst": "Cgst_Amount", "sgst": "Sgst_Amount", "rate": "Tax_Rate", "cess": "Cess_Amount",
                 "total": "Total_Amount", "tcs": ["Tcs_Igst_Amount", "Tcs_Cgst_Amount", "Tcs_Sgst_Amount"], "tds": "tds_amount",
                 "eco_gstin": "Myntra_GSTN", "customer_name": "Customer_Name", "seller_gstin": "Seller_Gstn",
+                "sku": "SKU_Code", "item_name": "Article_Type",
             },
             "doc_type": {"fixed": "invoice"},
         }],
@@ -142,7 +143,8 @@ SALES_FIELDS = [
     ("igst", "IGST amount", False), ("cgst", "CGST amount", False), ("sgst", "SGST amount", False), ("cess", "Cess", False),
     ("tax", "Total tax", False), ("total", "Invoice value", True), ("tcs", "TCS", False), ("tds", "TDS (194-O)", False),
     ("buyer_gstin", "Buyer GSTIN (B2B)", False), ("customer_name", "Buyer name", False), ("eco_gstin", "Marketplace GSTIN", False),
-    ("seller_gstin", "Seller GSTIN (yours)", False),
+    ("seller_gstin", "Seller GSTIN (yours)", False), ("sku", "SKU (for the Zoho item)", False),
+    ("item_name", "Item description", False),
 ]
 SETTLEMENT_FIELDS = [
     ("payout_ref", "Payout reference (UTR / NEFT id)", True), ("payout_date", "Payout date", True), ("group", "Settlement id", False),

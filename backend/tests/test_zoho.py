@@ -217,6 +217,8 @@ class FakeZoho:
             return ok(message="The contact has been added", contact=c)
         if p.endswith("/attachment") or p.endswith("/receipt"):
             return ok(message="The attachment has been added")
+        if p.startswith("/invoices/") and p.endswith("/status/sent"):
+            return ok(message="Invoice status has been changed to Sent.")
         return httpx.Response(404, json={"code": 5, "message": f"Invalid URL {p}"})
 
     def posts(self, contains: str):
@@ -894,14 +896,17 @@ def test_sales_from_gstr1_and_post(c, admin, staff, org, zoho):
     first = next(i["ref"] for i in pv["items"] if "S-101" in i["label"])
     assert c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=staff, json={"refs": [first]}).status_code == 403
     assert c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [first]}).json()["posted"] == 1
-    sent = {x[3]["invoice_number"]: x for x in zoho.posts("/invoices")}
+    sent = {x[3]["invoice_number"]: x for x in zoho.posts("/invoices") if "invoice_number" in x[3]}
+    assert any(x[1].endswith("/status/sent") for x in zoho.posts("/invoices")), "a posted invoice is marked sent"
     body = sent["S-101"][3]
     assert sent["S-101"][2]["ignore_auto_number_generation"] == "true"
     assert body["customer_id"] == "C1" and body["place_of_supply"] == "MH" and body["date"] == "2026-10-05"
     assert body["line_items"] == [{"account_id": "A7", "name": "Invoice S-101", "description": "Sales · Acme Trading Pvt Ltd", "rate": 10000.0,
                                    "quantity": 1, "tax_id": "TI18"}]
     r = c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [i["ref"] for i in pv["items"]]}).json()
-    assert [x["result"] for x in r["results"]] == ["skipped", "posted"] and len(zoho.posts("/invoices")) == 2, r
+    made = [x for x in zoho.posts("/invoices") if "invoice_number" in x[3]]
+    marked = [x for x in zoho.posts("/invoices") if x[1].endswith("/status/sent")]
+    assert [x["result"] for x in r["results"]] == ["skipped", "posted"] and len(made) == 2 and len(marked) == 2 and r["sent"] == 1, r
     rv = c.get(f"/api/sales-batches/{b['id']}/review", headers=admin).json()
     assert {x["invoice_no"]: x["status"] for x in rv["invoices"]}["S-102"] == "posted"
     assert c.post(f"/api/sales-invoices/{acme['id']}/reopen", headers=admin).status_code == 409

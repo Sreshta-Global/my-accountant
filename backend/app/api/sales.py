@@ -495,17 +495,31 @@ def _scope_check(ctx: Ctx, org_id: int, label: str, what: str) -> None:
 def zoho_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
     b = _batch(ctx, bid, "view")
     invs = _postable(ctx, b)
-    taxes = ops = None
+    taxes = ops = zitems = None
     try:
         if any(x.status == "approved" for x in invs):
             z = client_for(ctx.db, b.org_id)
             taxes = zp.tax_ids(z)
-            ops = zp.merchants(z) if b.source == "eco" else None
+            if b.source == "eco":
+                ops, zitems = zp.merchants(z), zp.zoho_items(z)
     except (zc.ZohoError, httpx.HTTPError) as e:
         return {"items": [], "ready": 0, "posted": 0, "error": str(_zerr(e).detail)}
-    items = zp.invoice_plan(ctx.db, invs, taxes, ops)
+    items = zp.invoice_plan(ctx.db, invs, taxes, ops, zitems)
     return {"items": [i.out() for i in items], "ready": sum(1 for i in items if not i.problem and not i.done),
-            "posted": sum(1 for i in items if i.done)}
+            "posted": sum(1 for i in items if i.done), "drafts": len(_drafts(ctx, b))}
+
+
+def _drafts(ctx: Ctx, b: SalesBatch) -> list:
+    """This batch's documents posted to Zoho and not yet marked sent / open there."""
+    from app.models import ZohoPost
+
+    ids = [i.id for i in ctx.db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id))]
+    if not ids:
+        return []
+    rows = ctx.db.scalars(select(ZohoPost).where(ZohoPost.entity_type == "sales_invoice", ZohoPost.entity_id.in_(ids),
+                                                 ZohoPost.status == "posted")).all()
+    opened = {p.entity_id for p in rows if p.action == "open"}
+    return [p for p in rows if p.action in ("invoice", "creditnote") and p.entity_id not in opened]
 
 
 class PostIn(BaseModel):
@@ -521,11 +535,13 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
     try:
         z = client_for(ctx.db, b.org_id)
         taxes = zp.tax_ids(z)
-        ops = zp.merchants(z) if b.source == "eco" else None
+        ops = zitems = None
+        if b.source == "eco":
+            ops, zitems = zp.merchants(z), zp.zoho_items(z)
     except (zc.ZohoError, httpx.HTTPError) as e:
         raise _zerr(e) from e
     want = set(body.refs)
-    items = [i for i in zp.invoice_plan(ctx.db, _postable(ctx, b), taxes, ops) if i.ref in want]
+    items = [i for i in zp.invoice_plan(ctx.db, _postable(ctx, b), taxes, ops, zitems) if i.ref in want]
     if any(i.action == "creditnote" for i in items):
         _scope_check(ctx, b.org_id, "create credit notes", "creating credit notes")
 
@@ -534,9 +550,28 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
 
     results = zp.execute(ctx.db, z, items, user=ctx.user, client_id=b.client_id, org_id=b.org_id, firm_id=b.firm_id,
                          platform=ctx.is_platform_admin, on_posted=mark)
+    # Zoho keeps what the API makes as a draft: mark the ones just posted sent (invoices) / open (credit notes)
+    now = {i.entity_id for i in items}
+    opened = zp.mark_open(ctx.db, z, [p for p in _drafts(ctx, b) if p.entity_id in now], user=ctx.user, client_id=b.client_id,
+                          org_id=b.org_id, firm_id=b.firm_id, platform=ctx.is_platform_admin)
     service.stats(ctx.db, b)
     return {"results": results, "posted": sum(1 for r in results if r["result"] == "posted"),
-            "failed": sum(1 for r in results if r["result"] in ("failed", "unknown"))}
+            "failed": sum(1 for r in results if r["result"] in ("failed", "unknown")),
+            "sent": sum(1 for r in opened if r["result"] == "sent"), "not_sent": [r for r in opened if r["result"] != "sent"]}
+
+
+@router.post("/sales-batches/{bid}/zoho-mark-sent")
+def zoho_mark_sent(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """Mark this batch's documents that are still drafts in Zoho as sent (invoices) / open (credit notes)."""
+    b = _batch(ctx, bid, "post")
+    _scope_check(ctx, b.org_id, "create sales invoices", "marking invoices sent")
+    try:
+        z = client_for(ctx.db, b.org_id)
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    opened = zp.mark_open(ctx.db, z, _drafts(ctx, b), user=ctx.user, client_id=b.client_id, org_id=b.org_id, firm_id=b.firm_id,
+                          platform=ctx.is_platform_admin)
+    return {"sent": sum(1 for r in opened if r["result"] == "sent"), "failed": [r for r in opened if r["result"] != "sent"]}
 
 
 @router.get("/sales-batches/{bid}/missing-customers")

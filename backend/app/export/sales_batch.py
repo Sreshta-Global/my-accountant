@@ -85,7 +85,8 @@ def build(db: Session, b: SalesBatch) -> bytes:
     posts: dict[int, ZohoPost] = {}
     if invs:
         for p in db.scalars(select(ZohoPost).where(ZohoPost.entity_type == "sales_invoice",
-                                                   ZohoPost.entity_id.in_([i.id for i in invs])).order_by(ZohoPost.id)):
+                                                   ZohoPost.entity_id.in_([i.id for i in invs]),
+                                                   ZohoPost.action.in_(("invoice", "creditnote"))).order_by(ZohoPost.id)):
             posts[p.entity_id] = p  # the latest attempt wins
     org = db.get(Org, b.org_id)
 

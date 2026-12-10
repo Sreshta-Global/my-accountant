@@ -444,3 +444,64 @@ def test_inclusive_lines_match_the_report_total():
     inv = NS(lines=[{"taxable": "100.00", "rate": "18"}, {"taxable": "33.33", "rate": "5"}], total=Decimal("153.00"))
     g = _gross_lines(inv)
     assert sum(g) == Decimal("153.00") and g[0] == Decimal("118.00")
+
+
+def test_zoho_item_of_a_line(monkeypatch):
+    """A line's Zoho item: the SKU's mapping, else the item with that SKU or name, else the default item; none -> held."""
+    from types import SimpleNamespace as NS
+
+    from app.sales import eco_service
+    from app.sales.eco import sku_of
+    from app.zoho.post import item_for
+
+    assert sku_of('"""SKU:ONEKBHSC14"""') == "ONEKBHSC14" and sku_of("25-MQP4-RNAI") == "25-MQP4-RNAI" and sku_of("") is None
+    cfg = {"item_map": {"S-1": "Bond Repair Routine"}, "default_item": None}
+    monkeypatch.setattr(eco_service, "settings", lambda db, org: cfg)
+    zi = [{"id": "1", "name": "Sales", "sku": ""}, {"id": "2", "name": "Bond Repair Routine", "sku": ""},
+          {"id": "3", "name": "Serum", "sku": "S-3"}]
+    inv, acc = NS(org_id=1), NS(name="Sales")
+    pick = lambda **ln: item_for(None, inv, ln, zi, acc)  # noqa: E731
+    assert pick(sku="S-1")[0]["id"] == "2" and pick(sku="s-3")[0]["id"] == "3"
+    assert pick(sku="X", name="Serum")[0]["id"] == "3" and pick(sku="X", name="Other")[0]["id"] == "1"
+    cfg["default_item"] = "Nope"
+    assert pick(sku="X")[0] is None and "No Zoho item for SKU X" in pick(sku="X")[1]
+
+
+def test_mark_open_once():
+    """Posted invoices are marked sent and credit notes open in Zoho, once each; a credit note already closed counts as done."""
+    from types import SimpleNamespace as NS
+
+    from app.zoho import post as zp
+    from app.zoho.client import ZohoError
+
+    calls = []
+
+    class Z:
+        def post(self, path, body):
+            calls.append(path)
+            if "creditnotes" in path:
+                raise ZohoError("Status can't be changed", 400, 1)
+            return {"message": "Invoice status has been changed to Sent."}
+
+        def get(self, path):
+            return {"creditnote": {"status": "closed"}}
+
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Org, User
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        o = db.scalar(select(Org).join(Client, Client.id == Org.client_id).where(Client.name == "Eco Test Traders"))
+        f, c = o.firm_id, NS(id=o.client_id)
+        u = db.scalars(select(User)).first()
+        posts = [NS(action="invoice", zoho_id="Z1", entity_type="sales_invoice", entity_id=901, response={"number": "IN-1"}),
+                 NS(action="creditnote", zoho_id="Z2", entity_type="sales_invoice", entity_id=902, response={})]
+        orig = zp._commit
+        zp._commit = lambda db, firm, platform: db.flush()
+        try:
+            r = zp.mark_open(db, Z(), posts, user=u, client_id=c.id, org_id=o.id, firm_id=f, platform=True)
+            assert [x["result"] for x in r] == ["sent", "sent"] and calls == ["/invoices/Z1/status/sent", "/creditnotes/Z2/status/open"]
+            assert zp.mark_open(db, Z(), posts, user=u, client_id=c.id, org_id=o.id, firm_id=f, platform=True) == [] and len(calls) == 2
+        finally:
+            zp._commit = orig
+        db.rollback()

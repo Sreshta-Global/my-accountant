@@ -67,7 +67,7 @@ class EcoDoc:
     state: str | None = None
     hsn: list[str] = field(default_factory=list)
     lines: dict = field(default_factory=dict)  # rate (str) -> taxable
-    parts: dict = field(default_factory=dict)  # (rate, hsn) -> [taxable, the report's tax-inclusive amount]
+    parts: dict = field(default_factory=dict)  # (rate, hsn, sku, item) -> [taxable, the report's tax-inclusive amount, qty]
     taxable: Decimal = ZERO
     tax: Decimal = ZERO
     igst: Decimal = ZERO
@@ -94,6 +94,13 @@ def slab(rate: Decimal, taxable: Decimal, tax: Decimal) -> str | None:
     if abs(best - r) <= Decimal("0.6"):
         r = best
     return format(r2(r).normalize(), "f")
+
+
+def sku_of(v) -> str | None:
+    """Flipkart writes '"SKU:ONEKBHSC14"' in triple quotes: -> 'ONEKBHSC14'."""
+    s = re.sub(r'^["\'\s]+|["\'\s]+$', "", str(v or ""))
+    s = re.sub(r"^SKU\s*:\s*", "", s, flags=re.I).strip()
+    return s[:100] or None
 
 
 def _split_no(no: str | None, kind: str) -> tuple[str | None, str | None]:
@@ -152,10 +159,11 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
         if amounts["taxable"]:
             d.lines[rate] = d.lines.get(rate, ZERO) + amounts["taxable"]
         if amounts["taxable"] or amounts["total"]:
-            pk = (rate, re.sub(r"\D", "", str(v.get("hsn") or "")))
-            part = d.parts.setdefault(pk, [ZERO, ZERO])
+            pk = (rate, re.sub(r"\D", "", str(v.get("hsn") or "")), sku_of(v.get("sku")), (str(v.get("item_name") or "").strip() or None))
+            part = d.parts.setdefault(pk, [ZERO, ZERO, ZERO])
             part[0] += amounts["taxable"]
             part[1] += amounts["total"] or (amounts["taxable"] + tax + amounts["cess"])
+            part[2] += abs(v.get("qty") or ZERO)
         d.taxable += amounts["taxable"]
         d.tax += tax
         d.igst += amounts["igst"]
