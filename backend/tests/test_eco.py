@@ -567,4 +567,4 @@ def test_reimbursement_is_not_a_charge():
     p = _payout("T", None, lines)
     assert p.bank == Decimal("1093.77") and p.charges == Decimal("194.00")
     (r,) = [x for x in p.others if x.get("reimbursement")]
-    assert r["net"] == Decimal("293.77") and r["orders"] == ["O-2"]
+    assert Decimal(str(r["net"])) == Decimal("293.77") and r["orders"] == ["O-2"]
