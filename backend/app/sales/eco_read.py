@@ -329,20 +329,28 @@ def rows_of(table: Table, part: dict, index: int) -> list[Row]:
 def read_format(paths: list[Path], fmt: dict) -> tuple[list[Row], dict]:
     """Every part of the format over every file. A part marked optional may be absent (Flipkart's Cash Back sheet).
     Raises EcoError naming the columns a required part lacks."""
-    tables = []
-    for p in paths:
-        tables += read_tables(p)
+    # each file is read on its own: two months' reports (or a settlement's electronic and COD files) are two tables
+    # of the same part, and all of them count
+    files = [read_tables(p) for p in paths]
+    tables = [t for f in files for t in f]
     rows: list[Row] = []
     missing: dict[str, list[str]] = {}
     used = 0
     for i, part in enumerate(fmt.get("parts") or []):
-        t, miss = find_table(tables, part)
-        if t is None:
+        found, miss = [], []
+        for f in files:
+            t, m = find_table(f, part)
+            if t is None:
+                miss = miss or m
+            else:
+                found.append(t)
+        if not found:
             if not part.get("optional"):
                 missing[part.get("label") or part.get("sheet") or f"part {i + 1}"] = miss
             continue
         used += 1
-        rows += rows_of(t, part, i)
+        for t in found:
+            rows += rows_of(t, part, i)
     if missing:
         what = "; ".join(f"{k}: {', '.join(v) or 'the header row'}" for k, v in missing.items())
         raise EcoError(f"These columns weren't found in the file ({what}). The report's format may have changed: "

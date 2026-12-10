@@ -642,11 +642,14 @@ def payout_problems(db: Session, s: EcoSettlement, p: EcoPayout) -> list[str]:
             out.append(f"Reimbursement \"{x.get('what', '').split(' · ', 1)[-1]}\" ({money(Decimal(str(x.get('net') or 0)))}): say in "
                        "Sales › Marketplaces › Reimbursements whether it goes back to an account or is a vendor credit")
     if reimbursed(p, cfg, "account") and not cfg.get("reimburse_account_id"):
-        out.append(f"{s.marketplace} reimbursed {money(reimbursed(p, cfg, 'account'))} (lost or damaged stock): pick the account it is "
-                   "credited back to in Sales › Marketplaces")
-    if reimbursed(p, cfg, "vendor credit") and not (cfg.get("fee_refund_account_id") and (cfg.get("vendors") or {}).get(s.marketplace)):
-        out.append(f"{s.marketplace} refunded {money(reimbursed(p, cfg, 'vendor credit'))} of its charges: pick the charges account "
-                   "for vendor credits and the marketplace's vendor in Sales › Marketplaces")
+        out.append(f"{s.marketplace} reimbursed {money(reimbursed(p, cfg, 'account'))} for lost or damaged stock. Fix once for all payouts: "
+                   "Sales › Marketplaces › settings, pick an account in \"Reimbursements credited back to\", then Save")
+    if reimbursed(p, cfg, "vendor credit"):
+        if not cfg.get("fee_refund_account_id"):
+            out.append(f"{s.marketplace} refunded {money(reimbursed(p, cfg, 'vendor credit'))} of its fees. Fix once for all payouts: "
+                       "Sales › Marketplaces › settings, pick an account in \"Charges account for vendor credits\", then Save")
+        if not (cfg.get("vendors") or {}).get(s.marketplace):
+            out.append(f"Fix once for all payouts: Sales › Marketplaces › settings, pick {s.marketplace}'s vendor, then Save")
     if (p.tcs or p.tds) and not (cfg.get("tcs_account_id") and cfg.get("tds_account_id")):
         out.append("Pick the TCS and TDS receivable accounts in Sales › Marketplaces")
     if p.charges > 0 and not (cfg.get("vendors") or {}).get(s.marketplace):

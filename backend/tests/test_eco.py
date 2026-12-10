@@ -659,3 +659,16 @@ def test_payout_orders_already_paid_in_zoho():
         assert [(x["account_id"], x["amount"]) for x in j.body["line_items"] if x["account_id"] == "A2"] == [("A2", 4.0)]
         assert "transfer" not in got
         db.rollback()
+
+
+def test_every_file_of_a_part_is_read(tmp_path):
+    """Two files of one part in one upload (two months' reports, a settlement's electronic and COD files): both are read."""
+    from app.sales.eco_read import read_format
+
+    head = "Inv No,Amount\n"
+    a, b = tmp_path / "apr.csv", tmp_path / "may.csv"
+    a.write_text(head + "IN-1,100\n")
+    b.write_text(head + "IN-2,200\nIN-3,300\n")
+    fmt = {"parts": [{"label": "Invoices", "fields": {"doc_no": "Inv No", "value": "Amount"}}]}
+    rows, _ = read_format([a, b], fmt)
+    assert len(rows) == 3
