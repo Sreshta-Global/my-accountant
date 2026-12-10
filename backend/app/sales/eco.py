@@ -267,11 +267,28 @@ def _lines(rows: list[Row]) -> list[Line]:
     return out
 
 
+REIMBURSEMENT = re.compile(r"reimburs", re.I)  # Amazon "FBA Inventory Reimbursement ...", "Reimbursement issued for lost ..."
+
+
+def is_reimbursement(ln: Line) -> bool:
+    """The marketplace paying back for stock it lost or damaged: no sale in it, money in."""
+    return not ln.value and bool(REIMBURSEMENT.search(f"{ln.kind or ''} {ln.note or ''}"))
+
+
 def _payout(ref: str, when: date | None, lines: list[Line], group: str | None = None) -> Payout:
     p = Payout(ref=ref[:80], date=when, group=group, lines=len(lines))
     orders: OrderedDict[str, dict] = OrderedDict()
     others: OrderedDict[str, dict] = OrderedDict()
     for ln in lines:
+        if is_reimbursement(ln):
+            what = ("Reimbursement · " + (ln.note or ln.kind or ""))[:100]
+            x = others.setdefault(what, {"what": what, "net": ZERO, "lines": 0, "value": ZERO, "tcs": ZERO, "tds": ZERO,
+                                         "reimbursement": True, "orders": []})
+            x["lines"] += 1
+            x["net"] += ln.net
+            if ln.order_id and len(x["orders"]) < 20:
+                x["orders"].append(ln.order_id)
+            continue
         if ln.order_id or ln.doc_no:
             o = orders.setdefault(ln.order_id or ln.doc_no, {"order_id": ln.order_id, "doc_no": ln.doc_no, "value": ZERO, "tcs": ZERO,
                                                                "tds": ZERO, "net": ZERO, "sold": ZERO, "refunded": ZERO})
@@ -296,8 +313,9 @@ def _payout(ref: str, when: date | None, lines: list[Line], group: str | None = 
         tcs += o["tcs"]
         tds += o["tds"]
         net += o["net"]
+    back = sum((x["net"] for x in others.values() if x.get("reimbursement")), ZERO)
     p.sales, p.refunds, p.tcs, p.tds, p.bank = sales, refunds, tcs, tds, net
-    p.charges = sales - refunds - tcs - tds - net
+    p.charges = sales - refunds - tcs - tds - (net - back)  # a reimbursement is neither a sale nor a charge
     p.orders = [{k: (str(v) if isinstance(v, Decimal) else v) for k, v in o.items()} for o in orders.values() if any(o[k] for k in ("value", "tcs", "tds", "net", "sold", "refunded"))]
     p.others = [{k: (str(v) if isinstance(v, Decimal) else v) for k, v in o.items()} for o in others.values()]
     return p

@@ -86,6 +86,7 @@ class SettingsIn(BaseModel):
     vendors: dict[str, int | None] = {}
     tcs_account_id: int | None = None
     tds_account_id: int | None = None
+    reimburse_account_id: int | None = None
     apply_bills: bool = True
     gstins: list[str] = []
     hsn_map: dict[str, str] = {}
@@ -104,7 +105,7 @@ def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
             v = ctx.db.get(Vendor, vid)
             if not v or v.org_id != o.id:
                 raise HTTPException(400, "Pick the vendor from this company's vendor list")
-    for aid in (body.tcs_account_id, body.tds_account_id):
+    for aid in (body.tcs_account_id, body.tds_account_id, body.reimburse_account_id):
         if aid is not None:
             a = ctx.db.get(LedgerAccount, aid)
             if not a or a.org_id != o.id:

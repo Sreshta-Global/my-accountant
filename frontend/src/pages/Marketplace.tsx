@@ -389,6 +389,11 @@ export function MarketplaceSettingsPage() {
                 <Select value={f[k] ?? ''} onChange={(e) => setF({ ...f, [k]: e.target.value ? Number(e.target.value) : null })} aria-label={l}>
                   <option value="">—</option>{(assets.length ? assets : data.accounts).map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </Select></div>))}
+            <div><Label>Reimbursements credited back to</Label>
+              <Select value={f.reimburse_account_id ?? ''} onChange={(e) => setF({ ...f, reimburse_account_id: e.target.value ? Number(e.target.value) : null })} aria-label="Reimbursements credited back to">
+                <option value="">—</option>{data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </Select>
+              <p className="mt-1 text-xs text-muted-foreground">Money the marketplace pays back for lost or damaged stock: credited to this account (where the loss was booked), not to income.</p></div>
           </div>
         </CardContent>
       </Card>

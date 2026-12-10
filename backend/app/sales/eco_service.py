@@ -55,6 +55,7 @@ def settings(db: Session, org_id: int) -> dict:
     cfg["names"] = names
     cfg.setdefault("vendors", {})
     cfg.setdefault("tcs_account_id", None)
+    cfg.setdefault("reimburse_account_id", None)  # where marketplace reimbursements (lost / damaged stock) are credited back
     cfg.setdefault("tds_account_id", None)
     cfg.setdefault("apply_bills", True)
     cfg.setdefault("gstins", [])
@@ -70,7 +71,7 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
     if row is None:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
-    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "apply_bills", "gstins", "hsn_map", "item_map", "default_item")}
+    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "apply_bills", "gstins", "hsn_map", "item_map", "default_item")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -595,6 +596,10 @@ def payout_links(db: Session, s: EcoSettlement, rows: list[EcoPayout]) -> dict[i
     return out
 
 
+def reimbursed(p) -> Decimal:
+    return sum((Decimal(str(x.get("net") or 0)) for x in (p.others or []) if x.get("reimbursement")), ZERO)
+
+
 def payout_problems(db: Session, s: EcoSettlement, p: EcoPayout) -> list[str]:
     out = []
     if p.duplicate_of:
@@ -604,6 +609,9 @@ def payout_problems(db: Session, s: EcoSettlement, p: EcoPayout) -> list[str]:
     if not (p.orders or p.others) and p.bank:
         out.append("No settlement lines for this payout in the file")
     cfg = settings(db, s.org_id)
+    if reimbursed(p) and not cfg.get("reimburse_account_id"):
+        out.append(f"{s.marketplace} reimbursed {money(reimbursed(p))} (lost or damaged stock): pick the account it is credited back to "
+                   "in Sales › Marketplaces")
     if (p.tcs or p.tds) and not (cfg.get("tcs_account_id") and cfg.get("tds_account_id")):
         out.append("Pick the TCS and TDS receivable accounts in Sales › Marketplaces")
     if p.charges > 0 and not (cfg.get("vendors") or {}).get(s.marketplace):
@@ -659,6 +667,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
     bank = db.get(DepositAccount, s.bank_account_id) if s.bank_account_id else None
     accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == s.org_id))}
     tcs_acc, tds_acc = accounts.get(cfg.get("tcs_account_id")), accounts.get(cfg.get("tds_account_id"))
+    back_acc = accounts.get(cfg.get("reimburse_account_id"))
     vid = (cfg.get("vendors") or {}).get(s.marketplace)
     vendor = db.get(Vendor, vid) if vid else None
     cname = b2c_name(cfg, s.marketplace)
@@ -799,24 +808,35 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.path, it.body = f"/creditnotes/{zc['creditnote_id']}/invoices", {"invoices": alloc}
                 out.append(it)
         # 3. TCS, and any TDS not already withheld on a payment (orders with no invoice in Zoho)
+        # ... and reimbursements (lost / damaged stock) credited back to their account, received in the same bank
         tds_left = p.tds - tds_on_payments
-        if p.tcs or tds_left:
-            it = item(p, "journal", f"TCS {money(p.tcs)}" + (f" + TDS {money(tds_left)}" if tds_left else "") + " to receivable", p.tcs + tds_left)
+        back = reimbursed(p)
+        if p.tcs or tds_left or back:
+            label = " + ".join(x for x in (f"TCS {money(p.tcs)}" if p.tcs else "", f"TDS {money(tds_left)}" if tds_left else "") if x)
+            label = (label + " to receivable" if label else "") + (f"{'; ' if label else ''}reimbursement {money(back)}" if back else "")
+            it = item(p, "journal", label, p.tcs + tds_left + back)
             it.problem = blocked
-            if not it.problem and not (tcs_acc and tcs_acc.external_account_id and (not tds_left or (tds_acc and tds_acc.external_account_id))):
+            if not it.problem and (p.tcs or tds_left) and not (tcs_acc and tcs_acc.external_account_id and (not tds_left or (tds_acc and tds_acc.external_account_id))):
                 it.problem = "Pick the TCS and TDS receivable accounts in Sales › Marketplaces (and Sync from Zoho)"
+            if not it.problem and back and not (back_acc and back_acc.external_account_id):
+                it.problem = "Pick the account reimbursements are credited back to in Sales › Marketplaces (and Sync from Zoho)"
             if not it.problem:
                 lines = []
                 for acc, amt, what in ((tcs_acc, p.tcs, "TCS"), (tds_acc, tds_left, "TDS u/s 194-O on orders without an invoice")):
                     if amt:
                         lines.append({"account_id": acc.external_account_id, "debit_or_credit": "debit" if amt > 0 else "credit",
                                       "amount": zp._f(abs(amt)), "description": f"{what} deducted by {s.marketplace}, payout {p.ref}"[:500]})
-                tot = p.tcs + tds_left
+                if back:
+                    whats = "; ".join(x["what"].split(" · ", 1)[-1] for x in p.others if x.get("reimbursement"))
+                    lines.append({"account_id": back_acc.external_account_id, "debit_or_credit": "credit" if back > 0 else "debit",
+                                  "amount": zp._f(abs(back)), "description": f"{s.marketplace} reimbursement, payout {p.ref}: {whats}"[:500]})
+                tot = p.tcs + tds_left - back
                 if tot:
                     lines.append({"account_id": bank.external_account_id, "debit_or_credit": "credit" if tot > 0 else "debit",
                                   "amount": zp._f(abs(tot)), "description": f"{s.marketplace} payout {p.ref}"[:500]})
                 it.path = "/journals"
-                it.body = {"journal_date": when, "reference_number": ref, "notes": f"{s.marketplace} TCS / TDS on payout {p.ref}"[:500],
+                it.body = {"journal_date": when, "reference_number": ref,
+                       "notes": f"{s.marketplace} {'TCS / TDS' if p.tcs or tds_left else ''}{' and ' if (p.tcs or tds_left) and back else ''}{'reimbursement' if back else ''} on payout {p.ref}"[:500],
                            "line_items": lines}
                 if payout_loc:
                     it.body["location_id"] = payout_loc

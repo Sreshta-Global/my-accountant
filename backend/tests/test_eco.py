@@ -554,3 +554,17 @@ def test_zoho_decides_duplicates():
         assert again["DZ-1"].duplicate_of is None and again["DZ-2"].duplicate_of == kept.id and again["DZ-3"].duplicate_of is None
         assert any(w.startswith("Also in another upload") for w in again["DZ-3"].warnings)
         db.rollback()
+
+
+def test_reimbursement_is_not_a_charge():
+    """A marketplace reimbursement (lost / damaged stock) is kept out of the charges; the payout still adds up to the bank."""
+    from app.sales.eco import Line, _payout
+
+    lines = [Line(ref="T", date=None, order_id="O-1", doc_no=None, value=Decimal("1000"), tcs=Decimal("5"), tds=Decimal("1"),
+                  net=Decimal("800")),
+             Line(ref="T", date=None, order_id="O-2", doc_no=None, value=Decimal("0"), tcs=Decimal("0"), tds=Decimal("0"),
+                  net=Decimal("293.77"), kind="Adjustment", note="FBA Inventory Reimbursement - Customer Return")]
+    p = _payout("T", None, lines)
+    assert p.bank == Decimal("1093.77") and p.charges == Decimal("194.00")
+    (r,) = [x for x in p.others if x.get("reimbursement")]
+    assert r["net"] == Decimal("293.77") and r["orders"] == ["O-2"]
