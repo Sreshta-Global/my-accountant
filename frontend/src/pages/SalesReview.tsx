@@ -43,6 +43,10 @@ function BatchLock({ b, onErr }: { b: SalesBatchT; onErr: (m: string) => void })
     <>
       {b.source === 'eco' && !b.locked && can('sales:prepare') && <Button size="sm" variant="outline" disabled={checking} onClick={recheck}
         title="Runs the checks against Zoho again without uploading the file again">{checking ? 'Checking…' : 'Check against Zoho again'}</Button>}
+      {b.source === 'eco' && !b.locked && can('sales:prepare') && <Button size="sm" variant="outline" disabled={checking}
+        onClick={async () => { if (!confirm('Read the uploaded files again? The documents are made again from them (approvals are cleared). Only possible while nothing in the batch is in Zoho.')) return
+          try { await api(`/api/eco/sales-batches/${b.id}/read-again`, { body: {} }); onErr(''); qc.invalidateQueries() } catch (e: any) { onErr(e.message) } }}
+        title="Reads every uploaded file again, without uploading them again">Read files again</Button>}
       {b.locked
         ? <span className="flex items-center gap-1 text-xs"><Badge tone="info">Locked by {b.locked.by} · {b.locked.at.slice(0, 10)}</Badge>
           {can('sales:approve') && <Button size="sm" variant="outline" onClick={() => run('/unlock')}>Unlock</Button>}</span>

@@ -18,7 +18,7 @@ from app.core.audit import audit
 from app.core.config import get_settings
 from app.core.deps import Ctx, current_ctx, require
 from app.core.storage import scan_for_viruses, storage
-from app.models import (Client, Customer, DepositAccount, EcoPayout, EcoSettlement, Job, LedgerAccount, Org, SalesBatch, SourceProfile, Upload,
+from app.models import (Client, Customer, DepositAccount, EcoPayout, EcoSettlement, Job, LedgerAccount, Org, SalesBatch, SalesInvoice, SourceProfile, Upload,
                         Vendor, ZohoPost)
 from app.sales import eco, eco_service as es
 from app.sales.eco_formats import MARKETPLACES, SALES_FIELDS, SETTLEMENT_FIELDS
@@ -633,3 +633,58 @@ def zoho_post(sid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
     es.settlement_stats(ctx.db, s)
     return {"results": results, "posted": sum(1 for r in results if r["result"] == "posted"),
             "failed": sum(1 for r in results if r["result"] in ("failed", "unknown"))}
+
+
+@router.post("/eco/sales-batches/{bid}/read-again")
+def read_sales_again(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """Read a marketplace batch's files again (after the reading was improved), checking against Zoho afresh. Only while
+    nothing in it is in Zoho; its documents are made again from the files."""
+    from app.api.sales import _batch, _delete_inv, _new_job, _posted_ids, _start
+
+    b = _batch(ctx, bid, "prepare")
+    if b.source != "eco" or not (b.stats or {}).get("uploads"):
+        raise HTTPException(400, "Only a marketplace report batch can be read again")
+    if b.status == "running":
+        raise HTTPException(409, "The batch is still being read; wait for it to finish")
+    if _posted_ids(ctx, b):
+        raise HTTPException(409, "Something in this batch is already in Zoho, so it can't be read again; upload the report as a new batch")
+    invs = ctx.db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id)).all()
+    audit(ctx.db, ctx.user, "sales_batch.read_again", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id,
+          before={"documents": len(invs), "stats": {k: v for k, v in (b.stats or {}).items() if k in ("invoices", "total", "files")}})
+    for inv in invs:
+        _delete_inv(ctx, b, inv)
+    job = _new_job(ctx, b.client_id)
+    keep = ("uploads", "files", "format", "format_name", "marketplace")
+    b.stats = {k: v for k, v in (b.stats or {}).items() if k in keep}
+    b.status, b.job_id = "running", job.id
+    ctx.db.flush()
+    return _start(ctx, b, job)
+
+
+@router.post("/eco-settlements/{sid}/read-again")
+def read_settlement_again(sid: int, ctx: Ctx = Depends(current_ctx)):
+    """Read a settlement's files again; payouts approved before stay approved. Only while nothing from it is in Zoho."""
+    s = _settlement(ctx, sid, "prepare")
+    if ctx.db.scalar(select(ZohoPost.id).join(EcoPayout, EcoPayout.id == ZohoPost.entity_id).where(
+            ZohoPost.entity_type == "eco_payout", EcoPayout.settlement_id == s.id, ZohoPost.status.in_(("posting", "posted"))).limit(1)):
+        raise HTTPException(409, "Some payouts are already in Zoho, so this settlement can't be read again")
+    try:
+        fmt = es.get_format(ctx.db, s.client_id, "settlement", s.format_key)
+        pays, info = eco.read_settlement(es.paths_of(ctx.db, s.upload_ids), fmt)
+    except EcoError as e:
+        raise HTTPException(400, str(e)) from e
+    old = ctx.db.scalars(select(EcoPayout).where(EcoPayout.settlement_id == s.id)).all()
+    approved = {p.ref for p in old if p.status == "approved"}
+    for p in old:
+        ctx.db.delete(p)
+    ctx.db.flush()
+    s.stats = {**(s.stats or {}), "read": {k: v for k, v in info.items() if k != "not_paid_out"},
+               "not_paid_out": (info.get("not_paid_out") or [])[:200]}
+    rows = es.store_payouts(ctx.db, s, pays)
+    for p in rows:
+        if p.ref in approved and p.status == "draft" and not p.problems:
+            p.status = "approved"
+    es.settlement_stats(ctx.db, s)
+    audit(ctx.db, ctx.user, "eco_settlement.read_again", "eco_settlement", s.id, client_id=s.client_id, org_id=s.org_id,
+          before={"payouts": len(old)}, after={"payouts": len(rows)})
+    return _s_out(ctx, s)

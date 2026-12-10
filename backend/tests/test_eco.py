@@ -170,6 +170,9 @@ def test_template_batch_and_settlement():
                 json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_payments"}).json()
     (p2,) = c.get(f"/api/eco-settlements/{r2['id']}", headers=h).json()["payouts"]
     assert p2["status"] == "skipped" and p2["duplicate_of"] == p["id"]
+    again = c.post(f"/api/eco-settlements/{r2['id']}/read-again", headers=h, json={})
+    assert again.status_code == 200, again.text
+    assert len(c.get(f"/api/eco-settlements/{r2['id']}", headers=h).json()["payouts"]) == 1
     assert c.delete(f"/api/eco-settlements/{r2['id']}", headers=h).json() == {"ok": True}
 
 

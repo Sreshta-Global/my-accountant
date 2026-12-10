@@ -509,6 +509,8 @@ export function SettlementReviewPage() {
               onChange={(e) => act.mutate({ path: '', method: 'PUT', body: { bank_account_id: e.target.value ? Number(e.target.value) : null } })}>
               <option value="">Pick the bank</option>{data.banks.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </Select></div>
+          {can('sales:prepare') && !s.stats.posted && <Button variant="outline" title="Reads the uploaded files again; approved payouts stay approved"
+            onClick={async () => { if (confirm('Read the settlement files again?')) { try { await api(`/api/eco-settlements/${id}/read-again`, { body: {} }); refresh() } catch (e: any) { alert(e.message) } } }}>Read files again</Button>}
           {can('sales:prepare') && !s.stats.posted && <Button variant="outline" onClick={async () => { if (confirm('Delete this settlement upload?')) { await api(`/api/eco-settlements/${id}`, { method: 'DELETE' }); nav('/sales/settlements') } }}><Trash2 className="h-4 w-4" /></Button>}
         </div>
       </div>
