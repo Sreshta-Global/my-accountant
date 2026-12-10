@@ -171,6 +171,8 @@ class FakeZoho:
                     "total": 500, "balance": 0}
             # the same invoice under two filters is read once
             rows = [inv, paid] if q.get("filter_by") in ("Status.Unpaid", "Status.OverDue") else [] if q.get("filter_by") else self.zinvoices
+            if q.get("filter_by") == "Status.Unpaid":  # invoices the app posted that still owe something
+                rows = rows + [x for x in self.zinvoices if x.get("balance", 0) > 0]
             return ok(invoices=rows, page_context={"has_more_page": False})
         if p == "/bills":
             rows = [b for b in self.zbills if not q.get("vendor_id") or b["vendor_id"] == q["vendor_id"]]
@@ -226,6 +228,16 @@ class FakeZoho:
                   "invoice_id": q.get("invoice_id"), "status": "open", "customer_name": "x"}
             self.zcredits.append(cn)
             return ok(message="The credit note has been created", creditnote=cn)
+        if p in ("/customerpayments", "/vendorpayments", "/journals"):
+            k = {"/customerpayments": ("customerpayment", "payment_id"), "/vendorpayments": ("vendorpayment", "payment_id"),
+                 "/journals": ("journal", "journal_id")}[p]
+            for a in body.get("invoices") or []:
+                zi = next(x for x in self.zinvoices if x["invoice_id"] == a["invoice_id"])
+                assert a["amount_applied"] <= zi["balance"] + 0.001
+                zi["balance"] -= a["amount_applied"]
+            return ok(message="Recorded", **{k[0]: {k[1]: f"{k[0][:2].upper()}{len(self.calls)}"}})
+        if p.startswith("/creditnotes/") and p.endswith("/refunds"):
+            return ok(message="Refund recorded", creditnote_refund={"creditnote_refund_id": f"RF{len(self.calls)}"})
         if p.startswith("/creditnotes/") and p.endswith("/invoices"):
             for a in body["invoices"]:
                 zi = next(x for x in self.zinvoices if x["invoice_id"] == a["invoice_id"])
@@ -712,7 +724,7 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
         lg = db.scalars(select(ZohoLogin)).one()
         keep, lg.scopes = lg.scopes, None
         db.commit()
-    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors and customers", "create sales invoices", "read credit notes", "read vendor credits", "read reports (the trial balance)", "create credit notes"]
+    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors and customers", "create sales invoices", "read credit notes", "read vendor credits", "read reports (the trial balance)", "create credit notes", "create journals"]
     r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin, json=ask)
     assert r.status_code == 409 and "Sign in again" in r.json()["detail"]
     with session_factory()() as db:
@@ -1001,7 +1013,7 @@ def test_marketplace_sales_and_post(c, admin, org, zoho):
     pv = c.get(f"/api/sales-batches/{b['id']}/zoho-preview", headers=admin).json()
     assert pv["ready"] == 3 and {i.get("doc_type") for i in pv["items"]} == {"invoice", "credit_note"}, pv
     r = c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [i["ref"] for i in pv["items"]]}).json()
-    assert r["posted"] == 3, r
+    assert r["posted"] == 3, (r, [i["ref"] for i in prev["items"]])
     amz2 = next(x for x in zoho.zinvoices if x["invoice_number"] == "AMZ-2")
     (credit,) = zoho.zcredits
     assert credit["creditnote_number"] == "CN-1" and credit["invoice_id"] == amz2["invoice_id"]
@@ -1014,6 +1026,69 @@ def test_marketplace_sales_and_post(c, admin, org, zoho):
     b2 = wait(c, admin, f"/api/sales-batches/{r.json()['id']}")
     assert b2["stats"]["in_zoho"] == 3, b2["stats"]
 
+
+
+AMZ_PAY_HEAD = ("date/time,settlement id,type,order id,Sku,description,quantity,marketplace,fulfillment,order city,order state,order postal,"
+                "product sales,shipping credits,gift wrap credits,promotional rebates,Total sales tax liable(GST before adjusting TCS),TCS-CGST,"
+                "TCS-SGST,TCS-IGST,TDS (Section 194-O),selling fees,fba fees,other transaction fees,other,total,Transaction Status,"
+                "Transaction Release Date")
+
+
+def amazon_payments_csv() -> bytes:
+    pre = "Includes Amazon Marketplace transactions\nAll amounts in INR, unless specified\n"
+    rows = [
+        "10 Oct 2026 9:00:00 am UTC,S1,Order,402-1,K1,Shampoo,1,amazon.in,Amazon,BLR,KARNATAKA,560001,1000,0,0,0,180,-2.5,-2.5,0,-1,-100,0,0,0,1074,Released,x",
+        "10 Oct 2026 9:00:00 am UTC,S1,Order,402-2,K2,Serum,1,amazon.in,Amazon,PUNE,MAHARASHTRA,411001,500,0,0,0,90,0,0,-2.5,0,-27.5,0,0,0,560,Released,x",
+        "11 Oct 2026 9:00:00 am UTC,S1,Refund,402-2,K2,Serum,1,amazon.in,Amazon,PUNE,MAHARASHTRA,411001,-500,0,0,0,-90,0,0,2.5,0,27.5,0,0,0,-560,Released,x",
+        "11 Oct 2026 9:00:00 am UTC,S1,Order,402-7,K3,Mask,1,amazon.in,Amazon,BLR,KARNATAKA,560001,100,0,0,0,0,0,0,0,0,-5,0,0,0,95,Released,x",
+        "12 Oct 2026 9:00:00 am UTC,S1,Service Fee,,,Cost of Advertising,,,,,,,0,0,0,0,0,0,0,0,0,0,0,-200,0,-200,Released,x",
+        "20 Oct 2026 9:00:00 am UTC,S2,Transfer,,,To account ending with: 422,,,,,,,0,0,0,0,0,0,0,0,0,0,0,0,-969,-969,Released,x",
+    ]
+    return (pre + AMZ_PAY_HEAD + "\n" + "\n".join(rows) + "\n").encode()
+
+
+def test_marketplace_payout_to_zoho(c, admin, org, zoho):
+    """Amazon settlement -> receipt at gross with TDS withheld, an advance for an order with no invoice, TCS journal,
+    and what Amazon kept paid to Amazon as a vendor from the same bank; net = the transfer."""
+    o, cid = org["org"], org["client"]
+    (chk,) = c.post(f"/api/clients/{cid}/payout-files", headers=admin, files=[("files", ("pay.csv", amazon_payments_csv(), "text/csv"))]).json()
+    assert chk["fits"] and chk["eco"] == "Amazon" and chk["payouts"] == 1 and chk["net"] == "969.00" and chk["unpaid"] == 0, chk
+    b = wait(c, admin, f"/api/sales-batches/{c.post(f'/api/clients/{cid}/sales-batches/payout', headers=admin, json={'org_id': o, 'upload_ids': [chk['upload_id']]}).json()['id']}")
+    assert b["status"] == "ready", b
+    pv = c.get(f"/api/sales-batches/{b['id']}/payouts", headers=admin).json()
+    (po,) = pv["payouts"]
+    assert po["bank"]["amount"] == "969.00" and po["sale"] == "1280.00" and po["tcs"] == "5.00" and po["tds"] == "1.00" and po["kept"] == "305.00"
+    assert [p["no"] for p in po["pays"]] == ["AMZ-1"] and po["pays"][0]["amount"] == "1180.00" and po["refunds"] == []
+    assert po["not_invoiced"] == [{"order": "402-7", "amount": "100.00", "tds": "0.00"}]
+    assert "Pick the bank account Amazon pays into" in po["problems"]
+    acc = {a["name"]: a["id"] for a in pv["accounts"]}
+    ven = {v["name"]: v["id"] for v in pv["vendors"]}
+    r = c.put(f"/api/clients/{cid}/payout-settings", headers=admin, params={"org_id": o},
+              json={"ecos": {"Amazon": {"bank_id": acc["HDFC Bank"], "vendor_id": ven["Cloud Hosting Co"]}}, "tcs_account_id": acc["Petty Cash"]})
+    assert r.status_code == 200, r.text
+    zoho.zbills.append({"bill_id": "BX", "bill_number": "AMZ-FEE-1", "vendor_id": "V1", "date": "2026-10-01", "status": "open", "balance": 250})
+    prev = c.get(f"/api/sales-batches/{b['id']}/payout-preview", headers=admin).json()
+    parts = {i["part"]: i for i in prev["items"]}
+    assert prev["ready"] == 3 and set(parts) == {"rcpt", "tcs", "fees"}, [(i["label"], i["problem"]) for i in prev["items"]]
+    r = c.post(f"/api/sales-batches/{b['id']}/payout-post", headers=admin, json={"refs": [i["ref"] for i in prev["items"]]}).json()
+    assert r["posted"] == 3, (r, [i["ref"] for i in prev["items"]])
+    rc = zoho.posts("/customerpayments")[-1][3]
+    assert rc["amount"] == 1279.0, [(i["label"], i["amount"], i["problem"]) for i in prev["items"]]
+    assert rc["reference_number"] == "S1" and rc["account_id"] == "B1" and rc["date"] == "2026-10-20"
+    # the stand-in Zoho says AMZ-1 owes only 1000 (no tax): the payment takes the live balance, the rest stays as advance
+    assert [(a["amount_applied"], a["tax_amount_withheld"]) for a in rc["invoices"]] == [(1000.0, 1.0)]
+    jn = zoho.posts("/journals")[-1][3]
+    assert [(x["account_id"], x["debit_or_credit"], x["amount"]) for x in jn["line_items"]] == [("A5", "debit", 5.0), ("B1", "credit", 5.0)]
+    vp = zoho.posts("/vendorpayments")[-1][3]
+    assert vp["vendor_id"] == "V1" and vp["amount"] == 305.0 and vp["paid_through_account_id"] == "B1"
+    assert vp["bills"] == [{"bill_id": "BX", "amount_applied": 250.0}]
+    assert rc["amount"] - 5.0 - vp["amount"] == 969.0  # the bank moves by exactly the payout
+    # posted once: the same settlement again is set aside
+    again = c.post(f"/api/sales-batches/{b['id']}/payout-post", headers=admin, json={"refs": [i["ref"] for i in prev["items"]]}).json()
+    assert again["posted"] == 0
+    b2 = wait(c, admin, f"/api/sales-batches/{c.post(f'/api/clients/{cid}/sales-batches/payout', headers=admin, json={'org_id': o, 'upload_ids': [chk['upload_id']]}).json()['id']}")
+    (po2,) = c.get(f"/api/sales-batches/{b2['id']}/payouts", headers=admin).json()["payouts"]
+    assert po2["problems"][0].startswith("Already booked")
 
 def test_marketplace_reader_flipkart_and_myntra(tmp_path):
     """Flipkart: values stored as text, a sale tab and a cash-back credit-note tab linked by order item; Myntra: ISO dates, state codes."""

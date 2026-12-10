@@ -122,6 +122,10 @@ def read_batch(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
         return read_gstr1(db, b, progress)
     if b.source == "eco":
         return read_eco(db, b, progress)
+    if b.source == "payout":
+        from app.sales.payout_service import read_payouts
+
+        return read_payouts(db, b, progress)
     invs = db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id).order_by(SalesInvoice.id)).all()
     org, client = db.get(Org, b.org_id), db.get(Client, b.client_id)
     stop = {"private", "limited", "india", "business", "services", "solutions", "trading", "company"}

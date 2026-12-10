@@ -398,7 +398,7 @@ def plain_error(msg: str, it) -> str:
 def _zoho_id(d: dict) -> str | None:
     for k, idk in (("customerpayment", "payment_id"), ("vendorpayment", "payment_id"), ("expense", "expense_id"),
                    ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id"), ("invoice", "invoice_id"),
-                   ("creditnote", "creditnote_id")):
+                   ("creditnote", "creditnote_id"), ("journal", "journal_id"), ("creditnote_refund", "creditnote_refund_id")):
         if isinstance(d.get(k), dict) and d[k].get(idk):
             return str(d[k][idk])
     return None

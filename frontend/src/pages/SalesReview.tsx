@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
+import { PayoutReview } from '@/components/EcoPayouts'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -60,6 +61,7 @@ export function SalesReviewPage() {
     )
   if (b.status === 'failed')
     return <Card className="mx-auto max-w-xl"><CardContent className="space-y-2 p-6"><div className="font-medium text-danger">Reading the invoices failed</div><p className="text-sm">{b.job?.message ?? b.stats?.error}</p></CardContent></Card>
+  if (b.source === 'payout') return <PayoutReview bid={id!} />
 
   const st = b.stats
   const ready = drafts.filter((x) => x.problems.length === 0).length

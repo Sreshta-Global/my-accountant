@@ -86,8 +86,8 @@ BUILTIN: list[dict] = [
     {"key": "eco_myntra", "eco": "Myntra", "name": "Myntra sales report", "tabs": [{
         "name": "Sales", "required": ["doc_no", "taxable", "total"],
         "columns": {
-            "doc_no": ["Invoice_Number"], "doc_date": ["Packing_Date", "Order_Created_Date"], "order_id": ["Order_Code", "Seller_Order_Id"],
-            "item_id": ["Sale_Order_Code"], "state": ["Customer_State"], "hsn": ["Hsn"],
+            "doc_no": ["Invoice_Number"], "doc_date": ["Packing_Date", "Order_Created_Date"], "order_id": ["Seller_Order_Id", "Order_Code"],
+            "item_id": ["Order_Code"], "state": ["Customer_State"], "hsn": ["Hsn"],
             "taxable": ["Taxable_Amount"], "tax": ["Igst_Amount", "Cgst_Amount", "Sgst_Amount"], "igst": ["Igst_Amount"],
             "cess": ["Cess_Amount"], "rate": ["Igst_Rate", "Cgst_Rate", "Sgst_Rate"], "total": ["Total_Amount"],
             "tcs": ["Tcs_Igst_Amount", "Tcs_Cgst_Amount", "Tcs_Sgst_Amount"], "tds": ["tds_amount"],
@@ -138,6 +138,9 @@ def to_date(v: Any) -> date | None:
     d = parse_date(s) or parse_date(s[:10])
     if d:
         return d
+    m = re.match(r"^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4})\b", s)  # "31 Mar 2026 9:05:05 pm UTC"
+    if m:
+        return parse_date(f"{m.group(1)} {m.group(2)} {m.group(3)}", ["%d %b %Y"])
     m = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})", s)
     if m:
         try:

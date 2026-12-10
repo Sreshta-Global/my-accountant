@@ -16,7 +16,7 @@ from app.core.config import get_settings
 from app.core.deps import Ctx, current_ctx, require
 from app.core.storage import scan_for_viruses, storage
 from app.ingest.parser import _hkey, read_sheets
-from app.models import Org, SalesBatch, SourceProfile, Upload
+from app.models import Org, SalesBatch, SourceProfile, Upload, ZohoPost
 from app.sales import marketplace as mp
 
 REPORTS = (".csv", ".xlsx", ".xlsm", ".txt")
@@ -281,3 +281,224 @@ def create_eco_batch(client_id: int, body: EcoBatchIn, ctx: Ctx = Depends(curren
     audit(ctx.db, ctx.user, "sales.create", "sales_batch", b.id, client_id=client_id, org_id=org.id,
           after={"name": b.name, "source": "eco", "files": [u.filename for u in ups], "sha256": [u.sha256 for u in ups], "b2c": choice})
     return _start(ctx, b, job)
+
+
+# ---- payouts (settlement reports) ---------------------------------------------------------------------------
+@router.post("/clients/{client_id}/payout-files")
+async def check_payout_files(client_id: int, files: list[UploadFile] = File(...), ctx: Ctx = Depends(current_ctx)):
+    """Save settlement reports and say, per file, which marketplace's layout reads it and what payouts it holds."""
+    from app.sales import payouts as P
+
+    require(ctx, client_id, MOD, "prepare")
+    limit = get_settings().max_upload_mb * 1024 * 1024
+    out = []
+    for f in files:
+        data = await f.read()
+        fname = Path(f.filename or "settlement.csv").name
+        if fname.startswith("."):
+            continue
+        if Path(fname).suffix.lower() not in REPORTS:
+            out.append({"filename": fname, "fits": False, "message": "Upload the settlement report as CSV or Excel (.xlsx)"})
+            continue
+        if len(data) > limit:
+            raise HTTPException(413, f"{fname} is larger than {get_settings().max_upload_mb} MB")
+        key, sha = storage.save(ctx.user.firm_id or 0, fname, data)
+        u = Upload(firm_id=ctx.user.firm_id, client_id=client_id, filename=fname, storage_key=key, sha256=sha, size=len(data),
+                   scan_status=scan_for_viruses(data), uploaded_by=ctx.user.id)
+        ctx.db.add(u)
+        ctx.db.flush()
+        try:
+            p = P.read(storage.path(key))
+        except Exception:  # noqa: BLE001
+            p = None
+        if p is None:
+            out.append({"upload_id": u.id, "filename": fname, "fits": False,
+                        "message": "This isn't a settlement report the app knows (Amazon transaction report, Flipkart or Myntra settlement)."})
+            continue
+        s = P.summary(p, P.payouts(p))
+        out.append({"upload_id": u.id, "filename": fname, "fits": True, **{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in s.items()}})
+    return out
+
+
+class EcoPayoutCfg(BaseModel):
+    bank_id: int | None = None
+    vendor_id: int | None = None
+
+
+class PayoutSettingsIn(BaseModel):
+    ecos: dict[str, EcoPayoutCfg] = {}
+    tcs_account_id: int | None = None
+
+
+def _check_payout_cfg(ctx: Ctx, org_id: int, body: PayoutSettingsIn) -> dict:
+    from app.models import LedgerAccount, Vendor
+
+    for eco, c in body.ecos.items():
+        if c.bank_id:
+            a = ctx.db.get(LedgerAccount, c.bank_id)
+            if not a or a.org_id != org_id:
+                raise HTTPException(400, f"Pick {eco}'s bank account from the Chart of Accounts")
+        if c.vendor_id:
+            v = ctx.db.get(Vendor, c.vendor_id)
+            if not v or v.org_id != org_id:
+                raise HTTPException(400, f"Pick {eco} from your vendor list")
+    if body.tcs_account_id:
+        a = ctx.db.get(LedgerAccount, body.tcs_account_id)
+        if not a or a.org_id != org_id:
+            raise HTTPException(400, "Pick the TCS receivable account from the Chart of Accounts")
+    return {"tcs_account_id": body.tcs_account_id, **{e: c.model_dump() for e, c in body.ecos.items()}}
+
+
+@router.put("/clients/{client_id}/payout-settings")
+def put_payout_settings(client_id: int, org_id: int, body: PayoutSettingsIn, ctx: Ctx = Depends(current_ctx)):
+    require(ctx, client_id, MOD, "prepare")
+    org = ctx.db.get(Org, org_id)
+    if not org or org.client_id != client_id:
+        raise HTTPException(400, "Org does not belong to this client")
+    before = mp.settings(ctx.db, client_id).get("payout") or {}
+    cfg = {**before, **_check_payout_cfg(ctx, org_id, body)}
+    mp.save_settings(ctx.db, ctx.user.firm_id, client_id, payout=cfg)
+    audit(ctx.db, ctx.user, "eco.payout_settings", "client", client_id, client_id=client_id, before=before, after=cfg)
+    return cfg
+
+
+class PayoutBatchIn(BaseModel):
+    org_id: int
+    name: str = ""
+    upload_ids: list[int]
+
+
+@router.post("/clients/{client_id}/sales-batches/payout")
+def create_payout_batch(client_id: int, body: PayoutBatchIn, ctx: Ctx = Depends(current_ctx)):
+    from app.sales import payouts as P
+
+    require(ctx, client_id, MOD, "prepare")
+    org = ctx.db.get(Org, body.org_id)
+    if not org or org.client_id != client_id:
+        raise HTTPException(400, "Org does not belong to this client")
+    if not body.upload_ids:
+        raise HTTPException(400, "Add the settlement reports first")
+    ups = [_upload(ctx, client_id, i) for i in dict.fromkeys(body.upload_ids)]
+    bad = [u.filename for u in ups if P.read(storage.path(u.storage_key)) is None]
+    if bad:
+        raise HTTPException(400, "Not a settlement report the app knows: " + ", ".join(bad))
+    job = _new_job(ctx, client_id)
+    b = SalesBatch(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, name=body.name.strip() or f"Marketplace payouts {date.today():%d %b %Y}",
+                   status="running", source="payout", job_id=job.id, created_by=ctx.user.id,
+                   stats={"files": [{"upload_id": u.id, "filename": u.filename} for u in ups]})
+    ctx.db.add(b)
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "sales.create", "sales_batch", b.id, client_id=client_id, org_id=org.id,
+          after={"name": b.name, "source": "payout", "files": [u.filename for u in ups], "sha256": [u.sha256 for u in ups]})
+    return _start(ctx, b, job)
+
+
+def _payout_batch(ctx: Ctx, bid: int, action: str) -> SalesBatch:
+    from app.api.sales import _batch
+
+    b = _batch(ctx, bid, action)
+    if b.source != "payout":
+        raise HTTPException(400, "Not a payout batch")
+    return b
+
+
+@router.get("/sales-batches/{bid}/payouts")
+def list_payouts(bid: int, ctx: Ctx = Depends(current_ctx)):
+    from app.models import LedgerAccount, Vendor
+    from app.sales import payout_service as ps
+
+    b = _payout_batch(ctx, bid, "view")
+    cfg = ps.settings_for(ctx.db, b.client_id)
+    ok = set((b.stats or {}).get("confirmed") or [])
+    posted = {}
+    for p in ctx.db.scalars(select(ZohoPost).where(ZohoPost.entity_type == ps.ENTITY, ZohoPost.entity_id == b.id,
+                                                   ZohoPost.status.in_(("posting", "posted")))):
+        posted.setdefault(int(p.action.split(":")[0]), []).append(p.action.split(":", 1)[1])
+    rows = []
+    for n, d in enumerate((b.stats or {}).get("payouts") or []):
+        rows.append({**{k: v for k, v in d.items() if k not in ("others",)}, "n": n, "others": d.get("others", [])[:50],
+                     "problems": ps.problems_of(d, cfg, ok), "posted_parts": posted.get(n, []),
+                     "confirmed": f"{d['eco']}|{d['ref']}" in ok})
+    banks = [{"id": a.id, "name": a.name, "account_type": a.account_type} for a in ctx.db.scalars(
+        select(LedgerAccount).where(LedgerAccount.org_id == b.org_id, LedgerAccount.is_active).order_by(LedgerAccount.name))]
+    vendors = [{"id": v.id, "name": v.name, "gstin": v.gstin} for v in ctx.db.scalars(
+        select(Vendor).where(Vendor.org_id == b.org_id, Vendor.is_active).order_by(Vendor.name))]
+    from app.api.sales import _batch_out
+
+    return {"batch": _batch_out(ctx, b), "payouts": rows, "settings": cfg, "accounts": banks, "vendors": vendors,
+            "ecos": sorted({d["eco"] for d in (b.stats or {}).get("payouts") or []})}
+
+
+class ConfirmIn(BaseModel):
+    payouts: list[int]
+    confirmed: bool = True
+
+
+@router.post("/sales-batches/{bid}/payouts/confirm")
+def confirm_payouts(bid: int, body: ConfirmIn, ctx: Ctx = Depends(current_ctx)):
+    """Post a payout although its bank transfer isn't in the file (the user checked the bank)."""
+    b = _payout_batch(ctx, bid, "approve")
+    pos = (b.stats or {}).get("payouts") or []
+    keys = {f"{pos[n]['eco']}|{pos[n]['ref']}" for n in body.payouts if 0 <= n < len(pos)}
+    ok = set((b.stats or {}).get("confirmed") or [])
+    ok = ok | keys if body.confirmed else ok - keys
+    b.stats = {**(b.stats or {}), "confirmed": sorted(ok)}
+    audit(ctx.db, ctx.user, "eco.payout_confirm", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id,
+          after={"payouts": sorted(keys), "confirmed": body.confirmed})
+    return {"confirmed": sorted(ok)}
+
+
+ORDER = {"rcpt": 0, "refund": 1, "tcs": 2, "fees": 3}
+
+
+@router.get("/sales-batches/{bid}/payout-preview")
+def payout_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
+    import httpx
+
+    from app.api.sales import _zerr
+    from app.sales import payout_service as ps
+    from app.zoho import client as zc
+    from app.zoho.connection import client_for
+
+    b = _payout_batch(ctx, bid, "view")
+    try:
+        z = client_for(ctx.db, b.org_id)
+        items = ps.plan(ctx.db, b, z)
+        ps.fill_bills(z, items, {})
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        return {"items": [], "ready": 0, "posted": 0, "error": str(_zerr(e).detail)}
+    return {"items": [i.out() for i in items], "ready": sum(1 for i in items if not i.problem and not i.done),
+            "posted": sum(1 for i in items if i.done)}
+
+
+class RefsIn(BaseModel):
+    refs: list[str]
+
+
+@router.post("/sales-batches/{bid}/payout-post")
+def payout_post(bid: int, body: RefsIn, ctx: Ctx = Depends(current_ctx)):
+    import httpx
+
+    from app.api.sales import _scope_check, _zerr
+    from app.sales import payout_service as ps
+    from app.zoho import client as zc
+    from app.zoho import post as zp
+    from app.zoho.connection import client_for
+
+    b = _payout_batch(ctx, bid, "post")
+    if not body.refs:
+        raise HTTPException(400, "Choose what to post")
+    for label, what in (("create journals", "creating journals"), ("create credit notes", "refunding credit notes")):
+        _scope_check(ctx, b.org_id, label, what)
+    want = set(body.refs)
+    try:
+        z = client_for(ctx.db, b.org_id)
+        items = [i for i in ps.plan(ctx.db, b, z) if i.ref in want]
+        ps.fill_bills(z, items, {})
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    items.sort(key=lambda i: (i.extra["payout"], ORDER.get(i.extra["part"], 9)))
+    results = zp.execute(ctx.db, z, items, user=ctx.user, client_id=b.client_id, org_id=b.org_id, firm_id=b.firm_id,
+                         platform=ctx.is_platform_admin, on_posted=lambda it, zid: None)
+    return {"results": results, "posted": sum(1 for r in results if r["result"] == "posted"),
+            "failed": sum(1 for r in results if r["result"] in ("failed", "unknown"))}
