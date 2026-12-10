@@ -44,7 +44,29 @@ def _batch(ctx: Ctx, bid: int, action: str = "view") -> SalesBatch:
     if not b:
         raise HTTPException(404, "Sales batch not found")
     require(ctx, b.client_id, MOD, action)
+    if action in ("prepare", "approve") and locked(b):
+        lk = b.stats["locked"]
+        raise HTTPException(409, f"This batch was locked by {lk.get('by') or 'someone'} on {(lk.get('at') or '')[:10]}: "
+                                 "unlock it first to change anything")
     return b
+
+
+def locked(b: SalesBatch) -> bool:
+    """Finalised by hand: nothing in it changes or is deleted until it is unlocked. Posting still works."""
+    return bool((b.stats or {}).get("locked"))
+
+
+def _posted_ids(ctx: Ctx, b: SalesBatch) -> list[int]:
+    """Documents of the batch that are in Zoho (or being posted), so the batch can't be deleted."""
+    from app.models import ZohoPost
+
+    ids = [i for i in ctx.db.scalars(select(SalesInvoice.id).where(SalesInvoice.batch_id == b.id))]
+    if not ids:
+        return []
+    posted = {i for i in ctx.db.scalars(select(SalesInvoice.id).where(SalesInvoice.batch_id == b.id, SalesInvoice.status == "posted"))}
+    posted |= set(ctx.db.scalars(select(ZohoPost.entity_id).where(ZohoPost.entity_type == "sales_invoice", ZohoPost.entity_id.in_(ids),
+                                                                  ZohoPost.status.in_(("posting", "posted")))))
+    return sorted(posted)
 
 
 def _inv(ctx: Ctx, inv_id: int, action: str) -> tuple[SalesInvoice, SalesBatch]:
@@ -82,6 +104,7 @@ def _batch_out(ctx: Ctx, b: SalesBatch) -> dict:
     org = ctx.db.get(Org, b.org_id)
     return {"id": b.id, "name": b.name, "client_id": b.client_id, "org_id": b.org_id, "org_name": org.name if org else None,
             "status": b.status, "source": b.source, "stats": b.stats or {}, "created_at": b.created_at.isoformat(),
+            "locked": (b.stats or {}).get("locked"),
             "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None}
 
 
@@ -472,13 +495,15 @@ def _scope_check(ctx: Ctx, org_id: int, label: str, what: str) -> None:
 def zoho_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
     b = _batch(ctx, bid, "view")
     invs = _postable(ctx, b)
-    taxes = None
+    taxes = ops = None
     try:
         if any(x.status == "approved" for x in invs):
-            taxes = zp.tax_ids(client_for(ctx.db, b.org_id))
+            z = client_for(ctx.db, b.org_id)
+            taxes = zp.tax_ids(z)
+            ops = zp.merchants(z) if b.source == "eco" else None
     except (zc.ZohoError, httpx.HTTPError) as e:
         return {"items": [], "ready": 0, "posted": 0, "error": str(_zerr(e).detail)}
-    items = zp.invoice_plan(ctx.db, invs, taxes)
+    items = zp.invoice_plan(ctx.db, invs, taxes, ops)
     return {"items": [i.out() for i in items], "ready": sum(1 for i in items if not i.problem and not i.done),
             "posted": sum(1 for i in items if i.done)}
 
@@ -496,10 +521,11 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
     try:
         z = client_for(ctx.db, b.org_id)
         taxes = zp.tax_ids(z)
+        ops = zp.merchants(z) if b.source == "eco" else None
     except (zc.ZohoError, httpx.HTTPError) as e:
         raise _zerr(e) from e
     want = set(body.refs)
-    items = [i for i in zp.invoice_plan(ctx.db, _postable(ctx, b), taxes) if i.ref in want]
+    items = [i for i in zp.invoice_plan(ctx.db, _postable(ctx, b), taxes, ops) if i.ref in want]
     if any(i.action == "creditnote" for i in items):
         _scope_check(ctx, b.org_id, "create credit notes", "creating credit notes")
 
@@ -552,3 +578,49 @@ def create_customers(bid: int, body: CustomersIn, ctx: Ctx = Depends(current_ctx
     service.stats(ctx.db, b)
     return {"results": results, "created": sum(1 for r in results if r["result"] == "created"),
             "found": sum(1 for r in results if r["result"] == "found")}
+
+
+# ---- locking and deleting a whole batch ------------------------------------------------------------
+@router.post("/sales-batches/{bid}/lock")
+def lock_batch(bid: int, ctx: Ctx = Depends(current_ctx)):
+    b = _batch(ctx, bid, "view")
+    require(ctx, b.client_id, MOD, "approve")
+    if b.status != "ready":
+        raise HTTPException(409, f"Batch is {b.status}")
+    if not locked(b):
+        b.stats = {**(b.stats or {}), "locked": {"by": ctx.user.email, "user_id": ctx.user.id, "at": service.now().isoformat()}}
+        audit(ctx.db, ctx.user, "sales_batch.lock", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id, after={"locked": True})
+    return _batch_out(ctx, b)
+
+
+@router.post("/sales-batches/{bid}/unlock")
+def unlock_batch(bid: int, ctx: Ctx = Depends(current_ctx)):
+    b = _batch(ctx, bid, "view")
+    require(ctx, b.client_id, MOD, "approve")
+    if locked(b):
+        before = (b.stats or {}).get("locked")
+        b.stats = {k: v for k, v in (b.stats or {}).items() if k != "locked"}
+        audit(ctx.db, ctx.user, "sales_batch.unlock", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id,
+              before={"locked": before}, after={"locked": False})
+    return _batch_out(ctx, b)
+
+
+@router.delete("/sales-batches/{bid}")
+def delete_batch(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """The whole batch, unless it is locked or anything in it is in Zoho (or Tally, later): those are kept."""
+    b = _batch(ctx, bid, "prepare")  # refuses a locked batch
+    if b.status == "running":
+        raise HTTPException(409, "The batch is still being read; wait for it to finish")
+    posted = _posted_ids(ctx, b)
+    if posted:
+        raise HTTPException(409, f"{len(posted)} document{'s are' if len(posted) > 1 else ' is'} already in Zoho, so this batch is "
+                                 "kept. Delete the rest one by one if needed.")
+    invs = ctx.db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id)).all()
+    audit(ctx.db, ctx.user, "sales_batch.delete", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id,
+          before={"name": b.name, "source": b.source, "documents": len(invs), "stats": {k: v for k, v in (b.stats or {}).items()
+                                                                                         if k in ("invoices", "total", "files", "marketplace")}})
+    for inv in invs:
+        _delete_inv(ctx, b, inv)
+    ctx.db.delete(b)
+    ctx.db.flush()
+    return {"ok": True, "deleted": len(invs)}

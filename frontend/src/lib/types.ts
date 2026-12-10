@@ -163,6 +163,7 @@ export type ZohoResultT = ZohoItemT & { result: 'posted' | 'failed' | 'unknown' 
 export type CustomerT = { id: number; name: string; company_name: string | null; gstin: string | null; gst_treatment: string | null; is_active: boolean }
 export type SalesBatchT = {
   id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr1' | 'eco'
+  locked?: { by: string; at: string } | null
   stats: Record<string, any>; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
 }
 export type SalesInvoiceT = {

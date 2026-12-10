@@ -58,6 +58,7 @@ export function SalesListPage() {
                   <div className="text-xs font-normal text-muted-foreground">{b.org_name}{b.source === 'gstr1' ? ' · from GSTR-1' : b.source === 'eco' ? ` · ${b.stats?.marketplace ?? 'marketplace'} report` : ''}</div></td>
                 <td className="px-4 py-2.5">
                   {b.status === 'running' ? <Badge tone="info">Reading {b.job?.progress ?? 0}%</Badge> : b.status === 'failed' ? <Badge tone="low">Failed</Badge> : <Badge tone="high">Ready</Badge>}
+                  {b.locked && <Badge tone="info" className="ml-1">Locked</Badge>}
                 </td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{b.stats?.invoices ?? 0}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{b.stats?.draft ?? 0}</td>

@@ -18,6 +18,8 @@ If Zoho gives no answer, the row stays "posting" and must be checked in Zoho bef
 
 from __future__ import annotations
 
+import re
+
 import mimetypes
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -290,8 +292,52 @@ def sales_location(db: Session, inv) -> str | None:
     return location_of(db, db.get(Org, inv.org_id), (getattr(inv, "extracted", None) or {}).get("seller_gstin"))
 
 
-def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
-    """Approved sales invoices -> Zoho invoices, keeping our own invoice numbers. No files are attached."""
+def merchants(z: ZohoClient) -> list[dict]:
+    """Zoho's e-commerce operators (Settings › E-commerce operators): one per marketplace and state, with its GSTIN."""
+    return [{"id": str(m["merchant_id"]), "name": m.get("merchant_name") or "", "gstin": (m.get("gst_no") or "").strip().upper()}
+            for m in z.get("/merchants").get("merchants") or []]
+
+
+ECO_REQUIRED = ("amazon", "flipkart", "myntra", "meesho", "jiomart", "nykaa", "ajio", "snapdeal", "tata cliq", "firstcry")
+
+
+def operator_for(db: Session, inv, ops: list[dict] | None) -> tuple[dict | None, str | None]:
+    """(the e-commerce operator a marketplace document goes under, or why there is none). GSTR-1 reports supplies through
+    an operator against its GSTIN in the seller's state, so: the operator GSTIN the report gives, else the operator named
+    after the marketplace whose GSTIN is in the state the sale was made from."""
+    if ops is None or getattr(inv, "source", None) != "eco":
+        return None, None
+    mp = (getattr(inv, "marketplace", None) or "").strip()
+    key = re.sub(r"[^a-z]", "", mp.lower())
+    ex = getattr(inv, "extracted", None) or {}
+    given = (ex.get("eco_gstin") or "").strip().upper()
+    if given:
+        hit = [o for o in ops if o["gstin"] == given]
+        if hit:
+            return hit[0], None
+        return None, (f"GSTR-1 needs the e-commerce operator: Zoho has none with {mp}'s GSTIN {given}. Add it in Zoho "
+                      "(Settings › E-commerce operators) and post again")
+    named = [o for o in ops if key and re.sub(r"[^a-z]", "", o["name"].lower()).startswith(key)]
+    if not named and not any(mp.lower().startswith(w) for w in ECO_REQUIRED):
+        return None, None  # direct sales, the website: no operator
+    from app.models import Client
+
+    c = db.get(Client, inv.client_id)
+    seller = (ex.get("seller_gstin") or (c.gstin if c else "") or "").strip().upper()
+    state = seller[:2]
+    here = [o for o in named if o["gstin"][:2] == state]
+    if len(here) == 1:
+        return here[0], None
+    if len(here) > 1:
+        return None, f"Zoho has {len(here)} {mp} operators for state {state} ({', '.join(o['name'] for o in here)}): keep one"
+    return None, (f"GSTR-1 needs the e-commerce operator: Zoho has no {mp} operator with a GSTIN for state {state or '?'}"
+                  f"{' (it has ' + ', '.join(o['name'] for o in named) + ')' if named else ''}. Add {mp}'s GSTIN for that state "
+                  "in Zoho (Settings › E-commerce operators) and post again")
+
+
+def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | None = None) -> list[Item]:
+    """Approved sales invoices -> Zoho invoices, keeping our own invoice numbers. No files are attached.
+    ops: Zoho's e-commerce operators, for marketplace documents (None: not looked up)."""
     from app.models import Customer
     from app.sales.service import gst_problems as sales_gst_problems
 
@@ -322,6 +368,8 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
             it.problem = "The account has no Zoho id; run Sync from Zoho"
         elif not STATES.get(inv.place_of_supply or ""):
             it.problem = "Pick the place of supply"
+        elif not it.done and (op := operator_for(db, inv, ops))[1]:
+            it.problem = op[1]
         elif not it.done and (gp := sales_gst_problems(db, inv)):
             it.problem = gp[0] + ". Send it back to review to fix"
         out.append(it)
@@ -353,6 +401,10 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
         loc = sales_location(db, inv)
         if loc:
             it.body["location_id"] = loc
+        operator, _ = operator_for(db, inv, ops)
+        if operator:  # the supply is through this e-commerce operator (GSTR-1 table 14)
+            it.body["merchant_id"] = operator["id"]
+            it.extra = {**(it.extra or {}), "operator": f"{operator['name']} · {operator['gstin']}"}
         if doc == "credit_note":
             it.path = "/creditnotes"
             it.body["creditnote_number"] = inv.invoice_no

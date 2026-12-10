@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check, ChevronLeft, Download, ChevronRight, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -9,12 +9,40 @@ import { Input, Label, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import type { BillLineT, CustomerT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
+import type { BillLineT, CustomerT, SalesBatchT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
 import { cn, money } from '@/lib/utils'
 import { Stat } from './Review'
 import { PostToZoho } from '@/components/Zoho'
 
 type Tab = 'review' | 'done' | 'zoho'
+
+function BatchLock({ b, onErr }: { b: SalesBatchT; onErr: (m: string) => void }) {
+  const { can } = useAuth()
+  const qc = useQueryClient()
+  const nav = useNavigate()
+  const [ask, setAsk] = useState(false)
+  const run = async (path: string, method = 'POST') => {
+    try {
+      await api(`/api/sales-batches/${b.id}${path}`, { method, body: method === 'POST' ? {} : undefined })
+      if (method === 'DELETE') { qc.invalidateQueries({ queryKey: ['sales-batches'] }); nav('/sales'); return }
+      qc.invalidateQueries()
+    } catch (e: any) { onErr(e.message); setAsk(false) }
+  }
+  return (
+    <>
+      {b.locked
+        ? <span className="flex items-center gap-1 text-xs"><Badge tone="info">Locked by {b.locked.by} · {b.locked.at.slice(0, 10)}</Badge>
+          {can('sales:approve') && <Button size="sm" variant="outline" onClick={() => run('/unlock')}>Unlock</Button>}</span>
+        : can('sales:approve') && <Button size="sm" variant="outline" title="Finalise: nothing in it can be changed or deleted until it is unlocked; posting still works"
+          onClick={() => run('/lock')}>Lock</Button>}
+      {!b.locked && can('sales:prepare') && (ask
+        ? <span className="flex items-center gap-1 text-xs">Delete the whole batch?
+          <Button size="sm" variant="outline" onClick={() => setAsk(false)}>Cancel</Button>
+          <Button size="sm" variant="danger" onClick={() => run('', 'DELETE')}>Yes, delete</Button></span>
+        : <Button size="sm" variant="outline" title="Not possible once anything in it is in Zoho" onClick={() => setAsk(true)}><Trash2 className="h-4 w-4" /> Delete batch</Button>)}
+    </>
+  )
+}
 
 export function SalesReviewPage() {
   const { id } = useParams()
@@ -78,7 +106,8 @@ export function SalesReviewPage() {
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => download(`/api/sales-batches/${b.id}/excel`, `${b.name}.xlsx`)}>
             <Download className="h-4 w-4" /> Download Excel</Button>
-          {tab === 'review' && can('sales:approve') && (
+          <BatchLock b={b} onErr={setErr} />
+          {tab === 'review' && can('sales:approve') && !b.locked && (
             <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>
           )}
         </div>

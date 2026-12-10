@@ -345,3 +345,50 @@ def test_locations_and_batch_excel():
         assert rows["K-1"]["Status"] == "Approved" and rows["K-1"]["Seller GSTIN"] == ka and rows["K-1"]["Total"] == 118
         assert rows["M-2"]["Status"] == "Skipped (rejected)" and "Wrong file" in rows["M-2"]["Why held / skipped"]
         db.rollback()
+
+
+def test_ecommerce_operator():
+    """The operator a marketplace document goes under: the report's operator GSTIN, else the marketplace's operator
+    in the seller's state. Direct sales need none."""
+    from types import SimpleNamespace as NS
+
+    from app.zoho.post import operator_for
+
+    ops = [{"id": "1", "name": "Amazon-KA", "gstin": "29AAICA3918J1CP"}, {"id": "2", "name": "Amazon-TG", "gstin": "36AAICA3918J1CU"},
+           {"id": "3", "name": "Myntra-KA", "gstin": "29AAECM9636P1CU"}]
+    inv = lambda mp, **ex: NS(source="eco", marketplace=mp, client_id=0, extracted=ex)  # noqa: E731
+
+    class Db:
+        def get(self, *_):
+            return NS(gstin="29AAKFG8888L1ZI")
+
+    db = Db()
+    assert operator_for(db, inv("Amazon", seller_gstin="36AAKFG8888L1ZE"), ops)[0]["id"] == "2"
+    assert operator_for(db, inv("Amazon"), ops)[0]["id"] == "1"  # the company's own state
+    assert operator_for(db, inv("Myntra", eco_gstin="29AAECM9636P1CU"), ops)[0]["id"] == "3"
+    assert "no Flipkart operator" in operator_for(db, inv("Flipkart"), ops)[1]
+    assert "no Amazon operator" in operator_for(db, inv("Amazon", seller_gstin="27AAKFG8888L1ZE"), ops)[1]
+    assert operator_for(db, inv("Direct"), ops) == (None, None)
+    assert operator_for(db, inv("Amazon"), None) == (None, None)
+
+
+def test_lock_and_delete_batch():
+    c = TestClient(app)
+    h = {"Authorization": "Bearer " + c.post("/api/auth/login", json={"email": "admin@sreshta.local", "password": PW}).json()["token"]}
+    cid = c.post("/api/admin/clients", headers=h, json={"name": "Lock Test Traders", "gstin": "29AAKFL9999L1ZI"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=h, json={"name": "Lock Test (Zoho Books)"}).json()["id"]
+    x = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    data = template_xlsx([{"Invoice Number": "L-1", "Invoice Date": "01-04-2026", "Ship-to State": "Karnataka", "Taxable Value": 100,
+                           "GST Rate %": 18, "CGST": 9, "SGST": 9, "Invoice Value": 118}])
+    ins = c.post(f"/api/clients/{cid}/eco/inspect", headers=h, data={"org_id": str(oid), "kind": "sales"},
+                 files=[("files", ("l.xlsx", data, x))]).json()
+    b = _wait(c, h, c.post(f"/api/clients/{cid}/eco/sales-batches", headers=h,
+                           json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_sales"}).json()["id"])
+    assert c.post(f"/api/sales-batches/{b['id']}/lock", headers=h).json()["locked"]["by"] == "admin@sreshta.local"
+    r = c.delete(f"/api/sales-batches/{b['id']}", headers=h)
+    assert r.status_code == 409 and "locked" in r.json()["detail"]
+    (inv,) = c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()["invoices"]
+    assert c.delete(f"/api/sales-invoices/{inv['id']}", headers=h).status_code == 409
+    assert c.post(f"/api/sales-batches/{b['id']}/unlock", headers=h).json()["locked"] is None
+    assert c.delete(f"/api/sales-batches/{b['id']}", headers=h).json() == {"ok": True, "deleted": 1}
+    assert c.get(f"/api/sales-batches/{b['id']}", headers=h).status_code == 404
