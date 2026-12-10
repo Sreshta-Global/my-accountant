@@ -546,12 +546,14 @@ def store_payouts(db: Session, s: EcoSettlement, payouts: list[eco.Payout]) -> l
 
 
 def invoices_by_order(db: Session, org_id: int, marketplace: str) -> tuple[dict, dict]:
-    """(by order id, by number): the org's marketplace documents not skipped, newest last."""
+    """(by order id, by number): the org's marketplace documents not skipped, newest last. Those set aside because Zoho
+    already has them count too: they tell which Zoho invoice an order is."""
     by_order: dict[str, list[SalesInvoice]] = defaultdict(list)
     by_no: dict[str, SalesInvoice] = {}
     for inv in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == org_id, SalesInvoice.source == "eco",
-                                                     SalesInvoice.marketplace == marketplace, SalesInvoice.status != "skipped")
-                          .order_by(SalesInvoice.id)):
+                                                     SalesInvoice.marketplace == marketplace).order_by(SalesInvoice.id)):
+        if inv.status == "skipped" and not (inv.extracted or {}).get("in_zoho"):
+            continue
         for o in (inv.extracted or {}).get("order_ids") or ([inv.order_id] if inv.order_id else []):
             by_order[o].append(inv)
         if inv.invoice_no:
@@ -751,6 +753,10 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.problem = f"{cname} isn't a customer in Zoho yet: create it (Sales › Marketplaces) and run Sync from Zoho"
             elif not it.problem and amt <= 0:
                 it.problem = "The refunds in this payout are more than its sales: record it by hand"
+            elif not it.problem and not apply.get((c, loc)) and not any(apply.values()):
+                it.problem = (f"None of this payout's orders match an open invoice in Zoho, so the whole {money(amt)} would sit as an "
+                              f"advance: upload that period's {s.marketplace} sales report in Sales first (or check the invoices "
+                              "aren't already marked paid)")
             if not it.problem:
                 left, alloc, tds_here = amt, [], ZERO
                 for number, iid, a in apply.get((c, loc), []):
