@@ -56,13 +56,13 @@ def _n(x) -> float | None:
 
 def _why(db: Session, inv: SalesInvoice) -> str:
     out = []
-    if inv.duplicate_of and not inv.duplicate_ok:
-        out.append("Duplicate of another document in the app")
     ex = inv.extracted or {}
     if ex.get("in_zoho"):
         out.append("Already in Zoho")
     if inv.status == "draft":
         out += service.problems(db, inv)
+    if inv.duplicate_of and not inv.duplicate_ok:
+        out.append("Duplicate of another document in the app")
     if inv.status == "skipped" and ex.get("in_zoho"):
         out = ["Already in Zoho"] + [x for x in out if x != "Already in Zoho"]
     if inv.status == "skipped" and inv.notes:

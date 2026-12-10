@@ -344,6 +344,12 @@ def _eco_holds(db: Session, inv) -> list[str]:
     return out
 
 
+def _eco_hsn_one(db: Session, inv, code: str) -> str:
+    from app.sales.eco_service import settings
+
+    return settings(db, inv.org_id)["hsn_map"].get(code, code)
+
+
 def _eco_hsn(db: Session, inv) -> list[str]:
     from app.sales.eco_service import hsn_codes
 
@@ -355,7 +361,7 @@ def _gross_lines(inv) -> list[Decimal]:
     out = []
     for ln in inv.lines or []:
         r = Decimal(str(ln.get("rate") or 0))
-        out.append((Decimal(str(ln["taxable"])) * (1 + r / 100)).quantize(Decimal("0.01")))
+        out.append(Decimal(str(ln["gross"])) if ln.get("gross") else (Decimal(str(ln["taxable"])) * (1 + r / 100)).quantize(Decimal("0.01")))
     if out and inv.total is not None:
         out[-1] += Decimal(inv.total) - sum(out)
     return out
@@ -440,7 +446,9 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
                     "rate": float(gross[li]) if eco else float(Decimal(ln["taxable"])), "quantity": 1}
             if tid:
                 line["tax_id"] = tid
-            if len(codes) == 1:
+            if eco and ln.get("hsn"):
+                line["hsn_or_sac"] = _eco_hsn_one(db, inv, ln["hsn"])
+            elif len(codes) == 1:
                 line["hsn_or_sac"] = codes[0]
             lines.append(line)
         if it.problem:

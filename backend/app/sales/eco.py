@@ -13,6 +13,8 @@ Settlements: rows are grouped into payouts (one bank receipt each: a UTR / NEFT 
 
 from __future__ import annotations
 
+import re
+
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
@@ -65,6 +67,7 @@ class EcoDoc:
     state: str | None = None
     hsn: list[str] = field(default_factory=list)
     lines: dict = field(default_factory=dict)  # rate (str) -> taxable
+    parts: dict = field(default_factory=dict)  # (rate, hsn) -> [taxable, the report's tax-inclusive amount]
     taxable: Decimal = ZERO
     tax: Decimal = ZERO
     igst: Decimal = ZERO
@@ -148,6 +151,11 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
         rate = slab(v.get("rate") or ZERO, amounts["taxable"], tax)
         if amounts["taxable"]:
             d.lines[rate] = d.lines.get(rate, ZERO) + amounts["taxable"]
+        if amounts["taxable"] or amounts["total"]:
+            pk = (rate, re.sub(r"\D", "", str(v.get("hsn") or "")))
+            part = d.parts.setdefault(pk, [ZERO, ZERO])
+            part[0] += amounts["taxable"]
+            part[1] += amounts["total"] or (amounts["taxable"] + tax + amounts["cess"])
         d.taxable += amounts["taxable"]
         d.tax += tax
         d.igst += amounts["igst"]

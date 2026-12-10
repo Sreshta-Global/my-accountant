@@ -224,7 +224,7 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     for d in docs:
         inv = SalesInvoice(firm_id=b.firm_id, client_id=b.client_id, org_id=b.org_id, batch_id=b.id, source="eco",
                            filename=f"{mp} {d.no}"[:300], read_method="eco", read_quality="good", invoice_no=d.no, invoice_date=d.date,
-                           place_of_supply=d.state, lines=[{"taxable": money(t), "rate": r} for r, t in d.lines.items()],
+                           place_of_supply=d.state, lines=_lines_of(d),
                            cess=d.cess, adjustment=ZERO, total=d.total, doc_type=d.doc_type, ref_invoice_no=d.original_no,
                            order_id=(d.order_ids[0] if d.order_ids else None), marketplace=mp, warnings=list(d.warnings))
         if d.buyer_gstin:
@@ -274,6 +274,14 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
                "tcs": money(sum((Decimal(x.extracted.get("tcs") or 0) for x in invs), ZERO)),
                "tds": money(sum((Decimal(x.extracted.get("tds") or 0) for x in invs), ZERO))}
     return out
+
+
+def _lines_of(d) -> list[dict]:
+    """A line per GST rate and HSN, with the report's own tax-inclusive amount (so the posted total is the report's)."""
+    parts = {k: v for k, v in d.parts.items() if money(v[0]) != "0.00"}
+    if len({r for r, _ in parts}) != len(d.lines) or not parts:
+        return [{"taxable": money(t), "rate": r} for r, t in d.lines.items()]
+    return [{"taxable": money(t), "rate": r, "hsn": h or None, "gross": money(g)} for (r, h), (t, g) in parts.items()]
 
 
 # ---- against Zoho -----------------------------------------------------------------------------------
