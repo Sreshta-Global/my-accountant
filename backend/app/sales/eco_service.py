@@ -640,7 +640,7 @@ def live_state(db: Session, z, s: EcoSettlement) -> Live:
     v = db.get(Vendor, vid) if vid else None
     if cfg.get("apply_bills") and v and v.external_contact_id:
         seen = {}
-        for f in ("Status.Unpaid", "Status.PartiallyPaid", "Status.OverDue"):
+        for f in ("Status.Open", "Status.Overdue", "Status.PartiallyPaid"):  # bills: Overdue, not OverDue as on invoices
             for r in z.get_all("/bills", "bills", vendor_id=v.external_contact_id, filter_by=f):
                 seen[str(r["bill_id"])] = r
         bills = sorted(({"bill_id": k, "number": r.get("bill_number"), "date": r.get("date"), "balance": Decimal(str(r.get("balance") or 0))}
