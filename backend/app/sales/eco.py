@@ -267,7 +267,9 @@ def _lines(rows: list[Row]) -> list[Line]:
     return out
 
 
-REIMBURSEMENT = re.compile(r"reimburs", re.I)  # Amazon "FBA Inventory Reimbursement ...", "Reimbursement issued for lost ..."
+# money the marketplace pays back with no sale in it: stock it lost or damaged ("FBA Inventory Reimbursement ...",
+# "Reimbursement issued for lost ..."), or its own charges ("Fulfillment Fee Refund", "... Weight Handling Fee Reversal")
+REIMBURSEMENT = re.compile(r"reimburs|fee refund|fee reversal", re.I)
 
 
 def is_reimbursement(ln: Line) -> bool:

@@ -608,6 +608,8 @@ REIMBURSEMENT_RULES = [
     {"match": "lost or damaged", "to": "account"},
     {"match": "SAFE-T", "to": "account"},
     {"match": "fee reimbursement", "to": "vendor credit"},
+    {"match": "Fee Refund", "to": "vendor credit"},
+    {"match": "Fee Reversal", "to": "vendor credit"},
     {"match": "commission", "to": "vendor credit"},
 ]
 

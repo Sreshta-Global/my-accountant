@@ -587,3 +587,20 @@ def test_reimbursement_rules():
                    {"what": "Reimbursement · Something new", "net": "10", "reimbursement": True}])
     assert (es.reimbursed(p, cfg, "account"), es.reimbursed(p, cfg, "vendor credit"), es.reimbursed(p, cfg, None)) == \
         (Decimal("670.20"), Decimal("50"), Decimal("10"))
+
+
+def test_fee_refunds_are_vendor_credits():
+    from app.sales import eco_service as es
+    from app.sales.eco import Line, is_reimbursement
+
+    z = Decimal("0")
+    fr = Line(ref="T", date=None, order_id="O", doc_no=None, value=z, tcs=z, tds=z, net=Decimal("66.08"), kind="Fulfilment Fee Refund",
+              note="Fulfillment Fee Refund")
+    wr = Line(ref="T", date=None, order_id="O", doc_no=None, value=z, tcs=z, tds=z, net=Decimal("64.90"), kind="Shipping Services",
+              note="Amazon Easy Ship Weight Handling Fee Reversal")
+    fee = Line(ref="T", date=None, order_id="O", doc_no=None, value=z, tcs=z, tds=z, net=Decimal("-64.90"), kind="Shipping Services",
+               note="Easy Ship weight handling fees")
+    assert is_reimbursement(fr) and is_reimbursement(wr) and not is_reimbursement(fee)
+    cfg = {"reimbursement_rules": es.REIMBURSEMENT_RULES}
+    assert es.reimbursement_kind(cfg, "Reimbursement · Fulfillment Fee Refund") == "vendor credit"
+    assert es.reimbursement_kind(cfg, "Reimbursement · Amazon Easy Ship Weight Handling Fee Reversal") == "vendor credit"
