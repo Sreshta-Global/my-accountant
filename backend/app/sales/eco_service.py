@@ -789,6 +789,10 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         paid_nos = {n for n, _ in paid}
         main = cust.external_contact_id if cust and cust.external_contact_id else None
         got, got_n = ZERO, set()
+        extra_full = ZERO
+        refunded_here = defaultdict(lambda: ZERO)
+        for o in p.orders or []:
+            refunded_here[o.get("order_id") or o.get("doc_no")] += refunded(o)
         for o in p.orders or []:
             ds = docs_for(o, by_order, by_no, "invoice")
             direct = not ds and o.get("doc_no") and norm_no(o["doc_no"]) in paid_nos
@@ -806,7 +810,11 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 z = (live.invoices if live else {}).get(k)
                 if not z or balances.get(k, ZERO) <= 0 or left <= 0 or not same_day(z, inv):
                     continue  # another year's invoice with the same number is not this one
-                a = min(left, balances[k])
+                # the order is paid: its invoice is knocked off in full; what the report shows less (a discount,
+                # shipping, rounding) stays in the clearing account with the fees
+                full = not refunded_here[o.get("order_id") or o.get("doc_no")]  # a refund here: its credit note clears the rest
+                a = balances[k] if full else min(left, balances[k])
+                extra_full += max(a - left, ZERO)
                 apply[(z["customer_id"], zp.sales_location(db, inv))].append((z["number"], z["invoice_id"], a))
                 withheld[z["invoice_id"]] += r2(tds_o * a / v)
                 balances[k] -= a
@@ -815,11 +823,12 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 k = norm_no(o["doc_no"])
                 z = live.invoices.get(k)
                 if z and z["customer_id"] == str(main) and balances.get(k, ZERO) > 0:
-                    a = min(left, balances[k])
+                    a = balances[k] if not refunded_here[o.get("order_id") or o.get("doc_no")] else min(left, balances[k])
+                    extra_full += max(a - left, ZERO)
                     apply[(z["customer_id"], z.get("location_id"))].append((z["number"], z["invoice_id"], a))
                     balances[k] -= a
                     left -= a
-            unapplied += left
+            unapplied += max(left, ZERO)
         receipts = p.sales - p.refunds - got
         if got_n:
             it = item(p, "received", f"Already received in Zoho: {len(got_n)} order{'s' if len(got_n) != 1 else ''}, "
@@ -829,6 +838,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             out.append(it)
         tds_on_payments = ZERO
         sums = {k: sum((a for _, _, a in xs), ZERO) for k, xs in apply.items()}
+        receipts += extra_full  # full invoice values, even where the report shows less
         others = {k: v for k, v in sums.items() if k[0] != main}
         main_amount = receipts - sum(others.values(), ZERO)
         # the B2C receipt, one per Zoho location (GSTIN) its invoices are under; what isn't applied goes with the largest

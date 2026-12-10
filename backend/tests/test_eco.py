@@ -723,11 +723,13 @@ def test_payout_order_matched_by_the_reports_invoice_number():
                       others=[], problems=[], status="approved")
         db.add(p)
         db.flush()
-        live = es.Live(invoices={"FK1": {"invoice_id": "Z1", "customer_id": "CF", "balance": Decimal("600"), "number": "FK-1", "date": "2026-09-13"}},
+        live = es.Live(invoices={"FK1": {"invoice_id": "Z1", "customer_id": "CF", "balance": Decimal("620"), "number": "FK-1", "date": "2026-09-13"}},
                        credits={}, bills=[], paid={("FK2", "2026-09-14")})
         items = es.payout_plan(db, s, [p], live)
         got = {i.action.split(":")[0]: i for i in items}
         assert got["received"].amount == Decimal("400")
-        assert got["payment"].body["invoices"] == [{"invoice_id": "Z1", "amount_applied": 600.0}] and got["payment"].body["customer_id"] == "CF"
+        # the order is paid, so its invoice is knocked off in full (620), though the report shows 600
+        assert got["payment"].body["invoices"] == [{"invoice_id": "Z1", "amount_applied": 620.0}] and got["payment"].body["customer_id"] == "CF"
+        assert got["payment"].body["amount"] == 620.0
         assert got["payment"].extra["advance"] == "0"
         db.rollback()
