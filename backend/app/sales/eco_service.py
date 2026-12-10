@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -274,6 +274,17 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     progress(85, "Proposing customers and accounts")
     suggest_all(db, b)
     mark_duplicates(db, b)
+    # read again: what was approved before stays approved (same number, nothing to fix now)
+    before = st.get("approved_before") or {}
+    if before:
+        from app.sales.service import problems
+
+        for x in made:
+            was = before.get(norm_no(x.invoice_no)) if x.invoice_no else None
+            if was and x.status == "draft" and not problems(db, x):
+                x.status, x.approved_by = "approved", was[0]
+                x.approved_at = datetime.fromisoformat(was[1]) if was[1] else None
+        b.stats = {k: v for k, v in (b.stats or {}).items() if k != "approved_before"}
     out = stats(db, b)
     invs = [x for x in made if x.status != "skipped"]
     b.stats = {**(b.stats or {}), "credit_notes": sum(1 for x in invs if x.doc_type == "credit_note"),

@@ -20,6 +20,7 @@ from app.core.deps import Ctx, current_ctx, require
 from app.core.storage import scan_for_viruses, storage
 from app.models import (Client, Customer, DepositAccount, EcoPayout, EcoSettlement, Job, LedgerAccount, Org, SalesBatch, SalesInvoice, SourceProfile, Upload,
                         Vendor, ZohoPost)
+from app.bills.service import norm_no
 from app.sales import eco, eco_service as es
 from app.sales.eco_formats import MARKETPLACES, SALES_FIELDS, SETTLEMENT_FIELDS
 from app.sales.eco_read import EcoError, columns_of
@@ -651,11 +652,14 @@ def read_sales_again(bid: int, ctx: Ctx = Depends(current_ctx)):
     invs = ctx.db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id)).all()
     audit(ctx.db, ctx.user, "sales_batch.read_again", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id,
           before={"documents": len(invs), "stats": {k: v for k, v in (b.stats or {}).items() if k in ("invoices", "total", "files")}})
+    approved = {norm_no(i.invoice_no): [i.approved_by, i.approved_at.isoformat() if i.approved_at else None]
+                for i in invs if i.status == "approved" and i.invoice_no}
+    edited = sum(1 for i in invs if i.edited)
     for inv in invs:
         _delete_inv(ctx, b, inv)
     job = _new_job(ctx, b.client_id)
     keep = ("uploads", "files", "format", "format_name", "marketplace")
-    b.stats = {k: v for k, v in (b.stats or {}).items() if k in keep}
+    b.stats = {**{k: v for k, v in (b.stats or {}).items() if k in keep}, "approved_before": approved, "edits_dropped": edited}
     b.status, b.job_id = "running", job.id
     ctx.db.flush()
     return _start(ctx, b, job)
