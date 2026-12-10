@@ -25,7 +25,7 @@ _FK_SALES_COMMON = {
     "order_id": "Order ID", "item_id": "Order Item ID", "state": ["Customer's Delivery State", "Customer's Billing State"],
     "taxable": "Taxable Value", "igst": "IGST Amount", "cgst": "CGST Amount", "sgst": "SGST Amount",
     "rate": ["IGST Rate", "CGST Rate", "SGST Rate"], "tcs": "Total TCS Deducted", "tds": "TDS Amount",
-    "buyer_gstin": "Business GST Number",
+    "buyer_gstin": "Business GST Number", "seller_gstin": "Seller GSTIN",
 }
 
 SALES_FORMATS: dict[str, dict] = {
@@ -42,6 +42,7 @@ SALES_FORMATS: dict[str, dict] = {
                 "rate": ["Igst Rate", "Cgst Rate", "Sgst Rate", "Utgst Rate"], "total": "Invoice Amount",
                 "tcs": ["Tcs Cgst Amount", "Tcs Sgst Amount", "Tcs Utgst Amount", "Tcs Igst Amount"],
                 "buyer_gstin": ["Customer Bill To Gstid", "Buyer Gstin"], "customer_name": ["Buyer Name", "Customer Name"],
+                "seller_gstin": "Seller Gstin",
             },
             "cn_fields": {"doc_no": "Credit Note No", "doc_date": "Credit Note Date", "original_no": "Invoice Number"},
             "doc_type": {"column": "Transaction Type",
@@ -73,7 +74,7 @@ SALES_FORMATS: dict[str, dict] = {
                 "item_id": "Order_Code", "state": "Customer_State", "hsn": "Hsn", "taxable": "Taxable_Amount",
                 "igst": "Igst_Amount", "cgst": "Cgst_Amount", "sgst": "Sgst_Amount", "rate": "Tax_Rate", "cess": "Cess_Amount",
                 "total": "Total_Amount", "tcs": ["Tcs_Igst_Amount", "Tcs_Cgst_Amount", "Tcs_Sgst_Amount"], "tds": "tds_amount",
-                "eco_gstin": "Myntra_GSTN", "customer_name": "Customer_Name",
+                "eco_gstin": "Myntra_GSTN", "customer_name": "Customer_Name", "seller_gstin": "Seller_Gstn",
             },
             "doc_type": {"fixed": "invoice"},
         }],
@@ -141,6 +142,7 @@ SALES_FIELDS = [
     ("igst", "IGST amount", False), ("cgst", "CGST amount", False), ("sgst", "SGST amount", False), ("cess", "Cess", False),
     ("tax", "Total tax", False), ("total", "Invoice value", True), ("tcs", "TCS", False), ("tds", "TDS (194-O)", False),
     ("buyer_gstin", "Buyer GSTIN (B2B)", False), ("customer_name", "Buyer name", False), ("eco_gstin", "Marketplace GSTIN", False),
+    ("seller_gstin", "Seller GSTIN (yours)", False),
 ]
 SETTLEMENT_FIELDS = [
     ("payout_ref", "Payout reference (UTR / NEFT id)", True), ("payout_date", "Payout date", True), ("group", "Settlement id", False),

@@ -74,6 +74,7 @@ class EcoDoc:
     tcs: Decimal = ZERO
     tds: Decimal = ZERO
     eco_gstin: str | None = None
+    seller_gstin: str | None = None
     rows: int = 0
     sheet: str | None = None
     warnings: list[str] = field(default_factory=list)
@@ -138,6 +139,10 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
         d.customer_name = d.customer_name or v.get("customer_name")
         d.buyer_gstin = d.buyer_gstin or gstin_of(v.get("buyer_gstin"))
         d.eco_gstin = d.eco_gstin or gstin_of(v.get("eco_gstin"))
+        sg = gstin_of(v.get("seller_gstin"))
+        if sg and d.seller_gstin and sg != d.seller_gstin:
+            d.warnings.append(f"Rows of this document name two seller GSTINs ({d.seller_gstin}, {sg})")
+        d.seller_gstin = d.seller_gstin or sg
         d.state = d.state or state_code(v.get("state"))
         tax = amounts["tax"] or (amounts["igst"] + amounts["cgst"] + amounts["sgst"])
         rate = slab(v.get("rate") or ZERO, amounts["taxable"], tax)

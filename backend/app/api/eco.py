@@ -17,7 +17,7 @@ from app.core.audit import audit
 from app.core.config import get_settings
 from app.core.deps import Ctx, current_ctx, require
 from app.core.storage import scan_for_viruses, storage
-from app.models import (Customer, DepositAccount, EcoPayout, EcoSettlement, Job, LedgerAccount, Org, SalesBatch, SourceProfile, Upload,
+from app.models import (Client, Customer, DepositAccount, EcoPayout, EcoSettlement, Job, LedgerAccount, Org, SalesBatch, SourceProfile, Upload,
                         Vendor, ZohoPost)
 from app.sales import eco, eco_service as es
 from app.sales.eco_formats import MARKETPLACES, SALES_FIELDS, SETTLEMENT_FIELDS
@@ -64,6 +64,8 @@ def get_settings_(org_id: int, ctx: Ctx = Depends(current_ctx)):
     used = sorted(set(MARKETPLACES) | set((cfg.get("names") or {}).keys()) | set((cfg.get("vendors") or {}).keys()))
     return {
         "settings": cfg, "marketplaces": used, "modes": list(es.MODES),
+        "company_gstin": (lambda c: c.gstin.strip().upper() if c and c.gstin and len(c.gstin.strip()) == 15 else None)(
+            ctx.db.get(Client, o.client_id)),
         "b2c": {m: {"name": es.b2c_name(cfg, m), "in_zoho": es.b2c_name(cfg, m) in customers} for m in used},
         "vendors": [{"id": v.id, "name": v.name, "gstin": v.gstin} for v in ctx.db.scalars(
             select(Vendor).where(Vendor.org_id == o.id, Vendor.is_active).order_by(Vendor.name))],
@@ -82,6 +84,7 @@ class SettingsIn(BaseModel):
     tcs_account_id: int | None = None
     tds_account_id: int | None = None
     apply_bills: bool = True
+    gstins: list[str] = []
 
 
 @router.put("/orgs/{org_id}/eco-settings")
@@ -104,10 +107,50 @@ def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
     cfg["names"] = {k.strip(): v.strip()[:200] for k, v in body.names.items() if k.strip() and v.strip()}
     cfg["vendors"] = {k: v for k, v in body.vendors.items() if v}
     cfg["common_name"] = body.common_name.strip()[:200] or "E-commerce B2C"
+    cfg["gstins"] = _gstins(ctx, o, body.gstins)
     out = es.save_settings(ctx.db, o, cfg)
     audit(ctx.db, ctx.user, "eco.settings", "org", o.id, client_id=o.client_id, org_id=o.id,
           before={k: before.get(k) for k in cfg}, after={k: out.get(k) for k in cfg})
     return get_settings_(org_id, ctx)
+
+
+def _gstins(ctx: Ctx, o: Org, given: list[str]) -> list[str]:
+    """More registrations of the same company (same PAN as its GSTIN), one per state it sells from."""
+    from app.bills.extract import GSTIN_RE
+    from app.models import Client
+
+    c = ctx.db.get(Client, o.client_id)
+    main = (c.gstin or "").strip().upper()
+    if given and len(main) != 15:
+        raise HTTPException(400, "Set the company's own GSTIN in Admin first; the other registrations must share its PAN")
+    out: list[str] = []
+    for g in given:
+        g = g.strip().upper()
+        if not g or g == main or g in out:
+            continue
+        if len(g) != 15 or not GSTIN_RE.fullmatch(g):
+            raise HTTPException(400, f"{g} isn't a GSTIN (15 characters, like 29ABCDE1234F1Z5)")
+        if g[2:12] != main[2:12]:
+            raise HTTPException(400, f"{g} has another PAN than the company's GSTIN {main}: it is another business's registration")
+        out.append(g)
+    return out
+
+
+def seller_check(ctx: Ctx, org_id: int | None, docs) -> dict:
+    """Per seller GSTIN in the report: how many documents, and why they can't be raised in this org (None if they can)."""
+    from collections import Counter
+
+    from app.models import SalesInvoice
+
+    counts = Counter(d.seller_gstin for d in docs if d.seller_gstin)
+    if not org_id or not counts:
+        return {}
+    o = ctx.db.get(Org, org_id)
+    out = {}
+    for g, n in counts.items():
+        probe = SalesInvoice(org_id=o.id, client_id=o.client_id, source="eco", extracted={"seller_gstin": g})
+        out[g] = {"documents": n, "problem": es.seller_problem(ctx.db, probe)}
+    return out
 
 
 # ---- files and formats ---------------------------------------------------------------------------
@@ -128,15 +171,16 @@ def _formats_out(ctx: Ctx, client_id: int, kind: str) -> list[dict]:
             for k, f in es.all_formats(ctx.db, client_id, kind).items()]
 
 
-def _summary(kind: str, paths: list[Path], fmt: dict) -> dict:
+def _summary(kind: str, paths: list[Path], fmt: dict, ctx: Ctx | None = None, org_id: int | None = None) -> dict:
     if kind == "sales":
         docs, info = eco.read_sales(paths, fmt)
+        sellers = seller_check(ctx, org_id, docs) if ctx else {}
         inv = [d for d in docs if d.doc_type == "invoice"]
         cns = [d for d in docs if d.doc_type == "credit_note"]
         return {"invoices": len(inv), "credit_notes": len(cns), "debit_notes": sum(d.doc_type == "debit_note" for d in docs),
                 "invoice_total": str(sum((d.total for d in inv), eco.ZERO)), "credit_total": str(sum((d.total for d in cns), eco.ZERO)),
                 "tcs": str(sum((d.tcs for d in docs), eco.ZERO)), "tds": str(sum((d.tds for d in docs), eco.ZERO)),
-                "warnings": sum(len(d.warnings) for d in docs), "info": info,
+                "warnings": sum(len(d.warnings) for d in docs), "info": info, "sellers": sellers,
                 "sample": [{"type": d.doc_type, "no": d.no, "date": d.date.isoformat() if d.date else None, "original": d.original_no,
                             "state": d.state, "taxable": str(d.taxable), "tax": str(d.tax), "total": str(d.total)} for d in docs[:8]]}
     pays, info = eco.read_settlement(paths, fmt)
@@ -183,7 +227,7 @@ async def inspect(client_id: int, org_id: int = Form(...), kind: str = Form("sal
         fmt = formats[key]
         out.update(format_name=fmt.get("name"), marketplace=fmt.get("marketplace"))
         try:
-            out["summary"] = _summary(kind, paths, fmt)
+            out["summary"] = _summary(kind, paths, fmt, ctx, org_id)
         except EcoError as e:
             out.update(format_key=None, error=str(e), missing=e.missing)
     if not out.get("format_key"):
@@ -212,6 +256,7 @@ class TryIn(BaseModel):
     upload_ids: list[int]
     format_key: str | None = None
     config: dict | None = None  # a mapping being made on the Map columns screen
+    org_id: int | None = None  # to check the report's seller GSTINs against the org's registrations
 
 
 def _fmt(ctx: Ctx, client_id: int, body: TryIn) -> dict:
@@ -234,7 +279,8 @@ def preview(client_id: int, body: TryIn, ctx: Ctx = Depends(current_ctx)):
     _kind(body.kind)
     paths = _uploads(ctx, client_id, body.upload_ids)
     try:
-        return _summary(body.kind, paths, _fmt(ctx, client_id, body))
+        org_id = body.org_id if body.org_id and ctx.db.get(Org, body.org_id) and ctx.db.get(Org, body.org_id).client_id == client_id else None
+        return _summary(body.kind, paths, _fmt(ctx, client_id, body), ctx, org_id)
     except EcoError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -298,9 +344,13 @@ def create_sales(client_id: int, body: SalesIn, ctx: Ctx = Depends(current_ctx))
     paths = _uploads(ctx, client_id, body.upload_ids)
     try:
         fmt = es.get_format(ctx.db, client_id, "sales", body.format_key)
-        eco.read_sales(paths, fmt)  # refuse now, not in the background, if the mapping doesn't read the file
+        docs, _ = eco.read_sales(paths, fmt)  # refuse now, not in the background, if the mapping doesn't read the file
     except EcoError as e:
         raise HTTPException(400, str(e)) from e
+    sellers = seller_check(ctx, o.id, docs)
+    if sellers and all(v["problem"] for v in sellers.values()):
+        # nothing in the report was sold under this org's registrations: it is not this company's report
+        raise HTTPException(400, next(iter(sellers.values()))["problem"])
     mp = (body.marketplace or fmt.get("marketplace") or "Marketplace").strip()[:30]
     job = _new_job(ctx, client_id)
     names = [ctx.db.get(Upload, i).filename for i in body.upload_ids]

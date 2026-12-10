@@ -70,7 +70,7 @@ export function EcoUpload({ kind, onReady }: { kind: Kind; onReady: (x: { upload
     if (!k) return
     setMp(ins.formats.find((f) => f.key === k)?.marketplace ?? mp)
     try {
-      setSummary(await api(`/api/clients/${client.id}/eco/preview`, { body: { kind, upload_ids: ins.upload_ids, format_key: k } }))
+      setSummary(await api(`/api/clients/${client.id}/eco/preview`, { body: { kind, upload_ids: ins.upload_ids, format_key: k, org_id: org?.id } }))
       setErr('')
     } catch (e: any) {
       setErr(e.message)
@@ -111,12 +111,17 @@ export function EcoUpload({ kind, onReady }: { kind: Kind; onReady: (x: { upload
       {err && <p className="text-sm text-danger">{err}</p>}
       {ins && key && summary && (
         <div className="flex justify-end">
-          <Button disabled={!mp.trim()} onClick={() => onReady({ upload_ids: ins.upload_ids, format_key: key, marketplace: mp.trim(), summary })}>
+          <Button disabled={!mp.trim() || foreignOnly(summary)} onClick={() => onReady({ upload_ids: ins.upload_ids, format_key: key, marketplace: mp.trim(), summary })}>
             {kind === 'sales' ? `Create the sales batch (${summary.invoices} invoices, ${summary.credit_notes} credit notes)` : `Read ${summary.payouts} payouts`}</Button>
         </div>
       )}
     </div>
   )
+}
+
+const foreignOnly = (s: Record<string, any>) => {
+  const v = Object.values(s.sellers ?? {}) as { problem: string | null }[]
+  return v.length > 0 && v.every((x) => x.problem)
 }
 
 function Summary({ kind, s }: { kind: Kind; s: Record<string, any> }) {
@@ -131,6 +136,14 @@ function Summary({ kind, s }: { kind: Kind; s: Record<string, any> }) {
           {cell('Warnings', s.warnings)}
         </div>
       ) : null}
+      {kind === 'sales' && Object.entries(s.sellers ?? {}).some(([, v]: any) => v.problem) && (
+        <div className="space-y-1 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+          {Object.entries(s.sellers).filter(([, v]: any) => v.problem).map(([g, v]: any) => (
+            <div key={g}><span className="font-mono">{g}</span> · {v.documents} document{v.documents === 1 ? '' : 's'}: {v.problem}</div>))}
+          <div className="text-muted-foreground">{foreignOnly(s) ? 'Nothing in this report was sold under this company\'s GSTIN, so no batch can be made from it.'
+            : 'These documents are read but held back: they can\'t be approved or posted until the GSTIN is sorted out.'}</div>
+        </div>
+      )}
       {kind === 'sales' && Object.keys(s.info?.unknown_types ?? {}).length > 0 && (
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -161,7 +174,7 @@ function Summary({ kind, s }: { kind: Kind; s: Record<string, any> }) {
 
 // ---- map a report's columns once; kept for the client -------------------------------------------------
 function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspect; marketplace: string; onSaved: (key: string, summary: Record<string, any>) => void }) {
-  const { client } = useAuth()
+  const { client, org } = useAuth()
   const [t, setT] = useState(0)
   const table = ins.tables![t]
   const [map, setMap] = useState<Record<string, string>>({})
@@ -195,7 +208,7 @@ function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspe
   }, [map, typeCol, cnValues, saleValues, skipValues, t]) // eslint-disable-line react-hooks/exhaustive-deps
   async function tryIt() {
     try {
-      setSummary(await api(`/api/clients/${client!.id}/eco/preview`, { body: { kind, upload_ids: ins.upload_ids, config } }))
+      setSummary(await api(`/api/clients/${client!.id}/eco/preview`, { body: { kind, upload_ids: ins.upload_ids, config, org_id: org?.id } }))
       setErr('')
     } catch (e: any) {
       setErr(e.message)
@@ -321,6 +334,7 @@ export function MarketplaceSettingsPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-4">
       <div><h1 className="text-xl font-semibold">Marketplace settings</h1><p className="text-sm text-muted-foreground">{org.name}</p></div>
+      <GstRegistrations gstins={f.gstins ?? []} main={data.company_gstin} onChange={(g) => setF({ ...f, gstins: g })} />
       <Card>
         <CardHeader><CardTitle>Who B2C sales are billed to</CardTitle></CardHeader>
         <CardContent className="space-y-2 text-sm">
@@ -523,5 +537,31 @@ export function SettlementReviewPage() {
           intro={`Each approved payout is posted as: a customer payment into ${s.bank_name ?? 'the bank'} applied to its invoices; its credit notes applied to the invoices they reduce; a journal moving TCS and TDS to their receivable accounts; and a vendor payment of ${s.marketplace}'s charges from the same bank, set against its open bills. Post the invoices and credit notes from the sales batch first.`} />
       )}
     </div>
+  )
+}
+
+function GstRegistrations({ gstins, main, onChange }: { gstins: string[]; main: string | null; onChange: (g: string[]) => void }) {
+  const [add, setAdd] = useState('')
+  const g = add.trim().toUpperCase()
+  const bad = g && (g.length !== 15 || (main && g.slice(2, 12) !== main.slice(2, 12)))
+  return (
+    <Card>
+      <CardHeader><CardTitle>GST registrations this Zoho org books</CardTitle></CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        <p className="text-xs text-muted-foreground">Each marketplace document is checked against these: one sold under any other GSTIN is shown as an error and can't be approved or posted. A company has one registration per state it sells from (for example a warehouse state); add the ones this Zoho org books. A registration kept in a separate Zoho org belongs in that org's settings.</p>
+        <div className="flex flex-wrap gap-2">
+          {main ? <Badge tone="info"><span className="font-mono">{main}</span>&nbsp;· company GSTIN</Badge> : <span className="text-xs text-danger">The company's GSTIN isn't set: set it in Admin first.</span>}
+          {gstins.map((x) => <Badge key={x} tone="neutral"><span className="font-mono">{x}</span>
+            <button className="ml-1 cursor-pointer hover:text-danger" aria-label={`Remove ${x}`} onClick={() => onChange(gstins.filter((y) => y !== x))}>×</button></Badge>)}
+        </div>
+        {main && <div className="flex items-end gap-2">
+          <div className="max-w-xs flex-1"><Label hint="same PAN as the company">Add a registration</Label>
+            <Input className="font-mono" value={add} placeholder={`27${main.slice(2, 12)}1Z…`} onChange={(e) => setAdd(e.target.value)} aria-label="GSTIN to add" /></div>
+          <Button variant="outline" size="sm" disabled={!g || !!bad || gstins.includes(g) || g === main} onClick={() => { onChange([...gstins, g]); setAdd('') }}>Add</Button>
+        </div>}
+        {bad && <p className="text-xs text-danger">{g.length !== 15 ? 'A GSTIN has 15 characters.' : `This GSTIN's PAN isn't the company's (${main!.slice(2, 12)}): it is another business.`}</p>}
+        <p className="text-xs text-muted-foreground">Save at the bottom of the page.</p>
+      </CardContent>
+    </Card>
   )
 }

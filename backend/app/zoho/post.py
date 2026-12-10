@@ -270,6 +270,21 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
 
 
 # ---- sales invoices ----------------------------------------------------------------------
+def _seller_problem(db: Session, inv) -> str | None:
+    from app.sales.eco_service import seller_problem
+
+    return seller_problem(db, inv)
+
+
+def _other_registration(db: Session, inv) -> str | None:
+    """The seller GSTIN, when it is one of the org's extra registrations rather than the company's own GSTIN."""
+    from app.models import Client
+
+    sg = ((inv.extracted or {}).get("seller_gstin") or "").strip().upper()
+    c = db.get(Client, inv.client_id)
+    return sg if sg and c and c.gstin and sg != c.gstin.strip().upper() else None
+
+
 def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
     """Approved sales invoices -> Zoho invoices, keeping our own invoice numbers. No files are attached."""
     from app.models import Customer
@@ -292,6 +307,11 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
             it.problem = "Approve it first"
         elif doc == "debit_note":
             it.problem = "Debit notes aren't posted from here; enter it in Zoho"
+        elif inv.source == "eco" and (sp := _seller_problem(db, inv)):
+            it.problem = sp
+        elif inv.source == "eco" and _other_registration(db, inv):
+            it.problem = (f"Sold under GSTIN {_other_registration(db, inv)}, not the company's main GSTIN. Posting under a second "
+                          "registration of one Zoho org isn't done from here yet: enter it in Zoho, picking that GSTIN")
         elif not c or not c.external_contact_id:
             it.problem = "The customer has no Zoho id; run Sync from Zoho"
         elif not acc or not acc.external_account_id:

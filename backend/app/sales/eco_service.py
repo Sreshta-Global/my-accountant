@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from app.bills.extract import money
 from app.bills.service import norm_no
 from app.core.storage import storage
-from app.models import (Customer, DepositAccount, EcoPayout, EcoSettings, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice,
+from app.models import (Client, Customer, DepositAccount, EcoPayout, EcoSettings, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice,
                         SourceProfile, Upload, Vendor, ZohoPost)
 from app.sales import eco
 from app.sales.eco import r2
@@ -55,6 +55,7 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("tcs_account_id", None)
     cfg.setdefault("tds_account_id", None)
     cfg.setdefault("apply_bills", True)
+    cfg.setdefault("gstins", [])  # more GST registrations this Zoho org books, besides the company's GSTIN
     cfg["configured"] = row is not None
     return cfg
 
@@ -64,10 +65,46 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
     if row is None:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
-    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "apply_bills")}
+    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "apply_bills", "gstins")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
+
+
+# ---- the company's own GST registrations ----------------------------------------------------------
+def registrations(db: Session, org_id: int) -> list[str]:
+    """The GSTINs this Zoho org books sales under: the company's GSTIN, and any more set in Marketplace settings
+    (a company has one registration per state it sells from, e.g. Amazon / Flipkart warehouses)."""
+    org = db.get(Org, org_id)
+    c = db.get(Client, org.client_id) if org else None
+    out = [c.gstin.strip().upper()] if c and c.gstin and len(c.gstin.strip()) == 15 else []
+    for g in settings(db, org_id).get("gstins") or []:
+        if g not in out:
+            out.append(g)
+    return out
+
+
+def seller_problem(db: Session, inv: SalesInvoice) -> str | None:
+    """Why a marketplace document can't be raised in this org: the report says it was sold under a GSTIN that isn't
+    one of the org's registrations. None when it is, or when the report gives no seller GSTIN."""
+    sg = ((inv.extracted or {}).get("seller_gstin") or "").strip().upper()
+    if not sg:
+        return None
+    mine = registrations(db, inv.org_id)
+    if sg in mine:
+        return None
+    if not mine:
+        return (f"The report says this was sold under GSTIN {sg}, but the company's GSTIN isn't set: set it in Admin "
+                "(and any other registrations in Sales › Marketplace settings) before raising it")
+    others = [o for o in db.scalars(select(Org).where(Org.client_id == inv.client_id, Org.id != inv.org_id))
+              if sg in registrations(db, o.id)]
+    if others:
+        return f"Sold under GSTIN {sg}, which {others[0].name} books, not this Zoho org: upload the report there"
+    if any(sg[2:12] == g[2:12] for g in mine):
+        return (f"Sold under GSTIN {sg}, the company's registration in state {sg[:2]}, which isn't set up for this Zoho org. "
+                "If this org books that registration too, add it in Sales › Marketplace settings › GST registrations")
+    return (f"Sold under GSTIN {sg}, which isn't this company's ({', '.join(mine)}): this report is probably another "
+            "seller's or another company's. It can't be raised here")
 
 
 def b2c_name(cfg: dict, marketplace: str) -> str:
@@ -135,6 +172,8 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
         db.add(inv)
         db.flush()
         mine = own_state(db, inv)
+        if d.seller_gstin:  # the state of the registration it was sold under (a warehouse in another state)
+            mine = d.seller_gstin[:2]
         if d.igst:
             inv.inter_state = True
         elif d.cgst:
@@ -147,7 +186,7 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
             inv.adjustment = diff
         inv.kind = kind_of(inv)
         inv.extracted = {"source": "eco", "marketplace": mp, "sheet": d.sheet, "order_ids": d.order_ids[:50], "item_ids": d.item_ids[:50],
-                         "hsn": d.hsn[:10], "tcs": str(d.tcs), "tds": str(d.tds), "eco_gstin": d.eco_gstin, "rows": d.rows,
+                         "hsn": d.hsn[:10], "tcs": str(d.tcs), "tds": str(d.tds), "eco_gstin": d.eco_gstin, "seller_gstin": d.seller_gstin, "rows": d.rows,
                          "taxable": str(d.taxable), "tax": str(d.tax), "buyer": d.customer_name if d.buyer_gstin else None}
         if d.doc_type == "debit_note":
             inv.status = "skipped"

@@ -21,7 +21,7 @@ DOC_COLUMNS = [
     ("Invoice Number", "INV-001", 16), ("Invoice Date", "01-04-2026", 13), ("Customer Name", "Ravi Traders", 24),
     ("Customer GSTIN", "", 18), ("Ship-to State", "Karnataka", 16), ("Order ID", "", 16), ("HSN", "33051090", 11),
     ("Quantity", 1, 9), ("Taxable Value", 1000, 13), ("GST Rate %", 18, 10), ("IGST", 0, 10), ("CGST", 90, 10), ("SGST", 90, 10),
-    ("Cess", 0, 8), ("Invoice Value", 1180, 13), ("TCS", 0, 9), ("TDS", 0, 9),
+    ("Cess", 0, 8), ("Invoice Value", 1180, 13), ("TCS", 0, 9), ("TDS", 0, 9), ("Seller GSTIN", "", 18),
 ]
 CN_COLUMNS = [("Credit Note Number", "CN-001", 18), ("Credit Note Date", "05-04-2026", 15), ("Original Invoice Number", "INV-001", 20)] + \
     [c for c in DOC_COLUMNS if c[0] not in ("Invoice Number", "Invoice Date")]
@@ -40,6 +40,7 @@ NOTES = [
     "   Amount Received in Bank: what reached the bank for that row. Whatever the channel kept (commission, fees)",
     "   is worked out as Settled - TCS - TDS - Received, and recorded as a payment to the channel from the same bank.",
     "Dates as DD-MM-YYYY. Amounts in rupees, without commas. Ship-to State as a name (Karnataka) or code (29).",
+    "Seller GSTIN: your own GSTIN the sale was made under; needed only when the company has more than one registration.",
     "Leave Customer Name blank for marketplace / B2C sales: the B2C customer set in Sales › Marketplaces is used.",
 ]
 
@@ -83,7 +84,8 @@ def build_template() -> bytes:
 
 _DOC_FIELDS = {"customer_name": "Customer Name", "buyer_gstin": "Customer GSTIN", "state": "Ship-to State", "order_id": "Order ID",
                "hsn": "HSN", "qty": "Quantity", "taxable": "Taxable Value", "rate": "GST Rate %", "igst": "IGST", "cgst": "CGST",
-               "sgst": "SGST", "cess": "Cess", "total": "Invoice Value", "tcs": "TCS", "tds": "TDS"}
+               "sgst": "SGST", "cess": "Cess", "total": "Invoice Value", "tcs": "TCS", "tds": "TDS",
+               "seller_gstin": "Seller GSTIN"}
 
 TEMPLATE_SALES = {
     "marketplace": "Direct", "name": "Sales upload template", "own_customers": True,

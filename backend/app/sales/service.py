@@ -435,6 +435,11 @@ def gst_problems(db: Session, inv: SalesInvoice) -> list[str]:
 
 def problems(db: Session, inv: SalesInvoice) -> list[str]:
     out = []
+    if inv.source == "eco":
+        from app.sales.eco_service import seller_problem
+
+        if sp := seller_problem(db, inv):
+            out.append(sp)
     c = db.get(Customer, inv.customer_id) if inv.customer_id else None
     if not c or c.org_id != inv.org_id or not c.is_active:
         out.append("Pick the customer from this org's customer list (or create it in Zoho)")

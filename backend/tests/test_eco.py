@@ -233,3 +233,37 @@ def test_payout_plan():
         # the bank moves by what reached it: receipt (net of TDS withheld) - charges
         assert Decimal("1180") - Decimal("6") - Decimal("100") == p.bank
         db.rollback()
+
+
+def test_seller_gstin_must_be_the_companys():
+    """A report sold under another GSTIN is refused; another registration of the same company can be added."""
+    c = TestClient(app)
+    h = {"Authorization": "Bearer " + c.post("/api/auth/login", json={"email": "admin@sreshta.local", "password": PW}).json()["token"]}
+    cid = c.post("/api/admin/clients", headers=h, json={"name": "Gst Check Traders", "gstin": "29AAKFG8888L1ZI"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=h, json={"name": "Gst Check (Zoho Books)"}).json()["id"]
+    x = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    row = {"Invoice Date": "01-04-2026", "Ship-to State": "Karnataka", "Taxable Value": 1000, "GST Rate %": 18, "CGST": 90, "SGST": 90,
+           "Invoice Value": 1180}
+    other = template_xlsx([{**row, "Invoice Number": "G-1", "Seller GSTIN": "29AAAAA1111A1Z5"}])
+    ins = c.post(f"/api/clients/{cid}/eco/inspect", headers=h, data={"org_id": str(oid), "kind": "sales"},
+                 files=[("files", ("s.xlsx", other, x))]).json()
+    assert "isn't this company's" in ins["summary"]["sellers"]["29AAAAA1111A1Z5"]["problem"], ins
+    r = c.post(f"/api/clients/{cid}/eco/sales-batches", headers=h, json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_sales"})
+    assert r.status_code == 400 and "isn't this company's" in r.json()["detail"]
+    # the company's own registration in Maharashtra: refused until added, then fine
+    mh = "27AAKFG8888L1ZE"
+    mixed = template_xlsx([{**row, "Invoice Number": "G-2", "Seller GSTIN": "29AAKFG8888L1ZI"},
+                           {**row, "Invoice Number": "G-3", "Seller GSTIN": mh, "Ship-to State": "Maharashtra", "CGST": 0, "SGST": 0}])
+    ins = c.post(f"/api/clients/{cid}/eco/inspect", headers=h, data={"org_id": str(oid), "kind": "sales"},
+                 files=[("files", ("m.xlsx", mixed, x))]).json()
+    assert ins["summary"]["sellers"]["29AAKFG8888L1ZI"]["problem"] is None
+    assert "state 27" in ins["summary"]["sellers"][mh]["problem"]
+    b = _wait(c, h, c.post(f"/api/clients/{cid}/eco/sales-batches", headers=h,
+                           json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_sales"}).json()["id"])
+    by = {i["invoice_no"]: i for i in c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()["invoices"]}
+    assert any("state 27" in p for p in by["G-3"]["problems"]) and not any("GSTIN" in p for p in by["G-2"]["problems"])
+    assert by["G-3"]["inter_state"] is False  # Maharashtra to Maharashtra, from the Maharashtra registration
+    assert c.put(f"/api/orgs/{oid}/eco-settings", headers=h, json={"gstins": ["29AAAAA1111A1Z5"]}).status_code == 400
+    assert c.put(f"/api/orgs/{oid}/eco-settings", headers=h, json={"gstins": [mh]}).status_code == 200
+    by = {i["invoice_no"]: i for i in c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()["invoices"]}
+    assert not any("GSTIN" in p for p in by["G-3"]["problems"])
