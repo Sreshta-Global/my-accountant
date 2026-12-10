@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, FileSpreadsheet, Settings2, Trash2, UploadCloud } from 'lucide-react'
+import { AlertTriangle, Download, FileSpreadsheet, Settings2, Trash2, UploadCloud } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -130,7 +130,16 @@ function Summary({ kind, s }: { kind: Kind; s: Record<string, any> }) {
           {cell('TCS · TDS', `${money(s.tcs)} · ${money(s.tds)}`)}
           {cell('Warnings', s.warnings)}
         </div>
-      ) : (
+      ) : null}
+      {kind === 'sales' && Object.keys(s.info?.unknown_types ?? {}).length > 0 && (
+        <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <div>Rows of a type the app doesn't know were left out: {Object.entries(s.info.unknown_types).map(([w, n]) => `${w} (${n})`).join(', ')}.
+            Use Map columns to say whether each is a sale, a credit note or not booked.</div>
+        </div>
+      )}
+      {kind === 'sales' ? null : (
+
         <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
           {cell('Payouts', `${s.payouts}${s.with_problems ? ` (${s.with_problems} to check)` : ''}`)}
           {cell('Reached the bank', money(s.bank))}
@@ -158,6 +167,8 @@ function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspe
   const [map, setMap] = useState<Record<string, string>>({})
   const [typeCol, setTypeCol] = useState('')
   const [cnValues, setCnValues] = useState('')
+  const [saleValues, setSaleValues] = useState('')
+  const [skipValues, setSkipValues] = useState('')
   const [name, setName] = useState('')
   const [summary, setSummary] = useState<Record<string, any> | null>(null)
   const [err, setErr] = useState('')
@@ -176,11 +187,12 @@ function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspe
     if ((ins.tables?.length ?? 0) > 1) part.sheet = table.sheet
     if (kind === 'sales') {
       part.doc_type = typeCol
-        ? { column: typeCol, default: 'invoice', map: Object.fromEntries(cnValues.split(',').map((v) => v.trim()).filter(Boolean).map((v) => [v, 'credit_note'])) }
+        ? { column: typeCol, map: Object.fromEntries(([[saleValues, 'invoice'], [cnValues, 'credit_note'], [skipValues, 'skip']] as const)
+          .flatMap(([vals, kind]) => vals.split(',').map((v) => v.trim()).filter(Boolean).map((v) => [v, kind]))) }
         : { fixed: 'invoice' }
     } else part.need = ['payout_ref']
     return { parts: [part] }
-  }, [map, typeCol, cnValues, t]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [map, typeCol, cnValues, saleValues, skipValues, t]) // eslint-disable-line react-hooks/exhaustive-deps
   async function tryIt() {
     try {
       setSummary(await api(`/api/clients/${client!.id}/eco/preview`, { body: { kind, upload_ids: ins.upload_ids, config } }))
@@ -228,8 +240,13 @@ function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspe
                 <option value="">Every row is an invoice</option>
                 {table.columns.map((c) => <option key={c} value={c}>{c}</option>)}
               </Select></div>
+            {typeCol && <div><Label hint="Comma separated, e.g. Sale, Shipment">Values that mean a sale (invoice)</Label>
+              <Input className="h-8 text-xs" value={saleValues} onChange={(e) => setSaleValues(e.target.value)} aria-label="Sale values" /></div>}
             {typeCol && <div><Label hint="Comma separated, e.g. Return, Refund">Values that mean a credit note</Label>
               <Input className="h-8 text-xs" value={cnValues} onChange={(e) => setCnValues(e.target.value)} aria-label="Credit note values" /></div>}
+            {typeCol && <div><Label hint="Comma separated, e.g. Cancel, FreeReplacement">Values not to book</Label>
+              <Input className="h-8 text-xs" value={skipValues} onChange={(e) => setSkipValues(e.target.value)} aria-label="Values not booked" /></div>}
+            {typeCol && <p className="text-xs text-muted-foreground sm:col-span-2">Rows with any other value are left out and listed, never guessed.</p>}
           </div>
         )}
         <div className="flex flex-wrap items-end gap-2">

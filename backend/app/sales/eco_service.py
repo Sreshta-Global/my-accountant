@@ -9,7 +9,8 @@ A sale with a buyer GSTIN (Amazon Business, Flipkart's Business GST Number) is B
 Each payout is posted as (all against the bank account picked for the settlement):
   1. customer payment(s): the sale value less refunds, applied to the payout's invoices
   2. the refunds' credit notes applied to what is still open on those invoices
-  3. one journal: TCS receivable and TDS receivable debited, the bank credited
+  3. one journal: TCS receivable debited, the bank credited (TDS 194-O is the tax deducted on the receipt; only TDS on
+     orders with no invoice in Zoho goes to TDS receivable here)
   4. a vendor payment to the marketplace for its charges, applied to its open bills (its fee invoices), or left open
 so the bank in Zoho moves by exactly the amount that reached the bank.
 """
@@ -31,6 +32,7 @@ from app.core.storage import storage
 from app.models import (Customer, DepositAccount, EcoPayout, EcoSettings, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice,
                         SourceProfile, Upload, Vendor, ZohoPost)
 from app.sales import eco
+from app.sales.eco import r2
 from app.sales.eco_formats import MARKETPLACES, SALES_FORMATS, SETTLEMENT_FORMATS, preset
 from app.sales.eco_read import EcoError
 from app.sales.service import TOLERANCE, computed, in_zoho_check, kind_of, mark_duplicates, own_state, stats, suggest_all
@@ -332,11 +334,13 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             blocked = "Approve the payout first"
         # 1. receipts, per Zoho customer, applied to the payout's invoices
         apply: dict[str, list] = defaultdict(list)  # customer_id -> [(number, invoice_id, amount)]
+        withheld: dict[str, Decimal] = defaultdict(lambda: ZERO)  # invoice_id -> TDS 194-O shown on the payment as tax deducted
         unapplied = ZERO
         for o in p.orders or []:
             v = sold(o)
             if v <= 0:
                 continue
+            tds_o = Decimal(o.get("tds") or 0) if Decimal(o.get("tds") or 0) > 0 else ZERO
             left = v
             for inv in docs_for(o, by_order, by_no, "invoice"):
                 k = norm_no(inv.invoice_no)
@@ -345,10 +349,12 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                     continue
                 a = min(left, balances[k])
                 apply[z["customer_id"]].append((z["number"], z["invoice_id"], a))
+                withheld[z["invoice_id"]] += r2(tds_o * a / v)
                 balances[k] -= a
                 left -= a
             unapplied += left
         receipts = p.sales - p.refunds
+        tds_on_payments = ZERO
         main = cust.external_contact_id if cust and cust.external_contact_id else None
         others = {c: sum((a for _, _, a in xs), ZERO) for c, xs in apply.items() if c != main}
         main_amount = receipts - sum(others.values(), ZERO)
@@ -361,19 +367,27 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             elif not it.problem and amt <= 0:
                 it.problem = "The refunds in this payout are more than its sales: record it by hand"
             if not it.problem:
-                left, alloc = amt, []
+                left, alloc, tds_here = amt, [], ZERO
                 for number, iid, a in apply.get(c, []):
                     x = min(a, left)
                     if x > 0:
-                        alloc.append({"invoice_id": iid, "amount_applied": zp._f(x)})
+                        w = min(withheld.get(iid, ZERO), x) if x == a else r2(withheld.get(iid, ZERO) * x / a)
+                        line = {"invoice_id": iid, "amount_applied": zp._f(x)}
+                        if w > 0:
+                            line["tax_amount_withheld"] = zp._f(w)
+                            tds_here += w
+                        alloc.append(line)
                         left -= x
                     if x < a:  # what the payment couldn't cover stays open for the credit notes
                         balances[norm_no(number)] += a - x
+                tds_on_payments += tds_here
+                # the bank gets the gross less the TDS withheld on these invoices (the agreed rule: TDS in the payment's tax deducted)
+                it.amount = amt - tds_here
                 it.path = "/customerpayments"
-                it.body = {"customer_id": c, "payment_mode": "Bank Transfer", "amount": zp._f(amt), "date": when, "reference_number": ref,
-                           "description": f"{s.marketplace} payout {p.ref}"[:500], "account_id": bank.external_account_id,
-                           "invoices": alloc}
-                it.extra = {**it.extra, "applied": len(alloc), "advance": str(max(left, ZERO))}
+                it.body = {"customer_id": c, "payment_mode": "Bank Transfer", "amount": zp._f(amt - tds_here), "date": when,
+                           "reference_number": ref, "description": f"{s.marketplace} payout {p.ref}"[:500],
+                           "account_id": bank.external_account_id, "invoices": alloc}
+                it.extra = {**it.extra, "applied": len(alloc), "advance": str(max(left, ZERO)), "tds_withheld": str(tds_here)}
             out.append(it)
         # 2. refunds: apply each credit note to what is open on its invoice, then on the payout's other invoices
         open_here = [(n, iid, c) for c, xs in apply.items() for n, iid, _ in xs]
@@ -406,19 +420,20 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.problem = blocked
                 it.path, it.body = f"/creditnotes/{zc['creditnote_id']}/invoices", {"invoices": alloc}
                 out.append(it)
-        # 3. TCS and TDS
-        if p.tcs or p.tds:
-            it = item(p, "journal", f"TCS {money(p.tcs)} + TDS {money(p.tds)} to receivable", p.tcs + p.tds)
+        # 3. TCS, and any TDS not already withheld on a payment (orders with no invoice in Zoho)
+        tds_left = p.tds - tds_on_payments
+        if p.tcs or tds_left:
+            it = item(p, "journal", f"TCS {money(p.tcs)}" + (f" + TDS {money(tds_left)}" if tds_left else "") + " to receivable", p.tcs + tds_left)
             it.problem = blocked
-            if not it.problem and not (tcs_acc and tcs_acc.external_account_id and tds_acc and tds_acc.external_account_id):
+            if not it.problem and not (tcs_acc and tcs_acc.external_account_id and (not tds_left or (tds_acc and tds_acc.external_account_id))):
                 it.problem = "Pick the TCS and TDS receivable accounts in Sales › Marketplaces (and Sync from Zoho)"
             if not it.problem:
                 lines = []
-                for acc, amt, what in ((tcs_acc, p.tcs, "TCS"), (tds_acc, p.tds, "TDS u/s 194-O")):
+                for acc, amt, what in ((tcs_acc, p.tcs, "TCS"), (tds_acc, tds_left, "TDS u/s 194-O on orders without an invoice")):
                     if amt:
                         lines.append({"account_id": acc.external_account_id, "debit_or_credit": "debit" if amt > 0 else "credit",
                                       "amount": zp._f(abs(amt)), "description": f"{what} deducted by {s.marketplace}, payout {p.ref}"[:500]})
-                tot = p.tcs + p.tds
+                tot = p.tcs + tds_left
                 if tot:
                     lines.append({"account_id": bank.external_account_id, "debit_or_credit": "credit" if tot > 0 else "debit",
                                   "amount": zp._f(abs(tot)), "description": f"{s.marketplace} payout {p.ref}"[:500]})

@@ -300,9 +300,11 @@ def rows_of(table: Table, part: dict, index: int) -> list[Row]:
             return r[c] if c < len(r) else None
 
         kind = dt.get("fixed") or "invoice"
+        raw_type = None
         if dt_col is not None:
-            raw = hkey(clean(get(dt_col)) or "")
-            kind = dt_map.get(raw, dt.get("default", "invoice"))
+            raw_type = clean(get(dt_col)) or ""
+            # a type nobody has named yet is never guessed: it is left out and reported (see build_docs)
+            kind = dt_map.get(hkey(raw_type), dt.get("default", "unknown"))
         if kind == "skip":
             continue
         use = {**cols, **{f: c for f, c in cn_cols.items() if c}} if kind == "credit_note" and cn_cols else cols
@@ -318,6 +320,8 @@ def rows_of(table: Table, part: dict, index: int) -> list[Row]:
             continue  # e.g. a settlement row with no payout in this part (Myntra's prepaid half of a COD order)
         if clean(get(0)) and str(clean(get(0))).lower().startswith(("total", "grand total")) and not vals.get("doc_no"):
             continue
+        if kind == "unknown":
+            vals["_type"] = str(raw_type or "(blank)")
         out.append(Row(index, table.title, table.header_row + 1 + k, vals, kind))
     return out
 

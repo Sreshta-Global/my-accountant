@@ -152,6 +152,13 @@ function InvoiceList({ invs, sel, onSel, data }: { invs: SalesInvoiceT[]; sel: n
 
 function SourceNote({ stats, source }: { stats: Record<string, any>; source: string }) {
   const [open, setOpen] = useState<string | null>(null)
+  const unknown = Object.entries(stats.read?.unknown_types ?? {})
+  if (source === 'eco' && unknown.length) return (
+    <div className="space-y-1 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+      <div>Left out, row type not known yet: {unknown.map(([w, n]) => `${w} (${n})`).join(', ')}. Map them under Sales › Marketplaces and read the report again.</div>
+      {stats.zoho_check && <div className="text-muted-foreground">{stats.zoho_check}{stats.in_zoho ? `: ${stats.in_zoho} already there, set aside.` : '.'}</div>}
+    </div>
+  )
   if (source !== 'gstr1') return stats.zoho_check ? <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">{stats.zoho_check}{stats.in_zoho ? `: ${stats.in_zoho} already there, set aside under Approved / skipped.` : '.'}</div> : null
   const groups: [string, string, any[], number][] = [
     ['b2cs', 'B2CS summaries (rate and state, not invoices)', stats.b2cs ?? [], stats.b2cs_count ?? 0],

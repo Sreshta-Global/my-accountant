@@ -106,6 +106,10 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
     for r in rows:
         v = r.values
         kind = r.doc_type
+        if kind == "unknown":
+            t = info.setdefault("unknown_types", {})
+            t[v.get("_type") or "(blank)"] = t.get(v.get("_type") or "(blank)", 0) + 1
+            continue
         no, orig = _split_no(v.get("doc_no"), kind)
         orig = v.get("original_no") or orig
         if kind in ("credit_note", "cancel") and orig and (not no or no == orig) and kind == "credit_note":

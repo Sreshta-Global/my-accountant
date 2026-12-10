@@ -31,6 +31,8 @@ def mtr_csv() -> bytes:
          0, 0, 0, 0, "", ""],
         ["29AAKFP5555L1ZI", "IN-102", "09-04-2026 10:00:00", "Refund", "403-2", "S2", 1, "9207", "MAHARASHTRA", -590, -500, -90,
          0, 0, 0.18, 0, 0, -90, -5, "CN-7", "09-04-2026"],
+        ["29AAKFP5555L1ZI", "IN-104", "10-04-2026 10:00:00", "Liquidations", "403-4", "S4", 1, "9207", "KARNATAKA", 118, 100, 18,
+         0.09, 0.09, 0, 9, 9, 0, 0, "", ""],
     ]
     return ("\n".join(",".join(f'"{x}"' for x in r) for r in [MTR_HEAD] + rows)).encode()
 
@@ -46,6 +48,8 @@ def test_amazon_mtr(tmp_path):
     assert a.doc_type == "invoice" and a.date == date(2026, 4, 1) and a.state == "29" and a.lines == {"18": Decimal("1000")}
     assert b.total == Decimal("590") and b.igst and b.tcs == Decimal("5") and b.order_ids == ["403-2"]
     assert cn.doc_type == "credit_note" and cn.original_no == "IN-102" and cn.total == Decimal("590") and cn.tcs == Decimal("5")
+    # a row type nobody has named is left out and reported, never guessed
+    assert info["unknown_types"] == {"Liquidations": 1}
 
 
 def test_missing_columns_named(tmp_path):
@@ -203,7 +207,7 @@ def test_payout_plan():
         db.flush()
         p = EcoPayout(firm_id=f, org_id=o.id, settlement_id=s.id, ref="T-1", date=date(2026, 4, 15), bank=Decimal("1074"),
                       sales=Decimal("1770"), refunds=Decimal("590"), tcs=Decimal("0"), tds=Decimal("6"), charges=Decimal("100"),
-                      orders=[{"order_id": "O1", "value": "1180"}, {"order_id": "O2", "value": "590"}, {"order_id": "O2", "value": "-590"}],
+                      orders=[{"order_id": "O1", "value": "1180", "tds": "6"}, {"order_id": "O2", "value": "590"}, {"order_id": "O2", "value": "-590"}],
                       others=[], problems=[], status="approved")
         db.add(p)
         db.flush()
@@ -217,15 +221,15 @@ def test_payout_plan():
         got = {i.action.split(":")[0]: i for i in items}
         assert all(not i.problem for i in items), [(i.action, i.problem) for i in items]
         pay = got["payment"]
-        assert pay.path == "/customerpayments" and pay.body["amount"] == 1180.0 and pay.body["account_id"] == "B1"
-        assert pay.body["invoices"] == [{"invoice_id": "I1", "amount_applied": 1180.0}]
+        # TDS 194-O is the tax deducted on the receipt (the user's rule), so the bank gets 1180 - 6
+        assert pay.path == "/customerpayments" and pay.body["amount"] == 1174.0 and pay.body["account_id"] == "B1"
+        assert pay.body["invoices"] == [{"invoice_id": "I1", "amount_applied": 1180.0, "tax_amount_withheld": 6.0}]
         cn = got["cn"]
         assert cn.path == "/creditnotes/CN1/invoices" and cn.body == {"invoices": [{"invoice_id": "I2", "amount_applied": 590.0}]}
-        j = got["journal"]
-        assert [(x["account_id"], x["debit_or_credit"], x["amount"]) for x in j.body["line_items"]] == [("A2", "debit", 6.0), ("B1", "credit", 6.0)]
+        assert "journal" not in got  # no TCS here, and all TDS was withheld on the receipt
         vp = got["vendorpayment"]
         assert vp.body["vendor_id"] == "V1" and vp.body["paid_through_account_id"] == "B1" and vp.body["amount"] == 100.0
         assert vp.body["bills"] == [{"bill_id": "BL1", "amount_applied": 60.0}, {"bill_id": "BL2", "amount_applied": 40.0}]
-        # the bank moves by what reached it: receipt - TDS journal - charges
+        # the bank moves by what reached it: receipt (net of TDS withheld) - charges
         assert Decimal("1180") - Decimal("6") - Decimal("100") == p.bank
         db.rollback()
