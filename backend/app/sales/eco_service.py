@@ -687,12 +687,14 @@ def live_state(db: Session, z, s: EcoSettlement) -> Live:
     for r in _open_docs(z, "/invoices", "invoices", ["Status.Unpaid", "Status.PartiallyPaid", "Status.OverDue"]):
         if r.get("invoice_number"):
             inv[norm_no(r["invoice_number"])] = {"invoice_id": str(r["invoice_id"]), "customer_id": str(r.get("customer_id")),
-                                                 "balance": Decimal(str(r.get("balance") or 0)), "number": r["invoice_number"]}
+                                                 "balance": Decimal(str(r.get("balance") or 0)), "number": r["invoice_number"],
+                                                 "date": r.get("date")}
     cns = {}
     for r in z.get_all("/creditnotes", "creditnotes", filter_by="Status.Open"):
         if r.get("creditnote_number"):
             cns[norm_no(r["creditnote_number"])] = {"creditnote_id": str(r["creditnote_id"]), "customer_id": str(r.get("customer_id")),
-                                                    "balance": Decimal(str(r.get("balance") or r.get("total") or 0))}
+                                                    "balance": Decimal(str(r.get("balance") or r.get("total") or 0)),
+                                                    "date": r.get("date")}
     bills = []
     cfg = settings(db, s.org_id)
     vid = (cfg.get("vendors") or {}).get(s.marketplace)
@@ -718,6 +720,12 @@ def live_state(db: Session, z, s: EcoSettlement) -> Live:
             if r.get("invoice_number") and str(r.get("customer_id")) == str(cust.external_contact_id):
                 paid.add((norm_no(r["invoice_number"]), r.get("date")))
     return Live(inv, cns, bills, paid)
+
+
+def same_day(z: dict, inv: SalesInvoice) -> bool:
+    """A Zoho document and ours with the same number are the same only on the same date (marketplaces restart their
+    numbering each year). Without a date on either side, the number decides."""
+    return not (z.get("date") and inv.invoice_date) or z["date"] == inv.invoice_date.isoformat()
 
 
 def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live | None) -> list:
@@ -783,8 +791,8 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             for inv in docs_for(o, by_order, by_no, "invoice"):
                 k = norm_no(inv.invoice_no)
                 z = (live.invoices if live else {}).get(k)
-                if not z or balances.get(k, ZERO) <= 0 or left <= 0:
-                    continue
+                if not z or balances.get(k, ZERO) <= 0 or left <= 0 or not same_day(z, inv):
+                    continue  # another year's invoice with the same number is not this one
                 a = min(left, balances[k])
                 apply[(z["customer_id"], zp.sales_location(db, inv))].append((z["number"], z["invoice_id"], a))
                 withheld[z["invoice_id"]] += r2(tds_o * a / v)
@@ -865,12 +873,14 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             for cn in docs_for(o, by_order, by_no, "credit_note"):
                 k = norm_no(cn.invoice_no)
                 zc = (live.credits if live else {}).get(k)
-                if not zc or credits.get(k, ZERO) <= 0:
+                if not zc or credits.get(k, ZERO) <= 0 or not same_day(zc, cn):
                     continue
                 targets = []
                 if cn.ref_invoice_no and norm_no(cn.ref_invoice_no) in (live.invoices if live else {}):
                     zi = live.invoices[norm_no(cn.ref_invoice_no)]
-                    targets.append((zi["number"], zi["invoice_id"], zi["customer_id"]))
+                    orig = by_no.get(norm_no(cn.ref_invoice_no))
+                    if orig is None or same_day(zi, orig):
+                        targets.append((zi["number"], zi["invoice_id"], zi["customer_id"]))
                 targets += [t for t in open_here if t[0] != (targets[0][0] if targets else None)]
                 left, alloc = credits[k], []
                 for number, iid, c in targets:

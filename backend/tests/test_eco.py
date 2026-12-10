@@ -685,3 +685,14 @@ def test_fix_keys():
     assert _fix_key('Amazon reimbursed 9.00 ... pick an account in "Reimbursements credited back to", then Save')[0] == "reimburse_account_id"
     assert _fix_key('Flipkart gave back 14.52 ... pick an account in "Charges account for vendor credits", then Save')[0] == "fee_refund_account_id"
     assert _fix_key("Something else 12.50")[1] == "none"
+
+
+def test_open_invoice_of_another_year_is_not_this_one():
+    from types import SimpleNamespace as NS
+
+    from app.sales import eco_service as es
+
+    inv = NS(invoice_date=date(2026, 4, 17))
+    assert es.same_day({"date": "2026-04-17"}, inv)
+    assert not es.same_day({"date": "2024-04-18"}, inv)
+    assert es.same_day({}, inv)
