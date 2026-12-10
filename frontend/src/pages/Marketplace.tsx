@@ -518,7 +518,7 @@ export function SettlementReviewPage() {
         {[['Reached the bank', s.stats.bank], ['Sales', s.stats.sales], ['Refunds', s.stats.refunds], ['TCS', s.stats.tcs], ['TDS', s.stats.tds], ['Charges', s.stats.charges]].map(([k, v]) => (
           <div key={k} className="rounded-md border border-border px-3 py-2"><div className="text-xs text-muted-foreground">{k}</div><div className="font-medium tabular-nums">{money(v)}</div></div>))}
       </div>
-      <ToFix id={id} onFixed={refresh} canFix={can('sales:approve')} />
+      <ToFix id={id ?? ""} onFixed={refresh} canFix={can('sales:approve')} />
       {(s.stats.not_paid_out ?? []).length > 0 && <p className="text-xs text-muted-foreground">Not paid out in this file (they will be in a later one): {s.stats.not_paid_out.length} settlement group(s).</p>}
       <div className="flex items-center gap-2">
         <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
