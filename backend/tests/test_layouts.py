@@ -152,3 +152,15 @@ def test_razorpay_payments_export_reads_with_no_setup(c, admin, horizon):
     assert [(r.reference, r.date, r.payment_ref) for r in rows][0] == ("pay_T1", date(2026, 4, 1), "sessA")
     assert rows[0].counterparty == "buyer1@example.com" and rows[2].payment_ref is None and rows[2].description == "wallet"
     assert c.get("/api/reco-templates/razorpay", headers=admin).status_code == 200
+
+
+def test_razorpay_settlements_report_is_a_bank_credit_list():
+    import csv
+    from app.ingest.builtins import PROFILES
+    from app.ingest.parser import _parse_rows
+
+    text = ("id,amount,status,fees,tax,utr,created_at,additional_utr\n"
+            "setl_A1,6123.4,processed,0,0,AXISCN0000000001,02/04/2026 10:15:01,UTIBN00000000000000001\n"
+            "setl_A2,99,failed,0,0,AXISCN0000000002,03/04/2026 10:15:01,\n")
+    rows = _parse_rows(list(csv.reader(io.StringIO(text))), next(p for p in PROFILES if p["key"] == "razorpay_settlements")["config"])
+    assert [(r.date, r.amount, r.reference, r.description) for r in rows] == [(date(2026, 4, 2), Decimal("6123.40"), "AXISCN0000000001", "setl_A1")]

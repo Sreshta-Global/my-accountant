@@ -113,6 +113,26 @@ PROFILES: list[dict] = [
         },
     },
     {
+        "key": "razorpay_settlements",
+        "name": "Razorpay settlements report (setl_…, amount credited to the bank, UTR)",
+        "kind": "bank",
+        "config": {
+            # what reached the bank, by UTR: to tick against the bank statement or the transfers in Zoho. It has no
+            # payment-level detail, so it never clears invoices (the Razorpay payments export does that)
+            "columns": {
+                "date": ["created_at"],
+                "credit": ["amount"],
+                "reference": ["utr"],
+                "description": ["id"],
+                "payment_ref": ["additional_utr"],
+                "status": ["status"],
+            },
+            "include_if": [{"column": "status", "regex": "^processed$"}],
+            "dayfirst": True,
+            "skip_zero": True,
+        },
+    },
+    {
         "key": "zoho_bank_uncategorized",
         "name": "Zoho Books bank account statement (uncategorized lines)",
         "kind": "statement",
