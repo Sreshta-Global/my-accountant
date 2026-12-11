@@ -15,7 +15,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.audit import audit
 from app.core.config import get_settings
@@ -924,15 +924,17 @@ def _advance_plan(ctx: Ctx, s: EcoSettlement, z) -> tuple[list, dict]:
         for a in alloc:
             v = byid[a["invoice_id"]]
             p = rows[r["reference_number"]]
-            it = zp.Item(f"fifo:{r['payment_id']}:{v['invoice_id']}", "eco_payout", p.id,
-                         f"fifo:{str(r['payment_id'])[-12:]}:{v['invoice_id'][-12:]}",
+            # the plan is worked out from Zoho's balances now, so all of it is still to do; a pair applied before (part of an
+            # invoice) gets the next number, so the record of each application stays one of its own
+            base = f"fifo:{str(r['payment_id'])[-12:]}:{v['invoice_id'][-12:]}"
+            n = ctx.db.scalar(select(func.count()).select_from(ZohoPost).where(
+                ZohoPost.entity_type == "eco_payout", ZohoPost.entity_id == p.id, ZohoPost.status == "posted",
+                ZohoPost.action.like(base + "%")))
+            it = zp.Item(f"{base}:{n}", "eco_payout", p.id, base if not n else f"{base}:{n}",
                          f"Receipt {r.get('payment_number')} ({r.get('date')}) to invoice {v['number']} ({v.get('date')})",
                          Decimal(str(a["amount_applied"])))
             it.path = f"/invoices/{v['invoice_id']}/credits"
             it.body = {"invoice_payments": [{"payment_id": str(r["payment_id"]), "amount_applied": a["amount_applied"]}]}
-            prev = ctx.db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "eco_payout", ZohoPost.entity_id == p.id,
-                                                        ZohoPost.action == it.action, ZohoPost.status.in_(("posting", "posted"))))
-            it.done = {"status": prev.status, "zoho_id": prev.zoho_id} if prev else None
             it.extra = {"payment": r.get("payment_number"), "payment_date": r.get("date"), "invoice": v["number"],
                         "invoice_date": v.get("date")}
             out.append(it)
