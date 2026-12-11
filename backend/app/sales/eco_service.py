@@ -769,6 +769,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         it.extra = {"payout": p.ref, "date": p.date.isoformat() if p.date else None}
         return it
 
+    knocked: set = set()  # invoices this plan knocks off in full: a later part of the same order (Myntra pays in parts) is received
     for p in rows:
         ref, when = p.ref[:50], p.date.isoformat() if p.date else None
         blocked = None
@@ -796,6 +797,9 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         for o in p.orders or []:
             ds = docs_for(o, by_order, by_no, "invoice")
             direct = not ds and o.get("doc_no") and norm_no(o["doc_no"]) in paid_nos
+            keys = [norm_no(d.invoice_no) for d in ds if d.invoice_no] or ([norm_no(o["doc_no"])] if o.get("doc_no") else [])
+            if keys and all(k in knocked for k in keys):
+                direct = True
             if direct or ds and all((norm_no(d.invoice_no), d.invoice_date.isoformat() if d.invoice_date else None) in paid for d in ds):
                 got += sold(o) - refunded(o)
                 got_n.add(o.get("order_id") or o.get("doc_no"))
@@ -815,6 +819,8 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 full = not refunded_here[o.get("order_id") or o.get("doc_no")]  # a refund here: its credit note clears the rest
                 a = balances[k] if full else min(left, balances[k])
                 extra_full += max(a - left, ZERO)
+                if a == balances[k]:
+                    knocked.add(k)
                 apply[(z["customer_id"], zp.sales_location(db, inv))].append((z["number"], z["invoice_id"], a))
                 withheld[z["invoice_id"]] += r2(tds_o * a / v)
                 balances[k] -= a
@@ -825,6 +831,8 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 if z and z["customer_id"] == str(main) and balances.get(k, ZERO) > 0:
                     a = balances[k] if not refunded_here[o.get("order_id") or o.get("doc_no")] else min(left, balances[k])
                     extra_full += max(a - left, ZERO)
+                    if a == balances[k]:
+                        knocked.add(k)
                     apply[(z["customer_id"], z.get("location_id"))].append((z["number"], z["invoice_id"], a))
                     balances[k] -= a
                     left -= a

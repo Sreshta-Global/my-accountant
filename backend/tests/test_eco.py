@@ -733,3 +733,53 @@ def test_payout_order_matched_by_the_reports_invoice_number():
         assert got["payment"].body["amount"] == 620.0
         assert got["payment"].extra["advance"] == "0"
         db.rollback()
+
+
+def test_shifted_row_is_realigned(tmp_path):
+    """A row with an unheaded extra cell (Myntra's Seller ID) is read in the right columns, and one repeating a line
+    already there is not read twice."""
+    from app.sales.eco_read import read_format
+
+    f = tmp_path / "nod.csv"
+    f.write_text("Seller,Amount,Type,UTR,Ref\n"
+                 "ONE81,-75.52,debit,U1,R1\n"
+                 "ONE81,71283,-75.52,debit,U1,R1\n"
+                 "ONE81,71283,-42.48,debit,U2,R2\n")
+    fmt = {"parts": [{"label": "NOD", "fields": {"value": "Amount", "payout_ref": "UTR", "note": "Ref"}}]}
+    rows, _ = read_format([f], fmt)
+    assert [(str(r.values["value"]), r.values["payout_ref"]) for r in rows] == [("-75.52", "U1"), ("-42.48", "U2")]
+
+
+def test_second_part_of_an_order_is_received():
+    """Myntra pays an order in two parts: the first knocks its invoice off in full, the second is not an advance."""
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Customer, DepositAccount, EcoPayout, EcoSettlement, Org, User
+    from app.sales import eco_service as es
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        o = db.scalar(select(Org).join(Client, Client.id == Org.client_id).where(Client.name == "Eco Test Traders"))
+        f = o.firm_id
+        bank = DepositAccount(firm_id=f, org_id=o.id, name="Myntra clearing", external_account_id="B7")
+        cu = Customer(firm_id=f, org_id=o.id, name="Myntra B2C", external_contact_id="CM")
+        db.add_all([bank, cu])
+        db.flush()
+        es.save_settings(db, o, {"customer_mode": "marketplace", "names": {"Myntra": "Myntra B2C"}})
+        uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+        s = EcoSettlement(firm_id=f, client_id=o.client_id, org_id=o.id, marketplace="Myntra", format_key="myntra_settlement",
+                          name="t", bank_account_id=bank.id, upload_ids=[], created_by=uid)
+        db.add(s)
+        db.flush()
+        ps = [EcoPayout(firm_id=f, org_id=o.id, settlement_id=s.id, ref=f"M-{i}", date=date(2026, 9, 10 + i), bank=Decimal(v),
+                        sales=Decimal(v), refunds=Decimal("0"), tcs=Decimal("0"), tds=Decimal("0"), charges=Decimal("0"),
+                        orders=[{"order_id": "X1", "doc_no": "MY-1", "value": v}], others=[], problems=[], status="approved")
+              for i, v in ((1, "120"), (2, "377"))]
+        db.add_all(ps)
+        db.flush()
+        live = es.Live(invoices={"MY1": {"invoice_id": "Z1", "customer_id": "CM", "balance": Decimal("497"), "number": "MY-1", "date": "2026-09-05"}},
+                       credits={}, bills=[])
+        items = es.payout_plan(db, s, ps, live)
+        pays = [i for i in items if i.action.startswith("payment")]
+        assert len(pays) == 1 and pays[0].body["amount"] == 497.0
+        assert any(i.action == "received" and i.entity_id == ps[1].id for i in items)
+        db.rollback()

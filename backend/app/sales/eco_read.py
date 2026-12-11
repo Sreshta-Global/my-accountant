@@ -22,6 +22,7 @@ import io
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -284,6 +285,50 @@ class Row:
     doc_type: str = "invoice"
 
 
+def _shape(cells: list, width: int) -> tuple:
+    out = []
+    for i in range(width):
+        c = clean(cells[i]) if i < len(cells) else None
+        if not c:
+            out.append("")
+        else:
+            try:
+                Decimal(str(c).replace(",", ""))
+                out.append("n")
+            except (ArithmeticError, ValueError):
+                out.append("t")
+    return tuple(out)
+
+
+def realign(table: Table) -> list[list[Any]]:
+    """Rows with a value past the last named column have a cell too many (Myntra's sheets sometimes carry an unheaded
+    Seller ID in some rows): the extra cell is dropped where the row then looks like the other rows. One that fits
+    no way is left out rather than read into the wrong columns."""
+    width = max((i + 1 for i, h in enumerate(table.header) if h and hkey(h) not in ("", "none")), default=0)
+    def long(r):
+        return any(clean(c) for c in r[width:])
+    normal = [r for r in table.rows if not long(r)]
+    if len(normal) == len(table.rows) or not width:
+        return table.rows
+    common = Counter(_shape(r, width) for r in normal if any(clean(c) for c in r)).most_common(1)
+    if not common:
+        return table.rows
+    want = common[0][0]
+    out = []
+    for r in table.rows:
+        if not long(r):
+            out.append(r)
+            continue
+        for k in range(1, len(r)):
+            cand = list(r[:k]) + list(r[k + 1:])
+            if not long(cand) and _shape(cand, width) == want:
+                key = [clean(c) for c in cand[:width]]
+                if not any([clean(c) for c in x[:width]] == key for x in normal):  # the same line shown twice
+                    out.append(cand)
+                break
+    return out
+
+
 def rows_of(table: Table, part: dict, index: int) -> list[Row]:
     fields = part.get("fields") or {}
     cn_fields = part.get("cn_fields") or {}
@@ -295,7 +340,7 @@ def rows_of(table: Table, part: dict, index: int) -> list[Row]:
     dt_col = table.col(dt["column"]) if dt.get("column") else None
     dt_map = {hkey(k): v for k, v in (dt.get("map") or {}).items()}
     out = []
-    for k, r in enumerate(table.rows):
+    for k, r in enumerate(realign(table)):
         def get(c):
             return r[c] if c < len(r) else None
 
