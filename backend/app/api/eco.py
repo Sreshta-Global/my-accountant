@@ -5,6 +5,8 @@ applications, a TCS / TDS journal and a vendor payment for the marketplace's cha
 from __future__ import annotations
 
 import re
+import threading
+import time
 from decimal import Decimal
 from datetime import date
 from pathlib import Path
@@ -955,6 +957,9 @@ def advance_preview(sid: int, ctx: Ctx = Depends(current_ctx)):
     return {"summary": summary, "items": [i.out() for i in items]}
 
 
+_FIFO_LOCKS: dict[int, threading.Lock] = {}  # the API runs as one process
+
+
 class FifoIn(BaseModel):
     limit: int | None = None  # post this many first (check one in Zoho before the rest)
 
@@ -973,7 +978,22 @@ def advance_apply(sid: int, body: FifoIn, ctx: Ctx = Depends(current_ctx)):
     todo = [i for i in items if not i.done]
     if body.limit:
         todo = todo[:body.limit]
-    results = zp.execute(ctx.db, z, todo, user=ctx.user, client_id=s.client_id, org_id=s.org_id, firm_id=s.firm_id,
-                         platform=ctx.is_platform_admin, on_posted=lambda it, zid: None)
+    # one run at a time per settlement: two runs at once make Zoho refuse half the entries ("please try again")
+    lock = _FIFO_LOCKS.setdefault(s.id, threading.Lock())
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, "The advance is being applied already (another click or another tab). Wait for it to "
+                                 "finish, then click Show what would be applied to see what is left.")
+    try:
+        results = []
+        for it in todo:
+            r = zp.execute(ctx.db, z, [it], user=ctx.user, client_id=s.client_id, org_id=s.org_id, firm_id=s.firm_id,
+                           platform=ctx.is_platform_admin, on_posted=lambda it, zid: None)
+            if r[0]["result"] == "failed" and "try again" in (r[0].get("message") or "").lower():
+                time.sleep(2)
+                r = zp.execute(ctx.db, z, [it], user=ctx.user, client_id=s.client_id, org_id=s.org_id, firm_id=s.firm_id,
+                               platform=ctx.is_platform_admin, on_posted=lambda it, zid: None)
+            results += r
+    finally:
+        lock.release()
     return {"results": results, "posted": sum(1 for r in results if r["result"] == "posted"),
             "failed": sum(1 for r in results if r["result"] in ("failed", "unknown"))}

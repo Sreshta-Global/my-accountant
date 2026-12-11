@@ -703,17 +703,20 @@ function ToFix({ id, onFixed, canFix }: { id: string | number; onFixed: () => vo
 function AdvanceFifo({ id, canPost }: { id: string | number; canPost: boolean }) {
   const [open, setOpen] = useState(false)
   const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
   const { data, error, isFetching, refetch } = useQuery<any>({ queryKey: ['eco-fifo', id], enabled: open, retry: false,
     queryFn: () => api(`/api/eco-settlements/${id}/advance-fifo`) })
   const run = async (limit?: number) => {
     const n = data.items.filter((i: any) => !i.posted).length
+    if (busy) return
     if (!confirm(`Apply ${limit ? 'the first ' + limit + ' of ' : ''}${n} amount(s) of the receipts' advance to open invoices in Zoho, oldest invoice first?`)) return
-    setMsg('Posting…')
+    setBusy(true)
+    setMsg(`Applying in Zoho… about 2 seconds per invoice${limit ? '' : ` (${n} to do, so a few minutes)`}. Keep this page open and don't click again.`)
     try {
       const r = await api(`/api/eco-settlements/${id}/advance-fifo`, { body: limit ? { limit } : {} })
-      setMsg(`${r.posted} applied${r.failed ? `, ${r.failed} failed: ` + r.results.filter((x: any) => x.result !== 'posted' && x.result !== 'skipped').map((x: any) => x.message).slice(0, 3).join('; ') : ''}`)
+      setMsg(`Done: ${r.posted} applied in Zoho${r.failed ? `, ${r.failed} not applied (Zoho said: ` + [...new Set(r.results.filter((x: any) => x.result !== 'posted' && x.result !== 'skipped').map((x: any) => x.message))].slice(0, 2).join('; ') + '). Click Apply all again for those.' : '.'}`)
       refetch()
-    } catch (e: any) { setMsg(e.message) }
+    } catch (e: any) { setMsg(e.message) } finally { setBusy(false) }
   }
   const sm = data?.summary
   return (
@@ -731,8 +734,8 @@ function AdvanceFifo({ id, canPost }: { id: string | number; canPost: boolean })
           <tbody>{data.items.map((i: any) => <tr key={i.action}><td>{i.payment}</td><td>{i.payment_date}</td><td>{i.invoice}</td><td>{i.invoice_date}</td>
             <td className="text-right tabular-nums">{money(i.amount)}</td><td>{i.posted ? "done" : ""}</td></tr>)}</tbody></table></div>}
         {canPost && data.items.some((i: any) => !i.posted) && <div className="flex gap-2">
-          <Button size="sm" variant="outline" onClick={() => run(1)}>Apply one first</Button>
-          <Button size="sm" onClick={() => run()}>Apply all</Button></div>}
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(1)}>Apply one first</Button>
+          <Button size="sm" disabled={busy} onClick={() => run()}>{busy ? 'Applying…' : 'Apply all'}</Button></div>}
         {msg && <p className="text-xs">{msg}</p>}
       </div>}
     </div>)
