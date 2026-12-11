@@ -783,3 +783,17 @@ def test_second_part_of_an_order_is_received():
         assert len(pays) == 1 and pays[0].body["amount"] == 497.0
         assert any(i.action == "received" and i.entity_id == ps[1].id for i in items)
         db.rollback()
+
+
+def test_fifo_applies_unmatched_money_oldest_first():
+    from app.sales.eco_service import fifo_apply
+
+    q = [("A", {"invoice_id": "A", "date": "2026-09-01", "number": "A"}), ("B", {"invoice_id": "B", "date": "2026-09-03", "number": "B"}),
+         ("C", {"invoice_id": "C", "date": "2026-09-20", "number": "C"})]
+    bal = {"A": Decimal("100"), "B": Decimal("300"), "C": Decimal("50")}
+    alloc = [{"invoice_id": "B", "amount_applied": 10.0}]
+    left = fifo_apply(alloc, Decimal("250"), q, bal, "2026-09-10")
+    assert left == 0 and alloc == [{"invoice_id": "B", "amount_applied": 160.0}, {"invoice_id": "A", "amount_applied": 100.0}]
+    assert bal == {"A": 0, "B": Decimal("150"), "C": Decimal("50")}
+    left = fifo_apply([], Decimal("500"), q, bal, "2026-09-10")  # C is after the payment: not touched
+    assert left == Decimal("350") and bal["C"] == Decimal("50")

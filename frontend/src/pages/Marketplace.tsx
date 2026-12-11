@@ -519,6 +519,8 @@ export function SettlementReviewPage() {
           <div key={k} className="rounded-md border border-border px-3 py-2"><div className="text-xs text-muted-foreground">{k}</div><div className="font-medium tabular-nums">{money(v)}</div></div>))}
       </div>
       <ToFix id={id ?? ""} onFixed={refresh} canFix={can('sales:approve')} />
+      {data.payouts.some((p: any) => p.status === 'approved') && <Unmatched id={id ?? ""} canSet={can('sales:approve')} onSet={refresh} />}
+      {s.stats.posted > 0 && <AdvanceFifo id={id ?? ""} canPost={can('sales:approve')} />}
       {(s.stats.not_paid_out ?? []).length > 0 && <p className="text-xs text-muted-foreground">Not paid out in this file (they will be in a later one): {s.stats.not_paid_out.length} settlement group(s).</p>}
       <div className="flex items-center gap-2">
         <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
@@ -694,5 +696,77 @@ function ToFix({ id, onFixed, canFix }: { id: string | number; onFixed: () => vo
         <summary className="cursor-pointer">No action needed: {f.set_aside} payout{f.set_aside === 1 ? '' : 's'} set aside</summary>
         <ul className="mt-1 list-disc pl-5">{f.no_action.map((g: any) => <li key={g.text}>{g.count} × {g.text}</li>)}</ul>
         <p className="mt-1">These are outside the report's dates: their money is already in Zoho through your transfers. A report covering those dates brings them in.</p></details>}
+    </div>)
+}
+
+
+function AdvanceFifo({ id, canPost }: { id: string | number; canPost: boolean }) {
+  const [open, setOpen] = useState(false)
+  const [msg, setMsg] = useState('')
+  const { data, error, isFetching, refetch } = useQuery<any>({ queryKey: ['eco-fifo', id], enabled: open, retry: false,
+    queryFn: () => api(`/api/eco-settlements/${id}/advance-fifo`) })
+  const run = async (limit?: number) => {
+    const n = data.items.filter((i: any) => !i.posted).length
+    if (!confirm(`Apply ${limit ? 'the first ' + limit + ' of ' : ''}${n} amount(s) of the receipts' advance to open invoices in Zoho, oldest invoice first?`)) return
+    setMsg('Posting…')
+    try {
+      const r = await api(`/api/eco-settlements/${id}/advance-fifo`, { body: limit ? { limit } : {} })
+      setMsg(`${r.posted} applied${r.failed ? `, ${r.failed} failed: ` + r.results.filter((x: any) => x.result !== 'posted' && x.result !== 'skipped').map((x: any) => x.message).slice(0, 3).join('; ') : ''}`)
+      refetch()
+    } catch (e: any) { setMsg(e.message) }
+  }
+  const sm = data?.summary
+  return (
+    <div className="rounded-md border border-border px-3 py-2 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium">Receipts' advance: apply to open invoices, oldest first</span>
+        <Button size="sm" variant="outline" onClick={() => { setOpen(true); if (open) refetch() }}>{isFetching ? 'Checking Zoho…' : 'Show what would be applied'}</Button>
+      </div>
+      {error && <p className="mt-1 text-xs text-destructive">{(error as any).message}</p>}
+      {sm && <div className="mt-2 space-y-2">
+        <p className="text-xs text-muted-foreground">{sm.receipts} receipt(s) with {money(sm.unused)} not applied. Would apply {money(sm.applied)} to {sm.invoices} invoice(s)
+          {sm.oldest ? ` dated ${sm.oldest} to ${sm.newest}` : ''}; {money(sm.left)} stays as advance. An invoice dated after a receipt is never cleared by it.</p>
+        {data.items.length > 0 && <div className="max-h-72 overflow-auto"><table className="w-full text-xs">
+          <thead><tr className="text-left text-muted-foreground"><th>Receipt</th><th>Receipt date</th><th>Invoice</th><th>Invoice date</th><th className="text-right">Applied</th><th></th></tr></thead>
+          <tbody>{data.items.map((i: any) => <tr key={i.action}><td>{i.payment}</td><td>{i.payment_date}</td><td>{i.invoice}</td><td>{i.invoice_date}</td>
+            <td className="text-right tabular-nums">{money(i.amount)}</td><td>{i.posted ? "done" : ""}</td></tr>)}</tbody></table></div>}
+        {canPost && data.items.some((i: any) => !i.posted) && <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => run(1)}>Apply one first</Button>
+          <Button size="sm" onClick={() => run()}>Apply all</Button></div>}
+        {msg && <p className="text-xs">{msg}</p>}
+      </div>}
+    </div>)
+}
+
+
+function Unmatched({ id, canSet, onSet }: { id: string | number; canSet: boolean; onSet: () => void }) {
+  const qc = useQueryClient()
+  const { data: u, error } = useQuery<any>({ queryKey: ['eco-unmatched', id], retry: false, queryFn: () => api(`/api/eco-settlements/${id}/unmatched`) })
+  const [pick, setPick] = useState<string>('')
+  const [remember, setRemember] = useState(false)
+  if (error) return <p className="text-xs text-destructive">{(error as any).message}</p>
+  if (!u || Number(u.advance) <= 0) return null
+  const choice = pick || u.choice || u.default || ''
+  const save = async () => {
+    await api(`/api/eco-settlements/${id}/unmatched`, { method: 'PUT', body: { to: choice, remember } })
+    qc.invalidateQueries({ queryKey: ['eco-unmatched', id] }); onSet()
+  }
+  return (
+    <div className="rounded-md border border-amber-400 px-3 py-2 text-sm">
+      <div className="font-medium">{money(u.advance)} of the receipts to post isn't matched to an invoice. What should happen to it?</div>
+      <div className="mt-1 flex flex-wrap gap-4 text-sm">
+        <label className="flex items-center gap-1"><input type="radio" checked={choice === 'advance'} onChange={() => setPick('advance')} disabled={!canSet} /> Keep as advance</label>
+        <label className="flex items-center gap-1"><input type="radio" checked={choice === 'fifo'} onChange={() => setPick('fifo')} disabled={!canSet} /> Clear open invoices, oldest first (FIFO)</label>
+        <label className="flex items-center gap-1 text-xs text-muted-foreground"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Suggest this next time</label>
+        {canSet && choice && choice !== u.choice && <Button size="sm" onClick={save}>Use this</Button>}
+        {u.choice && <span className="text-xs text-muted-foreground">Chosen: {u.choice === 'fifo' ? 'oldest first' : 'advance'}</span>}
+      </div>
+      {choice === 'fifo' && <div className="mt-2">
+        <p className="text-xs text-muted-foreground">Oldest first would apply {money(u.fifo_applied)} to {u.fifo.length} invoice line(s); {money(u.fifo_left)} stays as advance. An invoice dated after a payout is never cleared by it.</p>
+        {u.fifo.length > 0 && <div className="max-h-64 overflow-auto"><table className="w-full text-xs">
+          <thead><tr className="text-left text-muted-foreground"><th>Payout</th><th>Payout date</th><th>Invoice</th><th>Invoice date</th><th className="text-right">Applied</th></tr></thead>
+          <tbody>{u.fifo.map((x: any, k: number) => <tr key={k}><td>{x.payout}</td><td>{x.payout_date}</td><td>{x.invoice}</td><td>{x.date}</td><td className="text-right tabular-nums">{money(x.amount)}</td></tr>)}</tbody></table></div>}
+      </div>}
+      {!u.choice && <p className="mt-1 text-xs">Nothing is posted until you choose and then post from "Post to Zoho".</p>}
     </div>)
 }

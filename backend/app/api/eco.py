@@ -91,6 +91,7 @@ class SettingsIn(BaseModel):
     reimburse_account_id: int | None = None
     fee_refund_account_id: int | None = None
     post_fees: bool = True
+    unmatched: dict[str, str] = {}
     reimbursement_rules: list[dict] = []
     apply_bills: bool = True
     gstins: list[str] = []
@@ -581,6 +582,53 @@ def _plan(ctx: Ctx, s: EcoSettlement, z) -> list:
     return es.payout_plan(ctx.db, s, rows, live)
 
 
+@router.get("/eco-settlements/{sid}/unmatched")
+def unmatched_question(sid: int, ctx: Ctx = Depends(current_ctx)):
+    """Receipt money in the payouts still to post that matches no invoice, and what clearing it oldest first would do."""
+    from app.api.sales import _zerr
+
+    s = _settlement(ctx, sid)
+    try:
+        z = client_for(ctx.db, s.org_id)
+        rows = [p for p in _pick(ctx, s, [], ("approved",))]
+        live = es.live_state(ctx.db, z, s) if rows else None
+        kept = es.payout_plan(ctx.db, s, rows, live, "advance") if rows else []
+        live = es.live_state(ctx.db, z, s) if rows else None
+        fifo = es.payout_plan(ctx.db, s, rows, live, "fifo") if rows else []
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    adv = lambda items: sum((Decimal(i.extra.get("advance") or 0) for i in items
+                             if i.action.startswith("payment") and not i.done and not i.problem and i.extra), Decimal(0))
+    refs = {p.id: p.ref for p in rows}
+    lines = [{"payout": refs.get(i.entity_id), "payout_date": (i.body or {}).get("date"), **f}
+             for i in fifo if i.action.startswith("payment") and not i.done and i.extra for f in i.extra.get("fifo") or []]
+    return {"choice": es.unmatched_choice(es.settings(ctx.db, s.org_id), s),
+            "default": (es.settings(ctx.db, s.org_id).get("unmatched") or {}).get(s.marketplace),
+            "advance": str(adv(kept)), "fifo_applied": str(sum((Decimal(x["amount"]) for x in lines), Decimal(0))),
+            "fifo_left": str(adv(fifo)), "fifo": lines}
+
+
+class UnmatchedIn(BaseModel):
+    to: str
+    remember: bool = False
+
+
+@router.put("/eco-settlements/{sid}/unmatched")
+def unmatched_answer(sid: int, body: UnmatchedIn, ctx: Ctx = Depends(current_ctx)):
+    s = _settlement(ctx, sid, "approve")
+    if body.to not in ("advance", "fifo"):
+        raise HTTPException(400, "Keep as advance, or clear open invoices oldest first")
+    s.stats = {**(s.stats or {}), "unmatched": body.to}
+    if body.remember:
+        o = ctx.db.get(Org, s.org_id)
+        cfg = es.settings(ctx.db, s.org_id)
+        cfg["unmatched"] = {**(cfg.get("unmatched") or {}), s.marketplace: body.to}
+        es.save_settings(ctx.db, o, cfg)
+    audit(ctx.db, ctx.user, "eco_settlement.unmatched", "eco_settlement", s.id, client_id=s.client_id, org_id=s.org_id,
+          after={"unmatched": body.to, "remember": body.remember})
+    return {"ok": True}
+
+
 @router.get("/eco-settlements/{sid}/zoho-preview")
 def zoho_preview(sid: int, ctx: Ctx = Depends(current_ctx)):
     from app.api.sales import _zerr
@@ -614,6 +662,10 @@ def zoho_post(sid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
     except (zc.ZohoError, httpx.HTTPError) as e:
         raise _zerr(e) from e
     want = set(body.refs)
+    if not (s.stats or {}).get("unmatched") and any(
+            i.ref in want and i.action.startswith("payment") and not i.done and Decimal((i.extra or {}).get("advance") or 0) > 0 for i in items):
+        raise HTTPException(409, "Some receipt money isn't matched to an invoice. Choose above: keep it as advance, or clear open "
+                                 "invoices oldest first, then post.")
     # receipts first, then the credit notes they leave room for, then the journal and the charges
     if any(i.action in ("vendorcredit", "vcrefund") for i in items if i.ref in set(body.refs)):
         _scope_check(ctx, s.org_id, "create vendor credits", "vendor credits for refunded charges")
@@ -803,6 +855,10 @@ def set_one(org_id: int, body: OneSetting, ctx: Ctx = Depends(current_ctx)):
         if not v or v.org_id != o.id or not body.marketplace:
             raise HTTPException(400, "Pick the vendor from this company's list")
         cfg["vendors"] = {**(cfg.get("vendors") or {}), body.marketplace: v.id}
+    elif body.key == "unmatched":
+        if body.to not in ("advance", "fifo") or not body.marketplace:
+            raise HTTPException(400, "Say what happens to money no invoice was matched to")
+        cfg["unmatched"] = {**(cfg.get("unmatched") or {}), body.marketplace: body.to}
     elif body.key == "kind":
         if body.to not in ("account", "vendor credit") or not (body.match or "").strip():
             raise HTTPException(400, "Say whether it goes back to an account or is a vendor credit")
@@ -832,3 +888,92 @@ def clearing_csv(sid: int, ctx: Ctx = Depends(current_ctx)):
                     p.tcs + p.tds + p.charges - es.reimbursed(p)])
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{s.marketplace} payouts {s.id}.csv"'})
+
+
+
+# ---- a settlement's receipts already in Zoho with money not applied: to the open invoices, oldest first ---------
+def _advance_plan(ctx: Ctx, s: EcoSettlement, z) -> tuple[list, dict]:
+    """Each posted receipt of this settlement with an unused amount in Zoho, applied to the marketplace customer's open
+    invoices oldest first (only invoices dated on or before the receipt)."""
+    from app.bills.service import norm_no as _n
+
+    cfg = es.settings(ctx.db, s.org_id)
+    cust = ctx.db.scalar(select(Customer).where(Customer.org_id == s.org_id, Customer.name == es.b2c_name(cfg, s.marketplace),
+                                                Customer.is_active))
+    if not cust or not cust.external_contact_id:
+        raise HTTPException(400, f"{es.b2c_name(cfg, s.marketplace)} isn't a customer in Zoho")
+    rows = {p.ref[:50]: p for p in ctx.db.scalars(select(EcoPayout).where(EcoPayout.settlement_id == s.id))}
+    pays = [r for r in z.get_all("/customerpayments", "customerpayments", customer_id=cust.external_contact_id)
+            if str(r.get("customer_id")) == str(cust.external_contact_id) and (r.get("reference_number") or "") in rows
+            and Decimal(str(r.get("unused_amount") or 0)) > 0]
+    pays.sort(key=lambda r: (r.get("date") or "", str(r.get("payment_number") or "")))
+    live = es.live_state(ctx.db, z, s)
+    queue = sorted(((k, v) for k, v in live.invoices.items() if v["customer_id"] == str(cust.external_contact_id)),
+                   key=lambda kv: (kv[1].get("date") or "", kv[1]["number"]))
+    balances = {k: v["balance"] for k, v in queue}
+    out = []
+    later = 0
+    for r in pays:
+        alloc: list = []
+        left = es.fifo_apply(alloc, Decimal(str(r["unused_amount"])), queue, balances, r.get("date"))
+        if left > 0 and any(balances[k] > 0 for k, _ in queue):
+            later += 1
+        byid = {v["invoice_id"]: v for _, v in queue}
+        for a in alloc:
+            v = byid[a["invoice_id"]]
+            p = rows[r["reference_number"]]
+            it = zp.Item(f"fifo:{r['payment_id']}:{v['invoice_id']}", "eco_payout", p.id,
+                         f"fifo:{str(r['payment_id'])[-12:]}:{v['invoice_id'][-12:]}",
+                         f"Receipt {r.get('payment_number')} ({r.get('date')}) to invoice {v['number']} ({v.get('date')})",
+                         Decimal(str(a["amount_applied"])))
+            it.path = f"/invoices/{v['invoice_id']}/credits"
+            it.body = {"invoice_payments": [{"payment_id": str(r["payment_id"]), "amount_applied": a["amount_applied"]}]}
+            prev = ctx.db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "eco_payout", ZohoPost.entity_id == p.id,
+                                                        ZohoPost.action == it.action, ZohoPost.status.in_(("posting", "posted"))))
+            it.done = {"status": prev.status, "zoho_id": prev.zoho_id} if prev else None
+            it.extra = {"payment": r.get("payment_number"), "payment_date": r.get("date"), "invoice": v["number"],
+                        "invoice_date": v.get("date")}
+            out.append(it)
+    unused = sum((Decimal(str(r["unused_amount"])) for r in pays), Decimal(0))
+    applied = sum((i.amount for i in out), Decimal(0))
+    return out, {"receipts": len(pays), "unused": str(unused), "applied": str(applied), "left": str(unused - applied),
+                 "invoices": len({i.extra["invoice"] for i in out}), "open_after": str(sum(balances.values(), Decimal(0))),
+                 "oldest": min((i.extra["invoice_date"] for i in out), default=None),
+                 "newest": max((i.extra["invoice_date"] for i in out), default=None), "receipts_left_with_later_invoices": later}
+
+
+@router.get("/eco-settlements/{sid}/advance-fifo")
+def advance_preview(sid: int, ctx: Ctx = Depends(current_ctx)):
+    from app.api.sales import _scope_check, _zerr
+
+    s = _settlement(ctx, sid)
+    _scope_check(ctx, s.org_id, "read customer payments", "reading receipts' unused amounts")
+    try:
+        items, summary = _advance_plan(ctx, s, client_for(ctx.db, s.org_id))
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    return {"summary": summary, "items": [i.out() for i in items]}
+
+
+class FifoIn(BaseModel):
+    limit: int | None = None  # post this many first (check one in Zoho before the rest)
+
+
+@router.post("/eco-settlements/{sid}/advance-fifo")
+def advance_apply(sid: int, body: FifoIn, ctx: Ctx = Depends(current_ctx)):
+    from app.api.sales import _scope_check, _zerr
+
+    s = _settlement(ctx, sid, "post")
+    _scope_check(ctx, s.org_id, "read customer payments", "reading receipts' unused amounts")
+    try:
+        z = client_for(ctx.db, s.org_id)
+        items, _ = _advance_plan(ctx, s, z)  # Zoho's balances now, never an old preview
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    todo = [i for i in items if not i.done]
+    if body.limit:
+        todo = todo[:body.limit]
+    results = zp.execute(ctx.db, z, todo, user=ctx.user, client_id=s.client_id, org_id=s.org_id, firm_id=s.firm_id,
+                         platform=ctx.is_platform_admin, on_posted=lambda it, zid: None)
+    return {"results": results, "posted": sum(1 for r in results if r["result"] == "posted"),
+            "failed": sum(1 for r in results if r["result"] in ("failed", "unknown"))}

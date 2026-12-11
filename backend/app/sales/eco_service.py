@@ -57,6 +57,7 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("tcs_account_id", None)
     cfg.setdefault("reimburse_account_id", None)  # where marketplace reimbursements (lost / damaged stock) are credited back
     cfg.setdefault("fee_refund_account_id", None)
+    cfg.setdefault("unmatched", {})  # marketplace -> "advance" (default) or "fifo": money matched to no invoice
     if cfg.get("post_fees") is None:
         cfg["post_fees"] = True  # the marketplace's fees paid against its bills from the payout; off: the firm books them  # the charges account a vendor credit for a fee reimbursement credits
     cfg["reimbursement_rules"] = cfg.get("reimbursement_rules") or [dict(r) for r in REIMBURSEMENT_RULES]
@@ -75,7 +76,7 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
     if row is None:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
-    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "apply_bills", "gstins", "hsn_map", "item_map", "default_item")}
+    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "unmatched", "apply_bills", "gstins", "hsn_map", "item_map", "default_item")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -730,13 +731,41 @@ def live_state(db: Session, z, s: EcoSettlement) -> Live:
     return Live(inv, cns, bills, paid)
 
 
+def fifo_apply(alloc: list, left: Decimal, queue: list, balances: dict, when: str | None) -> Decimal:
+    """Apply `left` to the open invoices in `queue` (oldest first) dated on or before `when`; returns what is left."""
+    from app.zoho import post as zp
+
+    done = {a["invoice_id"]: a for a in alloc}
+    for k, z in queue:
+        if left <= 0:
+            break
+        if when and z.get("date") and z["date"] > when:
+            break  # the queue is by date: the rest are later than the payment
+        b = balances.get(k, ZERO)
+        if b <= 0:
+            continue
+        x = min(b, left)
+        if z["invoice_id"] in done:
+            done[z["invoice_id"]]["amount_applied"] = zp._f(Decimal(str(done[z["invoice_id"]]["amount_applied"])) + x)
+        else:
+            alloc.append({"invoice_id": z["invoice_id"], "amount_applied": zp._f(x)})
+        balances[k] = b - x
+        left -= x
+    return left
+
+
 def same_day(z: dict, inv: SalesInvoice) -> bool:
     """A Zoho document and ours with the same number are the same only on the same date (marketplaces restart their
     numbering each year). Without a date on either side, the number decides."""
     return not (z.get("date") and inv.invoice_date) or z["date"] == inv.invoice_date.isoformat()
 
 
-def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live | None) -> list:
+def unmatched_choice(cfg: dict, s: EcoSettlement) -> str | None:
+    """What to do with receipt money matched to no invoice: the choice made on this settlement, else None (asked)."""
+    return (s.stats or {}).get("unmatched")
+
+
+def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live | None, unmatched: str | None = None) -> list:
     """The Zoho entries for the given payouts, worked out against Zoho's open documents now (each payout uses what the
     ones before it leave open)."""
     from app.zoho import post as zp
@@ -769,6 +798,10 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         it.extra = {"payout": p.ref, "date": p.date.isoformat() if p.date else None}
         return it
 
+    fifo = (unmatched or unmatched_choice(cfg, s)) == "fifo"
+    main_id = str(cust.external_contact_id) if cust and cust.external_contact_id else None
+    fifo_queue = sorted(((k, z) for k, z in (live.invoices if live else {}).items() if z["customer_id"] == main_id),
+                        key=lambda kz: (kz[1].get("date") or "", kz[1]["number"]))
     knocked: set = set()  # invoices this plan knocks off in full: a later part of the same order (Myntra pays in parts) is received
     for p in rows:
         ref, when = p.ref[:50], p.date.isoformat() if p.date else None
@@ -888,6 +921,20 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                         left -= x
                     if x < a:  # what the payment couldn't cover stays open for the credit notes
                         balances[norm_no(number)] += a - x
+                # money no invoice was matched to: with FIFO for this marketplace, the customer's open invoices, oldest
+                # first, dated on or before the payout; what is left stays as advance
+                if left > 0 and c == main and fifo:
+                    extra: list = []
+                    left = fifo_apply(extra, left, fifo_queue, balances, when)
+                    byid = {z["invoice_id"]: z for _, z in fifo_queue}
+                    it.extra = {**(it.extra or {}), "fifo": [{"invoice": byid[a["invoice_id"]]["number"], "date": byid[a["invoice_id"]].get("date"),
+                                                              "amount": str(a["amount_applied"])} for a in extra]}
+                    have = {a["invoice_id"]: a for a in alloc}
+                    for a in extra:
+                        if a["invoice_id"] in have:
+                            have[a["invoice_id"]]["amount_applied"] = zp._f(Decimal(str(have[a["invoice_id"]]["amount_applied"])) + Decimal(str(a["amount_applied"])))
+                        else:
+                            alloc.append(a)
                 tds_on_payments += tds_here
                 it.amount = amt
                 it.path = "/customerpayments"
