@@ -797,3 +797,25 @@ def test_fifo_applies_unmatched_money_oldest_first():
     assert bal == {"A": 0, "B": Decimal("150"), "C": Decimal("50")}
     left = fifo_apply([], Decimal("500"), q, bal, "2026-09-10")  # C is after the payment: not touched
     assert left == Decimal("350") and bal["C"] == Decimal("50")
+
+
+def test_invoice_wise_report():
+    from app.sales import eco_report
+
+    payouts = [{"id": 1, "ref": "UTR1", "date": "2026-09-10", "orders": [{"order_id": "O1", "doc_no": "INV-1"}, {"order_id": "O9", "doc_no": "X-9"}]}]
+    invoices = [{"invoice_id": "I1", "invoice_number": "INV-1", "date": "2026-09-01", "total": 500, "balance": 0},
+                {"invoice_id": "I2", "invoice_number": "60123", "date": "2026-09-02", "total": 300, "balance": 100,
+                 "notes": "Source: x; Myntra order ID: 60123; Order status: C"}]
+    payments = [{"payment_id": "P1", "payment_number": "R-1", "reference_number": "UTR1", "date": "2026-09-10", "amount": 1000, "unused_amount": 300}]
+    posts = [{"entity_id": 1, "action": "payment:x", "path": "/customerpayments",
+              "body": {"reference_number": "UTR1", "date": "2026-09-10", "amount": 1000, "invoices": [{"invoice_id": "I1", "amount_applied": 500}]}},
+             {"entity_id": 1, "action": "fifo:P1:I2", "path": "/invoices/I2/credits", "body": {"invoice_payments": [{"payment_id": "P1", "amount_applied": 200}]}}]
+    rep = eco_report.build(payouts, posts, invoices, payments, {})
+    r = {x["Invoice no"]: x for x in rep["invoices"]}
+    assert r["INV-1"]["Order id"] == "O1" and r["INV-1"]["How matched"] == "Invoice number in the settlement" and r["INV-1"]["Status"] == "Cleared"
+    assert r["60123"]["Order id"] == "60123" and r["60123"]["Zoho receipt"] == "R-1" and r["60123"]["Status"] == "Part paid"
+    assert r["60123"]["Amount matched"] == Decimal("200")
+    assert rep["not_matched"][0]["Left as advance"] == Decimal("300") and "O9" in rep["not_matched"][0]["Orders with no Zoho invoice"]
+    sm = dict(rep["summary"])
+    assert sm["Receipt amount"] == Decimal("1000") and sm["Left as advance"] == Decimal("300") and sm["Matched to invoices in all"] == Decimal("700")
+    assert eco_report.workbook(rep, "t")[:2] == b"PK"

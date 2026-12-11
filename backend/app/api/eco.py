@@ -997,3 +997,59 @@ def advance_apply(sid: int, body: FifoIn, ctx: Ctx = Depends(current_ctx)):
         lock.release()
     return {"results": results, "posted": sum(1 for r in results if r["result"] == "posted"),
             "failed": sum(1 for r in results if r["result"] in ("failed", "unknown"))}
+
+
+READ_NOTES = 80
+
+
+@router.get("/eco-settlements/{sid}/invoice-report.xlsx")
+def invoice_report(sid: int, ctx: Ctx = Depends(current_ctx)):
+    """Invoice-wise: invoice, order id, value, payout and Zoho receipt, amount matched, date, how; what stayed as advance."""
+    from app.api.sales import _scope_check, _zerr
+    from app.sales import eco_report
+
+    s = _settlement(ctx, sid)
+    _scope_check(ctx, s.org_id, "read customer payments", "reading the receipts")
+    cfg = es.settings(ctx.db, s.org_id)
+    cust = ctx.db.scalar(select(Customer).where(Customer.org_id == s.org_id, Customer.name == es.b2c_name(cfg, s.marketplace),
+                                                Customer.is_active))
+    if not cust or not cust.external_contact_id:
+        raise HTTPException(400, f"{es.b2c_name(cfg, s.marketplace)} isn't a customer in Zoho")
+    rows = ctx.db.scalars(select(EcoPayout).where(EcoPayout.settlement_id == s.id)).all()
+    ids = [p.id for p in rows]
+    posts = [{"entity_id": z.entity_id, "action": z.action, "path": (z.request or {}).get("path"), "body": (z.request or {}).get("body")}
+             for z in ctx.db.scalars(select(ZohoPost).where(ZohoPost.entity_type == "eco_payout", ZohoPost.entity_id.in_(ids),
+                                                            ZohoPost.status == "posted").order_by(ZohoPost.id))] if ids else []
+    cid = str(cust.external_contact_id)
+    try:
+        z = client_for(ctx.db, s.org_id)
+        invoices = [i for i in z.get_all("/invoices", "invoices", customer_id=cid) if str(i.get("customer_id")) == cid]
+        payments = [p for p in z.get_all("/customerpayments", "customerpayments", customer_id=cid) if str(p.get("customer_id")) == cid]
+        cns = {str(c["creditnote_id"]): c["creditnote_number"] for c in z.get_all("/creditnotes", "creditnotes", customer_id=cid)} \
+            if any(p["action"].startswith("cn") for p in posts) else {}
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    # Zoho's invoice list leaves out the notes, where imported invoices carry the order id: read once per invoice and kept
+    # on the settlement, at most READ_NOTES a download so it stays quick (the rest come on the next download)
+    touched = {a["invoice_id"] for p in posts for a in ((p["body"] or {}).get("invoices") or [])}
+    touched |= {m.group(1) for p in posts for m in [re.search(r"/invoices/(\d+)/", p["path"] or "")] if m}
+    known = dict((s.stats or {}).get("invoice_notes") or {})
+    todo = [i["invoice_id"] for i in invoices if i["invoice_id"] in touched and i["invoice_id"] not in known]
+    for iid in todo[:READ_NOTES]:
+        try:
+            known[iid] = ((z.get(f"/invoices/{iid}").get("invoice") or {}).get("notes") or "")[:300]
+        except (zc.ZohoError, httpx.HTTPError):
+            break
+    s.stats = {**(s.stats or {}), "invoice_notes": known}
+    for i in invoices:
+        i.setdefault("notes", known.get(i["invoice_id"], ""))
+    pending = len([x for x in todo if x not in known])
+    payouts = [{"id": p.id, "ref": p.ref, "date": p.date.isoformat() if p.date else None, "orders": p.orders or []} for p in rows]
+    rep = eco_report.build(payouts, posts, invoices, payments, cns)
+    if pending:
+        rep["summary"].append((f"Order ids not read from Zoho yet for {pending} invoice(s): download again in a minute", ""))
+    data = eco_report.workbook(rep, f"{s.marketplace} settlement: {s.name}")
+    audit(ctx.db, ctx.user, "eco_settlement.invoice_report", "eco_settlement", s.id, client_id=s.client_id, org_id=s.org_id)
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"{s.marketplace}_invoice_wise_{s.name}").strip("_")
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})

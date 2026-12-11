@@ -662,7 +662,9 @@ function ToFix({ id, onFixed, canFix }: { id: string | number; onFixed: () => vo
       </div>
       <div className="rounded-md border border-border px-3 py-2 text-sm">
         <div className="flex items-center justify-between"><span className="font-medium">Left in the clearing account for you to book</span>
-          <Button size="sm" variant="outline" onClick={() => download(`/api/eco-settlements/${id}/clearing.csv`, 'payouts.csv')}><Download className="h-4 w-4" />Per payout (CSV)</Button></div>
+          <Button size="sm" variant="outline" onClick={() => download(`/api/eco-settlements/${id}/clearing.csv`, 'payouts.csv')}><Download className="h-4 w-4" />Per payout (CSV)</Button>
+          <Button size="sm" variant="outline" title="Each invoice: order id, value, payout and receipt, amount matched, date, how; and what stayed as advance"
+            onClick={() => download(`/api/eco-settlements/${id}/invoice-report.xlsx`, 'invoice-wise.xlsx').catch((e: any) => alert(e.message))}><Download className="h-4 w-4" />Invoice-wise report</Button></div>
         <table className="mt-1 text-sm"><tbody>
           {[['TCS (book from GSTR-2B)', f.left_for_you.tcs], ['TDS u/s 194-O (book from 26AS)', f.left_for_you.tds], ['Fees', f.left_for_you.fees]].map(([k, v]) => (
             <tr key={k}><td className="pr-6">{k}</td><td className="text-right tabular-nums">{money(v)}</td></tr>))}
