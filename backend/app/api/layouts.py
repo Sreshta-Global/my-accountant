@@ -24,7 +24,8 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 def download_template(kind: str, ctx: Ctx = Depends(current_ctx)):
     if kind not in TEMPLATES:
         raise HTTPException(404, "Unknown template")
-    name = {"billing": "Billing sheet template.xlsx", "statement": "Payment statement template.xlsx"}[kind]
+    name = {"billing": "Billing sheet template.xlsx", "statement": "Payment statement template.xlsx",
+            "razorpay": "Razorpay payments template.xlsx"}[kind]
     return Response(build_template(kind), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 

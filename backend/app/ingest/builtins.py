@@ -91,6 +91,28 @@ PROFILES: list[dict] = [
         },
     },
     {
+        "key": "razorpay_payments",
+        "name": "Razorpay payments export (Payments > Export: id, amount, status, method, created_at…)",
+        "kind": "statement",
+        "config": {
+            "columns": {
+                "date": ["created_at"],
+                "amount": ["amount"],
+                "reference": ["id"],  # pay_…
+                "counterparty": ["email", "vpa"],
+                "description": ["method"],  # upi, card, wallet, netbanking
+                # the website's own reference to the payment (Shopify's payment session), when the billing side has it
+                "payment_ref": ["shopify_order_id"],
+                "status": ["status"],
+            },
+            # only money received: failed attempts are left out; a refunded payment was received (its refund is a
+            # credit note on the sales side)
+            "include_if": [{"column": "status", "regex": "^(captured|refunded)$"}],
+            "dayfirst": True,
+            "skip_zero": True,
+        },
+    },
+    {
         "key": "zoho_bank_uncategorized",
         "name": "Zoho Books bank account statement (uncategorized lines)",
         "kind": "statement",
