@@ -104,6 +104,14 @@ def own_gstins(db: Session, b: SalesBatch, exs: list[Extracted]) -> set[str]:
 
 
 def own_state(db: Session, inv: SalesInvoice) -> str | None:
+    """The state the company sells from: the registration the document was sold under (a marketplace report names it;
+    a company may hold one GSTIN per state), else the company's GSTIN."""
+    sg = ((inv.extracted or {}).get("seller_gstin") or "").strip().upper() if isinstance(inv.extracted, dict) else ""
+    if sg and getattr(inv, "source", None) == "eco":
+        from app.sales.eco_service import registrations
+
+        if sg in registrations(db, inv.org_id):
+            return sg[:2]
     c = db.get(Client, inv.client_id)
     if c and c.gstin and len(c.gstin) == 15:
         return c.gstin[:2]
@@ -120,6 +128,10 @@ def _score(ex: Extracted) -> int:
 def read_batch(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     if b.source == "gstr1":
         return read_gstr1(db, b, progress)
+    if b.source == "eco":
+        from app.sales.eco_service import read_eco
+
+        return read_eco(db, b, progress)
     invs = db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id).order_by(SalesInvoice.id)).all()
     org, client = db.get(Org, b.org_id), db.get(Client, b.client_id)
     stop = {"private", "limited", "india", "business", "services", "solutions", "trading", "company"}
@@ -391,15 +403,32 @@ def refresh_org(db: Session, org_id: int) -> int:
 
 # ---- duplicates --------------------------------------------------------------------------
 def mark_duplicates(db: Session, b: SalesBatch) -> int:
-    """Same file, or the same invoice number, already in this org (any batch, not skipped). Our invoice numbers are unique."""
+    """Same file, or the same invoice number, already in this org (any batch, not skipped). Our invoice numbers are unique.
+    Marketplace reports: Zoho decides. A repeat inside the batch, or of a document posted from here that Zoho still has,
+    holds it; the same number waiting in another upload is only a warning."""
     others = db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == b.org_id, SalesInvoice.status != "skipped")).all()
+    if b.source == "eco":
+        mine = [x for x in others if x.batch_id == b.id]
+        waiting = {}
+        for x in others:
+            if x.batch_id != b.id and x.status != "posted" and x.invoice_no:
+                waiting.setdefault(((x.doc_type or "invoice"), norm_no(x.invoice_no)), x)
+        tag = "Also in another upload, not yet in Zoho: "
+        for inv in mine:
+            inv.warnings = [w for w in (inv.warnings or []) if not w.startswith(tag)]
+            if inv.status != "posted" and (o := waiting.get(((inv.doc_type or "invoice"), norm_no(inv.invoice_no)))):
+                bt = db.get(SalesBatch, o.batch_id)
+                inv.warnings.append(f"{tag}{bt.name if bt else 'batch ' + str(o.batch_id)} ({o.status}). Post only one of them")
+        others = [x for x in others if x.batch_id == b.id or x.status == "posted"]
     n = 0
     for inv in [x for x in others if x.batch_id == b.id]:
         inv.duplicate_of = None
         for o in others:
             if o.id >= inv.id:
                 continue
-            if (inv.file_sha256 and o.file_sha256 == inv.file_sha256) or (norm_no(inv.invoice_no) and norm_no(o.invoice_no) == norm_no(inv.invoice_no)):
+            same_no = norm_no(inv.invoice_no) and norm_no(o.invoice_no) == norm_no(inv.invoice_no) and \
+                (o.doc_type or "invoice") == (inv.doc_type or "invoice")
+            if (inv.file_sha256 and o.file_sha256 == inv.file_sha256) or same_no:
                 inv.duplicate_of = o.id
                 n += 1
                 break
@@ -429,6 +458,16 @@ def gst_problems(db: Session, inv: SalesInvoice) -> list[str]:
 
 def problems(db: Session, inv: SalesInvoice) -> list[str]:
     out = []
+    if inv.source == "eco":
+        from app.sales.eco_service import seller_problem
+
+        if sp := seller_problem(db, inv):
+            out.append(sp)
+        from app.sales.eco_service import hsn_problem, zoho_problems
+
+        out += zoho_problems(inv)
+        if hp := hsn_problem(db, inv):
+            out.append(hp)
     c = db.get(Customer, inv.customer_id) if inv.customer_id else None
     if not c or c.org_id != inv.org_id or not c.is_active:
         out.append("Pick the customer from this org's customer list (or create it in Zoho)")

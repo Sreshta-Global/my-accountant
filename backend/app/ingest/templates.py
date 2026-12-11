@@ -46,6 +46,23 @@ STATEMENT_COLUMNS = [
     ("Description", False, "text", "Narration or remarks", None),
 ]
 
+# Razorpay's own Payments export, as it comes: upload it unchanged (only these columns are read)
+RAZORPAY_COLUMNS = [
+    ("id", True, "text", "Razorpay payment ID (pay_…)", "pay_ABC123XYZ"),
+    ("amount", True, "amount", "Payment amount in rupees", 650),
+    ("status", True, "text", "captured, refunded or failed (failed rows are left out)", "captured"),
+    ("order_id", False, "text", "Razorpay order ID", "order_ABC123"),
+    ("method", False, "text", "upi, card, wallet or netbanking", "upi"),
+    ("amount_refunded", False, "amount", "Amount refunded, if any", 0),
+    ("description", False, "text", "Description", None),
+    ("vpa", False, "text", "Payer's UPI ID", "someone@okaxis"),
+    ("email", False, "text", "Payer's email", "buyer@example.com"),
+    ("fee", False, "amount", "Razorpay fee including GST (not matched; for your records)", 15.34),
+    ("tax", False, "amount", "GST in the fee", 2.34),
+    ("created_at", True, "date", "Payment date, as DD-MM-YYYY", "01-04-2026"),
+    ("shopify_order_id", False, "text", "The website's reference to the payment (Shopify payment session)", None),
+]
+
 TEMPLATES = {
     "billing": ("Billing sheet", BILLING_COLUMNS,
                 "One row per invoice. Put the amount received by each mode in its own column; leave a mode blank when "
@@ -55,6 +72,10 @@ TEMPLATES = {
                   "One row per payment received, from the UPI, card terminal, payment gateway or bank statement. Use one "
                   "file per mode and per account (for example one for UPI and one for card); you choose the mode and the "
                   "Deposit To account when you upload it."),
+    "razorpay": ("Razorpay payments", RAZORPAY_COLUMNS,
+                 "Razorpay Dashboard > Transactions > Payments > Export (CSV). Upload the file as it is: the app reads "
+                 "captured and refunded payments, leaves out failed ones, and matches each payment to an invoice by amount "
+                 "and date (and by the payment reference where the billing sheet has it). Fees are not deducted."),
 }
 
 _REQ = PatternFill("solid", fgColor="FDE68A")
@@ -124,7 +145,7 @@ MAP_FIELDS = {
                 ("payment_ref", False), ("description", False)],
     "statement": [("date", True), ("amount", True), ("reference", False), ("counterparty", False), ("description", False)],
 }
-KIND_OF = {"billing": "ledger", "statement": "statement"}
+KIND_OF = {"billing": "ledger", "statement": "statement", "razorpay": "statement"}
 
 
 class MappingError(ValueError):

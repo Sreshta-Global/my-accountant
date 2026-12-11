@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Plus, Users } from 'lucide-react'
+import { Download, Plus, Store, Users } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { api } from '@/lib/api'
+import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { CustomerT, SalesBatchT } from '@/lib/types'
 import { fmtDateTime, money } from '@/lib/utils'
@@ -28,7 +28,10 @@ export function SalesListPage() {
           <h1 className="text-xl font-semibold">Sales</h1>
           <p className="text-sm text-muted-foreground">Sales invoices from GSTR-1 or a folder of invoices, mapped to a customer and income account, then posted to Zoho, for {client.name}.</p>
         </div>
-        {can('sales:prepare') && <Link to="/sales/new"><Button><Plus className="h-4 w-4" /> New sales batch</Button></Link>}
+        <div className="flex gap-2">
+          <Link to="/sales/settlements"><Button variant="outline"><Store className="h-4 w-4" /> Marketplace settlements</Button></Link>
+          {can('sales:prepare') && <Link to="/sales/new"><Button><Plus className="h-4 w-4" /> New sales batch</Button></Link>}
+        </div>
       </div>
       {org && <CustomerCount orgId={org.id} />}
       <Card className="overflow-x-auto">
@@ -43,17 +46,19 @@ export function SalesListPage() {
               <th className="px-4 py-2 text-right font-medium">In Zoho</th>
               <th className="px-4 py-2 text-right font-medium">Total</th>
               <th className="px-4 py-2 font-medium">Created</th>
+              <th className="px-4 py-2 font-medium"><span className="sr-only">Excel</span></th>
             </tr>
           </thead>
           <tbody>
-            {isLoading && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={8}>Loading…</td></tr>}
-            {data?.length === 0 && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={8}>No sales yet.</td></tr>}
+            {isLoading && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={9}>Loading…</td></tr>}
+            {data?.length === 0 && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={9}>No sales yet.</td></tr>}
             {data?.map((b) => (
               <tr key={b.id} className="border-t border-border hover:bg-muted/40">
                 <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/sales/${b.id}`}>{b.name}</Link>
-                  <div className="text-xs font-normal text-muted-foreground">{b.org_name}{b.source === 'gstr1' ? ' · from GSTR-1' : ''}</div></td>
+                  <div className="text-xs font-normal text-muted-foreground">{b.org_name}{b.source === 'gstr1' ? ' · from GSTR-1' : b.source === 'eco' ? ` · ${b.stats?.marketplace ?? 'marketplace'} report` : ''}</div></td>
                 <td className="px-4 py-2.5">
                   {b.status === 'running' ? <Badge tone="info">Reading {b.job?.progress ?? 0}%</Badge> : b.status === 'failed' ? <Badge tone="low">Failed</Badge> : <Badge tone="high">Ready</Badge>}
+                  {b.locked && <Badge tone="info" className="ml-1">Locked</Badge>}
                 </td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{b.stats?.invoices ?? 0}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{b.stats?.draft ?? 0}</td>
@@ -61,6 +66,9 @@ export function SalesListPage() {
                 <td className="px-4 py-2.5 text-right tabular-nums">{(b.stats?.posted ?? 0) + (b.stats?.in_zoho ?? 0)}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{money(b.stats?.total)}</td>
                 <td className="px-4 py-2.5 text-xs text-muted-foreground">{fmtDateTime(b.created_at)}</td>
+                <td className="px-4 py-2.5">{b.status !== 'running' && (
+                  <button className="inline-flex cursor-pointer items-center gap-1 text-xs text-primary hover:underline" title="Download as Excel"
+                    onClick={() => download(`/api/sales-batches/${b.id}/excel`, `${b.name}.xlsx`)}><Download className="h-3.5 w-3.5" /> Excel</button>)}</td>
               </tr>
             ))}
           </tbody>

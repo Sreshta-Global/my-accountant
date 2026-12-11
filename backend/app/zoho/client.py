@@ -40,6 +40,11 @@ SCOPES = ",".join([
     "ZohoBooks.expenses.READ", "ZohoBooks.expenses.CREATE", "ZohoBooks.expenses.UPDATE",
     "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ",  # customer credit notes and vendor credits, for the GST reconciliation
     "ZohoBooks.reports.READ",  # the Trial Balance report, for the financial statements
+    "ZohoBooks.creditnotes.CREATE", "ZohoBooks.creditnotes.UPDATE",  # marketplace returns, and setting them against invoices
+    "ZohoBooks.accountants.CREATE",  # journals: TCS / TDS kept back from marketplace payouts
+    "ZohoBooks.invoices.UPDATE",  # items and descriptions on invoices still a draft
+    "ZohoBooks.debitnotes.CREATE",  # vendor credits: a marketplace refunding its own charges
+    "ZohoBooks.customerpayments.READ",  # a receipt's unused amount, to apply it to open invoices
 ])
 MAX_PAGES = 100
 

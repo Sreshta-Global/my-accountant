@@ -217,6 +217,8 @@ class FakeZoho:
             return ok(message="The contact has been added", contact=c)
         if p.endswith("/attachment") or p.endswith("/receipt"):
             return ok(message="The attachment has been added")
+        if p.startswith("/invoices/") and p.endswith("/status/sent"):
+            return ok(message="Invoice status has been changed to Sent.")
         return httpx.Response(404, json={"code": 5, "message": f"Invalid URL {p}"})
 
     def posts(self, contains: str):
@@ -690,7 +692,7 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
         lg = db.scalars(select(ZohoLogin)).one()
         keep, lg.scopes = lg.scopes, None
         db.commit()
-    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors and customers", "create sales invoices", "read credit notes", "read vendor credits", "read reports (the trial balance)"]
+    assert c.get("/api/admin/zoho", headers=admin).json()["login"]["missing_scopes"] == ["create vendors and customers", "create sales invoices", "read credit notes", "read vendor credits", "read reports (the trial balance)", "create credit notes", "apply credit notes to invoices", "create journals", "update draft invoices", "create vendor credits", "read customer payments"]
     r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin, json=ask)
     assert r.status_code == 409 and "Sign in again" in r.json()["detail"]
     with session_factory()() as db:
@@ -894,14 +896,17 @@ def test_sales_from_gstr1_and_post(c, admin, staff, org, zoho):
     first = next(i["ref"] for i in pv["items"] if "S-101" in i["label"])
     assert c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=staff, json={"refs": [first]}).status_code == 403
     assert c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [first]}).json()["posted"] == 1
-    sent = {x[3]["invoice_number"]: x for x in zoho.posts("/invoices")}
+    sent = {x[3]["invoice_number"]: x for x in zoho.posts("/invoices") if "invoice_number" in x[3]}
+    assert any(x[1].endswith("/status/sent") for x in zoho.posts("/invoices")), "a posted invoice is marked sent"
     body = sent["S-101"][3]
     assert sent["S-101"][2]["ignore_auto_number_generation"] == "true"
     assert body["customer_id"] == "C1" and body["place_of_supply"] == "MH" and body["date"] == "2026-10-05"
     assert body["line_items"] == [{"account_id": "A7", "name": "Invoice S-101", "description": "Sales · Acme Trading Pvt Ltd", "rate": 10000.0,
                                    "quantity": 1, "tax_id": "TI18"}]
     r = c.post(f"/api/sales-batches/{b['id']}/zoho-post", headers=admin, json={"refs": [i["ref"] for i in pv["items"]]}).json()
-    assert [x["result"] for x in r["results"]] == ["skipped", "posted"] and len(zoho.posts("/invoices")) == 2, r
+    made = [x for x in zoho.posts("/invoices") if "invoice_number" in x[3]]
+    marked = [x for x in zoho.posts("/invoices") if x[1].endswith("/status/sent")]
+    assert [x["result"] for x in r["results"]] == ["skipped", "posted"] and len(made) == 2 and len(marked) == 2 and r["sent"] == 1, r
     rv = c.get(f"/api/sales-batches/{b['id']}/review", headers=admin).json()
     assert {x["invoice_no"]: x["status"] for x in rv["invoices"]}["S-102"] == "posted"
     assert c.post(f"/api/sales-invoices/{acme['id']}/reopen", headers=admin).status_code == 409
@@ -1313,6 +1318,13 @@ def test_second_zoho_account(c, admin, staff, org, zoho):
     assert "zoho=same" in r.headers["location"] and "mshco" in r.headers["location"]
     ov = c.get("/api/admin/zoho", headers=admin).json()
     assert [lg["label"] for lg in ov["logins"]] == [india["label"], "mshco (US)"]
+    # "sign in again" to the India account that Zoho answers with the US account: refused, the India sign-in kept
+    url = c.post("/api/admin/zoho/connect", headers=admin, json={"login_id": india["id"]}).json()["url"]
+    r = c.get("/api/zoho/callback", params={"code": "us-code", "state": parse_qs(urlparse(url).query)["state"][0],
+                                            "accounts-server": "https://accounts.zoho.com"}, follow_redirects=False)
+    assert "zoho=error" in r.headers["location"] and "Nothing+was+changed" in r.headers["location"], r.headers["location"]
+    assert c.get(f"/api/orgs/{o}/zoho", headers=admin).json()["status"] == "connected"
+    assert c.get("/api/admin/zoho", headers=admin).json()["logins"][0]["data_center"] == india["data_center"]
     # signing out of one leaves the other
     ov = c.delete(f"/api/admin/zoho/logins/{us['id']}", headers=admin).json()
     assert [lg["id"] for lg in ov["logins"]] == [india["id"]]

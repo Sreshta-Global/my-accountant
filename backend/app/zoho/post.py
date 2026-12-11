@@ -18,6 +18,8 @@ If Zoho gives no answer, the row stays "posting" and must be checked in Zoho bef
 
 from __future__ import annotations
 
+import re
+
 import mimetypes
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -76,14 +78,15 @@ def _f(d: Decimal) -> float:
 
 
 def _last_error(db: Session, etype: str, eid: int) -> str | None:
-    p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid, ZohoPost.action != "attach")
-                  .order_by(ZohoPost.id.desc()).limit(1))
+    p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid,
+                                         ZohoPost.action.notin_(("attach", "open"))).order_by(ZohoPost.id.desc()).limit(1))
     return p.error if p and p.status == "failed" else None
 
 
-def _existing(db: Session, etype: str, eid: int) -> dict | None:
-    p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid,
-                                         ZohoPost.status.in_(("posting", "posted")), ZohoPost.action != "attach"))
+def _existing(db: Session, etype: str, eid: int, action: str | None = None) -> dict | None:
+    q = select(ZohoPost).where(ZohoPost.entity_type == etype, ZohoPost.entity_id == eid, ZohoPost.status.in_(("posting", "posted")))
+    q = q.where(ZohoPost.action == action) if action else q.where(ZohoPost.action.notin_(("attach", "open")))
+    p = db.scalar(q.limit(1))
     return {"status": p.status, "zoho_id": p.zoho_id, "at": p.created_at.isoformat()} if p else None
 
 
@@ -270,8 +273,254 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
 
 
 # ---- sales invoices ----------------------------------------------------------------------
-def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
-    """Approved sales invoices -> Zoho invoices, keeping our own invoice numbers. No files are attached."""
+def _seller_problem(db: Session, inv) -> str | None:
+    from app.sales.eco_service import seller_problem
+
+    return seller_problem(db, inv)
+
+
+def _location_problem(db: Session, inv) -> str | None:
+    from app.sales.eco_service import location_problem
+
+    return location_problem(db, inv)
+
+
+def sales_location(db: Session, inv) -> str | None:
+    """The Zoho location a sales document is posted under: the one tied to the GSTIN it was sold under."""
+    from app.models import Org
+    from app.sales.eco_service import location_of
+
+    return location_of(db, db.get(Org, inv.org_id), (getattr(inv, "extracted", None) or {}).get("seller_gstin"))
+
+
+def merchants(z: ZohoClient) -> list[dict]:
+    """Zoho's e-commerce operators (Settings › E-commerce operators): one per marketplace and state, with its GSTIN."""
+    return [{"id": str(m["merchant_id"]), "name": m.get("merchant_name") or "", "gstin": (m.get("gst_no") or "").strip().upper()}
+            for m in z.get("/merchants").get("merchants") or []]
+
+
+ECO_REQUIRED = ("amazon", "flipkart", "myntra", "meesho", "jiomart", "nykaa", "ajio", "snapdeal", "tata cliq", "firstcry")
+
+
+def operator_for(db: Session, inv, ops: list[dict] | None) -> tuple[dict | None, str | None]:
+    """(the e-commerce operator a marketplace document goes under, or why there is none). GSTR-1 reports supplies through
+    an operator against its GSTIN in the seller's state, so: the operator GSTIN the report gives, else the operator named
+    after the marketplace whose GSTIN is in the state the sale was made from."""
+    if ops is None or getattr(inv, "source", None) != "eco":
+        return None, None
+    mp = (getattr(inv, "marketplace", None) or "").strip()
+    key = re.sub(r"[^a-z]", "", mp.lower())
+    ex = getattr(inv, "extracted", None) or {}
+    given = (ex.get("eco_gstin") or "").strip().upper()
+    if given:
+        hit = [o for o in ops if o["gstin"] == given]
+        if hit:
+            return hit[0], None
+        return None, (f"GSTR-1 needs the e-commerce operator: Zoho has none with {mp}'s GSTIN {given}. Add it in Zoho "
+                      "(Settings › E-commerce operators) and post again")
+    named = [o for o in ops if key and re.sub(r"[^a-z]", "", o["name"].lower()).startswith(key)]
+    if not named and not any(mp.lower().startswith(w) for w in ECO_REQUIRED):
+        return None, None  # direct sales, the website: no operator
+    from app.models import Client
+
+    c = db.get(Client, inv.client_id)
+    seller = (ex.get("seller_gstin") or (c.gstin if c else "") or "").strip().upper()
+    state = seller[:2]
+    here = [o for o in named if o["gstin"][:2] == state]
+    if len(here) == 1:
+        return here[0], None
+    if len(here) > 1:
+        return None, f"Zoho has {len(here)} {mp} operators for state {state} ({', '.join(o['name'] for o in here)}): keep one"
+    return None, (f"GSTR-1 needs the e-commerce operator: Zoho has no {mp} operator with a GSTIN for state {state or '?'}"
+                  f"{' (it has ' + ', '.join(o['name'] for o in named) + ')' if named else ''}. Add {mp}'s GSTIN for that state "
+                  "in Zoho (Settings › E-commerce operators) and post again")
+
+
+def _eco_holds(db: Session, inv) -> list[str]:
+    from app.sales.eco_service import hsn_problem, zoho_problems
+
+    out = zoho_problems(inv)
+    if hp := hsn_problem(db, inv):
+        out.append(hp)
+    return out
+
+
+def _eco_hsn_one(db: Session, inv, code: str) -> str:
+    from app.sales.eco_service import settings
+
+    return settings(db, inv.org_id)["hsn_map"].get(code, code)
+
+
+def _eco_hsn(db: Session, inv) -> list[str]:
+    from app.sales.eco_service import hsn_codes
+
+    return hsn_codes(db, inv)
+
+
+def _gross_lines(inv) -> list[Decimal]:
+    """Each line's tax-inclusive amount; the last line takes the rounding, so they add up to the report's total exactly."""
+    out = []
+    for ln in inv.lines or []:
+        r = Decimal(str(ln.get("rate") or 0))
+        out.append(Decimal(str(ln["gross"])) if ln.get("gross") else (Decimal(str(ln["taxable"])) * (1 + r / 100)).quantize(Decimal("0.01")))
+    if out and inv.total is not None:
+        out[-1] += Decimal(inv.total) - sum(out)
+    return out
+
+
+def original_states(db: Session, z: ZohoClient, invs: list) -> None:
+    """Look up in Zoho the place of supply of the original invoices that marketplace credit notes reduce, where not known yet."""
+    for inv in invs:
+        o = (inv.extracted or {}).get("original_zoho") or {}
+        if (inv.doc_type == "credit_note" and inv.source == "eco" and inv.status == "approved" and o.get("invoice_id")
+                and not o.get("place_of_supply")):
+            try:
+                pos = (z.get(f"/invoices/{o['invoice_id']}").get("invoice") or {}).get("place_of_supply")
+            except ZohoError:
+                continue
+            if pos:
+                inv.extracted = {**inv.extracted, "original_zoho": {**o, "place_of_supply": pos}}
+
+
+def credit_notes_in_zoho(z: ZohoClient, items: list[Item]) -> None:
+    """Just before posting: a marketplace credit note whose reference ("Amazon BLR8-C-47") Zoho already has is not posted
+    again (another upload of the same report may have posted it)."""
+    for it in items:
+        ref = (it.body or {}).get("reference_number") if it.action == "creditnote" else None
+        if it.problem or it.done or not ref or "creditnote_number" in it.body:
+            continue
+        try:
+            hits = [h for h in z.get("/creditnotes", reference_number=ref).get("creditnotes") or []
+                    if (h.get("reference_number") or "").strip() == ref and str(h.get("status") or "").lower() != "void"]
+        except ZohoError:
+            continue
+        if hits:
+            it.problem = f"Already in Zoho as credit note {hits[0].get('creditnote_number')} ({ref})"
+
+
+def _align_cn(db: Session, inv) -> None:
+    """A marketplace credit note goes in with its original invoice's place of supply (Zoho refuses it otherwise)."""
+    from app.models import SalesInvoice
+    from app.sales.eco_service import ZOHO_TO_GST, align_to_original
+
+    ex = inv.extracted or {}
+    z = ex.get("pos_mismatch", {}).get("zoho") or (ex.get("original_zoho") or {}).get("place_of_supply")
+    if z:
+        align_to_original(db, inv, ZOHO_TO_GST.get(z), (ex.get("original_zoho") or {}).get("invoice_number") or inv.ref_invoice_no)
+        return
+    if inv.ref_invoice_no:
+        o = db.scalar(select(SalesInvoice).where(SalesInvoice.org_id == inv.org_id, SalesInvoice.invoice_no == inv.ref_invoice_no,
+                                                 SalesInvoice.doc_type == "invoice", SalesInvoice.status.in_(("approved", "posted")))
+                      .order_by(SalesInvoice.id.desc()).limit(1))
+        if o is not None:
+            align_to_original(db, inv, o.place_of_supply, o.invoice_no)
+
+
+def _original_zoho_id(db: Session, inv) -> str | None:
+    """The Zoho id of the invoice a credit note reduces: found in Zoho when the batch was read, or posted from here since."""
+    from app.models import SalesInvoice
+
+    ex = getattr(inv, "extracted", None) or {}
+    if (ex.get("original_zoho") or {}).get("invoice_id"):
+        return ex["original_zoho"]["invoice_id"]
+    if not inv.ref_invoice_no:
+        return None
+    for o in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == inv.org_id, SalesInvoice.invoice_no == inv.ref_invoice_no,
+                                                   SalesInvoice.doc_type == "invoice")):
+        if (o.extracted or {}).get("in_zoho", {}).get("invoice_id"):
+            return o.extracted["in_zoho"]["invoice_id"]
+        p = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "sales_invoice", ZohoPost.entity_id == o.id,
+                                             ZohoPost.action == "invoice", ZohoPost.status == "posted").order_by(ZohoPost.id.desc()).limit(1))
+        if p and p.zoho_id:
+            return p.zoho_id
+    return None
+
+
+OPEN_PATHS = {"invoice": "/invoices/{id}/status/sent", "creditnote": "/creditnotes/{id}/status/open"}
+
+
+def mark_open(db: Session, z: ZohoClient, posts: list, *, user: User, client_id: int, org_id: int, firm_id: int,
+              platform: bool) -> list[dict]:
+    """Zoho keeps an invoice or credit note made through the API as a draft: mark each posted one sent / open, once
+    (a ZohoPost "open" row per document)."""
+    out = []
+    for p in posts:
+        path = OPEN_PATHS.get(p.action)
+        if not path or not p.zoho_id or _existing(db, p.entity_type, p.entity_id, "open"):
+            continue
+        it = Item(f"open:{p.entity_id}", p.entity_type, p.entity_id, "open", (p.response or {}).get("number") or p.zoho_id,
+                  Decimal(0), path=path.format(id=p.zoho_id))
+        rec = ZohoPost(firm_id=firm_id, client_id=client_id, org_id=org_id, entity_type=p.entity_type, entity_id=p.entity_id,
+                       action="open", request={"path": it.path}, status="posting", posted_by=user.id)
+        db.add(rec)
+        try:
+            _commit(db, firm_id, platform)
+        except IntegrityError:
+            db.rollback()
+            set_tenant(db, firm_id, platform)
+            continue
+        try:
+            d = z.post(it.path, {})
+            rec.status, rec.zoho_id, rec.response = "posted", p.zoho_id, {"message": d.get("message")}
+            out.append({"number": it.label, "result": "sent"})
+        except ZohoError as e:
+            msg = str(e)
+            kind = "invoice" if p.action == "invoice" else "creditnote"
+            try:  # a credit note applied in full is already closed: then there is nothing to do
+                now = (z.get(path.format(id=p.zoho_id).rsplit("/status", 1)[0]).get(kind) or {}).get("status")
+            except ZohoError:
+                now = None
+            if now and str(now).lower() != "draft":
+                rec.status, rec.zoho_id, rec.response = "posted", p.zoho_id, {"message": f"Already {now} in Zoho"}
+                out.append({"number": it.label, "result": "sent", "message": f"Already {now}"})
+            else:
+                rec.status, rec.error = "failed", msg[:2000]
+                out.append({"number": it.label, "result": "failed", "message": msg[:200]})
+        _commit(db, firm_id, platform)
+    return out
+
+
+def zoho_items(z: ZohoClient) -> list[dict]:
+    """Zoho's active sales items: [{id, name, sku}]."""
+    out = []
+    for r in z.get_all("/items", "items"):
+        if str(r.get("status") or "active").lower() == "active":
+            out.append({"id": str(r.get("item_id")), "name": (r.get("name") or "").strip(), "sku": (r.get("sku") or "").strip()})
+    return out
+
+
+def item_for(db: Session, inv, ln: dict, zitems: list[dict], acc) -> tuple[dict | None, str | None]:
+    """The Zoho item of a marketplace line: the SKU's mapping in Marketplace settings, else the Zoho item with that SKU
+    or that name, else the default item (Marketplace settings; or the item named like the income account, "Sales")."""
+    from app.sales.eco_service import settings
+
+    cfg = settings(db, inv.org_id)
+    by_id = {x["id"]: x for x in zitems}
+    by_name = {x["name"].lower(): x for x in zitems if x["name"]}
+    by_sku = {x["sku"].lower(): x for x in zitems if x["sku"]}
+
+    def find(key: str | None) -> dict | None:
+        k = (key or "").strip()
+        return by_id.get(k) or by_name.get(k.lower()) if k else None
+
+    sku, name = ln.get("sku"), ln.get("name")
+    if sku and (hit := find((cfg.get("item_map") or {}).get(sku))):
+        return hit, None
+    if sku and (hit := by_sku.get(sku.lower()) or by_name.get(sku.lower())):
+        return hit, None
+    if name and (hit := by_name.get(name.lower())):
+        return hit, None
+    if hit := find(cfg.get("default_item")) if cfg.get("default_item") else (find(acc.name) if acc else None):
+        return hit, None
+    want = cfg.get("default_item") or (acc.name if acc else "")
+    return None, (f"No Zoho item for SKU {sku or '(none)'} and no item named \"{want}\" in Zoho: map the SKU or pick a default item "
+                  f"in Sales › Marketplace settings › Items")
+
+
+def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | None = None,
+                 zitems: list[dict] | None = None) -> list[Item]:
+    """Approved sales invoices -> Zoho invoices, keeping our own invoice numbers. No files are attached.
+    ops: Zoho's e-commerce operators, zitems: Zoho's items, for marketplace documents (None: not looked up)."""
     from app.models import Customer
     from app.sales.service import gst_problems as sales_gst_problems
 
@@ -281,27 +530,43 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
     customers = {c.id: c for c in db.scalars(select(Customer).where(Customer.org_id == org_id))}
     for inv in invs:
         c = customers.get(inv.customer_id)
-        it = Item(f"invoice:{inv.id}", "sales_invoice", inv.id, "invoice", f"{inv.invoice_no or inv.filename} · {c.name if c else '?'}",
-                  inv.total or Decimal(0))
+        doc = getattr(inv, "doc_type", None) or "invoice"
+        if doc == "credit_note" and inv.source == "eco" and inv.status == "approved" and not _existing(db, "sales_invoice", inv.id):
+            _align_cn(db, inv)
+        what = {"credit_note": "Credit note ", "debit_note": "Debit note "}.get(doc, "")
+        it = Item(f"invoice:{inv.id}", "sales_invoice", inv.id, "creditnote" if doc == "credit_note" else "invoice",
+                  f"{what}{inv.invoice_no or inv.filename} · {c.name if c else '?'}", inv.total or Decimal(0))
         it.done = _existing(db, "sales_invoice", inv.id)
         it.last_error = None if it.done else _last_error(db, "sales_invoice", inv.id)
         acc = accounts.get(inv.account_id)
         if inv.status not in ("approved", "posted"):
             it.problem = "Approve it first"
+        elif doc == "debit_note":
+            it.problem = "Debit notes aren't posted from here; enter it in Zoho"
+        elif inv.source == "eco" and (sp := _seller_problem(db, inv)):
+            it.problem = sp
+        elif not it.done and (lp := _location_problem(db, inv)):
+            it.problem = lp
         elif not c or not c.external_contact_id:
             it.problem = "The customer has no Zoho id; run Sync from Zoho"
         elif not acc or not acc.external_account_id:
             it.problem = "The account has no Zoho id; run Sync from Zoho"
         elif not STATES.get(inv.place_of_supply or ""):
             it.problem = "Pick the place of supply"
+        elif not it.done and (op := operator_for(db, inv, ops))[1]:
+            it.problem = op[1]
+        elif not it.done and inv.source == "eco" and (hp := _eco_holds(db, inv)):
+            it.problem = hp[0]
         elif not it.done and (gp := sales_gst_problems(db, inv)):
             it.problem = gp[0] + ". Send it back to review to fix"
         out.append(it)
         if it.problem:
             continue
-        codes = [x for x in ((inv.extracted or {}).get("hsn") or []) if isinstance(x, str)]
+        eco = inv.source == "eco"
+        codes = _eco_hsn(db, inv) if eco else [x for x in ((inv.extracted or {}).get("hsn") or []) if isinstance(x, str)]
+        gross = _gross_lines(inv) if eco else None
         lines = []
-        for ln in inv.lines or []:
+        for li, ln in enumerate(inv.lines or []):
             rate = Decimal(str(ln.get("rate") or 0)).normalize()
             tid = None
             if rate:
@@ -309,20 +574,65 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None) -> list[Item]:
                 if not tid:
                     it.problem = f"No Zoho tax found for {'IGST' if inv.inter_state else 'GST'} {rate}% (Settings › Taxes)"
                     break
-            line = {"account_id": acc.external_account_id, "name": f"Invoice {inv.invoice_no}"[:100],
-                    "description": f"{acc.name} · {inv.customer_name or c.name}"[:200], "rate": float(Decimal(ln["taxable"])), "quantity": 1}
+            line = {"account_id": acc.external_account_id, "name": f"{what or 'Invoice '}{inv.invoice_no}"[:100],
+                    "description": f"{acc.name} · {inv.customer_name or c.name}"[:200],
+                    "rate": float(gross[li]) if eco else float(Decimal(ln["taxable"])), "quantity": 1}
             if tid:
                 line["tax_id"] = tid
-            if len(codes) == 1:
+            if eco and zitems is not None:
+                zi, ip = item_for(db, inv, ln, zitems, acc)
+                if ip:
+                    it.problem = ip
+                    break
+                line["item_id"] = zi["id"]
+                line.pop("name")
+                line["description"] = (ln.get("name") or ln.get("sku") or line["description"])[:2000]
+            if eco and ln.get("hsn"):
+                line["hsn_or_sac"] = _eco_hsn_one(db, inv, ln["hsn"])
+            elif len(codes) == 1:
                 line["hsn_or_sac"] = codes[0]
             lines.append(line)
         if it.problem:
             continue
-        it.path = "/invoices"
         it.params = {"ignore_auto_number_generation": "true"}
-        it.body = {"customer_id": c.external_contact_id, "invoice_number": inv.invoice_no, "date": inv.invoice_date.isoformat(),
+        it.body = {"customer_id": c.external_contact_id, "date": inv.invoice_date.isoformat(),
                    "place_of_supply": STATES[inv.place_of_supply], "is_inclusive_tax": False, "line_items": lines,
                    "adjustment": _f(inv.adjustment or 0), "adjustment_description": "Round off", "notes": inv.notes or ""}
+        if eco:  # the report's invoice value as the tax-inclusive rate, so Zoho's total is the report's total
+            it.body.update(is_inclusive_tax=True, adjustment=0)
+            it.body.pop("adjustment_description")
+        loc = sales_location(db, inv)
+        if loc:
+            it.body["location_id"] = loc
+        operator, _ = operator_for(db, inv, ops)
+        if operator:  # the supply is through this e-commerce operator (GSTR-1 table 14)
+            it.body["merchant_id"] = operator["id"]
+            it.extra = {**(it.extra or {}), "operator": f"{operator['name']} · {operator['gstin']}"}
+        if doc == "credit_note":
+            it.path = "/creditnotes"
+            if inv.ref_invoice_no:
+                it.body["notes"] = (f"Against invoice {inv.ref_invoice_no}. " + (inv.notes or "")).strip()
+            if eco:
+                # Zoho numbers it; the marketplace's own number is the reference ("Amazon BLR8-C-47"), and it is made
+                # against the original invoice so Zoho applies it there
+                from app.sales.eco_service import cn_reference
+
+                it.params = {}
+                it.body["reference_number"] = cn_reference(inv.marketplace, inv.invoice_no)
+                orig = _original_zoho_id(db, inv)
+                if inv.ref_invoice_no and not orig:
+                    it.problem = f"The original invoice {inv.ref_invoice_no} isn't in Zoho yet: post it first"
+                elif orig:
+                    it.params["invoice_id"] = orig
+                    it.extra = {**(it.extra or {}), "against": inv.ref_invoice_no}
+            else:
+                it.body["creditnote_number"] = inv.invoice_no
+                it.body["reference_number"] = (getattr(inv, "ref_invoice_no", None) or "")[:50]
+            continue
+        it.path = "/invoices"
+        it.body["invoice_number"] = inv.invoice_no
+        if getattr(inv, "order_id", None):
+            it.body["reference_number"] = inv.order_id[:50]
         if inv.due_date:
             it.body["due_date"] = inv.due_date.isoformat()
         if (inv.extracted or {}).get("reverse_charge"):
@@ -343,8 +653,9 @@ def plain_error(msg: str, it) -> str:
 
 
 def _zoho_id(d: dict) -> str | None:
-    for k, idk in (("customerpayment", "payment_id"), ("vendorpayment", "payment_id"), ("expense", "expense_id"),
-                   ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id"), ("invoice", "invoice_id")):
+    for k, idk in (("customerpayment", "payment_id"), ("payment", "payment_id"), ("vendorcredit", "vendor_credit_id"), ("vendorpayment", "payment_id"), ("expense", "expense_id"),
+                   ("bill", "bill_id"), ("banktransaction", "transaction_id"), ("contact", "contact_id"), ("invoice", "invoice_id"),
+                   ("creditnote", "creditnote_id"), ("journal", "journal_id")):
         if isinstance(d.get(k), dict) and d[k].get(idk):
             return str(d[k][idk])
     return None
@@ -389,7 +700,9 @@ def execute(db: Session, z: ZohoClient, items: list[Item], *, user: User, client
             results.append({**it.out(), "result": "unknown", "message": rec.error})
             continue
         rec.status, rec.zoho_id = "posted", _zoho_id(d)
-        rec.response = {"message": d.get("message"), "zoho_id": rec.zoho_id}
+        doc = next((d[k] for k in ("invoice", "creditnote", "bill", "customerpayment", "vendorpayment", "journal") if isinstance(d.get(k), dict)), {})
+        rec.response = {"message": d.get("message"), "zoho_id": rec.zoho_id, "total": doc.get("total"),
+                        "number": doc.get("invoice_number") or doc.get("creditnote_number") or doc.get("bill_number")}
         on_posted(it, rec.zoho_id)
         audit(db, user, "zoho.post", it.entity_type, it.entity_id, client_id=client_id, org_id=org_id,
               after={"action": it.action, "zoho_id": rec.zoho_id, "amount": it.amount})

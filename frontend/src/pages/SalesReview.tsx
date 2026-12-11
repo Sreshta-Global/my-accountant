@@ -1,20 +1,65 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronLeft, Download, ChevronRight, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
-import { api } from '@/lib/api'
+import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import type { BillLineT, CustomerT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
+import type { BillLineT, CustomerT, SalesBatchT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
 import { cn, money } from '@/lib/utils'
 import { Stat } from './Review'
 import { PostToZoho } from '@/components/Zoho'
 
 type Tab = 'review' | 'done' | 'zoho'
+
+function BatchLock({ b, onErr }: { b: SalesBatchT; onErr: (m: string) => void }) {
+  const { can } = useAuth()
+  const qc = useQueryClient()
+  const nav = useNavigate()
+  const [ask, setAsk] = useState(false)
+  const run = async (path: string, method = 'POST') => {
+    try {
+      await api(`/api/sales-batches/${b.id}${path}`, { method, body: method === 'POST' ? {} : undefined })
+      if (method === 'DELETE') { qc.invalidateQueries({ queryKey: ['sales-batches'] }); nav('/sales'); return }
+      qc.invalidateQueries()
+    } catch (e: any) { onErr(e.message); setAsk(false) }
+  }
+  const [checking, setChecking] = useState(false)
+  const recheck = async () => {
+    setChecking(true)
+    try {
+      const r = await api<any>(`/api/sales-batches/${b.id}/zoho-recheck`, { body: {} })
+      const gone = (r.released ?? 0) + (r.released_elsewhere ?? 0)
+      onErr('')
+      alert(`Checked against Zoho: ${r.stats.in_zoho ?? 0} already in Zoho, ${r.stats.number_clash ?? 0} number clashes, ${r.stats.credit_notes_in_zoho ?? 0} credit notes already in Zoho, ${r.stats.original_paid ?? 0} on paid invoices${gone ? `; ${gone} posted earlier were deleted in Zoho and let go` : ''}.`)
+      qc.invalidateQueries()
+    } catch (e: any) { onErr(e.message) } finally { setChecking(false) }
+  }
+  return (
+    <>
+      {b.source === 'eco' && !b.locked && can('sales:prepare') && <Button size="sm" variant="outline" disabled={checking} onClick={recheck}
+        title="Runs the checks against Zoho again without uploading the file again">{checking ? 'Checking…' : 'Check against Zoho again'}</Button>}
+      {b.source === 'eco' && !b.locked && can('sales:prepare') && <Button size="sm" variant="outline" disabled={checking}
+        onClick={async () => { if (!confirm('Read the uploaded files again? The documents are made again from them (approvals are cleared). Only possible while nothing in the batch is in Zoho.')) return
+          try { await api(`/api/eco/sales-batches/${b.id}/read-again`, { body: {} }); onErr(''); qc.invalidateQueries() } catch (e: any) { onErr(e.message) } }}
+        title="Reads every uploaded file again, without uploading them again">Read files again</Button>}
+      {b.locked
+        ? <span className="flex items-center gap-1 text-xs"><Badge tone="info">Locked by {b.locked.by} · {b.locked.at.slice(0, 10)}</Badge>
+          {can('sales:approve') && <Button size="sm" variant="outline" onClick={() => run('/unlock')}>Unlock</Button>}</span>
+        : can('sales:approve') && <Button size="sm" variant="outline" title="Finalise: nothing in it can be changed or deleted until it is unlocked; posting still works"
+          onClick={() => run('/lock')}>Lock</Button>}
+      {!b.locked && can('sales:prepare') && (ask
+        ? <span className="flex items-center gap-1 text-xs">Delete the whole batch?
+          <Button size="sm" variant="outline" onClick={() => setAsk(false)}>Cancel</Button>
+          <Button size="sm" variant="danger" onClick={() => run('', 'DELETE')}>Yes, delete</Button></span>
+        : <Button size="sm" variant="outline" title="Not possible once anything in it is in Zoho" onClick={() => setAsk(true)}><Trash2 className="h-4 w-4" /> Delete batch</Button>)}
+    </>
+  )
+}
 
 export function SalesReviewPage() {
   const { id } = useParams()
@@ -75,9 +120,14 @@ export function SalesReviewPage() {
           <h1 className="text-xl font-semibold">{b.name}</h1>
           <p className="text-xs text-muted-foreground">{b.org_name} · each invoice goes to Zoho as a sales invoice with its own number</p>
         </div>
-        {tab === 'review' && can('sales:approve') && (
-          <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => download(`/api/sales-batches/${b.id}/excel`, `${b.name}.xlsx`)}>
+            <Download className="h-4 w-4" /> Download Excel</Button>
+          <BatchLock b={b} onErr={setErr} />
+          {tab === 'review' && can('sales:approve') && !b.locked && (
+            <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>
+          )}
+        </div>
         {tab === 'done' && can('sales:prepare') && skipped > 0 && (delAll ? (
           <span className="flex items-center gap-1 text-xs">Delete the {skipped} skipped invoice{skipped === 1 ? '' : 's'}?
             <Button size="sm" variant="outline" onClick={() => setDelAll(false)}>Cancel</Button>
@@ -104,10 +154,13 @@ export function SalesReviewPage() {
         { value: 'zoho', label: 'Post to Zoho' },
       ]} />
       {tab === 'zoho' ? (
+        <div className="space-y-3">
+        {can('sales:post') && <MarkSent id={id!} onMsg={setMsg} onErr={setErr} />}
         <PostToZoho previewUrl={`/api/sales-batches/${id}/zoho-preview`} postUrl={`/api/sales-batches/${id}/zoho-post`} queryKey={['sales-zoho', id]}
           canPost={can('sales:post')} onPosted={() => qc.invalidateQueries({ queryKey: ['sales-review', id] })}
           reopen={can('sales:approve') ? async (it) => { await api(`/api/sales-invoices/${it.entity_id}/reopen`, { body: {} }); setMsg(`${it.label}: back to review. Fix it in To review, approve, and post again.`) } : undefined}
-          intro="Approved invoices are created in Zoho as sales invoices, keeping your invoice numbers. No files are attached. GST is taken from the org's taxes in Zoho, and the place of supply decides IGST or CGST+SGST." />
+          intro="Approved invoices are created in Zoho as sales invoices, keeping your invoice numbers, and marked sent (credit notes: open). No files are attached. GST is taken from the org's taxes in Zoho, and the place of supply decides IGST or CGST+SGST." />
+        </div>
       ) : (
         <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
           <InvoiceList invs={list} sel={sel} onSel={setSel} data={data} />
@@ -137,6 +190,8 @@ function InvoiceList({ invs, sel, onSel, data }: { invs: SalesInvoiceT[]; sel: n
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">{b.invoice_no ?? b.filename}</span>
+            {b.doc_type === 'credit_note' && <Badge tone="medium">credit note</Badge>}
+            {b.doc_type === 'debit_note' && <Badge tone="neutral">debit note</Badge>}
             {b.kind && <span>{b.kind}</span>}
             {b.status === 'draft' ? (b.problems.length ? <Badge tone="medium">{b.problems.length} to fix</Badge> : <Badge tone="high">ready</Badge>)
               : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? 'in Zoho' : b.status}</Badge>}
@@ -150,6 +205,13 @@ function InvoiceList({ invs, sel, onSel, data }: { invs: SalesInvoiceT[]; sel: n
 
 function SourceNote({ stats, source }: { stats: Record<string, any>; source: string }) {
   const [open, setOpen] = useState<string | null>(null)
+  const unknown = Object.entries(stats.read?.unknown_types ?? {})
+  if (source === 'eco' && unknown.length) return (
+    <div className="space-y-1 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+      <div>Left out, row type not known yet: {unknown.map(([w, n]) => `${w} (${n})`).join(', ')}. Map them under Sales › Marketplaces and read the report again.</div>
+      {stats.zoho_check && <div className="text-muted-foreground">{stats.zoho_check}{stats.in_zoho ? `: ${stats.in_zoho} already there, set aside.` : '.'}</div>}
+    </div>
+  )
   if (source !== 'gstr1') return stats.zoho_check ? <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">{stats.zoho_check}{stats.in_zoho ? `: ${stats.in_zoho} already there, set aside under Approved / skipped.` : '.'}</div> : null
   const groups: [string, string, any[], number][] = [
     ['b2cs', 'B2CS summaries (rate and state, not invoices)', stats.b2cs ?? [], stats.b2cs_count ?? 0],
@@ -297,7 +359,39 @@ function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: str
 }
 
 function Preview({ inv }: { inv: SalesInvoiceT }) {
+  if (inv.source === 'eco') return <EcoDetails inv={inv} />
   return inv.has_file ? <FilePreview inv={inv} /> : <Gstr1Details inv={inv} />
+}
+
+function EcoDetails({ inv }: { inv: SalesInvoiceT }) {
+  const ex = inv.extracted ?? {}
+  const row = (k: string, v: any) => <div className="flex gap-2 border-b border-border py-1 last:border-0"><span className="w-36 shrink-0 text-muted-foreground">{k}</span><span className="min-w-0 flex-1">{v ?? '—'}</span></div>
+  const z = ex.in_zoho
+  const cn = inv.doc_type === 'credit_note'
+  return (
+    <Card className="flex min-h-[40vh] flex-col overflow-hidden">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <span className="min-w-0 flex-1 truncate font-medium">From the {inv.marketplace ?? 'marketplace'} report{ex.sheet ? ` · ${ex.sheet}` : ''}</span>
+        <Badge tone={cn ? 'medium' : 'info'}>{cn ? 'Credit note' : inv.doc_type === 'debit_note' ? 'Debit note' : 'Invoice'}</Badge>
+      </div>
+      <div className="space-y-3 p-3 text-xs">
+        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Zoho already has this invoice: {z.invoice_number} for {z.customer ?? 'the customer'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
+        {inv.doc_type === 'debit_note' && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Debit notes are listed but not posted from here: enter it in Zoho.</div>}
+        <div>
+          {row(cn ? 'Credit note' : 'Invoice', `${inv.invoice_no ?? ''}${inv.invoice_date ? ` · ${inv.invoice_date}` : ''}`)}
+          {cn && row('Against invoice', inv.ref_invoice_no)}
+          {row('Order IDs', (ex.order_ids ?? []).slice(0, 6).join(', ') + ((ex.order_ids ?? []).length > 6 ? ` and ${(ex.order_ids ?? []).length - 6} more` : ''))}
+          {row('Buyer', ex.buyer ? `${ex.buyer} · ${inv.customer_gstin}` : inv.customer_gstin ? inv.customer_gstin : 'Consumer (B2C)')}
+          {row('Place of supply', inv.place_of_supply)}
+          {row('HSN', (ex.hsn ?? []).join(', '))}
+          {row('Taxable · tax', `${money(ex.taxable)} · ${money(ex.tax)}`)}
+          {row('Value', money(inv.total))}
+          {(Number(ex.tcs) !== 0 || Number(ex.tds) !== 0) && row('TCS · TDS', `${money(ex.tcs)} · ${money(ex.tds)} (booked when the payout is posted)`)}
+          {row('Report rows', ex.rows)}
+        </div>
+      </div>
+    </Card>
+  )
 }
 
 function Gstr1Details({ inv }: { inv: SalesInvoiceT }) {
@@ -561,6 +655,28 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
           </div>
         </CardContent>
       </Card>
+    </div>
+  )
+}
+
+
+function MarkSent({ id, onMsg, onErr }: { id: string; onMsg: (m: string) => void; onErr: (m: string) => void }) {
+  const qc = useQueryClient()
+  const { data } = useQuery({ queryKey: ['sales-zoho', id], queryFn: () => api<any>(`/api/sales-batches/${id}/zoho-preview`) })
+  const m = useMutation({
+    mutationFn: () => api<any>(`/api/sales-batches/${id}/zoho-mark-sent`, { body: {} }),
+    onSuccess: (r) => {
+      onMsg(`${r.sent} marked sent in Zoho${r.failed.length ? `; ${r.failed.length} not: ${r.failed.slice(0, 3).map((x: any) => `${x.number}: ${x.message}`).join('; ')}` : ''}.`)
+      qc.invalidateQueries({ queryKey: ['sales-zoho', id] })
+    },
+    onError: (e: any) => onErr(e.message),
+  })
+  if (!data?.drafts) return null
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+      <span>{data.drafts} document{data.drafts === 1 ? ' posted from here is' : 's posted from here are'} still a draft in Zoho.</span>
+      <Button size="sm" disabled={m.isPending} onClick={() => { if (confirm(`Mark ${data.drafts} draft${data.drafts === 1 ? '' : 's'} in Zoho as sent (credit notes: open)?`)) m.mutate() }}>
+        {m.isPending ? 'Marking…' : 'Mark them sent in Zoho'}</Button>
     </div>
   )
 }
