@@ -175,13 +175,26 @@ class Reader:
             raise
 
     def contacts(self, kind: str) -> dict[str, dict]:
-        rows = self._call(self.z.get_all, "/contacts", "contacts", contact_type=kind)
+        try:
+            rows = self._call(self.z.get_all, "/contacts", "contacts", contact_type=kind)
+        except OutOfCalls as e:  # out of calls: the run carries on with what it has and ends as partial
+            self.stopped = self.stopped or str(e)
+            self.pending += 1
+            return {}
         return {str(r.get("contact_id")): {"treatment": str(r.get("gst_treatment") or "").lower(), "currency": (r.get("currency_code") or "").upper(),
                                            "gstin": r.get("gst_no") or "", "name": r.get("contact_name") or ""} for r in rows}
 
     def listing(self, kind: str, start: date, end: date) -> list[dict]:
         path, key, _ = LIST[kind]
-        rows = self._call(self.z.get_all, path, key, date_start=start.isoformat(), date_end=end.isoformat())
+        if self.stopped:
+            self.pending += 1
+            return []
+        try:
+            rows = self._call(self.z.get_all, path, key, date_start=start.isoformat(), date_end=end.isoformat())
+        except OutOfCalls as e:  # out of calls before this kind was even listed: partial, the next run lists it
+            self.stopped = str(e)
+            self.pending += 1
+            return []
         return [r for r in rows if str(r.get("status") or "").lower() not in SKIP_STATUS]
 
     def doc(self, kind: str, row: dict) -> dict | None:

@@ -34,6 +34,10 @@ class _Z:
         self.calls += 1
         return {}
 
+    def get_all(self, *_a, **_k):
+        self.calls += 1
+        return []
+
 
 def test_reader_stops_at_allowance(monkeypatch):
     o = _org(990004, {"limit": 1000})
@@ -49,3 +53,16 @@ def test_reader_stops_at_allowance(monkeypatch):
         assert "allowance" in str(e)
     plain = Reader(db, _org(990005), _Z())
     assert plain.budget == usage.DEFAULT_RUN and not plain.limited
+
+
+def test_out_of_calls_while_listing_is_partial_not_failed():
+    from datetime import date
+    o = _org(990006)
+    db = SimpleNamespace(scalars=lambda *_: [])
+    rd = Reader(db, o, _Z(), budget=1)
+    rd._pace = lambda: None
+    rd.z.calls = 1
+    assert rd.listing("invoice", date(2026, 4, 1), date(2026, 4, 30)) == []
+    assert rd.stopped and rd.pending == 1
+    assert rd.contacts("vendor") == {} and rd.pending == 2
+    assert rd.listing("bill", date(2026, 4, 1), date(2026, 4, 30)) == [] and rd.pending == 3
