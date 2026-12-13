@@ -144,7 +144,7 @@ class Reader:
         from app.zoho import usage
         self.db, self.org, self.z = db, org, z
         self.limited = budget is None and bool(usage.limit_of(org))
-        self.budget = budget or usage.run_budget(org)
+        self.budget = budget or (usage.run_budget(org) if self.limited else MAX_CALLS)
         self.progress = progress or (lambda *_: None)
         self.recent: deque = deque()
         self.read = self.cached = self.pending = 0
