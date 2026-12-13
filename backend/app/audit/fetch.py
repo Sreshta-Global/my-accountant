@@ -13,6 +13,7 @@ import time
 from collections import deque
 from datetime import date, datetime, timedelta, timezone
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -173,6 +174,8 @@ class Reader:
             if e.status == 429:  # Zoho's daily or per-minute limit
                 raise OutOfCalls(f"Zoho's API limit was reached ({e})") from None
             raise
+        except httpx.HTTPError as e:  # Zoho didn't answer even after retries: stop here, the next run carries on
+            raise OutOfCalls(f"Zoho stopped answering ({type(e).__name__}: {e}); what was read is kept, press Run again to carry on") from None
 
     def contacts(self, kind: str) -> dict[str, dict]:
         try:

@@ -148,8 +148,15 @@ class ZohoClient:
         refreshed = False
         for attempt in range(4):
             headers = {"Authorization": f"Zoho-oauthtoken {self.token()}"}
-            with http() as h:
-                r = h.request(method, url, params=p, json=json, files=files, headers=headers)
+            try:
+                with http() as h:
+                    r = h.request(method, url, params=p, json=json, files=files, headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError):
+                # A read that timed out is safe to repeat; a write is not (Zoho may have saved it), so only reads retry.
+                if method.upper() != "GET" or attempt >= 3:
+                    raise
+                time.sleep(5 * (attempt + 1))
+                continue
             self.calls += 1
             if self.org_id:
                 from app.zoho import usage
