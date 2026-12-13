@@ -46,13 +46,19 @@ def _docs(files: dict, kind: str, months: list[str]) -> list[dict]:
 
 # ---- sources -------------------------------------------------------------------------------------------
 class Sources:
-    def __init__(self, db: Session, org_id: int, fy: str):
+    def __init__(self, db: Session, org_id: int, fy: str, gstin: str = ""):
+        from app.audit import regs
+        from app.audit.recon import recos_for
+        from app.models import Org
+
+        org = db.get(Org, org_id)
+        self.gstin = gstin or regs.main_gstin(db, org)
+        self.reg = regs.key(db, org, self.gstin)
         self.db, self.org_id, self.fy = db, org_id, fy
         self.months = fy_months(fy)
-        self.files = files_by_month(db, org_id, self.months)
-        self.reco = db.scalar(select(ReturnReco).where(ReturnReco.org_id == org_id, ReturnReco.fy == fy, ReturnReco.status.in_(("ready", "partial")))
-                              .order_by(ReturnReco.id.desc()))
-        self.lines = [ln for ln in ir.lines_of(db, org_id, fy) if ln.seen]
+        self.files = files_by_month(db, org_id, self.months, self.gstin)
+        self.reco = next(iter(recos_for(db, org_id, fy, self.gstin, ("ready", "partial"))), None)
+        self.lines = [ln for ln in ir.lines_of(db, org_id, fy, self.reg) if ln.seen]
         self.have = {k: sum(1 for p in self.months if (k, p) in self.files) for k in ("GSTR1", "GSTR3B", "GSTR2B", "GSTR2A")}
 
     def r1(self, *keys) -> dict:
@@ -68,7 +74,7 @@ class Sources:
         """The annual ITC statement's lines as shown (hand changes and the approved review applied)."""
         if not self.reco or not self.reco.result:
             return {}
-        a = ir.with_patch(self.reco.result.get("annual") or {}, ir.annual_patch(self.db, self.org_id, self.fy))
+        a = ir.with_patch(self.reco.result.get("annual") or {}, ir.annual_patch(self.db, self.org_id, self.fy, self.reg))
         return {r["key"]: r["value"] for r in annual_rows(a, self.reco.overrides)}
 
     def books_itc(self) -> dict | None:
@@ -380,26 +386,35 @@ def gstr9c(src: Sources, nine: list[dict], overrides: dict | None, fs: tuple[flo
     return _form_rows(GSTR9C, w, totals, overrides or {}, AMOUNT_ROWS)
 
 
-def gate(db: Session, org_id: int, fy: str) -> list[str]:
+def gate(db: Session, org_id: int, fy: str, reg: str = "") -> list[str]:
     """What is still missing before GSTR-9 can be prepared."""
     out = []
-    if not ir.approval(db, org_id, fy, "gstr1"):
+    if not ir.approval(db, org_id, fy, "gstr1", reg):
         out.append("GSTR-1 vs books is not approved yet")
-    if not ir.approval(db, org_id, fy, "itc"):
+    if not ir.approval(db, org_id, fy, "itc", reg):
         out.append("The ITC review is not approved yet")
     return out
 
 
-def prepare(db: Session, org_id: int, fy: str, overrides: dict | None) -> dict:
-    src = Sources(db, org_id, fy)
+def prepare(db: Session, org_id: int, fy: str, overrides: dict | None, gstin: str = "") -> dict:
+    src = Sources(db, org_id, fy, gstin)
     ov = overrides or {}
     nine = gstr9(src, ov.get("gstr9"))
-    c = gstr9c(src, nine, ov.get("gstr9c"), fs_turnover(db, org_id, fy))
-    warnings = [f"{k.replace('GSTR', 'GSTR-')} is uploaded for {n} of 12 months" for k, n in src.have.items() if k != "GSTR2A" and 0 < n < 12]
+    fs = fs_turnover(db, org_id, fy)
+    several = False
+    if fs:
+        from app.audit import regs
+        from app.models import Org
+
+        several = len(regs.registrations(db, db.get(Org, org_id))) > 1
+    c = gstr9c(src, nine, ov.get("gstr9c"), None if several else fs)
+    warnings = ["The financial statements' turnover is the whole company's, across its GSTINs: enter this GSTIN's share of it in "
+                "GSTR-9C by hand"] if several else []
+    warnings += [f"{k.replace('GSTR', 'GSTR-')} is uploaded for {n} of 12 months" for k, n in src.have.items() if k != "GSTR2A" and 0 < n < 12]
     if not src.reco:
         warnings.append("No Returns vs books run for the year: lines from the annual ITC statement and the books are nil")
     for r in nine:
         if r["code"] in ("6J", "8D") and any(abs(r["value"][k]) > 1 for k in TAXH):
             warnings.append(f"GSTR-9 {r['code']} is not nil: {r['source']}")
     return {"fy": fy, "gstr9": nine, "gstr9c": c, "have": src.have, "warnings": warnings,
-            "reco_id": src.reco.id if src.reco else None}
+            "reco_id": src.reco.id if src.reco else None, "gstin": src.gstin}

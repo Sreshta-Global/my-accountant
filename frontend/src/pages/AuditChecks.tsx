@@ -12,6 +12,7 @@ import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { BooksFilesHome, BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
 import { GstReturnsHome } from './GstReturns'
+import { GstinSelect, regLabel, useGstin } from '@/components/GstinPicker'
 
 type CheckStat = { count: number; amount: number; tax: number }
 type RunT = {
@@ -19,7 +20,7 @@ type RunT = {
   status: 'running' | 'ready' | 'partial' | 'failed'; created_at: string
   stats: { checks?: Record<string, CheckStat>; read?: number; cached?: number; pending?: number; stopped?: string | null; error?: string
     rule42?: { turnover: number; exempt_turnover: number; exempt_share: number }; zoho_url?: string | null; carried?: number
-    docs?: Record<string, number>; source?: 'zoho' | 'upload'; upload?: { files: number; gaps: string[]; coverage: string[] } }
+    docs?: Record<string, number>; source?: 'zoho' | 'upload'; upload?: { files: number; gaps: string[]; coverage: string[] }; gstin?: string; reg_notes?: string[] }
   job: { status: string; progress: number; message: string | null } | null
 }
 type Col = { key: string; label: string; type: 'text' | 'date' | 'money' | 'int' }
@@ -117,6 +118,7 @@ function GstHome() {
   const [err, setErr] = useState('')
   const [src, setSrc] = useState('')
   const books = useBooksFiles()
+  const reg = useGstin(org?.id)
   const runs = useQuery<RunT[]>({
     queryKey: ['audit-runs', client?.id], queryFn: () => api(`/api/clients/${client!.id}/audit-runs?area=gst`), enabled: !!client,
     refetchInterval: (q) => (q.state.data?.some((r) => r.status === 'running') ? 1500 : false),
@@ -126,7 +128,7 @@ function GstHome() {
       const body = mode === 'fy'
         ? { period_from: `${fy}-04-01`, period_to: `${fy + 1}-03-31` }
         : { period_from: `${from}-01`, period_to: lastDay(to) }
-      return api<RunT>(`/api/clients/${client!.id}/audit-runs`, { body: { org_id: org!.id, area: 'gst', source: sourceOf(src, books.data), ...body } })
+      return api<RunT>(`/api/clients/${client!.id}/audit-runs`, { body: { org_id: org!.id, area: 'gst', source: sourceOf(src, books.data), gstin: reg.gstin, ...body } })
     },
     onSuccess: (r) => nav(`/audit/runs/${r.id}`),
     onError: (e: Error) => setErr(e.message),
@@ -165,6 +167,7 @@ function GstHome() {
                 <div><Label>To</Label><Input type="month" value={to} onChange={(e) => setTo(e.target.value)} aria-label="To month" /></div>
               </>
             )}
+            <GstinSelect state={reg} allowAll />
             <BooksSource value={src} onChange={setSrc} />
             <Button disabled={!org || !can('compliance:prepare') || start.isPending} onClick={() => { setErr(''); start.mutate() }}>
               <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : 'Run GST checks'}
@@ -196,7 +199,7 @@ function GstHome() {
             {runs.data?.map((r) => (
               <tr key={r.id} className="border-t border-border hover:bg-muted/40">
                 <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/audit/runs/${r.id}`}>{fmtDate(r.period_from)} to {fmtDate(r.period_to)}</Link>
-                  <div className="text-xs font-normal text-muted-foreground">{r.org_name}</div></td>
+                  <div className="text-xs font-normal text-muted-foreground">{r.org_name}{reg.several && ` · ${regLabel(reg.list, r.stats.gstin || (reg.list.find((x) => x.main)?.gstin ?? ''))}`}</div></td>
                 <td className="px-4 py-2.5"><StatusBadge r={r} /></td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{r.status === 'running' ? '' : total(r)}</td>
                 <td className="px-4 py-2.5 text-xs text-muted-foreground">{fmtDateTime(r.created_at)}</td>
@@ -361,7 +364,7 @@ export function AuditRunPage() {
     onError: (e: Error) => setErr(e.message),
   })
   const rerun = useMutation({
-    mutationFn: () => api<RunT>(`/api/clients/${r!.client_id}/audit-runs`, { body: { org_id: r!.org_id, area: 'gst', period_from: r!.period_from, period_to: r!.period_to, source: r!.stats.source } }),
+    mutationFn: () => api<RunT>(`/api/clients/${r!.client_id}/audit-runs`, { body: { org_id: r!.org_id, area: 'gst', period_from: r!.period_from, period_to: r!.period_to, source: r!.stats.source, gstin: r!.stats.gstin ?? '' } }),
     onSuccess: (n) => nav(`/audit/runs/${n.id}`),
     onError: (e: Error) => setErr(e.message),
   })
@@ -377,11 +380,11 @@ export function AuditRunPage() {
         <div>
           <Link to="/audit" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> Audit</Link>
           <h1 className="text-xl font-semibold">GST checks · {fmtDate(r.period_from)} to {fmtDate(r.period_to)}</h1>
-          <p className="text-sm text-muted-foreground">{r.client_name} · {r.org_name} · as on {fmtDate(r.as_of)} · {st.source === 'upload' ? 'from the uploaded books files' : 'read from Zoho'} {fmtDateTime(r.created_at)}</p>
+          <p className="text-sm text-muted-foreground">{r.client_name} · {r.org_name}{st.gstin ? ` · ${st.gstin === '*' ? 'All GSTINs added together' : `GSTIN ${st.gstin}`}` : ''} · as on {fmtDate(r.as_of)} · {st.source === 'upload' ? 'from the uploaded books files' : 'read from Zoho'} {fmtDateTime(r.created_at)}</p>
         </div>
         <div className="flex gap-2">
           {r.status !== 'running' && can('compliance:prepare') && <Button variant="outline" disabled={rerun.isPending} onClick={() => rerun.mutate()}><Play className="h-4 w-4" /> Run again</Button>}
-          {(r.status === 'ready' || r.status === 'partial') && <Button onClick={() => download(`/api/audit-runs/${r.id}/excel`, `GST audit ${r.period_from} to ${r.period_to}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Download Excel</Button>}
+          {(r.status === 'ready' || r.status === 'partial') && <Button onClick={() => download(`/api/audit-runs/${r.id}/excel`, `GST audit ${st.gstin && st.gstin !== '*' ? st.gstin + ' ' : ''}${r.period_from} to ${r.period_to}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Download Excel</Button>}
         </div>
       </div>
       {err && <p className="text-sm text-danger">{err}</p>}
@@ -392,6 +395,9 @@ export function AuditRunPage() {
           <div className="h-2 overflow-hidden rounded bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${r.job?.progress ?? 0}%` }} /></div>
         </CardContent></Card>
       )}
+      {(st.reg_notes ?? []).map((n) => (
+        <div key={n} className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div>{n}</div></div>
+      ))}
       {r.status === 'failed' && <Card><CardContent className="p-4 text-sm text-danger">The run failed: {st.error ?? r.job?.message}</CardContent></Card>}
       {r.status === 'partial' && (
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">

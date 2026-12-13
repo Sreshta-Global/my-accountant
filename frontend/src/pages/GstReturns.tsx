@@ -12,12 +12,13 @@ import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
+import { GstinSelect, regLabel, useGstin } from '@/components/GstinPicker'
 import { Gstr9 } from './Gstr9'
 import { ItcReview } from './ItcReview'
 
 type FileT = { id: number; kind: string; period: string | null; fy: string | null; gstin: string | null; source: string; filename: string
-  warnings: string[]; replaced: boolean; created_at: string }
-type RecoT = { id: number; client_id: number; org_id: number; org_name: string | null; fy: string; status: 'running' | 'ready' | 'partial' | 'failed'
+  warnings: string[]; replaced: boolean; created_at: string; registration?: string }
+type RecoT = { id: number; client_id: number; org_id: number; org_name: string | null; fy: string; gstin?: string; status: 'running' | 'ready' | 'partial' | 'failed'
   created_at: string; stats: Record<string, any>; job: { progress: number; message: string | null } | null }
 type TableT = { code: string; title: string; about: string; sides: string[]; measures: { key: string; label: string }[]
   rows: { period: string; month: string; cells: (number | null)[][]; note: string }[]; total: (number | null)[][] }
@@ -90,6 +91,7 @@ export function GstReturnsHome() {
   const [gaps, setGaps] = useState<{ missing: string[]; warned: string[] } | null>(null)
   const [src, setSrc] = useState('')
   const books = useBooksFiles()
+  const reg = useGstin(org?.id)
   const files = useQuery<FileT[]>({ queryKey: ['gst-returns', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/gst-returns`), enabled: !!org })
   const recos = useQuery<RecoT[]>({
     queryKey: ['gst-recos', client?.id], queryFn: () => api(`/api/clients/${client!.id}/gst-recos`), enabled: !!client,
@@ -140,7 +142,7 @@ export function GstReturnsHome() {
     onError: (e: Error) => setErr(e.message),
   })
   const start = useMutation({
-    mutationFn: () => api<RecoT>(`/api/clients/${client!.id}/gst-recos`, { body: { org_id: org!.id, fy: fyLabel(fy), source: sourceOf(src, books.data) } }),
+    mutationFn: () => api<RecoT>(`/api/clients/${client!.id}/gst-recos`, { body: { org_id: org!.id, fy: fyLabel(fy), source: sourceOf(src, books.data), gstin: reg.gstin } }),
     onSuccess: (r) => nav(`/audit/returns/${r.id}`),
     onError: (e: Error) => setErr(e.message),
   })
@@ -150,14 +152,16 @@ export function GstReturnsHome() {
     setErr(''); setMsg(null); upload.mutate(ok)
   }
   const dz = useDropzone({ multiple: true, onDrop: send, disabled: !can('compliance:prepare') })
+  // the returns of the GSTIN picked (all of them for 'All GSTINs')
+  const mine = useMemo(() => (files.data ?? []).filter((f) => reg.gstin === '*' || !f.registration || f.registration === reg.gstin), [files.data, reg.gstin])
   const grid = useMemo(() => {
     const g: Record<string, FileT> = {}
-    for (const f of files.data ?? []) if (!f.replaced && f.period) g[`${f.kind}:${f.period}`] = f
+    for (const f of mine) if (!f.replaced && f.period) g[`${f.kind}:${f.period}`] = f
     return g
-  }, [files.data])
-  const onFile = useMemo(() => new Set((files.data ?? []).filter((f) => !f.replaced && f.fy).map((f) => Number(f.fy!.slice(0, 4)))), [files.data])
-  const main = useMemo(() => new Set((files.data ?? []).filter((f) => !f.replaced && f.fy && ['GSTR1', 'GSTR1A', 'GSTR3B'].includes(f.kind))
-    .map((f) => Number(f.fy!.slice(0, 4)))), [files.data])
+  }, [mine])
+  const onFile = useMemo(() => new Set(mine.filter((f) => !f.replaced && f.fy).map((f) => Number(f.fy!.slice(0, 4)))), [mine])
+  const main = useMemo(() => new Set(mine.filter((f) => !f.replaced && f.fy && ['GSTR1', 'GSTR1A', 'GSTR3B'].includes(f.kind))
+    .map((f) => Number(f.fy!.slice(0, 4)))), [mine])
   // default: the latest year with a GSTR-1 or GSTR-3B (a GSTR-2B alone may be next year's, for late claims)
   const fy = pick ?? (main.size ? Math.max(...main) : onFile.size ? Math.max(...onFile) : fyNow() - 1)
   const setFy = setPick
@@ -208,9 +212,12 @@ export function GstReturnsHome() {
       <Card>
         <CardHeader>
           <CardTitle>Returns on file</CardTitle>
+          <div className="flex flex-wrap items-center gap-2">
+          <GstinSelect state={reg} allowAll />
           <Select className="w-36" value={fy} onChange={(e) => setFy(Number(e.target.value))} aria-label="Financial year">
             {years.map((y) => <option key={y} value={y}>FY {fyLabel(y)}{onFile.has(y) ? ' ✓' : ''}</option>)}
           </Select>
+          </div>
         </CardHeader>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -239,6 +246,9 @@ export function GstReturnsHome() {
           </table>
         </div>
         <CardContent className="space-y-2 pt-3">
+          {reg.several && <p className="text-xs text-muted-foreground">{reg.gstin === '*'
+            ? 'All GSTINs: the grid shows a month as on file when any GSTIN has it; the reconciliation adds every GSTIN\'s returns and books together. The ITC review and GSTR-9 are prepared GSTIN by GSTIN.'
+            : `Returns and books of ${regLabel(reg.list, reg.gstin)} only: documents count under the GSTIN of the Zoho Location they are booked in; those with no location count under the main GSTIN.`}</p>}
           <p className="text-xs text-muted-foreground">The shaded months are April to November of the next year: their GSTR-2B shows this year's invoices claimed late (line 6 of the annual ITC statement).</p>
           {rereadMsg && <p className="text-xs">{rereadMsg}</p>}
           {noneForFy && <p className="text-xs text-danger">No returns uploaded for FY {fyLabel(fy)}.{onFile.size ? ` Returns on file are for FY ${[...onFile].sort((a, b) => b - a).map(fyLabel).join(', ')}: pick that year above.` : ' Upload them first.'}</p>}
@@ -246,7 +256,7 @@ export function GstReturnsHome() {
           <div className="flex flex-wrap items-end gap-2">
             <BooksSource value={src} onChange={setSrc} />
             <Button disabled={!org || !can('compliance:prepare') || start.isPending || noneForFy} onClick={() => { setErr(''); askStart() }}>
-              <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : `Reconcile FY ${fyLabel(fy)}`}</Button>
+              <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : `Reconcile FY ${fyLabel(fy)}${reg.several ? (reg.gstin === '*' ? ' · all GSTINs' : ` · ${reg.gstin}`) : ''}`}</Button>
             {(files.data?.length ?? 0) > 0 && can('compliance:prepare') && (
               <Button variant="outline" disabled={reread.isPending} onClick={() => reread.mutate(false)}
                 title="Read the uploaded files again with the latest reader, without uploading them again">{reread.isPending ? 'Reading…' : 'Read the files again'}</Button>)}
@@ -265,7 +275,7 @@ export function GstReturnsHome() {
             {recos.data?.length === 0 && <tr><td colSpan={3} className="px-4 py-6 text-muted-foreground">No reconciliation run yet.</td></tr>}
             {recos.data?.map((r) => (
               <tr key={r.id} className="border-t border-border hover:bg-muted/40">
-                <td className="px-4 py-2.5 font-medium"><Link to={`/audit/returns/${r.id}`} className="hover:underline">FY {r.fy}</Link><div className="text-xs font-normal text-muted-foreground">{r.org_name}</div></td>
+                <td className="px-4 py-2.5 font-medium"><Link to={`/audit/returns/${r.id}`} className="hover:underline">FY {r.fy}</Link><div className="text-xs font-normal text-muted-foreground">{r.org_name}{reg.several && r.gstin ? ` · ${r.gstin === '*' ? 'All GSTINs' : r.gstin}` : ''}</div></td>
                 <td className="px-4 py-2.5"><Status r={r} /></td>
                 <td className="px-4 py-2.5 text-xs text-muted-foreground">{fmtDateTime(r.created_at)}</td>
               </tr>
@@ -347,7 +357,7 @@ export function GstRecoPage() {
   const q = useQuery<RecoDetailT>({ queryKey: ['gst-reco', id], queryFn: () => api(`/api/gst-recos/${id}`),
     refetchInterval: (s) => (s.state.data?.status === 'running' ? 1500 : false) })
   const rerun = useMutation({
-    mutationFn: () => api<RecoT>(`/api/clients/${q.data!.client_id}/gst-recos`, { body: { org_id: q.data!.org_id, fy: q.data!.fy, source: q.data!.stats?.source } }),
+    mutationFn: () => api<RecoT>(`/api/clients/${q.data!.client_id}/gst-recos`, { body: { org_id: q.data!.org_id, fy: q.data!.fy, source: q.data!.stats?.source, gstin: q.data!.gstin ?? '' } }),
     onSuccess: (r) => nav(`/audit/returns/${r.id}`), onError: (e: Error) => setErr(e.message),
   })
   const del = useMutation({
@@ -368,7 +378,7 @@ export function GstRecoPage() {
         <div>
           <Link to="/audit" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> Audit</Link>
           <h1 className="text-xl font-semibold">GST returns vs books · FY {r.fy}</h1>
-          <p className="text-sm text-muted-foreground">{r.org_name} · {r.stats?.source === 'upload' ? 'books from the uploaded files' : 'books read from Zoho'} {fmtDateTime(r.created_at)}</p>
+          <p className="text-sm text-muted-foreground">{r.org_name}{r.gstin ? ` · ${r.gstin === '*' ? 'All GSTINs' : `GSTIN ${r.gstin}`}` : ''} · {r.stats?.source === 'upload' ? 'books from the uploaded files' : 'books read from Zoho'} {fmtDateTime(r.created_at)}</p>
         </div>
         <div className="flex gap-2">
           {r.status !== 'running' && can('compliance:prepare') && <Button variant="outline" disabled={rerun.isPending} onClick={() => rerun.mutate()}><Play className="h-4 w-4" /> Run again</Button>}
@@ -396,8 +406,9 @@ export function GstRecoPage() {
         <>
           <Tabs value={tab} onChange={setTab} items={items} />
           {tab === 'annual' && <Annual r={r} />}
-          {tab === 'itc' && <ItcReview orgId={r.org_id} fy={r.fy} onRerun={r.status === 'running' ? undefined : () => rerun.mutate()} />}
-          {tab === 'gstr9' && <Gstr9 orgId={r.org_id} fy={r.fy} onReview={() => setTab('itc')} />}
+          {(tab === 'itc' || tab === 'gstr9') && r.gstin === '*' && <Card><CardContent className="p-4 text-sm text-muted-foreground">The ITC review and GSTR-9 / 9C are prepared GSTIN by GSTIN. Pick one GSTIN under Returns on file and reconcile it.</CardContent></Card>}
+          {tab === 'itc' && r.gstin !== '*' && <ItcReview orgId={r.org_id} fy={r.fy} gstin={r.gstin ?? ''} onRerun={r.status === 'running' ? undefined : () => rerun.mutate()} />}
+          {tab === 'gstr9' && r.gstin !== '*' && <Gstr9 orgId={r.org_id} fy={r.fy} gstin={r.gstin ?? ''} onReview={() => setTab('itc')} />}
           {table && <MonthTable t={table} />}
           {detail && <Detail d={detail} />}
         </>

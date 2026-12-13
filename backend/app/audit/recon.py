@@ -64,21 +64,53 @@ def tax_of(r: dict | None) -> float:
 
 
 # ---- the returns ---------------------------------------------------------------------------------
-def files_by_month(db: Session, org_id: int, periods: list[str]) -> dict[tuple[str, str], ReturnFile]:
-    """The latest file of each kind for each month."""
-    out: dict = {}
+def files_by_month(db: Session, org_id: int, periods: list[str], gstin: str | None = None) -> dict[tuple[str, str], ReturnFile]:
+    """The latest file of each kind for each month, for one GSTIN (a file that states no GSTIN counts as the main one's).
+    gstin "*" adds every registration's latest files together; None reads all files as one (before registrations)."""
+    from app.audit import regs
+
+    org = db.get(Org, org_id)
+    main = regs.main_gstin(db, org) if org else ""
+    per: dict = {}
     q = select(ReturnFile).where(ReturnFile.org_id == org_id, ReturnFile.period.in_(periods)).order_by(ReturnFile.id)
     for f in db.scalars(q):
-        out[(f.kind, f.period)] = f
-    for p in periods:
-        a = out.get(("GSTR1A", p))
-        if a is None:
+        g = regs.clean(f.gstin) or main
+        if gstin not in (None, regs.ALL) and g != gstin:
             continue
-        r1 = out.get(("GSTR1", p))
-        if r1 is not None and (r1.data or {}).get("with_1a"):
-            continue  # the consolidated GSTR-1 + GSTR-1A summary already holds the 1A
-        out[("GSTR1", p)] = _with_1a(r1, a)
+        per[(f.kind, f.period, g if gstin is not None else "")] = f
+    by_g: dict = defaultdict(dict)
+    for (kind, period, g), f in per.items():
+        by_g[g][(kind, period)] = f
+    for files in by_g.values():
+        for p in periods:
+            a = files.get(("GSTR1A", p))
+            if a is None:
+                continue
+            r1 = files.get(("GSTR1", p))
+            if r1 is not None and (r1.data or {}).get("with_1a"):
+                continue  # the consolidated GSTR-1 + GSTR-1A summary already holds the 1A
+            files[("GSTR1", p)] = _with_1a(r1, a)
+    if len(by_g) <= 1:
+        return next(iter(by_g.values()), {})
+    out: dict = {}
+    for files in by_g.values():  # every registration added together
+        for k, f in files.items():
+            out[k] = _combine(out[k], f) if k in out else f
     return out
+
+
+def _combine(a, b) -> "_Merged":
+    """Two registrations' files of the same return and month as one."""
+    tabs: dict = {}
+    for f in (a, b):
+        for k, v in ((f.data or {}).get("tables") or {}).items():
+            if isinstance(v, dict) and set(v) <= set(ALL):
+                acc(tabs.setdefault(k, zero()), v)
+            else:
+                tabs.setdefault(k, v)
+    docs = [*((a.data or {}).get("docs") or []), *((b.data or {}).get("docs") or [])]
+    return _Merged(a.kind, a.period, "*", a.source if a.source == b.source else "mixed", f"{a.filename} + {b.filename}",
+                   {"tables": tabs, "docs": docs})
 
 
 class _Merged:
@@ -209,19 +241,37 @@ def table(code, title, about, sides, measures, months, getters, notes=None) -> d
             "measures": [{"key": k, "label": lb} for k, lb in measures], "rows": rows, "total": totals}
 
 
+def reg_of(rec) -> str:
+    """The GSTIN a returns-vs-books run is for: "" (the main GSTIN) for runs made before registrations, "*" for all."""
+    return ((getattr(rec, "stats", None) or {}).get("gstin") or "").upper()
+
+
+def recos_for(db: Session, org_id: int, fy: str, gstin: str, statuses=None) -> list:
+    """The year's returns-vs-books runs for one registration (gstin as app.audit.regs.pick gives it), newest first."""
+    from app.audit import regs
+
+    org = db.get(Org, org_id)
+    main = regs.main_gstin(db, org) if org else ""
+    q = select(ReturnReco).where(ReturnReco.org_id == org_id, ReturnReco.fy == fy)
+    if statuses:
+        q = q.where(ReturnReco.status.in_(statuses))
+    want = gstin or main
+    return [r for r in db.scalars(q.order_by(ReturnReco.id.desc())) if (reg_of(r) or main) == want]
+
+
 def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
     org = db.get(Org, rec.org_id)
     client = db.get(Client, rec.client_id)
-    own_gstin = (client.gstin or "") if client else ""
+    from app.audit import regs
+
+    sel = reg_of(rec)  # the registration this run is for ("*" = all of them)
+    own_gstin = regs.main_gstin(db, org) if sel == regs.ALL else (sel or regs.main_gstin(db, org))
     own = STATES.get(own_gstin[:2]) if own_gstin else None
     months = fy_months(rec.fy)
     start, end = date.fromisoformat(months[0] + "-01"), date.fromisoformat(f"{int(rec.fy[:4]) + 1}-03-31")
     nxt = fy_months(f"{int(rec.fy[:4]) + 1}-{str(int(rec.fy[:4]) + 2)[2:]}")[:8]  # April to November of the next year
-    files = files_by_month(db, org.id, months + nxt)
+    files = files_by_month(db, org.id, months + nxt, sel or own_gstin)
     warnings: list[str] = []
-    for f in files.values():
-        if own_gstin and f.gstin and f.gstin != own_gstin:
-            warnings.append(f"{f.filename}: GSTIN {f.gstin} is not {client.name}'s ({own_gstin})")
 
     # books
     upload = (rec.stats or {}).get("source") == "upload"
@@ -252,6 +302,8 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                 warnings.append(f"Couldn't read {name} from Zoho ({e}). If it says not authorised, sign in to Zoho again in Admin.")
                 continue
             books[kind] = rd.docs(kind, rows, name, lo, hi)
+    books, notes = regs.split(db, org, books, sel or own_gstin)
+    warnings += notes
     for k in books:
         contacts = vendors if k in PURCHASE else customers
         for d in books[k]:
@@ -339,7 +391,9 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
 
     two = itc_review.two_docs(files, months, nxt, start, end, inward)
     bk = itc_review.books_docs(books["bill"] + books["expense"] + books["vendorcredit"], vendors, own, start, end, _split)
-    if rd.stopped and rd.pending:
+    if sel == regs.ALL:
+        review = {"skipped": "The ITC review is kept GSTIN by GSTIN: run returns vs books for one GSTIN to update it"}
+    elif rd.stopped and rd.pending:
         review = {"skipped": "Not every document could be read, so the ITC review was left as it was"}
     else:
         review = itc_review.refresh(db, rec, itc_review.match(two, bk))
@@ -347,7 +401,7 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                 for p in months + nxt}
     stats = {"read": rd.read, "cached": rd.cached, "pending": rd.pending, "stopped": rd.stopped, "zoho_calls": rd.z.calls,
              "docs": {k: len(v) for k, v in books.items()}, "files": len(files), "source": "upload" if upload else "zoho",
-             "itc_review": review}
+             "itc_review": review, "gstin": sel}
     return {"months": [{"period": p, "label": label(p)} for p in months], "tables": tables, "details": details, "annual": annual,
             "coverage": coverage, "warnings": warnings, "stats": stats}
 

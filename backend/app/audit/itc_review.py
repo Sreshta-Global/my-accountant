@@ -137,8 +137,10 @@ def _amounts(x: dict | None, *extra: str) -> dict | None:
 
 
 # ---- refresh ------------------------------------------------------------------------------------
-def approval(db: Session, org_id: int, fy: str, area: str = "itc") -> GstApproval | None:
-    return db.scalar(select(GstApproval).where(GstApproval.org_id == org_id, GstApproval.fy == fy, GstApproval.area == area))
+def approval(db: Session, org_id: int, fy: str, area: str = "itc", reg: str = "") -> GstApproval | None:
+    """reg: the registration (app.audit.regs.key), "" for the main GSTIN."""
+    return db.scalar(select(GstApproval).where(GstApproval.org_id == org_id, GstApproval.reg == reg, GstApproval.fy == fy,
+                                               GstApproval.area == area))
 
 
 def effective(ln: ItcLine) -> str | None:
@@ -164,11 +166,16 @@ def _suggest(group: str, two: dict | None, books: dict | None, fy: str, today: d
 def refresh(db: Session, rec, rows: list[dict], today: date | None = None) -> dict:
     """Store the matched rows as the year's review lines, keeping each line's status and note. Does nothing once the year is approved."""
     today = today or date.today()
+    from app.audit import regs
+    from app.audit.recon import reg_of
+    from app.models import Org
+
     fy, org_id = rec.fy, rec.org_id
-    if approval(db, org_id, fy):
+    reg = regs.key(db, db.get(Org, org_id), reg_of(rec))
+    if approval(db, org_id, fy, reg=reg):
         return {"locked": True}
     py = prev_fy(fy)
-    py_lines = list(db.scalars(select(ItcLine).where(ItcLine.org_id == org_id, ItcLine.fy == py, ItcLine.seen.is_(True))))
+    py_lines = list(db.scalars(select(ItcLine).where(ItcLine.org_id == org_id, ItcLine.reg == reg, ItcLine.fy == py, ItcLine.seen.is_(True))))
     carry = {ln.key: ln for ln in py_lines if effective(ln) in CARRY}
     done = {ln.key: ln for ln in py_lines if ln.two and effective(ln) not in CARRY and effective(ln)}
     want: dict[str, dict] = {}
@@ -207,12 +214,12 @@ def refresh(db: Session, rec, rows: list[dict], today: date | None = None) -> di
                      "src": {"gstin": p.gstin, "party": p.party, "no": p.doc_no, "date": p.doc_date.isoformat() if p.doc_date else None,
                              "doc_type": p.doc_type}}
 
-    have = {ln.key: ln for ln in db.scalars(select(ItcLine).where(ItcLine.org_id == org_id, ItcLine.fy == fy))}
+    have = {ln.key: ln for ln in db.scalars(select(ItcLine).where(ItcLine.org_id == org_id, ItcLine.reg == reg, ItcLine.fy == fy))}
     for key, w in want.items():
         src = w.pop("src")
         ln = have.pop(key, None)
         if ln is None:
-            ln = ItcLine(firm_id=rec.firm_id, client_id=rec.client_id, org_id=org_id, fy=fy, key=key)
+            ln = ItcLine(firm_id=rec.firm_id, client_id=rec.client_id, org_id=org_id, reg=reg, fy=fy, key=key)
             db.add(ln)
         ln.gstin, ln.party, ln.doc_no = src.get("gstin") or "", (src.get("party") or "")[:255], str(src.get("no") or "")[:80]
         ln.doc_type = src.get("doc_type") or "invoice"
@@ -259,9 +266,9 @@ def line_out(ln: ItcLine, users: dict[int, str]) -> dict:
             "bf_from_id": ln.bf_from_id, "origin_fy": ln.origin_fy, "seen": ln.seen}
 
 
-def lines_of(db: Session, org_id: int, fy: str) -> list[ItcLine]:
+def lines_of(db: Session, org_id: int, fy: str, reg: str = "") -> list[ItcLine]:
     order = {g: i for i, g in enumerate(GROUPS)}
-    rows = list(db.scalars(select(ItcLine).where(ItcLine.org_id == org_id, ItcLine.fy == fy)))
+    rows = list(db.scalars(select(ItcLine).where(ItcLine.org_id == org_id, ItcLine.reg == reg, ItcLine.fy == fy)))
     rows.sort(key=lambda ln: (not ln.seen, order.get(ln.group, 9), ln.party.lower(), ln.doc_date or date.min, ln.doc_no))
     return rows
 
@@ -275,9 +282,9 @@ def set_status(lines: list[ItcLine], status: str | None, note: str | None, user_
         ln.set_by, ln.set_at = user_id, now
 
 
-def approve(db: Session, firm_id: int, client_id: int, org_id: int, fy: str, user_id: int) -> GstApproval:
+def approve(db: Session, firm_id: int, client_id: int, org_id: int, fy: str, user_id: int, reg: str = "") -> GstApproval:
     """Every line still found must have a status (its suggestion is taken where none was set). Stores the totals as approved."""
-    lines = [ln for ln in lines_of(db, org_id, fy) if ln.seen]
+    lines = [ln for ln in lines_of(db, org_id, fy, reg) if ln.seen]
     open_ = [ln for ln in lines if not effective(ln)]
     if open_:
         raise ValueError(f"{len(open_)} line{'s' if len(open_) != 1 else ''} still need{'s' if len(open_) == 1 else ''} a status")
@@ -285,19 +292,19 @@ def approve(db: Session, firm_id: int, client_id: int, org_id: int, fy: str, use
     for ln in lines:
         if not ln.status:
             ln.status, ln.set_by, ln.set_at = ln.suggested, user_id, now
-    a = GstApproval(firm_id=firm_id, client_id=client_id, org_id=org_id, fy=fy, area="itc",
+    a = GstApproval(firm_id=firm_id, client_id=client_id, org_id=org_id, reg=reg, fy=fy, area="itc",
                     totals=totals(lines), approved_by=user_id)
     db.add(a)
     db.flush()
     return a
 
 
-def annual_patch(db: Session, org_id: int, fy: str) -> dict | None:
+def annual_patch(db: Session, org_id: int, fy: str, reg: str = "") -> dict | None:
     """Once the review is approved, the annual ITC statement takes line 2 (ITC of the previous year claimed this year) and line 6
     (ITC of this year claimed next year) from it."""
-    if not approval(db, org_id, fy):
+    if not approval(db, org_id, fy, reg=reg):
         return None
-    lines = [ln for ln in lines_of(db, org_id, fy) if ln.seen]
+    lines = [ln for ln in lines_of(db, org_id, fy, reg) if ln.seen]
     l2 = {k: 0.0 for k in ("cgst", "sgst", "igst")}
     l6 = dict(l2)
     for ln in lines:

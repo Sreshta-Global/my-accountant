@@ -416,12 +416,31 @@ def check_all(db: Session, run: AuditRun, books: dict) -> tuple[list[dict], dict
     return found, {"turnover": turnover["taxable"], "exempt_turnover": turnover["exempt"], "exempt_share": round(share, 2)}
 
 
+def run_reg(db: Session, run) -> str:
+    """The GSTIN a run of the checks is for ("*" = all registrations); runs made before registrations: the main GSTIN."""
+    from app.audit import regs
+
+    g = ((run.stats or {}).get("gstin") or "").upper()
+    return g or regs.main_gstin(db, db.get(Org, run.org_id))
+
+
+def _split_books(db: Session, run, books: dict) -> dict:
+    from app.audit import regs
+
+    g = run_reg(db, run)
+    part, notes = regs.split(db, db.get(Org, run.org_id), {k: books[k] for k in ("bills", "expenses", "invoices")}, g)
+    return {**books, **part, "reg_notes": notes}
+
+
 def run_gst(db: Session, run: AuditRun, progress) -> dict:
     books, rd = read_books(db, run, progress)
+    books = _split_books(db, run, books)
     progress(92, "Running the GST checks")
     found, rule42 = check_all(db, run, books)
-    prev = db.scalar(select(AuditRun).where(AuditRun.org_id == run.org_id, AuditRun.area == run.area, AuditRun.id != run.id,
-                                            AuditRun.status.in_(("ready", "partial"))).order_by(AuditRun.id.desc()))
+    mine = run_reg(db, run)
+    prev = next((r for r in db.scalars(select(AuditRun).where(AuditRun.org_id == run.org_id, AuditRun.area == run.area, AuditRun.id != run.id,
+                                                              AuditRun.status.in_(("ready", "partial"))).order_by(AuditRun.id.desc()))
+                 if run_reg(db, r) == mine), None)
     carry = {}
     if prev:
         for f in db.scalars(select(AuditFinding).where(AuditFinding.run_id == prev.id)):
@@ -447,6 +466,7 @@ def run_gst(db: Session, run: AuditRun, progress) -> dict:
              "carried": sum(1 for f in found if (f["check"], f["key"]) in carry),
              "zoho_url": None if uploaded(run) else books_url(db, run.org_id),
              "source": "upload" if uploaded(run) else "zoho", **({"upload": books["upload"]} if "upload" in books else {}),
+             "gstin": mine, "reg_notes": books.get("reg_notes") or [],
              "finished_at": datetime.now(timezone.utc).isoformat()}
     run.stats = stats
     run.status = "partial" if rd.stopped and rd.pending else "ready"

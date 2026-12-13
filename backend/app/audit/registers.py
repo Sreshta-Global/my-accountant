@@ -68,6 +68,8 @@ F: dict[str, tuple[str, ...]] = {
     "doc_type": ("invoice type", "inv_type", "voucher type"),
     "pos": ("place of supply", "place_of_supply", "destination of supply", "destination_of_supply"),
     "created": ("created time", "created_time", "created on", "entered on"),
+    "location": ("location name", "branch name", "location_name", "branch_name"),
+    "location_id": ("location id", "branch id", "location_id", "branch_id"),
     "applied_to": ("applied invoice number", "associated invoice number", "associated bill number"),
     # the line
     "item": ("item name", "item_name", "item desc", "description", "expense description", "item", "product", "stock item"),
@@ -339,6 +341,7 @@ def _doc(kind: str, key: str, rows: list[list[Any]], get, col: dict, by_lines: b
         "balance": r2(_n(get(first, "balance")) * fx), "tax_total": r2(tax_total), "rcm": bool(lines) and all(ln["rcm"] for ln in lines),
         "lines": lines, "payments": [], "credits": [], "text": text, "created": created.isoformat() if created else None, "modified": "",
         "heads": heads if any(heads.values()) else None, "applied_to": _s(get(first, "applied_to")), "source": "upload",
+        "location_id": _s(get(first, "location_id")), "location_name": _s(get(first, "location")),
     }
 
 

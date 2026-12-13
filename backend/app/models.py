@@ -937,11 +937,12 @@ class ItcLine(Base):
     brought forward from the previous year's review. Its status (claimed, carried forward, ...) is set by the user and kept across re-runs."""
 
     __tablename__ = "itc_lines"
-    __table_args__ = (UniqueConstraint("org_id", "fy", "key", name="uq_itc_lines_org_fy_key"),)
+    __table_args__ = (UniqueConstraint("org_id", "reg", "fy", "key", name="uq_itc_lines_org_reg_fy_key"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    reg: Mapped[str] = mapped_column(String(15), default="", server_default="")  # the GSTIN, "" for the main one (app.audit.regs)
     fy: Mapped[str] = mapped_column(String(7))
     key: Mapped[str] = mapped_column(String(120))  # GSTIN|I or C|normalised number
     group: Mapped[str] = mapped_column(String(12))  # matched | differs | two_only | books_only | bf
@@ -967,11 +968,12 @@ class GstApproval(Base):
     """A financial year's reconciliation approved: area itc (the ITC review) or gstr1. While it stands the statuses are locked."""
 
     __tablename__ = "gst_approvals"
-    __table_args__ = (UniqueConstraint("org_id", "fy", "area", name="uq_gst_approvals_org_fy_area"),)
+    __table_args__ = (UniqueConstraint("org_id", "reg", "fy", "area", name="uq_gst_approvals_org_reg_fy_area"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    reg: Mapped[str] = mapped_column(String(15), default="", server_default="")  # the GSTIN, "" for the main one (app.audit.regs)
     fy: Mapped[str] = mapped_column(String(7))
     area: Mapped[str] = mapped_column(String(10))
     totals: Mapped[dict | None] = mapped_column(JSON)  # status -> heads, as approved
@@ -984,11 +986,12 @@ class GstAnnual(Base):
     figures typed in or changed by hand, each with its reason: {"gstr9": {"4E": {...heads, "note", "by", "at"}}, "gstr9c": {...}}."""
 
     __tablename__ = "gst_annuals"
-    __table_args__ = (UniqueConstraint("org_id", "fy", name="uq_gst_annuals_org_fy"),)
+    __table_args__ = (UniqueConstraint("org_id", "reg", "fy", name="uq_gst_annuals_org_reg_fy"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    reg: Mapped[str] = mapped_column(String(15), default="", server_default="")  # the GSTIN, "" for the main one (app.audit.regs)
     fy: Mapped[str] = mapped_column(String(7))
     overrides: Mapped[dict | None] = mapped_column(JSON)
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))

@@ -119,6 +119,9 @@ def normalise(kind: str, d: dict) -> dict:
         "text": " ".join(str(d.get(k) or "") for k in ("notes", "terms", "reference_number")) + " " + _custom_text(d),
         "created": day(d.get("created_time")), "modified": str(d.get("last_modified_time") or ""),
         "heads": _heads(d.get("taxes"), fx),
+        # the Zoho Location (one per GSTIN of a company registered in several states); "" when locations are off
+        "location_id": str(d.get("location_id") or d.get("branch_id") or ""),
+        "location_name": d.get("location_name") or d.get("branch_name") or "",
     }
 
 
@@ -179,7 +182,11 @@ class Reader:
         zid = str(row.get(LIST[kind][2]) or "")
         have = self.cache.get((kind, zid))
         mod = str(row.get("last_modified_time") or "")
-        if have and (have.modified == mod if mod else num(have.data.get("balance")) == num(row.get("balance")) * (num(row.get("exchange_rate")) or 1)):
+        if have and self.org.locations and "location_id" not in (have.data or {}):
+            have_ok = False  # read before locations were kept: read again once to learn its location
+        else:
+            have_ok = True
+        if have and have_ok and (have.modified == mod if mod else num(have.data.get("balance")) == num(row.get("balance")) * (num(row.get("exchange_rate")) or 1)):
             self.cached += 1
             return have.data
         if self.stopped:
