@@ -53,4 +53,6 @@ def client_for(db: Session, org_id: int) -> ZohoClient:
         raise ZohoError(login.last_error or "Sign in to Zoho again (Admin › Zoho Books)")
     if conn.login_id != login.id:
         conn.login_id = login.id
-    return ZohoClient(login, app, conn.zoho_org_id)
+    z = ZohoClient(login, app, conn.zoho_org_id)
+    z.org_id = org.id
+    return z

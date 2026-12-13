@@ -1,0 +1,51 @@
+"""Zoho API allowance per company: a reading run may use the day's allowance less 10%, less what the app used today."""
+
+from types import SimpleNamespace
+
+from app.audit.fetch import OutOfCalls, Reader
+from app.zoho import usage
+
+
+def _org(oid, calls=None):
+    return SimpleNamespace(id=oid, firm_id=1, zoho_calls=calls, locations=None)
+
+
+def test_budget_from_allowance_and_today_use():
+    o = _org(990001)
+    assert usage.run_budget(o) == usage.DEFAULT_RUN  # not set: as before
+    o.zoho_calls = {"limit": 20000}
+    assert usage.run_budget(o) == 18000
+    usage.add(o.id, 500)
+    assert usage.used_today(o) == 500 and usage.run_budget(o) == 17500
+    usage.save(o)
+    assert o.zoho_calls["used"] == 500 and o.zoho_calls["limit"] == 20000 and o.zoho_calls["day"] == usage.today()
+    # a saved count from another day doesn't count
+    o2 = _org(990002, {"limit": 2000, "day": "2000-01-01", "used": 1999})
+    assert usage.run_budget(o2) == 1800
+    o3 = _org(990003, {"limit": 2000, "day": usage.today(), "used": 1900})
+    assert usage.run_budget(o3) == 0
+
+
+class _Z:
+    def __init__(self):
+        self.calls = 0
+
+    def get(self, *_a, **_k):
+        self.calls += 1
+        return {}
+
+
+def test_reader_stops_at_allowance(monkeypatch):
+    o = _org(990004, {"limit": 1000})
+    db = SimpleNamespace(scalars=lambda *_: [])
+    rd = Reader(db, o, _Z())
+    assert rd.budget == 900 and rd.limited
+    rd._pace = lambda: None
+    rd.z.calls = 900
+    try:
+        rd._call(rd.z.get, "/x")
+        raise AssertionError("should stop")
+    except OutOfCalls as e:
+        assert "allowance" in str(e)
+    plain = Reader(db, _org(990005), _Z())
+    assert plain.budget == usage.DEFAULT_RUN and not plain.limited

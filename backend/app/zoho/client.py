@@ -116,6 +116,7 @@ class ZohoClient:
             raise ZohoError("Stored Zoho domains are not Zoho's; connect again")
         self.conn, self.app, self.zoho_org_id = login, app, zoho_org_id
         self.calls = 0
+        self.org_id: int | None = None  # the app's org, when known: its calls count against the day's allowance
 
     # ---- tokens -------------------------------------------------------------------
     def token(self, force: bool = False) -> str:
@@ -150,6 +151,9 @@ class ZohoClient:
             with http() as h:
                 r = h.request(method, url, params=p, json=json, files=files, headers=headers)
             self.calls += 1
+            if self.org_id:
+                from app.zoho import usage
+                usage.add(self.org_id)
             if r.status_code == 401 and not refreshed:
                 self.token(force=True)
                 refreshed = True

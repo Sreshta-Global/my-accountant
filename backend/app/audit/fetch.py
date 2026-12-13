@@ -21,7 +21,7 @@ from app.models import ZohoDoc
 from app.zoho.client import ZohoClient, ZohoError
 
 log = logging.getLogger(__name__)
-MAX_CALLS = 1500  # per run; Zoho's smallest paid plans allow 2,000 calls a day
+MAX_CALLS = 1500  # per run when the company's Zoho allowance isn't set (app/zoho/usage.py)
 PER_MINUTE = 80  # Zoho allows 100 a minute per org
 SKIP_STATUS = {"void", "draft"}
 LIST = {"bill": ("/bills", "bills", "bill_id"), "invoice": ("/invoices", "invoices", "invoice_id"),
@@ -141,7 +141,10 @@ def _heads(taxes, fx: float) -> dict | None:
 # ---- reading from Zoho ----------------------------------------------------------------------
 class Reader:
     def __init__(self, db: Session, org, z: ZohoClient, budget: int | None = None, progress=None):
-        self.db, self.org, self.z, self.budget = db, org, z, budget or MAX_CALLS
+        from app.zoho import usage
+        self.db, self.org, self.z = db, org, z
+        self.limited = budget is None and bool(usage.limit_of(org))
+        self.budget = budget or usage.run_budget(org)
         self.progress = progress or (lambda *_: None)
         self.recent: deque = deque()
         self.read = self.cached = self.pending = 0
@@ -158,7 +161,11 @@ class Reader:
 
     def _call(self, fn, *a, **kw):
         if self.z.calls >= self.budget:
-            raise OutOfCalls(f"stopped after {self.z.calls} Zoho calls, this run's limit")
+            if self.limited:
+                raise OutOfCalls(f"stopped after {self.z.calls} Zoho calls: today's Zoho allowance for this company is used up "
+                                 f"(keeping 10% back); run again tomorrow")
+            raise OutOfCalls(f"stopped after {self.z.calls} Zoho calls, this run's limit. Set this company's Zoho calls a day "
+                             f"in Admin › Zoho Books to read more in one run")
         self._pace()
         try:
             return fn(*a, **kw)
@@ -223,10 +230,19 @@ class Reader:
         for i, r in enumerate(rows):
             if i % 25 == 0:
                 self.progress(lo + (hi - lo) * i // max(1, len(rows)), f"Reading {label} from Zoho ({i} of {len(rows)})")
+                self.keep_count()
             n = self.doc(kind, r)
             if n:
                 out.append(n)
+        self.keep_count()
         return out
+
+    def keep_count(self) -> None:
+        from app.zoho import usage
+        try:
+            usage.save(self.org)
+        except Exception:  # noqa: BLE001 - counting never stops a run
+            log.exception("could not keep the Zoho call count")
 
 
 def _d(s: str | None) -> date | None:

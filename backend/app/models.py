@@ -94,6 +94,8 @@ class Org(Base):
     # Zoho Locations (one per GST registration where Zoho has several): [{"location_id", "name", "is_primary", "gstin"}], from Sync
     locations: Mapped[list | None] = mapped_column(JSON)
     gst_locations: Mapped[dict | None] = mapped_column(JSON)  # GSTIN -> Zoho location_id: documents of that GSTIN post there
+    # Zoho API allowance: {"limit": calls a day on the org's Zoho plan or None, "day": "YYYY-MM-DD", "used": calls that day}
+    zoho_calls: Mapped[dict | None] = mapped_column(JSON)
 
     client: Mapped[Client] = relationship(back_populates="orgs")
 

@@ -25,6 +25,7 @@ from app.models import (BankLine, BankMatch, BankSession, Bill, BillBatch, Clien
 from app.zoho import client as zc
 from app.zoho import post as zp
 from app.zoho import sync
+from app.zoho import usage
 from app.zoho.connection import app_for, client_for, conn_for, login_of, logins_for, sees
 
 router = APIRouter(prefix="/api", tags=["zoho"])
@@ -50,7 +51,7 @@ def _conn_out(db, org: Org) -> dict:
     login = login_of(db, conn)
     status = "connected" if login and login.status == "connected" else "signin_needed"
     return {"status": status, "zoho_org_id": conn.zoho_org_id, "zoho_org_name": conn.zoho_org_name, "last_sync": conn.last_sync,
-            "login_label": _label(login) if login else None,
+            "login_label": _label(login) if login else None, "zoho_calls": usage.status(org),
             "last_error": None if status == "connected" else (login.last_error if login else
                                                               "Sign in to the Zoho account that has this organization (Admin › Zoho Books)")}
 
@@ -146,7 +147,8 @@ def _overview(ctx: Ctx) -> dict:
     linked_org = {c.org_id: c.zoho_org_id for c in links.values()}
 
     def app_org(o: Org) -> dict:
-        return {"org_id": o.id, "org_name": o.name, "client_id": o.client_id, "client_name": clients[o.client_id].name if o.client_id in clients else None}
+        return {"org_id": o.id, "org_name": o.name, "client_id": o.client_id, "client_name": clients[o.client_id].name if o.client_id in clients else None,
+                "zoho_calls": usage.status(o)}
 
     def norm(t: str | None) -> str:
         return re.sub(r"[^a-z0-9]", "", (t or "").lower().replace("zoho books", ""))
@@ -412,6 +414,26 @@ def disconnect(ctx: Ctx = Depends(require_firm_admin)):
 
 
 # ---- per org --------------------------------------------------------------------------
+class CallsIn(BaseModel):
+    limit: int | None = None  # API calls a day on the company's Zoho plan; None = not set (each run stops at 1,500)
+
+
+@router.put("/admin/zoho/orgs/{org_id}/calls")
+def set_calls(org_id: int, body: CallsIn, ctx: Ctx = Depends(require_firm_admin)):
+    o = _org(ctx, org_id)
+    lim = body.limit or None
+    if lim is not None and not 100 <= lim <= 1_000_000:
+        raise HTTPException(400, "Enter the API calls a day on this company's Zoho plan, e.g. 2000, 5000, 10000 or 20000")
+    before = usage.limit_of(o)
+    cur = dict(o.zoho_calls or {})
+    cur["limit"] = lim
+    o.zoho_calls = cur
+    audit(ctx.db, ctx.user, "zoho.calls_limit", "org", o.id, client_id=o.client_id, org_id=o.id,
+          before={"limit": before}, after={"limit": lim})
+    ctx.db.flush()
+    return usage.status(o)
+
+
 @router.get("/orgs/{org_id}/zoho")
 def status(org_id: int, ctx: Ctx = Depends(current_ctx)):
     o = _org(ctx, org_id)
