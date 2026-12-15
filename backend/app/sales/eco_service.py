@@ -77,6 +77,7 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("channels", {})  # marketplace -> eco_rules.channel(): inclusive, date column, repeated total, ...
     cfg.setdefault("inclusive_default", True)  # the company's prices include GST unless a channel says otherwise
     cfg.setdefault("tolerance", 1)  # rupees a document may differ from the report's total
+    cfg.setdefault("debit_note_earlier", "net")  # a debit note reversing an earlier month's credit: "net" | "debit_note"
     cfg.setdefault("products", [])  # product master: [{"key": SKU / name, "item", "hsn", "rate"}] (eco_rules)
     cfg.setdefault("settlement", {})  # marketplace -> settlement_rules(): payout transfers, fee bills, monthly TDS / TCS
     cfg["configured"] = row is not None
@@ -89,7 +90,7 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
     keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "unmatched", "apply_bills", "gstins", "hsn_map", "item_map", "default_item",
-                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance")}
+                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance", "debit_note_earlier")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -415,7 +416,8 @@ def carry_over(db: Session, b: SalesBatch, made: list[SalesInvoice], mp: str) ->
     earlier = [x for x in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == b.org_id, SalesInvoice.source == "eco",
                                                                 SalesInvoice.marketplace == mp, SalesInvoice.batch_id != b.id))
                if orders & set((x.extracted or {}).get("order_ids") or [])]
-    resolved = reversed_ = 0
+    resolved = reversed_ = nets = 0
+    dn_rule = settings(db, b.org_id).get("debit_note_earlier") or "net"
     for x in made:
         mine = set((x.extracted or {}).get("order_ids") or [])
         if x.doc_type == "invoice":
@@ -424,24 +426,59 @@ def carry_over(db: Session, b: SalesBatch, made: list[SalesInvoice], mp: str) ->
                     e.extracted = {**e.extracted, "pending_resolved": x.invoice_no}
                     resolved += 1
         elif x.doc_type == "debit_note":
-            for e in earlier:
+            for e in earlier + [c for c in made if c.doc_type == "credit_note" and c.status != "skipped"]:
                 if e.doc_type != "credit_note" or not mine & set((e.extracted or {}).get("order_ids") or []):
                     continue
-                if abs((e.total or ZERO) - (x.total or ZERO)) > Decimal("1"):
-                    x.warnings = (x.warnings or []) + [f"Reverses part of cash-back credit note {e.invoice_no} ({e.total}) of an earlier "
-                                                       "upload: adjust that credit note by hand"]
-                elif e.status == "posted":
-                    x.warnings = (x.warnings or []) + [f"Reverses cash-back credit note {e.invoice_no}, already in Zoho: reverse it there by hand"]
+                same_month = bool(e.invoice_date and x.invoice_date and e.invoice_date.strftime("%Y-%m") == x.invoice_date.strftime("%Y-%m"))
+                if not same_month or e.status == "posted" or abs((e.total or ZERO) - (x.total or ZERO)) > Decimal("1"):
+                    # an earlier month's credit (or one already in Zoho): the company's setting says how it is reversed
+                    if dn_rule == "debit_note":
+                        x.status = "draft"
+                        x.extracted = {**(x.extracted or {}), "post_dn": True, "reverses": e.invoice_no}
+                        x.warnings = (x.warnings or []) + [f"Reverses credit note {e.invoice_no} of {e.invoice_date or 'an earlier upload'}: "
+                                                           "posted to Zoho as a debit note (an invoice to the same customer)"]
+                    else:
+                        x.extracted = {**(x.extracted or {}), "net_open": str(x.total or ZERO), "reverses": e.invoice_no}
+                        x.warnings = (x.warnings or []) + [f"Reverses credit note {e.invoice_no} of {e.invoice_date or 'an earlier upload'}: "
+                                                           "netted into this order's next credit note"]
+                    nets += 1
                 elif e.status != "skipped":
                     e.status = "skipped"
                     e.warnings = (e.warnings or []) + [f"Reversed by debit note {x.invoice_no} in a later upload: left out"]
                     x.warnings = (x.warnings or []) + [f"Reverses cash-back credit note {e.invoice_no} of an earlier upload: both left out"]
                     reversed_ += 1
                 break
+    # a debit note waiting to be netted (this upload's or an earlier one's) reduces the order's next credit note
+    waiting = [x for x in made if x.doc_type == "debit_note" and (x.extracted or {}).get("net_open")]
+    waiting += [e for e in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == b.org_id, SalesInvoice.source == "eco",
+                                                                 SalesInvoice.marketplace == mp, SalesInvoice.doc_type == "debit_note",
+                                                                 SalesInvoice.batch_id != b.id))
+                if (e.extracted or {}).get("net_open") and orders & set(e.extracted.get("order_ids") or [])]
+    for dn in waiting:
+        left = Decimal(dn.extracted["net_open"])
+        for cn in made:
+            if left <= 0 or cn.doc_type != "credit_note" or cn.status == "skipped" or not (cn.total or ZERO) > 0:
+                continue
+            if not set((cn.extracted or {}).get("order_ids") or []) & set(dn.extracted.get("order_ids") or []):
+                continue
+            if cn.invoice_date and dn.invoice_date and cn.invoice_date < dn.invoice_date:
+                continue  # only a later credit note
+            cut = min(left, cn.total)
+            k = (cn.total - cut) / cn.total
+            cn.lines = [{**ln, "taxable": str(r2(Decimal(str(ln.get("taxable") or 0)) * k)),
+                         **({"gross": str(r2(Decimal(str(ln["gross"])) * k))} if ln.get("gross") else {})} for ln in cn.lines or []]
+            cn.total = cn.total - cut
+            cn.extracted = {**(cn.extracted or {}), "netted": str(cut), "taxable": str(r2(Decimal(str(cn.extracted.get("taxable") or 0)) * k))}
+            cn.warnings = (cn.warnings or []) + [f"Reduced by {cut} for debit note {dn.invoice_no} that reverses an earlier credit"]
+            if cn.total <= 0:
+                cn.status = "skipped"
+            left -= cut
+        dn.extracted = {**dn.extracted, "net_open": str(left) if left > 0 else None}
     still = sum(1 for e in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == b.org_id, SalesInvoice.source == "eco",
                                                                   SalesInvoice.marketplace == mp, SalesInvoice.doc_type == "pending"))
                 if not (e.extracted or {}).get("pending_resolved"))
-    b.stats = {**(b.stats or {}), "pending_resolved": resolved, "cashback_reversed_earlier": reversed_, "pending_open": still}
+    b.stats = {**(b.stats or {}), "pending_resolved": resolved, "cashback_reversed_earlier": reversed_, "pending_open": still,
+               "debit_notes_earlier": nets}
 
 
 def dry_run(db: Session, b: SalesBatch) -> dict:

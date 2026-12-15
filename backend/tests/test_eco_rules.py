@@ -268,3 +268,15 @@ def test_channel_settings_shape_the_reading():
     rows = [row(doc_no="F-1", taxable=100, tax=18, total=236, rate=18), row(doc_no="F-1", taxable=100, tax=18, total=236, rate=18)]
     assert eco.build_docs(rows, "auto")[0][0].total == Decimal("236")
     assert eco.build_docs(rows, "no")[0][0].total == Decimal("472")
+
+
+def test_cashback_reversed_a_month_later_is_not_dropped():
+    """Same month: the debit note and the cash-back credit note are both dropped. A month apart: both stay (the
+    company's setting then nets the debit note into the order's next credit note, or posts it as a debit note)."""
+    rows = [row(kind="credit_note", doc_no="CB-1", doc_date="28-04-2026", order_id="O9", taxable=100, tax=18, total=118, rate=18),
+            row(kind="debit_note", doc_no="DB-1", doc_date="03-05-2026", order_id="O9", taxable=100, tax=18, total=118, rate=18)]
+    docs, info = eco.build_docs(rows)
+    assert {d.doc_type for d in docs} == {"credit_note", "debit_note"} and not info.get("cashback_reversed")
+    rows[1].values["doc_date"] = "29-04-2026"
+    docs, info = eco.build_docs(rows)
+    assert not docs or all(d.doc_type not in ("credit_note", "debit_note") for d in docs)

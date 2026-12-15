@@ -496,6 +496,9 @@ function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF:
           </table>
           <div className="mt-2 flex flex-wrap items-center gap-4 text-xs">
             <label className="flex items-center gap-1"><input type="checkbox" checked={f.inclusive_default !== false} onChange={(e) => setF({ ...f, inclusive_default: e.target.checked })} /> Company default: prices include GST</label>
+            <label className="flex items-center gap-1">A debit note reversing an earlier month's credit
+              <Select className="h-7 text-xs" value={f.debit_note_earlier ?? 'net'} onChange={(e) => setF({ ...f, debit_note_earlier: e.target.value })} aria-label="Earlier month debit note">
+                <option value="net">Net into the order's next credit note</option><option value="debit_note">Post a debit note</option></Select></label>
             <label className="flex items-center gap-1">Tolerance ₹ <Input className="h-7 w-14 text-xs" inputMode="decimal" value={f.tolerance ?? 1} onChange={(e) => setF({ ...f, tolerance: e.target.value })} aria-label="Tolerance" /></label>
             <span className="text-muted-foreground">Invoice date column: a column name in the report to take the invoice date from. Operators: the Zoho e-commerce operator for each GSTIN (* = any); blank = found from Zoho by the marketplace's name and state. First number: with "Own running number", invoices get prefix + number + suffix, the report's number kept beside it.</span>
           </div>

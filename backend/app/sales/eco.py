@@ -216,7 +216,8 @@ def build_docs(rows: list[Row], repeated: str = "auto", tol: Decimal = GST_CHECK
         for kc, cn in cns:
             if kc in reversed_pairs:
                 continue
-            if set(dn.order_ids) & set(cn.order_ids) and abs(abs(dn.total) - abs(cn.total)) <= GST_CHECK:
+            same_month = not (dn.date and cn.date) or dn.date.strftime("%Y-%m") == cn.date.strftime("%Y-%m")
+            if same_month and set(dn.order_ids) & set(cn.order_ids) and abs(abs(dn.total) - abs(cn.total)) <= GST_CHECK:
                 reversed_pairs |= {kd, kc}
                 info["cashback_reversed"] += 1
                 break

@@ -556,7 +556,7 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
         acc = accounts.get(inv.account_id)
         if inv.status not in ("approved", "posted"):
             it.problem = "Approve it first"
-        elif doc == "debit_note":
+        elif doc == "debit_note" and not (inv.extracted or {}).get("post_dn"):
             it.problem = "Debit notes aren't posted from here; enter it in Zoho"
         elif inv.source == "eco" and (sp := _seller_problem(db, inv)):
             it.problem = sp
@@ -649,6 +649,8 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
             continue
         it.path = "/invoices"
         it.body["invoice_number"] = inv.invoice_no
+        if doc == "debit_note":
+            it.body["notes"] = (f"Debit note reversing credit note {(inv.extracted or {}).get('reverses') or ''}. " + (inv.notes or "")).strip()
         if getattr(inv, "order_id", None):
             it.body["reference_number"] = inv.order_id[:50]
         if inv.due_date:

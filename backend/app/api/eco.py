@@ -114,9 +114,10 @@ class SettingsIn(BaseModel):
     channels: dict[str, dict] | None = None  # marketplace -> eco_rules.channel()
     inclusive_default: bool | None = None
     tolerance: float | None = None
+    debit_note_earlier: str | None = None  # "net" | "debit_note"
 
 
-NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance")
+NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance", "debit_note_earlier")
 
 
 @router.put("/orgs/{org_id}/eco-settings")
@@ -330,6 +331,7 @@ def _rule_settings(ctx: Ctx, o: Org, cfg: dict) -> dict:
     out["inclusive_default"] = True if cfg.get("inclusive_default") is None else bool(cfg["inclusive_default"])
     tol = cfg.get("tolerance")
     out["tolerance"] = 1 if tol in (None, "") else max(0.0, min(float(tol), 100.0))
+    out["debit_note_earlier"] = cfg.get("debit_note_earlier") if cfg.get("debit_note_earlier") in ("net", "debit_note") else "net"
     return out
 
 
