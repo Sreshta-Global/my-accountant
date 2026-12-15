@@ -1067,3 +1067,45 @@ def test_receipts_by_day_and_source_rows(tmp_path):
         items = [i for i in es.payout_plan(db, s, [p], live) if i.action.startswith("payment")]
         assert len(items) == 1 and items[0].body["amount"] == 600.0 and items[0].body["date"] == "2026-05-20"
         db.rollback()
+
+
+def test_two_company_profiles_read_the_same_file_their_own_way():
+    """Nothing is fixed to one company: the same upload read under two companies' settings gives each its own numbering,
+    state spellings, books lock, TDS / TCS rates and place of supply, and neither company's settings touch the other."""
+    c = TestClient(app)
+    h = {"Authorization": "Bearer " + c.post("/api/auth/login", json={"email": "admin@sreshta.local", "password": PW}).json()["token"]}
+    x = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    inv = [{"Invoice Number": "P-1", "Invoice Date": "01-04-2026", "Ship-to State": "Karnataka", "Taxable Value": 1000, "GST Rate %": 18,
+            "CGST": 90, "SGST": 90, "Invoice Value": 1180},
+           {"Invoice Number": "P-2", "Invoice Date": "02-04-2026", "Ship-to State": "Keralam", "Taxable Value": 500, "GST Rate %": 18,
+            "IGST": 90, "Invoice Value": 590}]
+    data = template_xlsx(inv)
+    out = {}
+    for name, gstin, cfg in (
+            ("Profile A Traders", "29AAKFA1234L1ZI", {"numbering": {"Direct": {"prefix": "A/", "when": "always"}}, "lock_date": "2026-04-01",
+                                                     "rates": {"Direct": {"tcs": 1, "tds": 0.5}}}),
+            ("Profile B Retail", "27AAKFB1234L1ZE", {"numbering": {"Direct": {"suffix": "-B", "when": "clash"}}, "states": {"Keralam": "KL"}})):
+        cid = c.post("/api/admin/clients", headers=h, json={"name": name, "gstin": gstin}).json()["id"]
+        oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=h, json={"name": f"{name} (Zoho Books)"}).json()["id"]
+        r = c.put(f"/api/orgs/{oid}/eco-settings", headers=h, json=cfg)
+        assert r.status_code == 200, r.text
+        ins = c.post(f"/api/clients/{cid}/eco/inspect", headers=h, data={"org_id": str(oid), "kind": "sales"},
+                     files=[("files", ("same.xlsx", data, x))]).json()
+        b = _wait(c, h, c.post(f"/api/clients/{cid}/eco/sales-batches", headers=h,
+                               json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_sales"}).json()["id"])
+        assert b["status"] == "ready", b
+        rv = {i["invoice_no"]: i for i in c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()["invoices"]}
+        dr = c.get(f"/api/sales-batches/{b['id']}/dry-run", headers=h).json()
+        out[name] = (rv, dr)
+    rv, dr = out["Profile A Traders"]
+    # A: its own prefix on every invoice, the locked day held, an unknown spelling of Kerala stops the run
+    assert set(rv) == {"A/P-1", "A/P-2"}, set(rv)
+    assert any("locked" in p for p in rv["A/P-1"]["problems"]), rv["A/P-1"]
+    assert dr["stopped"] and any("Keralam" in s for s in dr["stopped"]), dr["stopped"]
+    assert dr["rates"] == {"tcs": 1.0, "tds": 0.5}
+    rv, dr = out["Profile B Retail"]
+    # B: numbers as in the file, Keralam known, sold from Maharashtra so both invoices are inter-state
+    assert set(rv) == {"P-1", "P-2"}, set(rv)
+    assert rv["P-2"]["place_of_supply"] == "32" and rv["P-2"]["inter_state"] is True and rv["P-1"]["inter_state"] is True
+    assert not dr["stopped"] and not any("locked" in p for i in rv.values() for p in i["problems"])
+    assert dr["rates"] == {"tcs": 0.5, "tds": 0.1}
