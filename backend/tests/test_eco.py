@@ -432,7 +432,7 @@ def test_zoho_check_marketplace(monkeypatch):
     cn_in, cn_paid, cn_open = (mk("C-1", "2026-07-05", "118", "credit_note", "IN-1"), mk("C-2", "2026-07-06", "118", "credit_note", "IN-1"),
                                mk("C-3", "2026-07-06", "100", "credit_note", "IN-2"))
     b = NS(org_id=1, stats={}, id=0)
-    es.zoho_check(NS(flush=lambda: None, scalars=lambda q: []), b, [same, clash, new, cn_in, cn_paid, cn_open], "Amazon")
+    es.zoho_check(NS(flush=lambda: None, scalars=lambda q: [], scalar=lambda q: None), b, [same, clash, new, cn_in, cn_paid, cn_open], "Amazon")
     assert same.status == "skipped" and same.extracted["in_zoho"]["invoice_id"] == "1"
     assert clash.status == "draft" and es.zoho_problems(clash) == ["Number clash: Zoho invoice IN-3 dated 2026-02-13 for Vishal Industries"]
     assert new.status == "draft" and es.zoho_problems(new) == []

@@ -463,6 +463,9 @@ def problems(db: Session, inv: SalesInvoice) -> list[str]:
 
         if sp := seller_problem(db, inv):
             out.append(sp)
+        from app.sales.eco_service import rule_problems
+
+        out += rule_problems(db, inv)
         from app.sales.eco_service import hsn_problem, zoho_problems
 
         out += zoho_problems(inv)

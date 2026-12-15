@@ -272,7 +272,7 @@ def find_table(tables: list[tuple[str | None, list[list[Any]]]], part: dict) -> 
 
 
 # ---- a row through a part ----------------------------------------------------------------------
-TEXT_FIELDS = {"doc_no", "doc_date", "original_no", "order_id", "item_id", "customer_name", "buyer_gstin", "state", "hsn",
+TEXT_FIELDS = {"warehouse", "doc_no", "doc_date", "original_no", "order_id", "item_id", "customer_name", "buyer_gstin", "state", "hsn",
                "eco_gstin", "seller_gstin", "sku", "item_name", "payout_ref", "payout_date", "line_type", "group", "note"}
 
 

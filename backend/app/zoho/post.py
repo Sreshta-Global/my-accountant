@@ -339,10 +339,12 @@ def operator_for(db: Session, inv, ops: list[dict] | None) -> tuple[dict | None,
 def _eco_holds(db: Session, inv) -> list[str]:
     from app.sales.eco_service import hsn_problem, zoho_problems
 
+    from app.sales.eco_service import rule_problems
+
     out = zoho_problems(inv)
     if hp := hsn_problem(db, inv):
         out.append(hp)
-    return out
+    return out + rule_problems(db, inv)
 
 
 def _eco_hsn_one(db: Session, inv, code: str) -> str:
@@ -511,7 +513,7 @@ def item_for(db: Session, inv, ln: dict, zitems: list[dict], acc) -> tuple[dict 
     if name and (hit := by_name.get(name.lower())):
         return hit, None
     if hit := find(cfg.get("default_item")) if cfg.get("default_item") else (find(acc.name) if acc else None):
-        return hit, None
+        return {**hit, "_default": True}, None  # the SKU isn't mapped: posted with the default item, listed as a warning
     want = cfg.get("default_item") or (acc.name if acc else "")
     return None, (f"No Zoho item for SKU {sku or '(none)'} and no item named \"{want}\" in Zoho: map the SKU or pick a default item "
                   f"in Sales › Marketplace settings › Items")
@@ -585,6 +587,8 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
                     it.problem = ip
                     break
                 line["item_id"] = zi["id"]
+                if zi.get("_default") and ln.get("sku"):
+                    it.extra = {**(it.extra or {}), "unmapped_skus": sorted({*(it.extra or {}).get("unmapped_skus", []), ln["sku"]})}
                 line.pop("name")
                 line["description"] = (ln.get("name") or ln.get("sku") or line["description"])[:2000]
             if eco and ln.get("hsn"):

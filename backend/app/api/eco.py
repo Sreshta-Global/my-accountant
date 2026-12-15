@@ -101,6 +101,17 @@ class SettingsIn(BaseModel):
     item_map: dict[str, str] = {}
     default_item: str | None = None
     gst_locations: dict[str, str | None] | None = None  # GSTIN -> Zoho location_id its documents are posted under
+    # left out (None) = kept as saved, so an older screen doesn't wipe them
+    numbering: dict[str, dict] | None = None  # marketplace -> {"prefix", "suffix", "when": "clash" | "always"}
+    warehouses: list[dict] | None = None  # [{"code", "gstin"}]
+    states: dict[str, str] | None = None  # state spelling -> Zoho state code
+    rates: dict[str, dict] | None = None  # marketplace -> {"tds", "tcs"} percent
+    settlement_accounts: dict[str, int | None] | None = None  # marketplace -> clearing account (DepositAccount id)
+    discount_account_id: int | None = None
+    lock_date: str | None = None
+
+
+NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date")
 
 
 @router.put("/orgs/{org_id}/eco-settings")
@@ -123,6 +134,11 @@ def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
                 raise HTTPException(400, "Pick the account from this company's Chart of Accounts")
     before = es.settings(ctx.db, o.id)
     cfg = body.model_dump()
+    sent = body.model_fields_set
+    for k in NEW_KEYS:
+        if k not in sent:
+            cfg[k] = before.get(k)
+    cfg.update(_rule_settings(ctx, o, cfg))
     cfg["names"] = {k.strip(): v.strip()[:200] for k, v in body.names.items() if k.strip() and v.strip()}
     cfg["vendors"] = {k: v for k, v in body.vendors.items() if v}
     cfg["common_name"] = body.common_name.strip()[:200] or "E-commerce B2C"
@@ -156,6 +172,123 @@ def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
     audit(ctx.db, ctx.user, "eco.settings", "org", o.id, client_id=o.client_id, org_id=o.id,
           before={k: before.get(k) for k in cfg}, after={k: out.get(k) for k in cfg})
     return get_settings_(org_id, ctx)
+
+
+def _rule_settings(ctx: Ctx, o: Org, cfg: dict) -> dict:
+    """Checks and tidies the settings-driven rules (app/sales/eco_rules.py)."""
+    from datetime import date as _date
+
+    from app.export.zoho_bills import STATES
+
+    out: dict = {}
+    num = {}
+    for m, n in (cfg.get("numbering") or {}).items():
+        n = n or {}
+        pre, suf = str(n.get("prefix") or "").strip()[:20], str(n.get("suffix") or "").strip()[:20]
+        if re.search(r"[^A-Za-z0-9/_.-]", pre + suf):
+            raise HTTPException(400, f"{m}: prefix and suffix may hold letters, digits and / - _ . only")
+        when = n.get("when") or "clash"
+        if when not in ("clash", "always"):
+            raise HTTPException(400, f"{m}: apply the prefix / suffix always, or only when Zoho already has the number")
+        if pre or suf:
+            num[m.strip()] = {"prefix": pre, "suffix": suf, "when": when}
+    out["numbering"] = num
+    regs = set(es.registrations(ctx.db, o.id))
+    wh, seen = [], set()
+    for w in cfg.get("warehouses") or []:
+        code, g = str(w.get("code") or "").strip().upper()[:20], str(w.get("gstin") or "").strip().upper()
+        if not code and not g:
+            continue
+        if not code:
+            raise HTTPException(400, f"Give the warehouse code for GSTIN {g}")
+        if g not in regs:
+            raise HTTPException(400, f"Warehouse {code}: pick one of the company's GSTINs ({', '.join(sorted(regs)) or 'none set'})")
+        if code in seen:
+            raise HTTPException(400, f"Warehouse {code} is listed twice")
+        seen.add(code)
+        wh.append({"code": code, "gstin": g})
+    out["warehouses"] = wh
+    zcodes = set(STATES.values())
+    st = {}
+    for k, v in (cfg.get("states") or {}).items():
+        k, v = str(k).strip()[:60], str(v or "").strip().upper()
+        if not k:
+            continue
+        if v not in zcodes:
+            raise HTTPException(400, f"State {k!r}: give the Zoho state code (e.g. KL, TS, AD, OD), not {v or 'nothing'}")
+        st[k] = v
+    out["states"] = st
+    rt = {}
+    for m, r in (cfg.get("rates") or {}).items():
+        r = r or {}
+        x = {}
+        for k in ("tds", "tcs"):
+            if r.get(k) in (None, ""):
+                continue
+            try:
+                f = float(r[k])
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"{m}: the {k.upper()} rate is a percent, e.g. 0.1") from None
+            if not 0 <= f <= 5:
+                raise HTTPException(400, f"{m}: the {k.upper()} rate should be between 0 and 5 percent")
+            x[k] = f
+        if x:
+            rt[m.strip()] = x
+    out["rates"] = rt
+    sa = {}
+    for m, did in (cfg.get("settlement_accounts") or {}).items():
+        if not did:
+            continue
+        d = ctx.db.get(DepositAccount, did)
+        if not d or d.org_id != o.id:
+            raise HTTPException(400, f"{m}: pick the settlement account from this company's accounts")
+        sa[m.strip()] = did
+    out["settlement_accounts"] = sa
+    if cfg.get("discount_account_id") is not None:
+        a = ctx.db.get(LedgerAccount, cfg["discount_account_id"])
+        if not a or a.org_id != o.id:
+            raise HTTPException(400, "Pick the Sales Discount account from this company's Chart of Accounts")
+    lk = (cfg.get("lock_date") or "").strip() or None
+    if lk:
+        try:
+            _date.fromisoformat(lk)
+        except ValueError:
+            raise HTTPException(400, "Books locked up to: give a date (YYYY-MM-DD)") from None
+    out["lock_date"] = lk
+    return out
+
+
+@router.get("/orgs/{org_id}/eco-settings/file")
+def settings_file(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    """The company's marketplace settings as a JSON file, to keep, edit, or load into the app again."""
+    import json
+
+    from fastapi.responses import Response
+
+    o = _org(ctx, org_id)
+    cfg = {k: v for k, v in es.settings(ctx.db, o.id).items() if k != "configured"}
+    body = json.dumps({"company": o.name, "marketplace_settings": cfg}, indent=2, ensure_ascii=False, default=str)
+    name = re.sub(r"[^A-Za-z0-9 _-]", "", o.name)[:60] or "company"
+    return Response(body, media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="Marketplace settings - {name}.json"'})
+
+
+class SettingsFileIn(BaseModel):
+    marketplace_settings: dict
+
+
+@router.post("/orgs/{org_id}/eco-settings/file")
+def load_settings_file(org_id: int, body: SettingsFileIn, ctx: Ctx = Depends(current_ctx)):
+    """Load a settings file (as downloaded, possibly edited): checked like the settings screen; what it leaves out is kept."""
+    cur = es.settings(ctx.db, org_id)
+    known = set(SettingsIn.model_fields)
+    merged = {k: v for k, v in cur.items() if k in known}
+    merged.update({k: v for k, v in body.marketplace_settings.items() if k in known})
+    try:
+        model = SettingsIn(**merged)
+    except Exception as e:  # noqa: BLE001 - pydantic's message names the field
+        raise HTTPException(400, f"The file doesn't read as marketplace settings: {e}") from None
+    return put_settings(org_id, model, ctx)
 
 
 def _gstins(ctx: Ctx, o: Org, given: list[str]) -> list[str]:

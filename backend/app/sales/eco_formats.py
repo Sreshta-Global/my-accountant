@@ -3,7 +3,7 @@ from the Map columns screen) is tried first, so a renamed column is fixed on scr
 
 Sales fields: doc_no, doc_date, original_no (a credit note's invoice), order_id, item_id, customer_name, buyer_gstin,
 state (ship-to), hsn, qty, taxable, tax, igst, cgst, sgst, cess, rate (added up over the columns; 0.18 or 18), total,
-tcs, tds, eco_gstin, sku and item_name (the Zoho item of each line).
+tcs, tds, eco_gstin, seller_gstin, warehouse, sku and item_name (the Zoho item of each line).
 
 Settlement fields: payout_ref (UTR / NEFT id), payout_date, group (Amazon's settlement id), line_type, order_id, doc_no,
 value (the sale value settled: + a sale, - a refund), tcs and tds (+ deducted), net (+ paid to the seller).
@@ -42,7 +42,7 @@ SALES_FORMATS: dict[str, dict] = {
                 "rate": ["Igst Rate", "Cgst Rate", "Sgst Rate", "Utgst Rate"], "total": "Invoice Amount",
                 "tcs": ["Tcs Cgst Amount", "Tcs Sgst Amount", "Tcs Utgst Amount", "Tcs Igst Amount"],
                 "buyer_gstin": ["Customer Bill To Gstid", "Buyer Gstin"], "customer_name": ["Buyer Name", "Customer Name"],
-                "seller_gstin": "Seller Gstin", "sku": "Sku", "item_name": "Item Description",
+                "seller_gstin": "Seller Gstin", "sku": "Sku", "item_name": "Item Description", "warehouse": "Warehouse Id",
             },
             "cn_fields": {"doc_no": "Credit Note No", "doc_date": "Credit Note Date", "original_no": "Invoice Number"},
             "doc_type": {"column": "Transaction Type",
@@ -143,7 +143,7 @@ SALES_FIELDS = [
     ("igst", "IGST amount", False), ("cgst", "CGST amount", False), ("sgst", "SGST amount", False), ("cess", "Cess", False),
     ("tax", "Total tax", False), ("total", "Invoice value", True), ("tcs", "TCS", False), ("tds", "TDS (194-O)", False),
     ("buyer_gstin", "Buyer GSTIN (B2B)", False), ("customer_name", "Buyer name", False), ("eco_gstin", "Marketplace GSTIN", False),
-    ("seller_gstin", "Seller GSTIN (yours)", False), ("sku", "SKU (for the Zoho item)", False),
+    ("seller_gstin", "Seller GSTIN (yours)", False), ("warehouse", "Warehouse / fulfilment centre code", False), ("sku", "SKU (for the Zoho item)", False),
     ("item_name", "Item description", False),
 ]
 SETTLEMENT_FIELDS = [

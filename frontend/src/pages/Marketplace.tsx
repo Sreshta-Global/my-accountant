@@ -355,6 +355,7 @@ export function MarketplaceSettingsPage() {
             onChange={(e) => setF({ ...f, item_map: Object.fromEntries(e.target.value.split('\n').map((l) => { const i = l.indexOf('='); return i < 0 ? ['', ''] : [l.slice(0, i).trim(), l.slice(i + 1).trim()] }).filter((p) => p[0] && p[1])) })} />
         </CardContent>
       </Card>
+      <RuleSettings f={f} setF={setF} data={data} orgId={org.id} onLoaded={() => { qc.invalidateQueries({ queryKey: ['eco-settings', org?.id] }); setMsg('Settings file loaded.') }} onMsg={setMsg} />
       <GstRegistrations gstins={f.gstins ?? []} main={data.company_gstin} onChange={(g) => setF({ ...f, gstins: g })}
         zohoGstins={(data.registrations ?? []).filter((g: string) => g !== data.company_gstin && !(f.gstins ?? []).includes(g))}
         locations={data.locations ?? []} tied={f.gst_locations ?? {}} onTie={(g, id) => setF({ ...f, gst_locations: { ...(f.gst_locations ?? {}), [g]: id || null } })} />
@@ -412,6 +413,79 @@ export function MarketplaceSettingsPage() {
         <Button disabled={!can('sales:approve') || save.isPending} onClick={() => save.mutate()}>Save</Button>
       </div>
     </div>
+  )
+}
+
+function lines(o: Record<string, any> | undefined) { return Object.entries(o ?? {}).map(([k, v]) => `${k} = ${v}`).join('\n') }
+function parseLines(t: string) {
+  return Object.fromEntries(t.split('\n').map((l) => { const i = l.indexOf('='); return i < 0 ? ['', ''] : [l.slice(0, i).trim(), l.slice(i + 1).trim()] }).filter((p) => p[0] && p[1]))
+}
+
+/** Numbering, TDS/TCS rates, settlement accounts, warehouses, state spellings, books-locked date, and the settings file. */
+function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF: (x: any) => void; data: any; orgId: number; onLoaded: () => void; onMsg: (m: string) => void }) {
+  const num = (m: string) => f.numbering?.[m] ?? {}
+  const setNum = (m: string, k: string, v: string) => setF({ ...f, numbering: { ...(f.numbering ?? {}), [m]: { when: 'clash', ...num(m), [k]: v } } })
+  const rate = (m: string, k: string) => f.rates?.[m]?.[k] ?? ''
+  const setRate = (m: string, k: string, v: string) => setF({ ...f, rates: { ...(f.rates ?? {}), [m]: { ...(f.rates?.[m] ?? {}), [k]: v === '' ? null : v } } })
+  const preview = (m: string) => { const n = num(m); return n.prefix || n.suffix ? `${n.prefix ?? ''}BLR8-12345${n.suffix ?? ''}` : '' }
+  async function load(file: File) {
+    try {
+      const j = JSON.parse(await file.text())
+      await api(`/api/orgs/${orgId}/eco-settings/file`, { body: { marketplace_settings: j.marketplace_settings ?? j } })
+      onLoaded()
+    } catch (e: any) { onMsg(e.message ?? String(e)) }
+  }
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between gap-2"><CardTitle>Rules per marketplace</CardTitle>
+        <span className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => download(`/api/orgs/${orgId}/eco-settings/file`, 'Marketplace settings.json').catch((e) => onMsg(e.message))}><Download className="h-3.5 w-3.5" /> Settings file</Button>
+          <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-muted"><UploadCloud className="h-3.5 w-3.5" /> Load a file
+            <input type="file" accept=".json,application/json" className="hidden" onChange={(e) => { const x = e.target.files?.[0]; if (x) load(x); e.target.value = '' }} /></label>
+        </span>
+      </CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="text-left text-muted-foreground"><tr>
+              <th className="py-1 pr-2 font-medium">Marketplace</th><th className="pr-2 font-medium">Number prefix</th><th className="pr-2 font-medium">Suffix</th>
+              <th className="pr-2 font-medium">Apply</th><th className="pr-2 font-medium">Looks like</th><th className="pr-2 font-medium">TDS %</th><th className="pr-2 font-medium">TCS %</th><th className="font-medium">Settlement account</th></tr></thead>
+            <tbody>{data.marketplaces.map((m: string) => (
+              <tr key={m} className="border-t border-border">
+                <td className="py-1.5 pr-2 font-medium">{m}</td>
+                <td className="pr-2"><Input className="h-7 w-20 text-xs" value={num(m).prefix ?? ''} onChange={(e) => setNum(m, 'prefix', e.target.value)} placeholder="AMZ-" aria-label={`${m} prefix`} /></td>
+                <td className="pr-2"><Input className="h-7 w-20 text-xs" value={num(m).suffix ?? ''} onChange={(e) => setNum(m, 'suffix', e.target.value)} placeholder="/26-27" aria-label={`${m} suffix`} /></td>
+                <td className="pr-2"><Select className="h-7 text-xs" value={num(m).when ?? 'clash'} onChange={(e) => setNum(m, 'when', e.target.value)} aria-label={`${m} apply prefix`}>
+                  <option value="clash">Only if Zoho has the number</option><option value="always">Always</option></Select></td>
+                <td className="pr-2 font-mono text-muted-foreground">{preview(m)}</td>
+                <td className="pr-2"><Input className="h-7 w-16 text-xs" inputMode="decimal" value={rate(m, 'tds')} placeholder="0.1" onChange={(e) => setRate(m, 'tds', e.target.value)} aria-label={`${m} TDS rate`} /></td>
+                <td className="pr-2"><Input className="h-7 w-16 text-xs" inputMode="decimal" value={rate(m, 'tcs')} placeholder="0.5" onChange={(e) => setRate(m, 'tcs', e.target.value)} aria-label={`${m} TCS rate`} /></td>
+                <td><Select className="h-7 text-xs" value={f.settlement_accounts?.[m] ?? ''} onChange={(e) => setF({ ...f, settlement_accounts: { ...(f.settlement_accounts ?? {}), [m]: e.target.value ? Number(e.target.value) : null } })} aria-label={`${m} settlement account`}>
+                  <option value="">—</option>{data.banks.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</Select></td>
+              </tr>))}</tbody>
+          </table>
+          <p className="mt-1 text-xs text-muted-foreground">Marketplaces restart their invoice numbers each year. An invoice whose number Zoho already has for another order is posted with the prefix / suffix (or every invoice, with "Always"); the review shows the number it goes in under. TDS and TCS rates are a percent of net taxable value (sales less credit notes), shown beside the report's own figures.</p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><Label>Warehouses: code = seller GSTIN, one per line</Label>
+            <textarea className="h-24 w-full rounded-md border border-border bg-background p-2 font-mono text-xs" aria-label="Warehouses"
+              defaultValue={(f.warehouses ?? []).map((w: any) => `${w.code} = ${w.gstin}`).join('\n')}
+              onChange={(e) => setF({ ...f, warehouses: Object.entries(parseLines(e.target.value)).map(([code, gstin]) => ({ code, gstin })) })} />
+            <p className="mt-1 text-xs text-muted-foreground">A warehouse or fulfilment-centre code (e.g. HYD8), or the start of the invoice number, to the GSTIN it ships under ({(data.registrations ?? []).join(', ') || 'set the company GSTIN first'}). With several GSTINs, a document with no seller GSTIN and no mapped warehouse is held.</p></div>
+          <div><Label>More state spellings: name = Zoho code</Label>
+            <textarea className="h-24 w-full rounded-md border border-border bg-background p-2 font-mono text-xs" aria-label="States"
+              defaultValue={lines(f.states)} onChange={(e) => setF({ ...f, states: parseLines(e.target.value) })} />
+            <p className="mt-1 text-xs text-muted-foreground">On top of the built-in list (which knows AD, OD, TS, CH, MN, AR …). E.g. Keralam = KL. A ship-to state neither list knows is held.</p></div>
+          <div><Label>Books locked up to</Label>
+            <Input type="date" className="max-w-48" value={f.lock_date ?? ''} onChange={(e) => setF({ ...f, lock_date: e.target.value || null })} aria-label="Books locked up to" />
+            <p className="mt-1 text-xs text-muted-foreground">Nothing dated on or before it is posted; such documents and payouts are listed to handle by hand.</p></div>
+          <div><Label>Sales Discount account</Label>
+            <Select value={f.discount_account_id ?? ''} onChange={(e) => setF({ ...f, discount_account_id: e.target.value ? Number(e.target.value) : null })} aria-label="Sales Discount account">
+              <option value="">—</option>{data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select>
+            <p className="mt-1 text-xs text-muted-foreground">For store credit a customer uses on your own website.</p></div>
+        </div>
+      </CardContent>
+    </Card>
   )
 }
 

@@ -78,9 +78,15 @@ class EcoDoc:
     tds: Decimal = ZERO
     eco_gstin: str | None = None
     seller_gstin: str | None = None
+    warehouse: str | None = None  # the report's warehouse / fulfilment-centre code (seller GSTIN from Marketplace settings)
+    state_raw: str | None = None  # the ship-to state as the report spells it
     rows: int = 0
     sheet: str | None = None
     warnings: list[str] = field(default_factory=list)
+    # each row's own figures, to tell a report that repeats the document total on every row (Flipkart's cash back
+    # "Invoice Amount") from one that gives each row its own amount: [reported total, taxable + tax of the row]
+    row_totals: list = field(default_factory=list)
+    computed_parts: dict = field(default_factory=dict)  # as parts, with each row's taxable + tax as its amount
 
 
 def slab(rate: Decimal, taxable: Decimal, tax: Decimal) -> str | None:
@@ -154,16 +160,24 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
             d.warnings.append(f"Rows of this document name two seller GSTINs ({d.seller_gstin}, {sg})")
         d.seller_gstin = d.seller_gstin or sg
         d.state = d.state or state_code(v.get("state"))
+        d.state_raw = d.state_raw or (str(v.get("state")).strip()[:60] if v.get("state") else None)
+        d.warehouse = d.warehouse or (str(v.get("warehouse")).strip()[:30] if v.get("warehouse") else None)
         tax = amounts["tax"] or (amounts["igst"] + amounts["cgst"] + amounts["sgst"])
         rate = slab(v.get("rate") or ZERO, amounts["taxable"], tax)
         if amounts["taxable"]:
             d.lines[rate] = d.lines.get(rate, ZERO) + amounts["taxable"]
+        own = amounts["taxable"] + tax + amounts["cess"]
         if amounts["taxable"] or amounts["total"]:
             pk = (rate, re.sub(r"\D", "", str(v.get("hsn") or "")), sku_of(v.get("sku")), (str(v.get("item_name") or "").strip() or None))
             part = d.parts.setdefault(pk, [ZERO, ZERO, ZERO])
             part[0] += amounts["taxable"]
-            part[1] += amounts["total"] or (amounts["taxable"] + tax + amounts["cess"])
+            part[1] += amounts["total"] or own
             part[2] += abs(v.get("qty") or ZERO)
+            cp = d.computed_parts.setdefault(pk, [ZERO, ZERO, ZERO])
+            cp[0] += amounts["taxable"]
+            cp[1] += own if amounts["taxable"] else amounts["total"]
+            cp[2] += abs(v.get("qty") or ZERO)
+        d.row_totals.append((amounts["total"], own))
         d.taxable += amounts["taxable"]
         d.tax += tax
         d.igst += amounts["igst"]
@@ -188,6 +202,10 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
     for (group, no), d in docs.items():
         if group == "invoice" and no in dropped or group == "cancel" and no in dropped:
             continue
+        if repeats_total(d):  # every row carries the document's total: each row's amount is its taxable value + tax
+            d.total = sum((own for _, own in d.row_totals), ZERO)
+            d.parts = d.computed_parts
+            info["repeated_total"] += 1
         d.lines = {k: r2(x) for k, x in d.lines.items() if r2(x)}
         for k in ("taxable", "tax", "igst", "cgst", "cess", "total", "tcs", "tds"):
             setattr(d, k, r2(getattr(d, k)))
@@ -206,6 +224,19 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
         out.append(d)
     info["documents"] = len(out)
     return out, dict(info)
+
+
+def repeats_total(d: EcoDoc) -> bool:
+    """True when a document of several rows gives the same total on each row and the rows' own taxable + tax add up
+    to that one total (not to the sum of the totals)."""
+    if d.rows < 2 or len(d.row_totals) < 2:
+        return False
+    reported = {r for r, _ in d.row_totals}
+    if len(reported) != 1 or not next(iter(reported)):
+        return False
+    one = next(iter(reported))
+    own = sum((o for _, o in d.row_totals), ZERO)
+    return abs(own - one) <= GST_CHECK and abs(own - one * len(d.row_totals)) > GST_CHECK
 
 
 def read_sales(paths: list[Path], fmt: dict) -> tuple[list[EcoDoc], dict]:

@@ -379,7 +379,9 @@ function EcoDetails({ inv }: { inv: SalesInvoiceT }) {
         {inv.doc_type === 'debit_note' && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Debit notes are listed but not posted from here: enter it in Zoho.</div>}
         <div>
           {row(cn ? 'Credit note' : 'Invoice', `${inv.invoice_no ?? ''}${inv.invoice_date ? ` · ${inv.invoice_date}` : ''}`)}
+          {ex.report_no && row('Number in the report', `${ex.report_no} (posted as ${inv.invoice_no}: numbering in Marketplace settings)`)}
           {cn && row('Against invoice', inv.ref_invoice_no)}
+          {(ex.warehouse || ex.seller_gstin) && row('Sold from', [ex.warehouse, ex.seller_gstin].filter(Boolean).join(' · '))}
           {row('Order IDs', (ex.order_ids ?? []).slice(0, 6).join(', ') + ((ex.order_ids ?? []).length > 6 ? ` and ${(ex.order_ids ?? []).length - 6} more` : ''))}
           {row('Buyer', ex.buyer ? `${ex.buyer} · ${inv.customer_gstin}` : inv.customer_gstin ? inv.customer_gstin : 'Consumer (B2C)')}
           {row('Place of supply', inv.place_of_supply)}

@@ -67,6 +67,13 @@ def settings(db: Session, org_id: int) -> dict:
     cfg["hsn_map"] = {**HSN_MAP, **(cfg.get("hsn_map") or {})}
     cfg.setdefault("item_map", {})  # report SKU -> Zoho item (id or name)
     cfg.setdefault("default_item", None)  # the Zoho item for a SKU not mapped (None: the item named like the income account)
+    cfg.setdefault("numbering", {})  # marketplace -> {"prefix", "suffix", "when": "clash" | "always"} (eco_rules)
+    cfg.setdefault("warehouses", [])  # [{"code", "gstin"}]: warehouse code -> seller GSTIN
+    cfg.setdefault("states", {})  # more state spellings -> Zoho state code
+    cfg.setdefault("rates", {})  # marketplace -> {"tds", "tcs"} percent of net taxable value
+    cfg.setdefault("settlement_accounts", {})  # marketplace -> the clearing account its money goes through
+    cfg.setdefault("discount_account_id", None)  # Sales Discount (store credit used on the own website)
+    cfg.setdefault("lock_date", None)  # books locked up to (YYYY-MM-DD)
     cfg["configured"] = row is not None
     return cfg
 
@@ -76,7 +83,8 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
     if row is None:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
-    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "unmatched", "apply_bills", "gstins", "hsn_map", "item_map", "default_item")}
+    keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "unmatched", "apply_bills", "gstins", "hsn_map", "item_map", "default_item",
+                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -180,6 +188,25 @@ def seller_problem(db: Session, inv: SalesInvoice) -> str | None:
             "seller's or another company's. It can't be raised here")
 
 
+def rule_problems(db: Session, inv: SalesInvoice) -> list[str]:
+    """What the company's Marketplace settings hold back: no seller GSTIN where it has several, a ship-to state not in
+    the state list, a date in the locked period."""
+    from app.sales import eco_rules
+
+    cfg = settings(db, inv.org_id)
+    x = inv.extracted or {}
+    out = []
+    if not (x.get("seller_gstin") or "").strip() and len(registrations(db, inv.org_id)) > 1:
+        wh = x.get("warehouse") or (inv.invoice_no or "")[:6]
+        out.append(f"Seller GSTIN not in the report and warehouse {wh} isn't mapped: add it in Sales › Marketplace settings › "
+                   "Warehouses")
+    if not inv.place_of_supply and x.get("state_raw"):
+        out.append(f"Ship-to state \"{x['state_raw']}\" isn't in the state list: add it in Sales › Marketplace settings › States")
+    if lp := eco_rules.locked(cfg, inv.invoice_date):
+        out.append(lp)
+    return out
+
+
 def b2c_name(cfg: dict, marketplace: str) -> str:
     if cfg["customer_mode"] == "common":
         return cfg.get("common_name") or "E-commerce B2C"
@@ -230,7 +257,25 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     cfg = settings(db, b.org_id)
     b.stats = {**st, "read": info, "customer_mode": cfg["customer_mode"]}
     made = []
+    from app.sales import eco_rules
+
+    mine_all = registrations(db, b.org_id)
     for d in docs:
+        # seller GSTIN: the report's, else the warehouse map's, else the company's only registration; never blank when
+        # the company has several (the document is held until its warehouse is mapped)
+        wh = eco_rules.warehouse_gstin(cfg, d.warehouse, d.no)
+        if not d.seller_gstin:
+            d.seller_gstin = wh or (mine_all[0] if len(mine_all) == 1 else None)
+        elif wh and wh != d.seller_gstin:
+            d.warnings.append(f"The report says seller GSTIN {d.seller_gstin}, but warehouse {d.warehouse or d.no[:6]} is mapped to "
+                              f"{wh} in Marketplace settings: the report's GSTIN is used")
+        if not d.state and d.state_raw:
+            d.state = eco_rules.state_from(cfg, d.state_raw)
+            if d.state:
+                d.warnings = [w for w in d.warnings if "ship-to state wasn't in the report" not in w]
+        report_no = None
+        if d.doc_type == "invoice" and eco_rules.numbering(cfg, mp)["when"] == "always" and (new := eco_rules.renamed(cfg, mp, d.no)):
+            report_no, d.no = d.no, new
         inv = SalesInvoice(firm_id=b.firm_id, client_id=b.client_id, org_id=b.org_id, batch_id=b.id, source="eco",
                            filename=f"{mp} {d.no}"[:300], read_method="eco", read_quality="good", invoice_no=d.no, invoice_date=d.date,
                            place_of_supply=d.state, lines=_lines_of(d),
@@ -267,7 +312,8 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
         inv.kind = kind_of(inv)
         inv.extracted = {"source": "eco", "marketplace": mp, "sheet": d.sheet, "order_ids": d.order_ids[:50], "item_ids": d.item_ids[:50],
                          "hsn": d.hsn[:10], "tcs": str(d.tcs), "tds": str(d.tds), "eco_gstin": d.eco_gstin, "seller_gstin": d.seller_gstin, "rows": d.rows,
-                         "taxable": str(d.taxable), "tax": str(d.tax), "buyer": d.customer_name if d.buyer_gstin else None}
+                         "taxable": str(d.taxable), "tax": str(d.tax), "buyer": d.customer_name if d.buyer_gstin else None,
+                         "warehouse": d.warehouse, "state_raw": d.state_raw, **({"report_no": report_no} if report_no else {})}
         if d.doc_type == "debit_note":
             inv.status = "skipped"
         made.append(inv)
@@ -293,6 +339,12 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     b.stats = {**(b.stats or {}), "credit_notes": sum(1 for x in invs if x.doc_type == "credit_note"),
                "tcs": money(sum((Decimal(x.extracted.get("tcs") or 0) for x in invs), ZERO)),
                "tds": money(sum((Decimal(x.extracted.get("tds") or 0) for x in invs), ZERO))}
+    # TDS / TCS at the set rates on net taxable value (sales less credit notes), beside the report's own figures
+    rt = eco_rules.rates(cfg, mp)
+    net = sum(((Decimal(x.extracted.get("taxable") or 0)) * (-1 if x.doc_type == "credit_note" else 1) for x in made
+               if x.doc_type in ("invoice", "credit_note") and (x.status != "skipped" or (x.extracted or {}).get("in_zoho"))), ZERO)
+    b.stats = {**b.stats, "net_taxable": money(net), "rates": rt,
+               "tcs_at_rate": money(net * Decimal(str(rt["tcs"])) / 100), "tds_at_rate": money(net * Decimal(str(rt["tds"])) / 100)}
     return out
 
 
@@ -376,7 +428,11 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
         return {"invoice_id": str(r.get("invoice_id")), "invoice_number": r.get("invoice_number"), "date": r.get("date"),
                 "total": r.get("total"), "balance": r.get("balance"), "customer": r.get("customer_name")}
 
-    n_in = n_clash = n_cn = n_paid = 0
+    from app.sales import eco_rules
+
+    cfg = settings(db, b.org_id)
+    renames: dict[str, str] = {}  # report number -> the number it is posted under (prefix / suffix)
+    n_in = n_clash = n_cn = n_paid = n_renamed = 0
     for inv in invs:
         hits = by_number(inv.invoice_no)
         same = [r for r in hits if _same_customer(r, inv) and _zday(r.get("date")) == inv.invoice_date]
@@ -389,8 +445,52 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
             n_in += 1
         elif hits:
             r = min(hits, key=lambda h: abs(((_zday(h.get("date")) or inv.invoice_date) - inv.invoice_date).days) if inv.invoice_date else 0)
-            inv.extracted = {**(inv.extracted or {}), "clash": zinfo(r)}
-            n_clash += 1
+            new = eco_rules.renamed(cfg, marketplace, inv.invoice_no) if not (inv.extracted or {}).get("report_no") else None
+            hits2 = by_number(new) if new else []
+            same2 = [h for h in hits2 if _same_customer(h, inv) and _zday(h.get("date")) == inv.invoice_date]
+            if new and same2:  # booked before under the prefixed number
+                h = same2[0]
+                inv.status = "skipped"
+                inv.extracted = {**(inv.extracted or {}), "in_zoho": zinfo(h), "report_no": inv.invoice_no}
+                inv.warnings = (inv.warnings or []) + [f"Already in Zoho as invoice {h.get('invoice_number')} ({h.get('date')}, "
+                                                       f"{h.get('total')}); set aside"]
+                renames[norm_no(inv.invoice_no)] = new
+                inv.invoice_no = new
+                n_in += 1
+            elif new and not hits2:  # the marketplace restarted its numbers: post it with the prefix / suffix
+                inv.warnings = (inv.warnings or []) + [
+                    f"Zoho already has invoice {inv.invoice_no} ({r.get('customer_name')}, {r.get('date')}, {r.get('total')}): "
+                    f"this one will be posted as {new} (numbering in Marketplace settings)"]
+                inv.extracted = {**(inv.extracted or {}), "report_no": inv.invoice_no, "renamed_for": zinfo(r)}
+                renames[norm_no(inv.invoice_no)] = new
+                inv.invoice_no = new
+                n_renamed += 1
+            else:
+                inv.extracted = {**(inv.extracted or {}), "clash": zinfo(r)}
+                n_clash += 1
+    # credit notes against an invoice posted under the prefixed number: in this batch, or an earlier one
+    refs = {norm_no(cn.ref_invoice_no) for cn in cns if cn.ref_invoice_no}
+    earlier_renamed: dict[str, list[SalesInvoice]] = defaultdict(list)
+    if refs - set(renames):
+        for x in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == b.org_id, SalesInvoice.source == "eco",
+                                                       SalesInvoice.doc_type == "invoice", SalesInvoice.batch_id != b.id)):
+            rn = (x.extracted or {}).get("report_no")
+            if rn and norm_no(rn) in refs:
+                earlier_renamed[norm_no(rn)].append(x)
+    for cn in cns:
+        if not cn.ref_invoice_no:
+            continue
+        k = norm_no(cn.ref_invoice_no)
+        if k in renames:
+            cn.ref_invoice_no = renames[k]
+        elif earlier_renamed.get(k):
+            orders = set((cn.extracted or {}).get("order_ids") or [])
+            cands = earlier_renamed[k]
+            pick = next((x for x in cands if orders & set((x.extracted or {}).get("order_ids") or [])), None) or max(
+                (x for x in cands if not cn.invoice_date or not x.invoice_date or x.invoice_date <= cn.invoice_date),
+                key=lambda x: x.invoice_date or date.min, default=None)
+            if pick:
+                cn.ref_invoice_no = pick.invoice_no
     for cn in cns:
         ref = cn_reference(marketplace, cn.invoice_no)
         hits = [h for h in z.get("/creditnotes", reference_number=ref).get("creditnotes") or []
@@ -438,7 +538,7 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
         if cn.status == "draft" and cn.ref_invoice_no and not (cn.extracted or {}).get("original_zoho") and (o := here.get(norm_no(cn.ref_invoice_no))):
             align_to_original(db, cn, o.place_of_supply, o.invoice_no)
     b.stats = {**(b.stats or {}), "zoho_check": "Checked against Zoho's invoices and credit notes", "in_zoho": n_in,
-               "number_clash": n_clash, "credit_notes_in_zoho": n_cn, "original_paid": n_paid, "released_elsewhere": released}
+               "number_clash": n_clash, "renumbered": n_renamed, "credit_notes_in_zoho": n_cn, "original_paid": n_paid, "released_elsewhere": released}
     db.flush()
 
 
@@ -574,6 +674,8 @@ def invoices_by_order(db: Session, org_id: int, marketplace: str) -> tuple[dict,
             by_order[o].append(inv)
         if inv.invoice_no:
             by_no[norm_no(inv.invoice_no)] = inv
+        if (rn := (inv.extracted or {}).get("report_no")):  # numbered with the prefix / suffix: the report's number too
+            by_no.setdefault(norm_no(rn), inv)
     return by_order, by_no
 
 
@@ -770,6 +872,8 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
     ones before it leave open)."""
     from app.zoho import post as zp
 
+    from app.sales import eco_rules
+
     cfg = settings(db, s.org_id)
     bank = db.get(DepositAccount, s.bank_account_id) if s.bank_account_id else None
     accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == s.org_id))}
@@ -812,6 +916,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             blocked = "The bank account has no Zoho id; run Sync from Zoho in Admin"
         elif p.status not in ("approved", "posted"):
             blocked = "Approve the payout first"
+        blocked = blocked or eco_rules.locked(cfg, p.date)
         # 1. receipts, per Zoho customer, applied to the payout's invoices
         apply: dict[tuple, list] = defaultdict(list)  # (customer_id, Zoho location or None) -> [(number, invoice_id, amount)]
         withheld: dict[str, Decimal] = defaultdict(lambda: ZERO)  # invoice_id -> TDS 194-O shown on the payment as tax deducted
