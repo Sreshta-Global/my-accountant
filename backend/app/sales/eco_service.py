@@ -211,6 +211,30 @@ def rule_problems(db: Session, inv: SalesInvoice) -> list[str]:
     return out
 
 
+def run_stoppers(db: Session, b: SalesBatch) -> list[str]:
+    """What stops a marketplace batch as a whole (nothing in it is posted until fixed): a document with no seller GSTIN
+    where the company has several (warehouse not mapped), a ship-to state the state list doesn't know."""
+    several = len(registrations(db, b.org_id)) > 1
+    no_gstin: dict[str, int] = defaultdict(int)
+    states: dict[str, int] = defaultdict(int)
+    for x in db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id, SalesInvoice.status != "skipped")):
+        ex = x.extracted or {}
+        if x.doc_type not in ("invoice", "credit_note"):
+            continue
+        if several and not (ex.get("seller_gstin") or "").strip():
+            no_gstin[ex.get("warehouse") or (x.invoice_no or "")[:6] or "?"] += 1
+        if not x.place_of_supply and ex.get("state_raw"):
+            states[ex["state_raw"]] += 1
+    out = []
+    if no_gstin:
+        out.append(f"{sum(no_gstin.values())} document(s) have no seller GSTIN: warehouse / fulfilment centre "
+                   f"{', '.join(sorted(no_gstin))[:200]} isn't mapped. Add it in Sales › Marketplace settings › Warehouses, then Read files again")
+    if states:
+        out.append(f"{sum(states.values())} document(s) ship to a state the list doesn't know ({', '.join(sorted(states))[:200]}). "
+                   "Add it in Sales › Marketplace settings › States, then Read files again")
+    return out
+
+
 def b2c_name(cfg: dict, marketplace: str) -> str:
     if cfg["customer_mode"] == "common":
         return cfg.get("common_name") or "E-commerce B2C"
@@ -469,7 +493,9 @@ def dry_run(db: Session, b: SalesBatch) -> dict:
         warn[f"Row type nobody has named yet: {t}"] += n
     if read.get("cashback_reversed"):
         warn["Cash back reversed by a debit note in the same file: both left out"] += read["cashback_reversed"]
-    return {"rows": out, "warnings": [{"text": k, "count": v} for k, v in sorted(warn.items(), key=lambda kv: -kv[1])],
+    stops = run_stoppers(db, b)
+    return {"rows": out, "stopped": stops,
+            "warnings": [{"text": k, "count": v} for k, v in sorted(warn.items(), key=lambda kv: -kv[1])],
             "rates": rt, "pending_open": (b.stats or {}).get("pending_open", 0)}
 
 

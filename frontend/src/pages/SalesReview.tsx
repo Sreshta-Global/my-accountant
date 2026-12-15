@@ -696,6 +696,9 @@ function DryRun({ bid }: { bid: number }) {
       </CardHeader>
       {open && <CardContent className="space-y-3 overflow-x-auto text-xs">
         {!data ? <p className="text-muted-foreground">Working it out…</p> : <>
+          {data.stopped?.length > 0 && <div className="rounded-md border border-danger px-3 py-2 text-sm text-danger">
+            <div className="font-medium">Nothing in this upload is posted until this is fixed:</div>
+            {data.stopped.map((t: string) => <div key={t}>{t}</div>)}</div>}
           <table className="w-full">
             <thead className="text-left text-muted-foreground"><tr>
               {['Month', 'Seller GSTIN', 'Invoices to post', 'Credit notes to post', 'Already in Zoho', 'Held', 'Left out', 'In transit', 'Report net', 'Difference', `TCS report / at ${data.rates.tcs}%`, `TDS report / at ${data.rates.tds}%`].map((h) =>

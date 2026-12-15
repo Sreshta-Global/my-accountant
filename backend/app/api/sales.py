@@ -517,7 +517,8 @@ def zoho_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
     except (zc.ZohoError, httpx.HTTPError) as e:
         return {"items": [], "ready": 0, "posted": 0, "error": str(_zerr(e).detail)}
     items = zp.invoice_plan(ctx.db, invs, taxes, ops, zitems)
-    return {"items": [i.out() for i in items], "ready": sum(1 for i in items if not i.problem and not i.done),
+    stops = _stop_run(ctx, b, items)
+    return {"items": [i.out() for i in items], "ready": sum(1 for i in items if not i.problem and not i.done), "stopped": stops,
             "posted": sum(1 for i in items if i.done), "drafts": len(_drafts(ctx, b))}
 
 
@@ -532,6 +533,20 @@ def _drafts(ctx: Ctx, b: SalesBatch) -> list:
                                                  ZohoPost.status == "posted")).all()
     opened = {p.entity_id for p in rows if p.action == "open"}
     return [p for p in rows if p.action in ("invoice", "creditnote") and p.entity_id not in opened]
+
+
+def _stop_run(ctx: Ctx, b: SalesBatch, items: list) -> list[str]:
+    """A marketplace batch with an unmapped warehouse or unknown state is stopped as a whole: every entry not yet in
+    Zoho shows why."""
+    if b.source != "eco":
+        return []
+    from app.sales.eco_service import run_stoppers
+
+    stops = run_stoppers(ctx.db, b)
+    for i in items:
+        if stops and not i.done:
+            i.problem = "The whole upload is stopped: " + stops[0]
+    return stops
 
 
 class PostIn(BaseModel):
@@ -555,6 +570,8 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
         raise _zerr(e) from e
     want = set(body.refs)
     items = [i for i in zp.invoice_plan(ctx.db, _postable(ctx, b), taxes, ops, zitems) if i.ref in want]
+    if stops := _stop_run(ctx, b, items):
+        raise HTTPException(409, "Nothing was posted. " + " ".join(stops))
     if b.source == "eco":
         zp.credit_notes_in_zoho(z, items)
     if any(i.action == "creditnote" for i in items):
