@@ -311,6 +311,15 @@ def operator_for(db: Session, inv, ops: list[dict] | None) -> tuple[dict | None,
     mp = (getattr(inv, "marketplace", None) or "").strip()
     key = re.sub(r"[^a-z]", "", mp.lower())
     ex = getattr(inv, "extracted", None) or {}
+    from app.sales import eco_rules
+    from app.sales.eco_service import settings
+
+    chosen = eco_rules.channel(settings(db, inv.org_id), mp)["operators"] if getattr(inv, "org_id", None) else {}
+    pick = chosen.get((ex.get("seller_gstin") or "").strip().upper()) or chosen.get("*")
+    if pick:  # the company's own choice for this channel and GSTIN
+        hit = [o for o in ops if o["id"] == pick or o["name"].strip().lower() == pick.lower()]
+        return (hit[0], None) if hit else (None, f"Marketplace settings name e-commerce operator \"{pick}\" for {mp}, which Zoho "
+                                                  "doesn't have (Settings › E-commerce operators)")
     given = (ex.get("eco_gstin") or "").strip().upper()
     if given:
         hit = [o for o in ops if o["gstin"] == given]
@@ -569,6 +578,7 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
         if it.problem:
             continue
         eco = inv.source == "eco"
+        incl = eco and (inv.extracted or {}).get("inclusive", True) is not False  # a channel set to prices without GST: taxable value as rate
         codes = _eco_hsn(db, inv) if eco else [x for x in ((inv.extracted or {}).get("hsn") or []) if isinstance(x, str)]
         gross = _gross_lines(inv) if eco else None
         lines = []
@@ -582,7 +592,7 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
                     break
             line = {"account_id": acc.external_account_id, "name": f"{what or 'Invoice '}{inv.invoice_no}"[:100],
                     "description": f"{acc.name} · {inv.customer_name or c.name}"[:200],
-                    "rate": float(gross[li]) if eco else float(Decimal(ln["taxable"])), "quantity": 1}
+                    "rate": float(gross[li]) if incl else float(Decimal(ln["taxable"])), "quantity": 1}
             if tid:
                 line["tax_id"] = tid
             if eco and zitems is not None:
@@ -606,7 +616,7 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
         it.body = {"customer_id": c.external_contact_id, "date": inv.invoice_date.isoformat(),
                    "place_of_supply": STATES[inv.place_of_supply], "is_inclusive_tax": False, "line_items": lines,
                    "adjustment": _f(inv.adjustment or 0), "adjustment_description": "Round off", "notes": inv.notes or ""}
-        if eco:  # the report's invoice value as the tax-inclusive rate, so Zoho's total is the report's total
+        if incl:  # the report's invoice value as the tax-inclusive rate, so Zoho's total is the report's total
             it.body.update(is_inclusive_tax=True, adjustment=0)
             it.body.pop("adjustment_description")
         loc = sales_location(db, inv)

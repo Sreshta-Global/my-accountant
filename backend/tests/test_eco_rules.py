@@ -248,3 +248,23 @@ def test_product_master_sets_the_rate():
     assert lines[2]["exempt"] and eco_rules.zero_rate_problem(lines) is None
     # 0% on a product the master doesn't mark exempt is held
     assert "0% GST on X" in eco_rules.zero_rate_problem([{"taxable": "50", "rate": "0", "sku": "X"}])
+
+
+def test_channel_settings_shape_the_reading():
+    """Per channel: the invoice date column, repeated-total rule, tolerance, inclusive flag; company defaults."""
+    from app.sales import eco_rules
+    from app.sales.eco_formats import preset
+
+    cfg = {"inclusive_default": False, "tolerance": 2,
+           "channels": {"Myntra": {"date_column": "Order_Created_Date", "repeated_total": "no", "inclusive": True,
+                                   "operators": {"29aaecm9636p1zj": "Myntra-KA"}}}}
+    ch = eco_rules.channel(cfg, "Myntra")
+    assert ch["inclusive"] and ch["repeated_total"] == "no" and ch["tolerance"] == Decimal("2")
+    assert ch["operators"] == {"29AAECM9636P1ZJ": "Myntra-KA"}
+    assert eco_rules.channel(cfg, "Amazon")["inclusive"] is False  # the company default
+    f = eco_rules.with_channel(preset("sales", "myntra_sales"), ch)
+    assert f["parts"][0]["fields"]["doc_date"][0] == "Order_Created_Date" and f["repeated_total"] == "no"
+    # rows repeating one total are summed as they are when the channel says they don't repeat it
+    rows = [row(doc_no="F-1", taxable=100, tax=18, total=236, rate=18), row(doc_no="F-1", taxable=100, tax=18, total=236, rate=18)]
+    assert eco.build_docs(rows, "auto")[0][0].total == Decimal("236")
+    assert eco.build_docs(rows, "no")[0][0].total == Decimal("472")

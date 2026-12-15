@@ -23,7 +23,7 @@ ZOHO_TO_GST = {v: k for k, v in STATES.items()}
 def numbering(cfg: dict, marketplace: str | None) -> dict:
     n = (cfg.get("numbering") or {}).get(marketplace or "") or {}
     return {"prefix": (n.get("prefix") or "").strip(), "suffix": (n.get("suffix") or "").strip(),
-            "when": n.get("when") if n.get("when") in ("clash", "always") else "clash"}
+            "when": n.get("when") if n.get("when") in ("clash", "always", "sequence") else "clash"}
 
 
 def renamed(cfg: dict, marketplace: str | None, no: str) -> str | None:
@@ -175,3 +175,44 @@ def zero_rate_problem(lines: list[dict]) -> str | None:
         return None
     return (f"0% GST on {', '.join(sorted(set(map(str, bad))))[:200]}: allowed only for an item the product master marks exempt "
             "or nil-rated. Add it with its GST rate in Sales › Marketplace settings › Products")
+
+
+# ---- channel settings ---------------------------------------------------------------------------------
+# channels: marketplace -> {"inclusive": true | false | null (the company's default), "date_column": a report column
+# for the invoice date, "repeated_total": "auto" | "yes" | "no", "tolerance": rupees, "start_seq": first number of the
+# app's own numbering (with numbering "when": "sequence"), "operators": {GSTIN: Zoho e-commerce operator name or id},
+# "cod_account_id", "fee_account_id"}. The company-wide defaults: "inclusive_default" (true), "tolerance" (1).
+def channel(cfg: dict, marketplace: str | None) -> dict:
+    from decimal import Decimal
+
+    c = (cfg.get("channels") or {}).get(marketplace or "") or {}
+    inc = c.get("inclusive")
+    tol = c.get("tolerance") if c.get("tolerance") not in (None, "") else cfg.get("tolerance")
+    return {"inclusive": bool(cfg.get("inclusive_default", True)) if inc is None else bool(inc),
+            "date_column": (c.get("date_column") or "").strip() or None,
+            "repeated_total": c.get("repeated_total") if c.get("repeated_total") in ("yes", "no") else "auto",
+            "tolerance": Decimal(str(tol)) if tol not in (None, "") else Decimal("1.00"),
+            "start_seq": int(c["start_seq"]) if str(c.get("start_seq") or "").isdigit() else None,
+            "operators": {str(k).strip().upper(): str(v).strip() for k, v in (c.get("operators") or {}).items() if str(v or "").strip()},
+            "cod_account_id": c.get("cod_account_id"), "fee_account_id": c.get("fee_account_id")}
+
+
+def with_channel(fmt: dict, ch: dict) -> dict:
+    """The format as this company reads it: its invoice-date column first, its repeated-total and tolerance rules."""
+    import copy
+
+    f = copy.deepcopy(fmt)
+    if ch["date_column"]:
+        for part in f.get("parts") or []:
+            if "doc_date" in (part.get("fields") or {}) or not part.get("prepare"):
+                cur = part.setdefault("fields", {}).get("doc_date")
+                cur = [cur] if isinstance(cur, str) else list(cur or [])
+                part["fields"]["doc_date"] = [ch["date_column"]] + [c for c in cur if c != ch["date_column"]]
+    f["repeated_total"] = ch["repeated_total"]
+    f["tolerance"] = str(ch["tolerance"])
+    return f
+
+
+def sequence_no(cfg: dict, marketplace: str | None, seq: int) -> str:
+    n = numbering(cfg, marketplace)
+    return f"{n['prefix']}{seq}{n['suffix']}"[:100]

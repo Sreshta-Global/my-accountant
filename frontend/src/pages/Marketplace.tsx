@@ -462,7 +462,7 @@ function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF:
                 <td className="pr-2"><Input className="h-7 w-20 text-xs" value={num(m).prefix ?? ''} onChange={(e) => setNum(m, 'prefix', e.target.value)} placeholder="AMZ-" aria-label={`${m} prefix`} /></td>
                 <td className="pr-2"><Input className="h-7 w-20 text-xs" value={num(m).suffix ?? ''} onChange={(e) => setNum(m, 'suffix', e.target.value)} placeholder="/26-27" aria-label={`${m} suffix`} /></td>
                 <td className="pr-2"><Select className="h-7 text-xs" value={num(m).when ?? 'clash'} onChange={(e) => setNum(m, 'when', e.target.value)} aria-label={`${m} apply prefix`}>
-                  <option value="clash">Only if Zoho has the number</option><option value="always">Always</option></Select></td>
+                  <option value="clash">Only if Zoho has the number</option><option value="always">Always</option><option value="sequence">Own running number</option></Select></td>
                 <td className="pr-2 font-mono text-muted-foreground">{preview(m)}</td>
                 <td className="pr-2"><Input className="h-7 w-16 text-xs" inputMode="decimal" value={rate(m, 'tds')} placeholder="0.1" onChange={(e) => setRate(m, 'tds', e.target.value)} aria-label={`${m} TDS rate`} /></td>
                 <td className="pr-2"><Input className="h-7 w-16 text-xs" inputMode="decimal" value={rate(m, 'tcs')} placeholder="0.5" onChange={(e) => setRate(m, 'tcs', e.target.value)} aria-label={`${m} TCS rate`} /></td>
@@ -470,6 +470,35 @@ function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF:
                   <option value="">—</option>{data.banks.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</Select></td>
               </tr>))}</tbody>
           </table>
+          <table className="mt-3 w-full text-xs">
+            <thead className="text-left text-muted-foreground"><tr>
+              <th className="py-1 pr-2 font-medium">Reading the report</th><th className="pr-2 font-medium">Prices include GST</th>
+              <th className="pr-2 font-medium">Invoice date column</th><th className="pr-2 font-medium">Rows repeat the total</th>
+              <th className="pr-2 font-medium">Tolerance ₹</th><th className="pr-2 font-medium">First number</th>
+              <th className="pr-2 font-medium">E-commerce operator per GSTIN</th><th className="pr-2 font-medium">COD account</th><th className="font-medium">Fee account</th></tr></thead>
+            <tbody>{data.marketplaces.map((m: string) => { const c = f.channels?.[m] ?? {}; const set = (k: string, v: any) => setF({ ...f, channels: { ...(f.channels ?? {}), [m]: { ...c, [k]: v } } })
+              return (
+              <tr key={m} className="border-t border-border">
+                <td className="py-1.5 pr-2 font-medium">{m}</td>
+                <td className="pr-2"><Select className="h-7 text-xs" value={c.inclusive == null ? '' : c.inclusive ? 'yes' : 'no'} onChange={(e) => set('inclusive', e.target.value === '' ? null : e.target.value === 'yes')} aria-label={`${m} inclusive`}>
+                  <option value="">Company default</option><option value="yes">Yes</option><option value="no">No</option></Select></td>
+                <td className="pr-2"><Input className="h-7 w-32 text-xs" value={c.date_column ?? ''} placeholder="as built in" onChange={(e) => set('date_column', e.target.value)} aria-label={`${m} date column`} /></td>
+                <td className="pr-2"><Select className="h-7 text-xs" value={c.repeated_total ?? 'auto'} onChange={(e) => set('repeated_total', e.target.value === 'auto' ? null : e.target.value)} aria-label={`${m} repeated total`}>
+                  <option value="auto">Find out</option><option value="yes">Yes</option><option value="no">No</option></Select></td>
+                <td className="pr-2"><Input className="h-7 w-14 text-xs" inputMode="decimal" value={c.tolerance ?? ''} placeholder={String(f.tolerance ?? 1)} onChange={(e) => set('tolerance', e.target.value === '' ? null : e.target.value)} aria-label={`${m} tolerance`} /></td>
+                <td className="pr-2"><Input className="h-7 w-16 text-xs" inputMode="numeric" value={c.start_seq ?? ''} placeholder="1" onChange={(e) => set('start_seq', e.target.value === '' ? null : e.target.value)} aria-label={`${m} first number`} /></td>
+                <td className="pr-2"><Input className="h-7 w-48 text-xs" defaultValue={Object.entries(c.operators ?? {}).map(([g, v]) => `${g}=${v}`).join('; ')} placeholder="29ABC…=Amazon-KA; *=Amazon" onChange={(e) => set('operators', parseLines(e.target.value.replace(/;/g, '\n')))} aria-label={`${m} operators`} /></td>
+                <td className="pr-2"><Select className="h-7 text-xs" value={c.cod_account_id ?? ''} onChange={(e) => set('cod_account_id', e.target.value ? Number(e.target.value) : null)} aria-label={`${m} COD account`}>
+                  <option value="">—</option>{data.banks.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</Select></td>
+                <td><Select className="h-7 text-xs" value={c.fee_account_id ?? ''} onChange={(e) => set('fee_account_id', e.target.value ? Number(e.target.value) : null)} aria-label={`${m} fee account`}>
+                  <option value="">—</option>{data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></td>
+              </tr>) })}</tbody>
+          </table>
+          <div className="mt-2 flex flex-wrap items-center gap-4 text-xs">
+            <label className="flex items-center gap-1"><input type="checkbox" checked={f.inclusive_default !== false} onChange={(e) => setF({ ...f, inclusive_default: e.target.checked })} /> Company default: prices include GST</label>
+            <label className="flex items-center gap-1">Tolerance ₹ <Input className="h-7 w-14 text-xs" inputMode="decimal" value={f.tolerance ?? 1} onChange={(e) => setF({ ...f, tolerance: e.target.value })} aria-label="Tolerance" /></label>
+            <span className="text-muted-foreground">Invoice date column: a column name in the report to take the invoice date from. Operators: the Zoho e-commerce operator for each GSTIN (* = any); blank = found from Zoho by the marketplace's name and state. First number: with "Own running number", invoices get prefix + number + suffix, the report's number kept beside it.</span>
+          </div>
           <table className="mt-3 w-full text-xs">
             <thead className="text-left text-muted-foreground"><tr>
               <th className="py-1 pr-2 font-medium">Settlement account entries</th><th className="pr-2 font-medium">Payouts as transfers to</th>

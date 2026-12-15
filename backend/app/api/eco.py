@@ -111,9 +111,12 @@ class SettingsIn(BaseModel):
     lock_date: str | None = None
     settlement: dict[str, dict] | None = None  # marketplace -> {transfers, payout_bank_id, fee_bills, tds_tcs, tds_tcs_entry}
     products: list[dict] | None = None  # product master: [{"key", "item", "hsn", "rate"}]
+    channels: dict[str, dict] | None = None  # marketplace -> eco_rules.channel()
+    inclusive_default: bool | None = None
+    tolerance: float | None = None
 
 
-NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products")
+NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance")
 
 
 @router.put("/orgs/{org_id}/eco-settings")
@@ -190,9 +193,9 @@ def _rule_settings(ctx: Ctx, o: Org, cfg: dict) -> dict:
         if re.search(r"[^A-Za-z0-9/_.-]", pre + suf):
             raise HTTPException(400, f"{m}: prefix and suffix may hold letters, digits and / - _ . only")
         when = n.get("when") or "clash"
-        if when not in ("clash", "always"):
-            raise HTTPException(400, f"{m}: apply the prefix / suffix always, or only when Zoho already has the number")
-        if pre or suf:
+        if when not in ("clash", "always", "sequence"):
+            raise HTTPException(400, f"{m}: apply the prefix / suffix always, only when Zoho already has the number, or number in sequence")
+        if pre or suf or when == "sequence":
             num[m.strip()] = {"prefix": pre, "suffix": suf, "when": when}
     out["numbering"] = num
     regs = set(es.registrations(ctx.db, o.id))
@@ -293,6 +296,40 @@ def _rule_settings(ctx: Ctx, o: Org, cfg: dict) -> dict:
             raise HTTPException(400, f"Product {key}: the GST rate is a percent (0, 5, 12, 18, 28) or exempt / nil")
         pr.append({"key": key, "item": str(p.get("item") or "").strip()[:200] or None, "hsn": hsn or None, "rate": rate or None})
     out["products"] = pr
+    chs = {}
+    for m, c in (cfg.get("channels") or {}).items():
+        c = c or {}
+        x: dict = {}
+        if c.get("inclusive") is not None:
+            x["inclusive"] = bool(c["inclusive"])
+        if str(c.get("date_column") or "").strip():
+            x["date_column"] = str(c["date_column"]).strip()[:100]
+        if c.get("repeated_total") in ("yes", "no"):
+            x["repeated_total"] = c["repeated_total"]
+        for k, lo, hi in (("tolerance", 0, 100), ("start_seq", 1, 10**9)):
+            if c.get(k) not in (None, ""):
+                try:
+                    v = float(c[k])
+                except (TypeError, ValueError):
+                    raise HTTPException(400, f"{m}: {k.replace('_', ' ')} is a number") from None
+                if not lo <= v <= hi:
+                    raise HTTPException(400, f"{m}: {k.replace('_', ' ')} should be between {lo} and {hi}")
+                x[k] = int(v) if k == "start_seq" else v
+        ops = {str(g).strip().upper(): str(v).strip()[:200] for g, v in (c.get("operators") or {}).items() if str(v or "").strip()}
+        if ops:
+            x["operators"] = ops
+        for k in ("cod_account_id", "fee_account_id"):
+            if c.get(k):
+                ok = ctx.db.get(DepositAccount, c[k]) if k == "cod_account_id" else ctx.db.get(LedgerAccount, c[k])
+                if not ok or ok.org_id != o.id:
+                    raise HTTPException(400, f"{m}: pick the {'COD' if k.startswith('cod') else 'fee'} account from this company's accounts")
+                x[k] = c[k]
+        if x:
+            chs[m.strip()] = x
+    out["channels"] = chs
+    out["inclusive_default"] = True if cfg.get("inclusive_default") is None else bool(cfg["inclusive_default"])
+    tol = cfg.get("tolerance")
+    out["tolerance"] = 1 if tol in (None, "") else max(0.0, min(float(tol), 100.0))
     return out
 
 

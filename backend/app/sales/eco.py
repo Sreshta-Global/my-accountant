@@ -117,7 +117,7 @@ def _split_no(no: str | None, kind: str) -> tuple[str | None, str | None]:
     return no, None
 
 
-def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
+def build_docs(rows: list[Row], repeated: str = "auto", tol: Decimal = GST_CHECK) -> tuple[list[EcoDoc], dict]:
     docs: OrderedDict[tuple[str, str], EcoDoc] = OrderedDict()
     info: dict = defaultdict(int)
     for r in rows:
@@ -225,7 +225,7 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
             continue
         if (group, no) in reversed_pairs:
             continue
-        if repeats_total(d):  # every row carries the document's total: each row's amount is its taxable value + tax
+        if repeated == "yes" and d.rows > 1 or repeated == "auto" and repeats_total(d):  # every row carries the document's total: each row's amount is its taxable value + tax
             d.total = sum((own for _, own in d.row_totals), ZERO)
             d.parts = d.computed_parts
             info["repeated_total"] += 1
@@ -237,7 +237,7 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
             continue
         if not d.state:
             d.warnings.append("The ship-to state wasn't in the report; pick the place of supply")
-        if d.lines and abs(d.taxable + d.tax + d.cess - d.total) > GST_CHECK:
+        if d.lines and abs(d.taxable + d.tax + d.cess - d.total) > tol:
             d.warnings.append(f"The report's invoice value {d.total} isn't taxable {d.taxable} + GST {d.tax}: check the invoice")
         expected = sum((t * Decimal(r) / 100 for r, t in d.lines.items()), ZERO)
         if d.lines and abs(r2(expected) - d.tax) > GST_CHECK + d.taxable * Decimal("0.002"):
@@ -267,7 +267,7 @@ def repeats_total(d: EcoDoc) -> bool:
 
 def read_sales(paths: list[Path], fmt: dict) -> tuple[list[EcoDoc], dict]:
     rows, _ = read_format(paths, fmt)
-    docs, info = build_docs(rows)
+    docs, info = build_docs(rows, fmt.get("repeated_total") or "auto", Decimal(str(fmt.get("tolerance") or GST_CHECK)))
     info["rows"] = len(rows)
     if not docs:
         raise EcoError("No invoices or credit notes were found in the file with this format")

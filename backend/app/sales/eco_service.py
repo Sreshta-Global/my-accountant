@@ -74,6 +74,9 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("settlement_accounts", {})  # marketplace -> the clearing account its money goes through
     cfg.setdefault("discount_account_id", None)  # Sales Discount (store credit used on the own website)
     cfg.setdefault("lock_date", None)  # books locked up to (YYYY-MM-DD)
+    cfg.setdefault("channels", {})  # marketplace -> eco_rules.channel(): inclusive, date column, repeated total, ...
+    cfg.setdefault("inclusive_default", True)  # the company's prices include GST unless a channel says otherwise
+    cfg.setdefault("tolerance", 1)  # rupees a document may differ from the report's total
     cfg.setdefault("products", [])  # product master: [{"key": SKU / name, "item", "hsn", "rate"}] (eco_rules)
     cfg.setdefault("settlement", {})  # marketplace -> settlement_rules(): payout transfers, fee bills, monthly TDS / TCS
     cfg["configured"] = row is not None
@@ -86,7 +89,7 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
     keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "unmatched", "apply_bills", "gstins", "hsn_map", "item_map", "default_item",
-                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products")}
+                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -281,8 +284,20 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     fmt = get_format(db, b.client_id, "sales", st["format"])
     mp = st.get("marketplace") or fmt.get("marketplace") or "Marketplace"
     progress(10, f"Reading the {mp} report")
-    docs, info = eco.read_sales(paths, fmt)
+    from app.sales import eco_rules
+
     cfg = settings(db, b.org_id)
+    ch = eco_rules.channel(cfg, mp)
+    docs, info = eco.read_sales(paths, eco_rules.with_channel(fmt, ch))
+    seq, given = None, {}
+    if eco_rules.numbering(cfg, mp)["when"] == "sequence":  # the app's own running numbers: after the highest used
+        used = [0]
+        for no, x in db.execute(select(SalesInvoice.invoice_no, SalesInvoice.extracted).where(
+                SalesInvoice.org_id == b.org_id, SalesInvoice.source == "eco", SalesInvoice.marketplace == mp)):
+            if (x or {}).get("seq"):
+                used.append(int(x["seq"]))
+                given[(x.get("report_no") or "", )] = (no, int(x["seq"]))  # a document read before keeps its number
+        seq = max(used + [(ch["start_seq"] or 1) - 1])
     b.stats = {**st, "read": info, "customer_mode": cfg["customer_mode"]}
     made = []
     from app.sales import eco_rules
@@ -304,6 +319,13 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
         report_no = None
         if d.doc_type == "invoice" and eco_rules.numbering(cfg, mp)["when"] == "always" and (new := eco_rules.renamed(cfg, mp, d.no)):
             report_no, d.no = d.no, new
+        elif d.doc_type == "invoice" and seq is not None:
+            if (d.no,) in given:
+                report_no, (d.no, my_seq) = d.no, given[(d.no,)]
+            else:
+                seq += 1
+                my_seq = seq
+                report_no, d.no = d.no, eco_rules.sequence_no(cfg, mp, seq)
         inv = SalesInvoice(firm_id=b.firm_id, client_id=b.client_id, org_id=b.org_id, batch_id=b.id, source="eco",
                            filename=f"{mp} {d.no}"[:300], read_method="eco", read_quality="good", invoice_no=d.no, invoice_date=d.date,
                            place_of_supply=d.state, lines=eco_rules.apply_products(cfg, _lines_of(d), d.warnings),
@@ -337,13 +359,14 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
         if any(ln.get("master") for ln in inv.lines or []):  # rates from the product master: the document's GST follows
             d.taxable, d.tax = taxable, tax
         diff = (d.total or ZERO) - (taxable + tax + (d.cess or ZERO))
-        if abs(diff) <= TOLERANCE:
+        if abs(diff) <= max(TOLERANCE, ch["tolerance"]):
             inv.adjustment = diff
         inv.kind = kind_of(inv)
         inv.extracted = {"source": "eco", "marketplace": mp, "sheet": d.sheet, "order_ids": d.order_ids[:50], "item_ids": d.item_ids[:50],
                          "hsn": d.hsn[:10], "tcs": str(d.tcs), "tds": str(d.tds), "eco_gstin": d.eco_gstin, "seller_gstin": d.seller_gstin, "rows": d.rows,
                          "taxable": str(d.taxable), "tax": str(d.tax), "buyer": d.customer_name if d.buyer_gstin else None,
-                         "warehouse": d.warehouse, "state_raw": d.state_raw, **({"report_no": report_no} if report_no else {})}
+                         "warehouse": d.warehouse, "state_raw": d.state_raw, **({"report_no": report_no} if report_no else {}),
+                         **({"seq": my_seq} if seq is not None and report_no else {}), "inclusive": ch["inclusive"]}
         if d.doc_type in ("debit_note", "pending"):
             inv.status = "skipped"
             if d.doc_type == "pending":
