@@ -74,6 +74,7 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("settlement_accounts", {})  # marketplace -> the clearing account its money goes through
     cfg.setdefault("discount_account_id", None)  # Sales Discount (store credit used on the own website)
     cfg.setdefault("lock_date", None)  # books locked up to (YYYY-MM-DD)
+    cfg.setdefault("settlement", {})  # marketplace -> settlement_rules(): payout transfers, fee bills, monthly TDS / TCS
     cfg["configured"] = row is not None
     return cfg
 
@@ -84,7 +85,7 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
     keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "unmatched", "apply_bills", "gstins", "hsn_map", "item_map", "default_item",
-                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date")}
+                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -981,6 +982,151 @@ def same_day(z: dict, inv: SalesInvoice) -> bool:
     return not (z.get("date") and inv.invoice_date) or z["date"] == inv.invoice_date.isoformat()
 
 
+def settlement_rules(cfg: dict, marketplace: str | None) -> dict:
+    """Per marketplace, all off unless switched on (a firm that books these itself is not doubled):
+    transfers: each payout moved from the settlement account to payout_bank_id (a bank transfer, never a journal);
+    fee_bills: the marketplace's open bills paid from the settlement account on each bill's date;
+    tds_tcs: each ended month's TDS / TCS at the set rates on net taxable value, moved from the settlement account to the
+    receivable, as a transfer or (if Zoho refuses a transfer into that account) a journal."""
+    r = (cfg.get("settlement") or {}).get(marketplace or "") or {}
+    return {"transfers": bool(r.get("transfers")) and bool(r.get("payout_bank_id")), "payout_bank_id": r.get("payout_bank_id"),
+            "fee_bills": bool(r.get("fee_bills")), "tds_tcs": bool(r.get("tds_tcs")),
+            "tds_tcs_entry": r.get("tds_tcs_entry") if r.get("tds_tcs_entry") in ("transfer", "journal") else "transfer"}
+
+
+def month_net(db: Session, org_id: int, marketplace: str, month: str) -> dict:
+    """{seller GSTIN: {"taxable", "tcs", "tds"}} of the marketplace's sales less credit notes in a month (YYYY-MM), as the
+    app holds them (documents Zoho already had count; one per number and date across uploads)."""
+    y, m = int(month[:4]), int(month[5:7])
+    start = date(y, m, 1)
+    end = date(y + (m == 12), m % 12 + 1, 1)
+    seen: dict = {}
+    for x in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == org_id, SalesInvoice.source == "eco",
+                                                   SalesInvoice.marketplace == marketplace, SalesInvoice.invoice_date >= start,
+                                                   SalesInvoice.invoice_date < end).order_by(SalesInvoice.id)):
+        ex = x.extracted or {}
+        if x.doc_type not in ("invoice", "credit_note") or (x.status == "skipped" and not ex.get("in_zoho")):
+            continue
+        seen[(x.doc_type, norm_no(ex.get("report_no") or x.invoice_no or ""), x.invoice_date)] = x
+    out: dict = defaultdict(lambda: {"taxable": ZERO, "tcs": ZERO, "tds": ZERO})
+    for x in seen.values():
+        ex = x.extracted or {}
+        sign = -1 if x.doc_type == "credit_note" else 1
+        r = out[ex.get("seller_gstin") or ""]
+        for k in ("taxable", "tcs", "tds"):
+            r[k] += sign * Decimal(str(ex.get(k) or 0))
+    return dict(out)
+
+
+def _posted_amount(rec: ZohoPost) -> str:
+    body = (rec.request or {}).get("body") or {}
+    if body.get("amount") is not None:
+        return str(body["amount"])
+    lines = body.get("line_items") or []
+    return str(lines[0].get("amount")) if lines else ""
+
+
+def settlement_extras(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live | None, today: date | None = None) -> list:
+    """The settlement account's other entries (section 5 of the marketplace rules), each switched on per marketplace:
+    the marketplace's fee bills paid from it, and each ended month's TDS / TCS moved to the receivables."""
+    from app.zoho import post as zp
+
+    from app.sales import eco_rules
+
+    cfg = settings(db, s.org_id)
+    sr = settlement_rules(cfg, s.marketplace)
+    if not (sr["fee_bills"] or sr["tds_tcs"]):
+        return []
+    today = today or date.today()
+    bank = db.get(DepositAccount, s.bank_account_id) if s.bank_account_id else None
+    org = db.get(Org, s.org_id)
+    out = []
+
+    def item(action: str, label: str, amount: Decimal) -> zp.Item:
+        action = action[:40]
+        it = zp.Item(f"org:{s.org_id}:{action}", "eco_org", s.org_id, action, label, amount)
+        prev = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "eco_org", ZohoPost.entity_id == s.org_id,
+                                                ZohoPost.action == action, ZohoPost.status.in_(("posting", "posted"))))
+        it.done = {"status": prev.status, "zoho_id": prev.zoho_id, "at": prev.created_at.isoformat(),
+                   "amount": _posted_amount(prev)} if prev else None
+        it.extra = {}
+        if live is None:
+            it.problem = "Not connected to Zoho for this company"
+        elif not bank or not bank.external_account_id:
+            it.problem = "The settlement account has no Zoho id; run Sync from Zoho in Admin"
+        return it
+
+    days = [p.date for p in rows if p.date]
+    if sr["fee_bills"]:
+        vid = (cfg.get("vendors") or {}).get(s.marketplace)
+        vendor = db.get(Vendor, vid) if vid else None
+        last = max(days).isoformat() if days else None
+        for b in (live.bills if live else []):
+            if last and b["date"] and b["date"] > last:
+                continue  # a bill after this settlement's payouts waits for the next one
+            it = item(f"billpay:{b['bill_id']}", f"Pay {s.marketplace} bill {b['number']} ({b['date']}) {money(b['balance'])} "
+                                                  "from the settlement account", b["balance"])
+            it.extra = {"date": b["date"], "bill": b["number"]}
+            it.problem = it.problem or (eco_rules.locked(cfg, date.fromisoformat(b["date"])) if b["date"] else None)
+            if not it.problem and not (vendor and vendor.external_contact_id):
+                it.problem = f"Pick the vendor {s.marketplace} is in Zoho (Sales › Marketplaces)"
+            if not it.problem:
+                it.path = "/vendorpayments"
+                it.body = {"vendor_id": vendor.external_contact_id, "amount": zp._f(b["balance"]), "date": b["date"],
+                           "reference_number": (b["number"] or "")[:50], "payment_mode": "Bank Transfer",
+                           "paid_through_account_id": bank.external_account_id,
+                           "description": f"{s.marketplace} bill {b['number']} paid from the settlement account"[:500],
+                           "bills": [{"bill_id": b["bill_id"], "amount_applied": zp._f(b["balance"])}]}
+            out.append(it)
+    if sr["tds_tcs"]:
+        accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == s.org_id))}
+        rt = eco_rules.rates(cfg, s.marketplace)
+        main = registrations(db, s.org_id)[0] if registrations(db, s.org_id) else ""
+        months = sorted({d.strftime("%Y-%m") for d in days})
+        for mo in months:
+            y, m = int(mo[:4]), int(mo[5:7])
+            end = date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)
+            if end >= today:
+                continue  # the month hasn't ended: its sales may not all be in yet
+            for g, r in sorted(month_net(db, s.org_id, s.marketplace, mo).items()):
+                for kind in ("tcs", "tds"):
+                    amt = r2(r["taxable"] * Decimal(str(rt[kind])) / 100)
+                    if amt <= 0:
+                        continue
+                    acc = accounts.get(cfg.get(f"{kind}_account_id"))
+                    gst = g or main
+                    it = item(f"{kind}:{s.marketplace[:10]}:{mo}:{gst}", f"{kind.upper()} {mo} · {gst or 'GSTIN not known'}: {money(amt)} "
+                              f"({rt[kind]}% of {money(r['taxable'])}; report {money(r[kind])}) to receivable", amt)
+                    it.extra = {"month": mo, "gstin": gst, "taxable": money(r["taxable"]), "rate": rt[kind], "report": money(r[kind]),
+                                "date": end.isoformat()}
+                    if it.done and it.done.get("amount") and Decimal(it.done["amount"]) != amt:
+                        it.extra["now"] = money(amt)
+                        it.label += f" · posted {money(Decimal(it.done['amount']))}: sales changed since, correct it by hand"
+                    it.problem = it.problem or eco_rules.locked(cfg, end)
+                    if not it.problem and not (acc and acc.external_account_id):
+                        it.problem = f"Pick the {kind.upper()} receivable account in Sales › Marketplaces (and Sync from Zoho)"
+                    if not it.problem:
+                        what = f"{kind.upper()} {mo} on {s.marketplace} sales, {rt[kind]}% of net taxable {money(r['taxable'])}"
+                        loc = location_of(db, org, gst) if gst else None
+                        if sr["tds_tcs_entry"] == "transfer":
+                            it.path = "/banktransactions"
+                            it.body = {"transaction_type": "transfer_fund", "from_account_id": bank.external_account_id,
+                                       "to_account_id": acc.external_account_id, "amount": zp._f(amt), "date": end.isoformat(),
+                                       "reference_number": f"{s.marketplace} {kind.upper()} {mo}"[:50], "description": what[:500]}
+                        else:
+                            it.path = "/journals"
+                            it.body = {"journal_date": end.isoformat(), "reference_number": f"{s.marketplace} {kind.upper()} {mo}"[:50],
+                                       "notes": what[:500],
+                                       "line_items": [{"account_id": acc.external_account_id, "debit_or_credit": "debit", "amount": zp._f(amt),
+                                                       "description": what[:500]},
+                                                      {"account_id": bank.external_account_id, "debit_or_credit": "credit", "amount": zp._f(amt),
+                                                       "description": what[:500]}]}
+                        if loc:
+                            it.body["location_id"] = loc
+                    out.append(it)
+    return out
+
+
 def unmatched_choice(cfg: dict, s: EcoSettlement) -> str | None:
     """What to do with receipt money matched to no invoice: the choice made on this settlement, else None (asked)."""
     return (s.stats or {}).get("unmatched")
@@ -1021,7 +1167,11 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         it.extra = {"payout": p.ref, "date": p.date.isoformat() if p.date else None}
         return it
 
-    fifo = (unmatched or unmatched_choice(cfg, s)) == "fifo"
+    choice = unmatched or unmatched_choice(cfg, s)
+    fifo = choice == "fifo"
+    leave = choice == "leave"  # the receipt is only what reaches invoices; the rest stays in the settlement account
+    sr = settlement_rules(cfg, s.marketplace)
+    payout_bank = db.get(DepositAccount, sr["payout_bank_id"]) if sr["transfers"] else None
     main_id = str(cust.external_contact_id) if cust and cust.external_contact_id else None
     fifo_queue = sorted(((k, z) for k, z in (live.invoices if live else {}).items() if z["customer_id"] == main_id),
                         key=lambda kz: (kz[1].get("date") or "", kz[1]["number"]))
@@ -1159,6 +1309,9 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                             have[a["invoice_id"]]["amount_applied"] = zp._f(Decimal(str(have[a["invoice_id"]]["amount_applied"])) + Decimal(str(a["amount_applied"])))
                         else:
                             alloc.append(a)
+                kept = ZERO
+                if left > 0 and leave:
+                    kept, amt, left = left, amt - left, ZERO
                 tds_on_payments += tds_here
                 it.amount = amt
                 it.path = "/customerpayments"
@@ -1168,6 +1321,11 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 if loc:
                     it.body["location_id"] = loc
                 it.extra = {**it.extra, "applied": len(alloc), "advance": str(max(left, ZERO)), "tds_withheld": str(tds_here)}
+                if kept:
+                    it.extra["left_in_settlement"] = str(kept)
+                    it.label = f"Receipt {money(amt)} · {cname if c == main else 'B2B customer'} ({money(kept)} matched to no invoice stays in the settlement account)"
+                    if amt <= 0:
+                        it.done = {"status": "nothing", "zoho_id": None, "at": None}
             out.append(it)
         # 2. refunds: apply each credit note to what is open on its invoice, then on the payout's other invoices
         open_here = [(n, iid, c) for (c, _), xs in apply.items() for n, iid, _ in xs]
@@ -1202,6 +1360,23 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 it.problem = blocked
                 it.path, it.body = f"/creditnotes/{zc['creditnote_id']}/invoices", {"invoices": alloc}
                 out.append(it)
+        # 2b. the payout itself: moved from the settlement account to the bank it reached (a transfer, never a journal)
+        if sr["transfers"] and p.bank:
+            amt = abs(p.bank)
+            it = item(p, "transfer", f"Transfer {money(amt)} {'to' if p.bank > 0 else 'back from'} "
+                                     f"{payout_bank.name if payout_bank else 'the payout bank'}", amt)
+            it.problem = blocked
+            if not it.problem and not (payout_bank and payout_bank.external_account_id):
+                it.problem = "The payout bank has no Zoho id; run Sync from Zoho in Admin"
+            elif not it.problem and payout_bank.id == bank.id:
+                it.problem = "The payout bank is the settlement account itself: pick another in Sales › Marketplaces › Rules"
+            if not it.problem:
+                src, dst = (bank, payout_bank) if p.bank > 0 else (payout_bank, bank)
+                it.path = "/banktransactions"
+                it.body = {"transaction_type": "transfer_fund", "from_account_id": src.external_account_id,
+                           "to_account_id": dst.external_account_id, "amount": zp._f(amt), "date": when,
+                           "reference_number": ref, "description": f"{s.marketplace} payout {p.ref}"[:500]}
+            out.append(it)
         if BOOK_CHARGES:
             # 3. reimbursements (lost / damaged stock) credited back to their account, received in the same bank. TCS and TDS
             # are not posted: the firm books them from GSTR-2B and 26AS; they stay in the clearing account until then.

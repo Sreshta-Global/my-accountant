@@ -109,9 +109,10 @@ class SettingsIn(BaseModel):
     settlement_accounts: dict[str, int | None] | None = None  # marketplace -> clearing account (DepositAccount id)
     discount_account_id: int | None = None
     lock_date: str | None = None
+    settlement: dict[str, dict] | None = None  # marketplace -> {transfers, payout_bank_id, fee_bills, tds_tcs, tds_tcs_entry}
 
 
-NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date")
+NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement")
 
 
 @router.put("/orgs/{org_id}/eco-settings")
@@ -255,6 +256,24 @@ def _rule_settings(ctx: Ctx, o: Org, cfg: dict) -> dict:
         except ValueError:
             raise HTTPException(400, "Books locked up to: give a date (YYYY-MM-DD)") from None
     out["lock_date"] = lk
+    st_ = {}
+    for m, r in (cfg.get("settlement") or {}).items():
+        r = r or {}
+        bid = r.get("payout_bank_id") or None
+        if bid:
+            d = ctx.db.get(DepositAccount, bid)
+            if not d or d.org_id != o.id:
+                raise HTTPException(400, f"{m}: pick the bank payouts reach from this company's accounts")
+        if r.get("transfers") and not bid:
+            raise HTTPException(400, f"{m}: pick the bank payouts reach, to book them as transfers")
+        entry = r.get("tds_tcs_entry") or "transfer"
+        if entry not in ("transfer", "journal"):
+            raise HTTPException(400, f"{m}: TDS / TCS go to the receivables as a transfer or a journal")
+        x = {"transfers": bool(r.get("transfers")), "payout_bank_id": bid, "fee_bills": bool(r.get("fee_bills")),
+             "tds_tcs": bool(r.get("tds_tcs")), "tds_tcs_entry": entry}
+        if x["transfers"] or x["fee_bills"] or x["tds_tcs"] or bid:
+            st_[m.strip()] = x
+    out["settlement"] = st_
     return out
 
 
@@ -589,6 +608,8 @@ def create_settlement(client_id: int, body: SettlementIn, ctx: Ctx = Depends(cur
     except EcoError as e:
         raise HTTPException(400, str(e)) from e
     mp = (body.marketplace or fmt.get("marketplace") or "Marketplace").strip()[:30]
+    if not body.bank_account_id:  # the marketplace's settlement account, from Marketplace settings › Rules
+        body.bank_account_id = (es.settings(ctx.db, o.id).get("settlement_accounts") or {}).get(mp)
     names = [ctx.db.get(Upload, i).filename for i in body.upload_ids]
     s = EcoSettlement(firm_id=ctx.user.firm_id, client_id=client_id, org_id=o.id, marketplace=mp, format_key=body.format_key,
                       name=body.name.strip()[:200] or f"{mp} settlement {date.today():%d %b %Y}", bank_account_id=body.bank_account_id,
@@ -714,7 +735,7 @@ def delete_settlement(sid: int, ctx: Ctx = Depends(current_ctx)):
 def _plan(ctx: Ctx, s: EcoSettlement, z) -> list:
     rows = _pick(ctx, s, [], ("approved", "posted"))
     live = es.live_state(ctx.db, z, s) if z is not None and rows else None
-    return es.payout_plan(ctx.db, s, rows, live)
+    return es.payout_plan(ctx.db, s, rows, live) + es.settlement_extras(ctx.db, s, rows, live)
 
 
 @router.get("/eco-settlements/{sid}/unmatched")
@@ -751,8 +772,8 @@ class UnmatchedIn(BaseModel):
 @router.put("/eco-settlements/{sid}/unmatched")
 def unmatched_answer(sid: int, body: UnmatchedIn, ctx: Ctx = Depends(current_ctx)):
     s = _settlement(ctx, sid, "approve")
-    if body.to not in ("advance", "fifo"):
-        raise HTTPException(400, "Keep as advance, or clear open invoices oldest first")
+    if body.to not in ("advance", "fifo", "leave"):
+        raise HTTPException(400, "Keep as advance, clear open invoices oldest first, or leave it in the settlement account")
     s.stats = {**(s.stats or {}), "unmatched": body.to}
     if body.remember:
         o = ctx.db.get(Org, s.org_id)
@@ -804,8 +825,10 @@ def zoho_post(sid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
     # receipts first, then the credit notes they leave room for, then the journal and the charges
     if any(i.action in ("vendorcredit", "vcrefund") for i in items if i.ref in set(body.refs)):
         _scope_check(ctx, s.org_id, "create vendor credits", "vendor credits for refunded charges")
-    order = {"payment": 0, "cn": 1, "journal": 2, "vendorcredit": 3, "vcrefund": 4, "vendorpayment": 5}
-    items = sorted([i for i in items if i.ref in want], key=lambda i: (i.entity_id, order.get(i.action.split(":")[0], 9)))
+    order = {"payment": 0, "cn": 1, "journal": 2, "vendorcredit": 3, "vcrefund": 4, "vendorpayment": 5, "transfer": 6,
+             "billpay": 7, "tcs": 8, "tds": 8}
+    items = sorted([i for i in items if i.ref in want], key=lambda i: (i.entity_type != "eco_payout", i.entity_id,
+                                                                       order.get(i.action.split(":")[0], 9)))
     results = zp.execute(ctx.db, z, items, user=ctx.user, client_id=s.client_id, org_id=s.org_id, firm_id=s.firm_id,
                          platform=ctx.is_platform_admin, on_posted=lambda it, zid: None)
     # a vendor credit's refund needs its Zoho id: post those now
@@ -817,7 +840,7 @@ def zoho_post(sid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
     # a payout is posted once every entry it needs is in Zoho
     after = {i.ref: i for i in _plan(ctx, s, z)}
     for p in _pick(ctx, s, [], ("approved",)):
-        mine = [i for i in after.values() if i.entity_id == p.id]
+        mine = [i for i in after.values() if i.entity_type == "eco_payout" and i.entity_id == p.id]
         if mine and all(i.done for i in mine):
             p.status = "posted"
     es.settlement_stats(ctx.db, s)
@@ -991,7 +1014,7 @@ def set_one(org_id: int, body: OneSetting, ctx: Ctx = Depends(current_ctx)):
             raise HTTPException(400, "Pick the vendor from this company's list")
         cfg["vendors"] = {**(cfg.get("vendors") or {}), body.marketplace: v.id}
     elif body.key == "unmatched":
-        if body.to not in ("advance", "fifo") or not body.marketplace:
+        if body.to not in ("advance", "fifo", "leave") or not body.marketplace:
             raise HTTPException(400, "Say what happens to money no invoice was matched to")
         cfg["unmatched"] = {**(cfg.get("unmatched") or {}), body.marketplace: body.to}
     elif body.key == "kind":

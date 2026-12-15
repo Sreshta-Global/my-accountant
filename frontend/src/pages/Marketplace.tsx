@@ -470,6 +470,22 @@ function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF:
                   <option value="">—</option>{data.banks.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</Select></td>
               </tr>))}</tbody>
           </table>
+          <table className="mt-3 w-full text-xs">
+            <thead className="text-left text-muted-foreground"><tr>
+              <th className="py-1 pr-2 font-medium">Settlement account entries</th><th className="pr-2 font-medium">Payouts as transfers to</th>
+              <th className="pr-2 font-medium">Pay its bills from the settlement account</th><th className="font-medium">Monthly TDS / TCS to receivables</th></tr></thead>
+            <tbody>{data.marketplaces.map((m: string) => { const r = f.settlement?.[m] ?? {}; const set = (k: string, v: any) => setF({ ...f, settlement: { ...(f.settlement ?? {}), [m]: { ...r, [k]: v, ...(k === 'payout_bank_id' ? { transfers: !!v } : {}) } } })
+              return (
+              <tr key={m} className="border-t border-border">
+                <td className="py-1.5 pr-2 font-medium">{m}</td>
+                <td className="pr-2"><Select className="h-7 text-xs" value={r.transfers ? r.payout_bank_id ?? '' : ''} onChange={(e) => set('payout_bank_id', e.target.value ? Number(e.target.value) : null)} aria-label={`${m} payout bank`}>
+                  <option value="">Off (I book them)</option>{data.banks.filter((b: any) => b.id !== f.settlement_accounts?.[m]).map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</Select></td>
+                <td className="pr-2"><input type="checkbox" checked={!!r.fee_bills} onChange={(e) => set('fee_bills', e.target.checked)} aria-label={`${m} pay bills`} /></td>
+                <td><Select className="h-7 text-xs" value={r.tds_tcs ? r.tds_tcs_entry ?? 'transfer' : ''} onChange={(e) => setF({ ...f, settlement: { ...(f.settlement ?? {}), [m]: { ...r, tds_tcs: !!e.target.value, tds_tcs_entry: e.target.value || 'transfer' } } })} aria-label={`${m} TDS TCS`}>
+                  <option value="">Off (I book them)</option><option value="transfer">As transfers</option><option value="journal">As journals</option></Select></td>
+              </tr>) })}</tbody>
+          </table>
+          <p className="mt-1 text-xs text-muted-foreground">All off unless you switch them on, so nothing you already book by hand is doubled. Receipts always go into the settlement account picked for the upload. Transfers move each payout from it to the bank. Bills: the marketplace's open bills dated up to the settlement's last payout are paid from it on each bill's date. TDS / TCS: each ended month at the rates above on net taxable value (sales less credit notes), per GSTIN, with the report's own figures beside them to check against 26AS and GSTR-2B. If Zoho refuses a transfer into a receivable account, choose journals.</p>
           <p className="mt-1 text-xs text-muted-foreground">Marketplaces restart their invoice numbers each year. An invoice whose number Zoho already has for another order is posted with the prefix / suffix (or every invoice, with "Always"); the review shows the number it goes in under. TDS and TCS rates are a percent of net taxable value (sales less credit notes), shown beside the report's own figures.</p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -657,7 +673,7 @@ export function SettlementReviewPage() {
       ) : (
         <PostToZoho previewUrl={`/api/eco-settlements/${id}/zoho-preview`} postUrl={`/api/eco-settlements/${id}/zoho-post`} queryKey={['eco-zoho', id]}
           canPost={can('sales:post')} onPosted={refresh}
-          intro={`Each approved payout is posted as a customer payment into ${s.bank_name ?? 'the bank'} at the full invoice value, applied to its invoices (invoices already paid in Zoho are left out; what has no invoice in Zoho goes in as advance), and its credit notes applied to the invoices they reduce. Fees, TCS, TDS and reimbursements are not posted: they stay in the clearing account for you to book.`} />
+          intro={`Each approved payout is posted as a customer payment into ${s.bank_name ?? 'the settlement account'} at the full invoice value, applied to its invoices (invoices already paid in Zoho are left out), and its credit notes applied to the invoices they reduce. What else goes in (the payout's transfer to the bank, the marketplace's bills paid from the settlement account, each ended month's TDS / TCS) is switched on per marketplace in Sales › Marketplaces › Rules; anything not switched on stays in the settlement account for you to book.`} />
       )}
     </div>
   )
@@ -842,9 +858,10 @@ function Unmatched({ id, canSet, onSet }: { id: string | number; canSet: boolean
       <div className="mt-1 flex flex-wrap gap-4 text-sm">
         <label className="flex items-center gap-1"><input type="radio" checked={choice === 'advance'} onChange={() => setPick('advance')} disabled={!canSet} /> Keep as advance</label>
         <label className="flex items-center gap-1"><input type="radio" checked={choice === 'fifo'} onChange={() => setPick('fifo')} disabled={!canSet} /> Clear open invoices, oldest first (FIFO)</label>
+        <label className="flex items-center gap-1"><input type="radio" checked={choice === 'leave'} onChange={() => setPick('leave')} disabled={!canSet} /> Leave it in the settlement account (no advance)</label>
         <label className="flex items-center gap-1 text-xs text-muted-foreground"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Suggest this next time</label>
         {canSet && choice && choice !== u.choice && <Button size="sm" onClick={save}>Use this</Button>}
-        {u.choice && <span className="text-xs text-muted-foreground">Chosen: {u.choice === 'fifo' ? 'oldest first' : 'advance'}</span>}
+        {u.choice && <span className="text-xs text-muted-foreground">Chosen: {u.choice === 'fifo' ? 'oldest first' : u.choice === 'leave' ? 'left in the settlement account' : 'advance'}</span>}
       </div>
       {choice === 'fifo' && <div className="mt-2">
         <p className="text-xs text-muted-foreground">Oldest first would apply {money(u.fifo_applied)} to {u.fifo.length} invoice line(s); {money(u.fifo_left)} stays as advance. An invoice dated after a payout is never cleared by it.</p>

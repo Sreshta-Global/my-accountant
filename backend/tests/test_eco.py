@@ -239,6 +239,96 @@ def test_payout_plan():
         db.rollback()
 
 
+def test_settlement_account_entries():
+    """Section 5, per marketplace and off by default: payout transfers to the bank, bills paid from the settlement account
+    on their dates, each ended month's TDS / TCS at the rates on net taxable value, and unmatched money left there."""
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Customer, DepositAccount, EcoPayout, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice, User, Vendor
+    from app.sales import eco_service as es
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        o = db.scalar(select(Org).join(Client, Client.id == Org.client_id).where(Client.name == "Eco Test Traders"))
+        f = o.firm_id
+        clearing = DepositAccount(firm_id=f, org_id=o.id, name="Flipkart clearing", external_account_id="S1")
+        hdfc = DepositAccount(firm_id=f, org_id=o.id, name="HDFC", external_account_id="H1")
+        tcs = LedgerAccount(firm_id=f, org_id=o.id, name="TCS receivable", account_type="other current asset", external_account_id="A1")
+        tds = LedgerAccount(firm_id=f, org_id=o.id, name="TDS receivable", account_type="other current asset", external_account_id="A2")
+        v = Vendor(firm_id=f, org_id=o.id, name="Flipkart Internet", external_contact_id="V9")
+        cu = Customer(firm_id=f, org_id=o.id, name="Flipkart B2C", external_contact_id="C9")
+        db.add_all([clearing, hdfc, tcs, tds, v, cu])
+        db.flush()
+        base = {"vendors": {"Flipkart": v.id}, "tcs_account_id": tcs.id, "tds_account_id": tds.id, "apply_bills": True}
+        es.save_settings(db, o, base)
+        uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+        sb = SalesBatch(firm_id=f, client_id=o.client_id, org_id=o.id, name="t", status="ready", source="eco", created_by=uid)
+        db.add(sb)
+        db.flush()
+        for no, typ, taxable, d in (("FK-1", "invoice", "1000", date(2026, 5, 3)), ("FK-2", "invoice", "2000", date(2026, 5, 9)),
+                                    ("FK-CN", "credit_note", "500", date(2026, 5, 20)), ("FK-3", "invoice", "800", date(2026, 6, 2))):
+            db.add(SalesInvoice(firm_id=f, client_id=o.client_id, org_id=o.id, batch_id=sb.id, source="eco", filename=no, invoice_no=no,
+                                doc_type=typ, invoice_date=d, order_id="F" + no, marketplace="Flipkart", status="posted",
+                                extracted={"order_ids": ["F" + no], "taxable": taxable, "tcs": str(Decimal(taxable) / 200),
+                                           "tds": str(Decimal(taxable) / 1000)}))
+        s = EcoSettlement(firm_id=f, client_id=o.client_id, org_id=o.id, marketplace="Flipkart", format_key="flipkart_settlement",
+                          name="t", bank_account_id=clearing.id, upload_ids=[], created_by=uid)
+        db.add(s)
+        db.flush()
+        p = EcoPayout(firm_id=f, org_id=o.id, settlement_id=s.id, ref="NEFT-9", date=date(2026, 5, 25), bank=Decimal("1300"),
+                      sales=Decimal("1600"), refunds=Decimal("0"), tcs=Decimal("0"), tds=Decimal("0"), charges=Decimal("300"),
+                      orders=[{"order_id": "FFK-1", "value": "1180"}, {"order_id": "ZZ-unknown", "value": "420"}],
+                      others=[], problems=[], status="approved")
+        db.add(p)
+        db.flush()
+
+        def live():
+            return es.Live(invoices={"FK1": {"invoice_id": "I9", "customer_id": "C9", "balance": Decimal("1180"), "number": "FK-1",
+                                             "date": None}},
+                           credits={}, bills=[{"bill_id": "BL9", "number": "FKB-1", "date": "2026-05-10", "balance": Decimal("300")},
+                                              {"bill_id": "BL10", "number": "FKB-2", "date": "2026-06-30", "balance": Decimal("90")}])
+
+        # off by default: only the receipt, as before
+        items = es.payout_plan(db, s, [p], live()) + es.settlement_extras(db, s, [p], live(), today=date(2026, 7, 1))
+        assert {i.action.split(":")[0] for i in items} == {"payment"}
+        assert items[0].body["amount"] == 1600.0 and items[0].body["account_id"] == "S1"
+        # switched on for Flipkart
+        es.save_settings(db, o, {**base, "settlement": {"Flipkart": {"transfers": True, "payout_bank_id": hdfc.id, "fee_bills": True,
+                                                                      "tds_tcs": True, "tds_tcs_entry": "transfer"}}})
+        items = es.payout_plan(db, s, [p], live(), "leave") + es.settlement_extras(db, s, [p], live(), today=date(2026, 7, 1))
+        assert all(not i.problem for i in items), [(i.action, i.problem) for i in items]
+        got = {i.action: i for i in items}
+        pay = next(i for a, i in got.items() if a.startswith("payment"))
+        # money matched to no invoice stays in the settlement account: no advance
+        assert pay.body["amount"] == 1180.0 and pay.extra["left_in_settlement"] == "420"
+        tr = got["transfer"]
+        assert tr.path == "/banktransactions" and tr.body["transaction_type"] == "transfer_fund"
+        assert (tr.body["from_account_id"], tr.body["to_account_id"], tr.body["amount"]) == ("S1", "H1", 1300.0)
+        # the bill dated after the last payout waits; the other is paid from the settlement account on its own date
+        assert "billpay:BL10" not in got
+        bp = got["billpay:BL9"]
+        assert bp.body["paid_through_account_id"] == "S1" and bp.body["date"] == "2026-05-10"
+        assert bp.body["bills"] == [{"bill_id": "BL9", "amount_applied": 300.0}]
+        # May has ended: net taxable 1000 + 2000 - 500 = 2500 -> TCS 0.5% 12.50, TDS 0.1% 2.50, dated the month end
+        tc = next(i for a, i in got.items() if a.startswith("tcs:Flipkart:2026-05"))
+        td = next(i for a, i in got.items() if a.startswith("tds:Flipkart:2026-05"))
+        assert tc.body["amount"] == 12.5 and tc.body["to_account_id"] == "A1" and tc.body["date"] == "2026-05-31"
+        assert td.body["amount"] == 2.5 and td.body["to_account_id"] == "A2"
+        assert tc.extra["report"] == "12.50"
+        # June is not in this settlement's payouts
+        assert not any(a.startswith("tcs:Flipkart:2026-06") for a in got)
+        # a month not yet ended is left for later
+        later = es.settlement_extras(db, s, [p], live(), today=date(2026, 5, 31))
+        assert not any(i.action.startswith("tcs") for i in later)
+        # journals instead of transfers
+        es.save_settings(db, o, {**base, "settlement": {"Flipkart": {"tds_tcs": True, "tds_tcs_entry": "journal"}}})
+        j = next(i for i in es.settlement_extras(db, s, [p], live(), today=date(2026, 7, 1)) if i.action.startswith("tcs"))
+        assert j.path == "/journals" and [(x["account_id"], x["debit_or_credit"]) for x in j.body["line_items"]] == [("A1", "debit"), ("S1", "credit")]
+        # books locked: nothing dated on or before the lock date
+        es.save_settings(db, o, {**base, "lock_date": "2026-05-31", "settlement": {"Flipkart": {"tds_tcs": True, "fee_bills": True}}})
+        assert all(i.problem for i in es.settlement_extras(db, s, [p], live(), today=date(2026, 7, 1)))
+        db.rollback()
+
+
 def test_seller_gstin_must_be_the_companys():
     """A report sold under another GSTIN is refused; another registration of the same company can be added."""
     c = TestClient(app)
