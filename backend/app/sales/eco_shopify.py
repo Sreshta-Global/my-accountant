@@ -126,8 +126,8 @@ def orders_table(rows: list[list[Any]]) -> list[list[Any]]:
             notes.append(f"Shopify's taxes {taxes} differ from GST worked out at {r}% ({taxes - tdiff}): check the rate")
         untaxed = [i["item"] or i["sku"] for i in items if i["net"] and not i["tax"]]
         if untaxed:
-            notes.append(f"Shopify charged no GST on {', '.join(str(x) for x in untaxed)[:150]} (marked not taxable there): it goes "
-                         "in at 0%. Check the product's tax setting in Shopify")
+            notes.append(f"Shopify charged no GST on {', '.join(str(x) for x in untaxed)[:150]} (marked not taxable there). The GST "
+                         "rate comes from the product master; check the product's tax setting in Shopify")
         note = "; ".join(notes) or None
         for i in items:
             rr = r if i["tax"] else ZERO

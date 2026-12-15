@@ -506,6 +506,10 @@ def item_for(db: Session, inv, ln: dict, zitems: list[dict], acc) -> tuple[dict 
         return by_id.get(k) or by_name.get(k.lower()) if k else None
 
     sku, name = ln.get("sku"), ln.get("name")
+    if ln.get("item") and (hit := find(ln["item"])):  # the product master's item
+        return hit, None
+    if ln.get("item"):
+        return None, f"The product master maps {sku or name} to Zoho item \"{ln['item']}\", which Zoho doesn't have: fix the name"
     if sku and (hit := find((cfg.get("item_map") or {}).get(sku))):
         return hit, None
     if sku and (hit := by_sku.get(sku.lower()) or by_name.get(sku.lower())):

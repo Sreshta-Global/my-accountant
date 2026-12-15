@@ -74,6 +74,7 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("settlement_accounts", {})  # marketplace -> the clearing account its money goes through
     cfg.setdefault("discount_account_id", None)  # Sales Discount (store credit used on the own website)
     cfg.setdefault("lock_date", None)  # books locked up to (YYYY-MM-DD)
+    cfg.setdefault("products", [])  # product master: [{"key": SKU / name, "item", "hsn", "rate"}] (eco_rules)
     cfg.setdefault("settlement", {})  # marketplace -> settlement_rules(): payout transfers, fee bills, monthly TDS / TCS
     cfg["configured"] = row is not None
     return cfg
@@ -85,7 +86,7 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
     keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "unmatched", "apply_bills", "gstins", "hsn_map", "item_map", "default_item",
-                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement")}
+                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -205,6 +206,8 @@ def rule_problems(db: Session, inv: SalesInvoice) -> list[str]:
         out.append(f"Ship-to state \"{x['state_raw']}\" isn't in the state list: add it in Sales › Marketplace settings › States")
     if lp := eco_rules.locked(cfg, inv.invoice_date):
         out.append(lp)
+    if inv.doc_type in ("invoice", "credit_note") and (zp := eco_rules.zero_rate_problem(inv.lines or [])):
+        out.append(zp)
     return out
 
 
@@ -279,7 +282,7 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
             report_no, d.no = d.no, new
         inv = SalesInvoice(firm_id=b.firm_id, client_id=b.client_id, org_id=b.org_id, batch_id=b.id, source="eco",
                            filename=f"{mp} {d.no}"[:300], read_method="eco", read_quality="good", invoice_no=d.no, invoice_date=d.date,
-                           place_of_supply=d.state, lines=_lines_of(d),
+                           place_of_supply=d.state, lines=eco_rules.apply_products(cfg, _lines_of(d), d.warnings),
                            cess=d.cess, adjustment=ZERO, total=d.total, doc_type=d.doc_type, ref_invoice_no=d.original_no,
                            order_id=(d.order_ids[0] if d.order_ids else None), marketplace=mp, warnings=list(d.warnings))
         if d.buyer_gstin:
@@ -307,6 +310,8 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
         else:
             inv.inter_state = False
         taxable, tax = computed(inv)
+        if any(ln.get("master") for ln in inv.lines or []):  # rates from the product master: the document's GST follows
+            d.taxable, d.tax = taxable, tax
         diff = (d.total or ZERO) - (taxable + tax + (d.cess or ZERO))
         if abs(diff) <= TOLERANCE:
             inv.adjustment = diff

@@ -498,6 +498,12 @@ function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF:
             <textarea className="h-24 w-full rounded-md border border-border bg-background p-2 font-mono text-xs" aria-label="States"
               defaultValue={lines(f.states)} onChange={(e) => setF({ ...f, states: parseLines(e.target.value) })} />
             <p className="mt-1 text-xs text-muted-foreground">On top of the built-in list (which knows AD, OD, TS, CH, MN, AR …). E.g. Keralam = KL. A ship-to state neither list knows is held.</p></div>
+          <div className="sm:col-span-2"><Label>Product master: SKU or product name = Zoho item | HSN | GST rate, one per line</Label>
+            <textarea className="h-28 w-full rounded-md border border-border bg-background p-2 font-mono text-xs" aria-label="Product master"
+              defaultValue={(f.products ?? []).map((p: any) => `${p.key} = ${p.item ?? ''} | ${p.hsn ?? ''} | ${p.rate ?? ''}`).join('\n')}
+              onChange={(e) => setF({ ...f, products: e.target.value.split('\n').map((l) => { const i = l.indexOf('='); if (i < 0) return null
+                const [item, hsn, rate] = l.slice(i + 1).split('|').map((x) => x.trim()); return { key: l.slice(0, i).trim(), item: item || null, hsn: hsn || null, rate: rate || null } }).filter((x: any) => x && x.key) })} />
+            <p className="mt-1 text-xs text-muted-foreground">E.g. <span className="font-mono">KEBOSHPO127156255 = Bond Repair Shampoo | 33051090 | 18</span>. The GST rate of each line comes from here, not from the report (a web store may mark a product not taxable by mistake); a different report rate is posted at the master's rate and listed. 0% is allowed only for products marked <span className="font-mono">exempt</span>, <span className="font-mono">nil</span> or 0 here. Leave the item or HSN empty to keep the report's.</p></div>
           <div><Label>Books locked up to</Label>
             <Input type="date" className="max-w-48" value={f.lock_date ?? ''} onChange={(e) => setF({ ...f, lock_date: e.target.value || null })} aria-label="Books locked up to" />
             <p className="mt-1 text-xs text-muted-foreground">Nothing dated on or before it is posted; such documents and payouts are listed to handle by hand.</p></div>

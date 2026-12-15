@@ -226,3 +226,25 @@ def test_shopify_orders_export(tmp_path):
     assert cn.original_no == "#K2" and cn.total == Decimal("670.00") and cn.tax == Decimal("102.20")
     assert by[("pending", "#K4")]
     assert ("invoice", "#K3") not in by and info["not_invoiced"] == {"Cancelled": 1}
+
+
+def test_product_master_sets_the_rate():
+    """The GST rate comes from the product master: a line the channel marked not taxable is posted at the master's rate
+    on the same amount; 0% only where the master says exempt / nil; unknown products listed."""
+    from app.sales import eco_rules
+
+    cfg = {"products": [{"key": "Serum 50ml", "item": "Serum", "hsn": "33059090", "rate": "18"},
+                        {"key": "GIFT-1", "rate": "exempt"}]}
+    warn: list = []
+    lines = eco_rules.apply_products(cfg, [
+        {"taxable": "1303.20", "rate": "0", "gross": "1303.20", "sku": None, "name": "Serum 50ml"},
+        {"taxable": "570.51", "rate": "18", "gross": "673.20", "sku": "LEAVE-IN", "name": "Leave-In"},
+        {"taxable": "100.00", "rate": "0", "gross": "100.00", "sku": "GIFT-1"},
+    ], warn)
+    assert lines[0]["rate"] == "18" and lines[0]["taxable"] == "1104.41" and lines[0]["gross"] == "1303.20"
+    assert lines[0]["item"] == "Serum" and lines[0]["hsn"] == "33059090"
+    assert any("Serum 50ml: the report charged 0% GST, the product master says 18%" in w for w in warn)
+    assert any("Not in the product master: LEAVE-IN" in w for w in warn)
+    assert lines[2]["exempt"] and eco_rules.zero_rate_problem(lines) is None
+    # 0% on a product the master doesn't mark exempt is held
+    assert "0% GST on X" in eco_rules.zero_rate_problem([{"taxable": "50", "rate": "0", "sku": "X"}])

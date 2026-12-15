@@ -110,9 +110,10 @@ class SettingsIn(BaseModel):
     discount_account_id: int | None = None
     lock_date: str | None = None
     settlement: dict[str, dict] | None = None  # marketplace -> {transfers, payout_bank_id, fee_bills, tds_tcs, tds_tcs_entry}
+    products: list[dict] | None = None  # product master: [{"key", "item", "hsn", "rate"}]
 
 
-NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement")
+NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products")
 
 
 @router.put("/orgs/{org_id}/eco-settings")
@@ -274,6 +275,24 @@ def _rule_settings(ctx: Ctx, o: Org, cfg: dict) -> dict:
         if x["transfers"] or x["fee_bills"] or x["tds_tcs"] or bid:
             st_[m.strip()] = x
     out["settlement"] = st_
+    from app.sales.eco_rules import master_rate, pkey
+
+    pr, seen_p = [], set()
+    for p in cfg.get("products") or []:
+        key = str(p.get("key") or "").strip()[:200]
+        if not key:
+            continue
+        if pkey(key) in seen_p:
+            raise HTTPException(400, f"Product {key} is listed twice")
+        seen_p.add(pkey(key))
+        hsn = re.sub(r"\D", "", str(p.get("hsn") or ""))
+        if hsn and not 6 <= len(hsn) <= 8:
+            raise HTTPException(400, f"Product {key}: the HSN needs 6 to 8 digits")
+        rate = str(p.get("rate") if p.get("rate") is not None else "").strip()
+        if rate and master_rate({"rate": rate})[0] is None:
+            raise HTTPException(400, f"Product {key}: the GST rate is a percent (0, 5, 12, 18, 28) or exempt / nil")
+        pr.append({"key": key, "item": str(p.get("item") or "").strip()[:200] or None, "hsn": hsn or None, "rate": rate or None})
+    out["products"] = pr
     return out
 
 
