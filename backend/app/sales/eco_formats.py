@@ -151,6 +151,15 @@ SETTLEMENT_FORMATS: dict[str, dict] = {
     },
 }
 
+SETTLEMENT_FORMATS["shopify_transactions"] = {
+    "marketplace": SHOPIFY, "name": "Shopify transactions export (how each order was paid)", "web_payments": True,
+    "parts": [{
+        "label": "Shopify transactions", "prepare": "web_payments", "required": ["payout_ref", "net"], "need": ["payout_ref"],
+        "fields": {"payout_ref": "Payout Ref", "payout_date": "Payout Date", "doc_no": "Order", "order_id": "Order",
+                   "value": "Value", "net": "Net"},
+    }],
+}
+
 # The fields the Map columns screen offers, with labels, per kind.
 SALES_FIELDS = [
     ("doc_no", "Invoice / credit note number", True), ("doc_date", "Date", True), ("original_no", "Credit note: original invoice", False),

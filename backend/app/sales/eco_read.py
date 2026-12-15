@@ -376,9 +376,12 @@ def rows_of(table: Table, part: dict, index: int) -> list[Row]:
 
 def prepared(files: list, part: dict) -> list:
     """The files as the part reads them: a part with "prepare" first turns the report into a plain table (Shopify)."""
-    if part.get("prepare") != "shopify_orders":
+    if part.get("prepare") == "web_payments":
+        from app.sales.web_payments import looks_like, transactions_table as orders_table
+    elif part.get("prepare") == "shopify_orders":
+        from app.sales.eco_shopify import looks_like, orders_table
+    else:
         return files
-    from app.sales.eco_shopify import looks_like, orders_table
 
     out = []
     for f in files:

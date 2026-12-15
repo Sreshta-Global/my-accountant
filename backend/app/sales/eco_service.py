@@ -77,6 +77,7 @@ def settings(db: Session, org_id: int) -> dict:
     cfg.setdefault("channels", {})  # marketplace -> eco_rules.channel(): inclusive, date column, repeated total, ...
     cfg.setdefault("inclusive_default", True)  # the company's prices include GST unless a channel says otherwise
     cfg.setdefault("tolerance", 1)  # rupees a document may differ from the report's total
+    cfg.setdefault("store_credit", {"mode": "credit_note", "account_id": None})  # web stores: web_payments.py
     cfg.setdefault("debit_note_earlier", "net")  # a debit note reversing an earlier month's credit: "net" | "debit_note"
     cfg.setdefault("products", [])  # product master: [{"key": SKU / name, "item", "hsn", "rate"}] (eco_rules)
     cfg.setdefault("settlement", {})  # marketplace -> settlement_rules(): payout transfers, fee bills, monthly TDS / TCS
@@ -90,7 +91,7 @@ def save_settings(db: Session, org: Org, cfg: dict) -> dict:
         row = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
         db.add(row)
     keep = {k: cfg.get(k) for k in ("customer_mode", "common_name", "names", "vendors", "tcs_account_id", "tds_account_id", "reimburse_account_id", "fee_refund_account_id", "reimbursement_rules", "post_fees", "unmatched", "apply_bills", "gstins", "hsn_map", "item_map", "default_item",
-                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance", "debit_note_earlier")}
+                                  "numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance", "debit_note_earlier", "store_credit")}
     row.config = keep
     db.flush()
     return settings(db, org.id)
@@ -493,6 +494,7 @@ def dry_run(db: Session, b: SalesBatch) -> dict:
     rt = eco_rules.rates(cfg, mp)
     rows: dict[tuple, dict] = {}
     warn: dict[str, int] = defaultdict(int)
+    split: list[str] = []
     for x in db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id).order_by(SalesInvoice.id)):
         ex = x.extracted or {}
         key = (x.invoice_date.strftime("%Y-%m") if x.invoice_date else "no date", (ex.get("seller_gstin") or "not known"))
@@ -537,6 +539,15 @@ def dry_run(db: Session, b: SalesBatch) -> dict:
         for w in x.warnings or []:
             if w.startswith("The report's invoice value") or w.startswith("GST in the report"):
                 warn["Report amounts that don't add up"] += 1
+            elif "product master says" in w:
+                warn["GST rate in the report differs from the product master (posted at the master's rate)"] += 1
+            elif "store credit" in w.lower() and x.doc_type == "invoice" and x.invoice_no:
+                split.append(x.invoice_no)
+    if split:
+        from app.sales.web_payments import needs_split
+
+        for n in needs_split(db, b.org_id, mp, split):
+            warn["Needs payment split: paid partly with store credit, no payments file uploaded for the order yet"] += 1
     out = []
     for r in sorted(rows.values(), key=lambda r: (r["month"], r["gstin"])):
         booked = r["inv"] - r["cn"] + r["in_zoho"]

@@ -909,3 +909,106 @@ def test_invoice_wise_report():
     sm = dict(rep["summary"])
     assert sm["Receipt amount"] == Decimal("1000") and sm["Left as advance"] == Decimal("300") and sm["Matched to invoices in all"] == Decimal("700")
     assert eco_report.workbook(rep, "t")[:2] == b"PK"
+
+
+def test_web_store_payment_split(tmp_path):
+    """Shopify transactions: each order's money split by how it was paid. Razorpay into its own account, store credit as a
+    Sales Discount credit note (no GST) applied to the invoice, COD into the COD account, a refund out of the same account
+    against the refund's credit note, and never an advance. With no payments file the order is listed as needing a split."""
+    import csv as _csv
+
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Customer, DepositAccount, EcoPayout, EcoSettlement, LedgerAccount, Org, SalesBatch, SalesInvoice, User, ZohoPost
+    from app.sales import eco_service as es
+    from app.sales import web_payments as wp
+    from app.sales.eco_formats import SETTLEMENT_FORMATS
+
+    head = ["Order", "Name", "Kind", "Gateway", "Created At", "Status", "Amount", "Currency"]
+    lines = [["9001", "#W1", "sale", "Razorpay", "2026-04-26 10:00:00 +0530", "success", "800.00", "INR"],
+             ["9001", "#W1", "sale", "shopify_store_credit", "2026-04-26 10:00:00 +0530", "success", "200.00", "INR"],
+             ["9002", "#W2", "sale", "Cash on Delivery (COD)", "2026-04-26 12:00:00 +0530", "success", "590.00", "INR"],
+             ["9003", "#W3", "authorization", "Razorpay", "2026-04-26 13:00:00 +0530", "success", "300.00", "INR"],
+             ["9003", "#W3", "sale", "Razorpay", "2026-04-26 13:00:00 +0530", "failure", "300.00", "INR"],
+             ["9004", "#W4", "refund", "Razorpay", "2026-04-28 09:00:00 +0530", "success", "250.00", "INR"],
+             ["9005", "#W5", "sale", "Razorpay", "2026-04-26 14:00:00 +0530", "success", "400.00", "INR"]]
+    f = tmp_path / "transactions_export.csv"
+    with f.open("w", newline="") as fh:
+        w = _csv.writer(fh)
+        w.writerow(head)
+        w.writerows(lines)
+    assert eco.detect([f], SETTLEMENT_FORMATS) == "shopify_transactions"
+    payouts, _ = eco.read_settlement([f], preset("settlement", "shopify_transactions"))
+    by = {p.ref: p for p in payouts}
+    assert set(by) == {"2026-04-26 · Razorpay", "2026-04-26 · store_credit", "2026-04-26 · cod", "2026-04-28 · Razorpay"}
+    assert [o["doc_no"] for o in by["2026-04-26 · Razorpay"].orders] == ["#W1", "#W5"]  # authorisation and failure left out
+    assert by["2026-04-28 · Razorpay"].orders[0]["value"] in ("-250.00", "-250", Decimal("-250"))
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        o = db.scalar(select(Org).join(Client, Client.id == Org.client_id).where(Client.name == "Eco Test Traders"))
+        fid = o.firm_id
+        rzp = DepositAccount(firm_id=fid, org_id=o.id, name="Razorpay clearing", external_account_id="R1")
+        cod = DepositAccount(firm_id=fid, org_id=o.id, name="COD clearing", external_account_id="D1")
+        disc = LedgerAccount(firm_id=fid, org_id=o.id, name="Sales Discount", account_type="income", external_account_id="SD")
+        cu = Customer(firm_id=fid, org_id=o.id, name="Shopify B2C", external_contact_id="CS")
+        db.add_all([rzp, cod, disc, cu])
+        db.flush()
+        es.save_settings(db, o, {"discount_account_id": disc.id, "store_credit": {"mode": "credit_note"},
+                                 "channels": {"Shopify": {"cod_account_id": cod.id, "accounts": {"Razorpay": rzp.id}}}})
+        uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+        sb = SalesBatch(firm_id=fid, client_id=o.client_id, org_id=o.id, name="w", status="ready", source="eco", created_by=uid)
+        db.add(sb)
+        db.flush()
+        docs = {}
+        for no, typ, orig, total in (("#W1", "invoice", None, "1000"), ("#W2", "invoice", None, "590"), ("#W4", "invoice", None, "500"),
+                                     ("#W4-R", "credit_note", "#W4", "250"), ("#W5", "invoice", None, "400")):
+            d = SalesInvoice(firm_id=fid, client_id=o.client_id, org_id=o.id, batch_id=sb.id, source="eco", filename=no, invoice_no=no,
+                             doc_type=typ, ref_invoice_no=orig, invoice_date=date(2026, 4, 26), order_id="9" + no, marketplace="Shopify",
+                             status="posted", place_of_supply="29", total=Decimal(total), extracted={"order_ids": ["9" + no]})
+            db.add(d)
+            docs[no] = d
+        db.flush()
+        db.add(ZohoPost(firm_id=fid, client_id=o.client_id, org_id=o.id, entity_type="sales_invoice", entity_id=docs["#W4-R"].id, action="creditnote", posted_by=uid,
+                        status="posted", zoho_id="CN44"))
+        s = EcoSettlement(firm_id=fid, client_id=o.client_id, org_id=o.id, marketplace="Shopify", format_key="shopify_transactions",
+                          name="w", bank_account_id=rzp.id, upload_ids=[], created_by=uid)
+        db.add(s)
+        db.flush()
+        rows = []
+        for p in payouts:
+            ep = EcoPayout(firm_id=fid, org_id=o.id, settlement_id=s.id, ref=p.ref, date=p.date, bank=p.bank, sales=p.sales,
+                           refunds=p.refunds, tcs=p.tcs, tds=p.tds, charges=p.charges,
+                           orders=[{k: str(v) if isinstance(v, Decimal) else v for k, v in x.items()} for x in p.orders],
+                           others=[], problems=[], status="approved")
+            db.add(ep)
+            rows.append(ep)
+        db.flush()
+        live = es.Live(invoices={"W1": {"invoice_id": "I1", "customer_id": "CS", "balance": Decimal("1000"), "number": "#W1", "date": None},
+                                 "W2": {"invoice_id": "I2", "customer_id": "CS", "balance": Decimal("590"), "number": "#W2", "date": None}},
+                       credits={}, bills=[])
+        items = wp.web_payment_plan(db, s, rows, live)
+        got = {(i.extra["payout"], i.action): i for i in items}
+        # Razorpay: only #W1 has an open invoice; #W5 isn't in Zoho, so it is listed, not taken as an advance
+        r = got[("2026-04-26 · Razorpay", "payment")]
+        assert not r.problem and r.body["account_id"] == "R1" and r.body["amount"] == 800.0
+        assert r.body["invoices"] == [{"invoice_id": "I1", "amount_applied": 800.0}] and r.extra["not_applied"] == ["#W5"]
+        # store credit: a credit note to Sales Discount, no tax, applied to #W1's invoice
+        sc = got[("2026-04-26 · store_credit", "storecredit:#W1")]
+        assert not sc.problem and sc.path == "/creditnotes" and sc.params == {"invoice_id": "I1"}
+        assert sc.body["line_items"][0]["account_id"] == "SD" and "tax_id" not in sc.body["line_items"][0]
+        assert sc.body["line_items"][0]["rate"] == 200.0
+        # COD into the COD account
+        c = got[("2026-04-26 · cod", "payment")]
+        assert c.body["account_id"] == "D1" and c.body["payment_mode"] == "Cash" and c.body["amount"] == 590.0
+        # the refund out of Razorpay against the refund's credit note
+        rf = got[("2026-04-28 · Razorpay", "refund:#W4")]
+        assert not rf.problem and rf.path == "/creditnotes/CN44/refunds" and rf.body["from_account_id"] == "R1"
+        assert rf.body["amount"] == 250.0
+        # store credit as a liability instead: a receipt from that account
+        es.save_settings(db, o, {"discount_account_id": disc.id, "store_credit": {"mode": "liability", "account_id": rzp.id},
+                                 "channels": {"Shopify": {"cod_account_id": cod.id, "accounts": {"Razorpay": rzp.id}}}})
+        items = wp.web_payment_plan(db, s, rows, live)
+        assert any(i.action == "payment" and i.extra["payout"] == "2026-04-26 · store_credit" for i in items)
+        # an order paid partly with store credit that no payments file splits
+        assert wp.needs_split(db, o.id, "Shopify", ["#W1", "#W9"]) == ["#W9"]
+        db.rollback()

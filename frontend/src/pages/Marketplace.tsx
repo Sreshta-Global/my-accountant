@@ -504,6 +504,36 @@ function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF:
           </div>
           <table className="mt-3 w-full text-xs">
             <thead className="text-left text-muted-foreground"><tr>
+              <th className="py-1 pr-2 font-medium">Web-store payments</th><th className="pr-2 font-medium">Payment gateway → account it is received into</th>
+              <th className="font-medium">Your own words for a payment method</th></tr></thead>
+            <tbody>{data.marketplaces.map((m: string) => { const c = f.channels?.[m] ?? {}; const acc: Record<string, any> = c.accounts ?? {}
+              const setAcc = (a: Record<string, any>) => setF({ ...f, channels: { ...(f.channels ?? {}), [m]: { ...c, accounts: a } } })
+              return (
+              <tr key={m} className="border-t border-border align-top">
+                <td className="py-1.5 pr-2 font-medium">{m}</td>
+                <td className="py-1 pr-2"><div className="flex flex-col gap-1">
+                  {Object.entries(acc).map(([meth, aid]) => (
+                    <div key={meth} className="flex items-center gap-1"><span className="w-28 truncate">{meth}</span>
+                      <Select className="h-7 text-xs" value={aid ?? ''} onChange={(e) => setAcc({ ...acc, [meth]: e.target.value ? Number(e.target.value) : null })} aria-label={`${m} ${meth} account`}>
+                        <option value="">—</option>{data.banks.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</Select>
+                      <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => { const a = { ...acc }; delete a[meth]; setAcc(a) }} aria-label={`Remove ${meth}`}>×</button></div>))}
+                  <Input className="h-7 w-40 text-xs" placeholder="Add gateway, e.g. Razorpay" aria-label={`${m} add gateway`}
+                    onKeyDown={(e) => { const v = (e.target as HTMLInputElement).value.trim(); if (e.key === 'Enter' && v) { e.preventDefault(); setAcc({ ...acc, [v]: null }); (e.target as HTMLInputElement).value = '' } }} /></div></td>
+                <td className="py-1"><Input className="h-7 w-64 text-xs" defaultValue={Object.entries(c.methods ?? {}).map(([t, v]) => `${t}=${v}`).join('; ')}
+                  placeholder="gift card=store_credit; Manual=cod" onChange={(e) => setF({ ...f, channels: { ...(f.channels ?? {}), [m]: { ...c, methods: parseLines(e.target.value.replace(/;/g, '\n')) } } })} aria-label={`${m} payment words`} /></td>
+              </tr>) })}</tbody>
+          </table>
+          <div className="mt-2 flex flex-wrap items-center gap-4 text-xs">
+            <label className="flex items-center gap-1">Store credit, gift cards, loyalty points
+              <Select className="h-7 text-xs" value={f.store_credit?.mode ?? 'credit_note'} onChange={(e) => setF({ ...f, store_credit: { ...(f.store_credit ?? {}), mode: e.target.value } })} aria-label="Store credit booked as">
+                <option value="credit_note">Credit note to Sales Discount (no GST)</option><option value="liability">Receipt from a liability account</option></Select></label>
+            {f.store_credit?.mode === 'liability' && <label className="flex items-center gap-1">Liability account
+              <Select className="h-7 text-xs" value={f.store_credit?.account_id ?? ''} onChange={(e) => setF({ ...f, store_credit: { ...(f.store_credit ?? {}), account_id: e.target.value ? Number(e.target.value) : null } })} aria-label="Store credit liability account">
+                <option value="">—</option>{data.banks.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</Select></label>}
+            <span className="text-muted-foreground">For your own website: upload its transactions export (Shopify › Orders › Export transactions) under Settlements. Each order's money is split by how it was paid: each gateway into its account (type the gateway's name as the export shows it, press Enter, then pick the account), cash on delivery into the COD account above, store credit as chosen here. Receipts only reach open invoices, never an advance; refunds go out of the same account against the refund's credit note. Methods are guessed from the words (store credit, gift card, COD); add your own words if the export uses others.</span>
+          </div>
+          <table className="mt-3 w-full text-xs">
+            <thead className="text-left text-muted-foreground"><tr>
               <th className="py-1 pr-2 font-medium">Settlement account entries</th><th className="pr-2 font-medium">Payouts as transfers to</th>
               <th className="pr-2 font-medium">Pay its bills from the settlement account</th><th className="font-medium">Monthly TDS / TCS to receivables</th></tr></thead>
             <tbody>{data.marketplaces.map((m: string) => { const r = f.settlement?.[m] ?? {}; const set = (k: string, v: any) => setF({ ...f, settlement: { ...(f.settlement ?? {}), [m]: { ...r, [k]: v, ...(k === 'payout_bank_id' ? { transfers: !!v } : {}) } } })

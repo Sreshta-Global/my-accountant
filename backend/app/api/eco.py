@@ -115,9 +115,10 @@ class SettingsIn(BaseModel):
     inclusive_default: bool | None = None
     tolerance: float | None = None
     debit_note_earlier: str | None = None  # "net" | "debit_note"
+    store_credit: dict | None = None  # {"mode": "credit_note" | "liability", "account_id"}
 
 
-NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance", "debit_note_earlier")
+NEW_KEYS = ("numbering", "warehouses", "states", "rates", "settlement_accounts", "discount_account_id", "lock_date", "settlement", "products", "channels", "inclusive_default", "tolerance", "debit_note_earlier", "store_credit")
 
 
 @router.put("/orgs/{org_id}/eco-settings")
@@ -325,9 +326,34 @@ def _rule_settings(ctx: Ctx, o: Org, cfg: dict) -> dict:
                 if not ok or ok.org_id != o.id:
                     raise HTTPException(400, f"{m}: pick the {'COD' if k.startswith('cod') else 'fee'} account from this company's accounts")
                 x[k] = c[k]
+        acc = {}
+        for meth, aid in (c.get("accounts") or {}).items():
+            if not aid or not str(meth).strip():
+                continue
+            d = ctx.db.get(DepositAccount, aid)
+            if not d or d.org_id != o.id:
+                raise HTTPException(400, f"{m}: pick the account for {meth} from this company's accounts")
+            acc[str(meth).strip()[:60]] = aid
+        if acc:
+            x["accounts"] = acc
+        words = {str(t).strip()[:60]: v for t, v in (c.get("methods") or {}).items() if str(t).strip() and v}
+        for t, v in words.items():
+            if v not in ("store_credit", "cod", "gateway"):
+                raise HTTPException(400, f"{m}: payment method {t!r} is store_credit, cod or gateway")
+        if words:
+            x["methods"] = words
         if x:
             chs[m.strip()] = x
     out["channels"] = chs
+    sc = cfg.get("store_credit") or {}
+    mode = sc.get("mode") or "credit_note"
+    if mode not in ("credit_note", "liability"):
+        raise HTTPException(400, "Store credit is booked as a Sales Discount credit note or from a liability account")
+    if sc.get("account_id"):
+        d = ctx.db.get(DepositAccount, sc["account_id"])
+        if not d or d.org_id != o.id:
+            raise HTTPException(400, "Pick the store-credit liability account from this company's accounts")
+    out["store_credit"] = {"mode": mode, "account_id": sc.get("account_id") or None}
     out["inclusive_default"] = True if cfg.get("inclusive_default") is None else bool(cfg["inclusive_default"])
     tol = cfg.get("tolerance")
     out["tolerance"] = 1 if tol in (None, "") else max(0.0, min(float(tol), 100.0))
@@ -793,7 +819,18 @@ def delete_settlement(sid: int, ctx: Ctx = Depends(current_ctx)):
 def _plan(ctx: Ctx, s: EcoSettlement, z) -> list:
     rows = _pick(ctx, s, [], ("approved", "posted"))
     live = es.live_state(ctx.db, z, s) if z is not None and rows else None
+    if _is_web(ctx, s):
+        from app.sales.web_payments import web_payment_plan
+
+        return web_payment_plan(ctx.db, s, rows, live) + es.settlement_extras(ctx.db, s, rows, live)
     return es.payout_plan(ctx.db, s, rows, live) + es.settlement_extras(ctx.db, s, rows, live)
+
+
+def _is_web(ctx: Ctx, s: EcoSettlement) -> bool:
+    try:
+        return bool(es.get_format(ctx.db, s.client_id, "settlement", s.format_key).get("web_payments"))
+    except EcoError:
+        return False
 
 
 @router.get("/eco-settlements/{sid}/unmatched")
@@ -883,8 +920,8 @@ def zoho_post(sid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
     # receipts first, then the credit notes they leave room for, then the journal and the charges
     if any(i.action in ("vendorcredit", "vcrefund") for i in items if i.ref in set(body.refs)):
         _scope_check(ctx, s.org_id, "create vendor credits", "vendor credits for refunded charges")
-    order = {"payment": 0, "cn": 1, "journal": 2, "vendorcredit": 3, "vcrefund": 4, "vendorpayment": 5, "transfer": 6,
-             "billpay": 7, "tcs": 8, "tds": 8}
+    order = {"storecredit": 0, "payment": 0, "cn": 1, "refund": 1, "journal": 2, "vendorcredit": 3, "vcrefund": 4, "vendorpayment": 5,
+             "transfer": 6, "billpay": 7, "tcs": 8, "tds": 8}
     items = sorted([i for i in items if i.ref in want], key=lambda i: (i.entity_type != "eco_payout", i.entity_id,
                                                                        order.get(i.action.split(":")[0], 9)))
     results = zp.execute(ctx.db, z, items, user=ctx.user, client_id=s.client_id, org_id=s.org_id, firm_id=s.firm_id,

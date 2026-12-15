@@ -430,6 +430,10 @@ def build_payouts(rows: list[Row], fmt: dict) -> tuple[list[Payout], dict]:
 def read_settlement(paths: list[Path], fmt: dict) -> tuple[list[Payout], dict]:
     rows, _ = read_format(paths, fmt)
     payouts, info = build_payouts(rows, fmt)
+    if fmt.get("web_payments"):
+        from app.sales.web_payments import tag_methods
+
+        tag_methods(payouts)
     if not payouts:
         raise EcoError("No payouts (UTR / NEFT references) were found in the file with this format")
     return payouts, info
