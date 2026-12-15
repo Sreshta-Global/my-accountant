@@ -169,3 +169,60 @@ def test_cashback_reversed_in_the_same_file_and_pending_and_not_invoiced():
     assert info["not_invoiced"] == {"Cancelled": 1}
     pend = next(d for d in docs if d.doc_type == "pending")
     assert pend.no == "OD2" and "in transit" in pend.warnings[-1]
+
+
+SHOPIFY_HEAD = ["Name", "Financial Status", "Paid at", "Fulfillment Status", "Currency", "Subtotal", "Shipping", "Taxes", "Total",
+                "Discount Amount", "Created at", "Lineitem quantity", "Lineitem name", "Lineitem price", "Lineitem sku",
+                "Lineitem taxable", "Billing Name", "Shipping Province", "Cancelled at", "Payment Method", "Refunded Amount", "Id",
+                "Lineitem discount", "Tax 1 Name", "Tax 1 Value", "Tax 2 Name", "Tax 2 Value", "Shipping Province Name"]
+
+
+def _shopify(tmp_path, rows):
+    import csv as _csv
+
+    p = tmp_path / "orders_export.csv"
+    with p.open("w", newline="") as fh:
+        w = _csv.writer(fh)
+        w.writerow(SHOPIFY_HEAD)
+        for r in rows:
+            w.writerow([r.get(h, "") for h in SHOPIFY_HEAD])
+    return p
+
+
+def test_shopify_orders_export(tmp_path):
+    """Shopify: order figures on the first row only, discount for the whole order, prices with GST; cancelled not
+    invoiced, unfulfilled pending, refunds a credit note, store credit and untaxed lines noted."""
+    from app.sales import eco
+    from app.sales.eco_formats import SALES_FORMATS, preset
+
+    first = {"Financial Status": "paid", "Fulfillment Status": "fulfilled", "Created at": "2026-04-26 23:43:22 +0530",
+             "Shipping Province Name": "Assam", "Shipping": "0.00"}
+    rows = [
+        # two lines, 10% order discount, IGST 18%: 2196 - 219.60 = 1976.40; the second line not taxable in Shopify
+        {**first, "Name": "#K1", "Total": "1976.40", "Taxes": "102.69", "Discount Amount": "219.60", "Lineitem quantity": "1",
+         "Lineitem name": "Leave-In 50g", "Lineitem price": "748.00", "Lineitem taxable": "true", "Id": "11",
+         "Tax 1 Name": "IGST 18%", "Tax 1 Value": "102.69", "Payment Method": "Razorpay + Shopify Store Credit"},
+        {"Name": "#K1", "Lineitem quantity": "1", "Lineitem name": "Serum 50ml", "Lineitem price": "1448.00", "Lineitem taxable": "false"},
+        # intra-state, CGST + SGST, partly refunded
+        {**first, "Name": "#K2", "Total": "1340.00", "Taxes": "204.40", "Lineitem quantity": "1", "Lineitem name": "Conditioner",
+         "Lineitem price": "1340.00", "Lineitem sku": "500", "Lineitem taxable": "true", "Id": "12", "Shipping Province Name": "Karnataka",
+         "Tax 1 Name": "CGST 9%", "Tax 1 Value": "102.20", "Tax 2 Name": "SGST 9%", "Tax 2 Value": "102.20", "Refunded Amount": "670.00"},
+        {**first, "Name": "#K3", "Total": "500.00", "Taxes": "76.27", "Lineitem quantity": "1", "Lineitem name": "X", "Lineitem price": "500",
+         "Cancelled at": "2026-04-27 10:00:00 +0530", "Id": "13", "Tax 1 Name": "IGST 18%", "Tax 1 Value": "76.27"},
+        {**first, "Name": "#K4", "Total": "590.00", "Taxes": "90.00", "Lineitem quantity": "1", "Lineitem name": "Y", "Lineitem price": "590",
+         "Fulfillment Status": "unfulfilled", "Id": "14", "Tax 1 Name": "IGST 18%", "Tax 1 Value": "90.00"},
+    ]
+    p = [_shopify(tmp_path, rows)]
+    assert eco.detect(p, SALES_FORMATS) == "shopify_orders"
+    docs, info = eco.read_sales(p, preset("sales", "shopify_orders"))
+    by = {(d.doc_type, d.no): d for d in docs}
+    k1 = by[("invoice", "#K1")]
+    assert k1.total == Decimal("1976.40") and k1.tax == Decimal("102.69")
+    assert k1.lines == {"18": Decimal("570.51"), "0": Decimal("1303.20")}
+    assert any("store credit" in w for w in k1.warnings) and any("no GST" in w for w in k1.warnings)
+    k2 = by[("invoice", "#K2")]
+    assert k2.total == Decimal("1340.00") and k2.tax == Decimal("204.40") and k2.state == "29" and k2.lines == {"18": Decimal("1135.60")}
+    cn = by[("credit_note", "#K2-R")]
+    assert cn.original_no == "#K2" and cn.total == Decimal("670.00") and cn.tax == Decimal("102.20")
+    assert by[("pending", "#K4")]
+    assert ("invoice", "#K3") not in by and info["not_invoiced"] == {"Cancelled": 1}

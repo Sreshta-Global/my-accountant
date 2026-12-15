@@ -17,7 +17,9 @@ import copy
 AMAZON = "Amazon"
 FLIPKART = "Flipkart"
 MYNTRA = "Myntra"
-MARKETPLACES = [AMAZON, FLIPKART, MYNTRA]
+SHOPIFY = "Shopify"
+MARKETPLACES = [AMAZON, FLIPKART, MYNTRA, SHOPIFY]
+OWN_SITES = {SHOPIFY}  # the firm's own website: no e-commerce operator, no TCS / TDS
 
 # ---- sales reports ---------------------------------------------------------------------------------------
 _FK_SALES_COMMON = {
@@ -80,6 +82,20 @@ SALES_FORMATS: dict[str, dict] = {
             "doc_type": {"fixed": "invoice"},
         }],
     },
+}
+
+SALES_FORMATS["shopify_orders"] = {
+    "marketplace": SHOPIFY, "name": "Shopify orders export (Orders › Export, CSV)",
+    "parts": [{
+        "label": "Shopify orders", "prepare": "shopify_orders", "required": ["doc_no", "total"],
+        "fields": {
+            "doc_no": "Order", "doc_date": "Order Date", "original_no": "Original Order", "order_id": "Order Id",
+            "state": "Ship To State", "customer_name": "Customer", "sku": "SKU", "item_name": "Item", "qty": "Qty",
+            "taxable": "Line Taxable", "tax": "Line Tax", "rate": "Line Rate", "total": "Line Total", "note": "Note",
+        },
+        "doc_type": {"column": "Doc Type",
+                     "map": {"Sale": "invoice", "Refund": "credit_note", "Cancelled": "skip", "Unfulfilled": "pending"}},
+    }],
 }
 
 # ---- settlement / payment reports -------------------------------------------------------------------------

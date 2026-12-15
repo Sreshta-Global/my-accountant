@@ -374,6 +374,22 @@ def rows_of(table: Table, part: dict, index: int) -> list[Row]:
     return out
 
 
+def prepared(files: list, part: dict) -> list:
+    """The files as the part reads them: a part with "prepare" first turns the report into a plain table (Shopify)."""
+    if part.get("prepare") != "shopify_orders":
+        return files
+    from app.sales.eco_shopify import looks_like, orders_table
+
+    out = []
+    for f in files:
+        tabs = []
+        for title, rows in f:
+            hi = next((i for i, r in enumerate(rows[:30]) if looks_like(r)), None)
+            tabs.append((title, orders_table(rows[hi:])) if hi is not None else (title, rows))
+        out.append(tabs)
+    return out
+
+
 def read_format(paths: list[Path], fmt: dict) -> tuple[list[Row], dict]:
     """Every part of the format over every file. A part marked optional may be absent (Flipkart's Cash Back sheet).
     Raises EcoError naming the columns a required part lacks."""
@@ -386,7 +402,7 @@ def read_format(paths: list[Path], fmt: dict) -> tuple[list[Row], dict]:
     used = 0
     for i, part in enumerate(fmt.get("parts") or []):
         found, miss = [], []
-        for f in files:
+        for f in (prepared(files, part)):
             t, m = find_table(f, part)
             if t is None:
                 miss = miss or m

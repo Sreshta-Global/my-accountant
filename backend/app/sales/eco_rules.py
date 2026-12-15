@@ -86,5 +86,8 @@ def locked(cfg: dict, when: date | None) -> str | None:
 
 
 def rates(cfg: dict, marketplace: str | None) -> dict:
+    from app.sales.eco_formats import OWN_SITES
+
     r = (cfg.get("rates") or {}).get(marketplace or "") or {}
-    return {k: float(r.get(k) if r.get(k) is not None else d) for k, d in DEFAULT_RATES.items()}
+    base = {k: 0.0 for k in DEFAULT_RATES} if marketplace in OWN_SITES else DEFAULT_RATES  # own website: no TCS / TDS
+    return {k: float(r.get(k) if r.get(k) is not None else d) for k, d in base.items()}

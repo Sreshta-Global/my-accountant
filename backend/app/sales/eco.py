@@ -23,7 +23,7 @@ from pathlib import Path
 
 from app.bills.extract import GST_RATES
 from app.sales.eco_formats import SALES_FORMATS, SETTLEMENT_FORMATS
-from app.sales.eco_read import EcoError, Row, day, find_table, gstin_of, read_format, read_tables, state_code
+from app.sales.eco_read import EcoError, Row, day, find_table, gstin_of, prepared, read_format, read_tables, state_code
 
 CENT = Decimal("0.01")
 ZERO = Decimal(0)
@@ -43,7 +43,7 @@ def detect(paths: list[Path], formats: dict[str, dict]) -> str | None:
     for key, fmt in formats.items():
         found, ok = 0, True
         for part in fmt["parts"]:
-            t, _ = find_table(tables, part)
+            t, _ = find_table(prepared([tables], part)[0], part)
             if t is None and not part.get("optional"):
                 ok = False
                 break
@@ -168,6 +168,8 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
         d.state = d.state or state_code(v.get("state"))
         d.state_raw = d.state_raw or (str(v.get("state")).strip()[:60] if v.get("state") else None)
         d.warehouse = d.warehouse or (str(v.get("warehouse")).strip()[:30] if v.get("warehouse") else None)
+        if v.get("note") and v["note"] not in d.warnings:  # a remark the report's reader adds (Shopify: store credit, refunds)
+            d.warnings.append(str(v["note"])[:300])
         tax = amounts["tax"] or (amounts["igst"] + amounts["cgst"] + amounts["sgst"])
         rate = slab(v.get("rate") or ZERO, amounts["taxable"], tax)
         if amounts["taxable"]:
