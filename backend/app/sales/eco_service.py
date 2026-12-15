@@ -342,6 +342,10 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
                 seq += 1
                 my_seq = seq
                 report_no, d.no = d.no, eco_rules.sequence_no(cfg, mp, seq)
+        # the report's own figures, before the product master or rounding changes anything (the file check shows both)
+        as_reported = {k: money(getattr(d, k)) for k in ("taxable", "tax", "igst", "cgst", "sgst", "cess", "total", "tcs", "tds",
+                                                          "discount", "shipping")}
+        as_reported["cgst"] = money(d.cgst - d.sgst)  # cgst holds CGST + SGST while reading
         inv = SalesInvoice(firm_id=b.firm_id, client_id=b.client_id, org_id=b.org_id, batch_id=b.id, source="eco",
                            filename=f"{mp} {d.no}"[:300], read_method="eco", read_quality="good", invoice_no=d.no, invoice_date=d.date,
                            place_of_supply=d.state, lines=eco_rules.apply_products(cfg, _lines_of(d), d.warnings),
@@ -383,7 +387,7 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
                          "taxable": str(d.taxable), "tax": str(d.tax), "buyer": d.customer_name if d.buyer_gstin else None,
                          "warehouse": d.warehouse, "state_raw": d.state_raw, **({"report_no": report_no} if report_no else {}),
                          **({"seq": my_seq} if seq is not None and report_no else {}), "inclusive": ch["inclusive"],
-                         "from_rows": source_text(d.source, names)}
+                         "from_rows": source_text(d.source, names), "reported": as_reported}
         if d.doc_type in ("debit_note", "pending"):
             inv.status = "skipped"
             if d.doc_type == "pending":
@@ -391,22 +395,11 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
         made.append(inv)
     db.flush()
     carry_over(db, b, made, mp)
-    progress(60, "Checking the invoices and credit notes against Zoho")
-    zoho_check(db, b, made, mp)
+    # step 1 is the file alone: Zoho is compared only when asked ("Compare with Zoho", step 2)
+    b.stats = {**(b.stats or {}), "zoho_check": None, "compared": None, "in_zoho": 0}
     progress(85, "Proposing customers and accounts")
     suggest_all(db, b)
     mark_duplicates(db, b)
-    # read again: what was approved before stays approved (same number, nothing to fix now)
-    before = st.get("approved_before") or {}
-    if before:
-        from app.sales.service import problems
-
-        for x in made:
-            was = before.get(norm_no(x.invoice_no)) if x.invoice_no else None
-            if was and x.status == "draft" and not problems(db, x):
-                x.status, x.approved_by = "approved", was[0]
-                x.approved_at = datetime.fromisoformat(was[1]) if was[1] else None
-        b.stats = {k: v for k, v in (b.stats or {}).items() if k != "approved_before"}
     out = stats(db, b)
     invs = [x for x in made if x.status != "skipped"]
     b.stats = {**(b.stats or {}), "credit_notes": sum(1 for x in invs if x.doc_type == "credit_note"),
@@ -859,14 +852,35 @@ def recheck(db: Session, b: SalesBatch, user=None) -> dict:
     zoho_check(db, b, invs, (b.stats or {}).get("marketplace") or "Marketplace")
     mark_duplicates(db, b)
     out = stats(db, b)
-    b.stats = {**(b.stats or {}), "released": released, "rechecked_at": date.today().isoformat()}
+    b.stats = {**(b.stats or {}), "released": released, "rechecked_at": date.today().isoformat(),
+               "compared": datetime.now().isoformat(timespec="minutes")}
+    # read again: what was approved before stays approved (same number, nothing to fix now)
+    before = b.stats.get("approved_before") or {}
+    if before:
+        from app.sales.service import problems
+
+        for x in invs:
+            was = before.get(norm_no(x.invoice_no)) if x.invoice_no else None
+            if was and x.status == "draft" and not problems(db, x):
+                x.status, x.approved_by = "approved", was[0]
+                x.approved_at = datetime.fromisoformat(was[1]) if was[1] else None
+        b.stats = {k: v for k, v in b.stats.items() if k != "approved_before"}
+        out = stats(db, b)
     return {**out, "released": released, "released_elsewhere": b.stats.get("released_elsewhere") or 0}
 
 
-def zoho_problems(inv: SalesInvoice) -> list[str]:
+def compared(b: SalesBatch | None) -> bool:
+    """Step 2 done: the batch was compared with Zoho (batches read before the two steps were checked at upload)."""
+    st = (b.stats or {}) if b is not None else {}
+    return bool(st.get("compared") or ("compared" not in st and st.get("zoho_check")))
+
+
+def zoho_problems(inv: SalesInvoice, b: SalesBatch | None = None) -> list[str]:
     """What holds a marketplace document back after the Zoho check (it can't be approved or posted)."""
     ex = inv.extracted or {}
     out = []
+    if b is not None and not compared(b):
+        out.append("Compare with Zoho first (step 2): nothing is approved or posted before it")
     if c := ex.get("clash"):
         out.append(f"Number clash: Zoho invoice {c.get('invoice_number')} dated {c.get('date')} for {c.get('customer')}")
     if c := ex.get("cn_clash"):

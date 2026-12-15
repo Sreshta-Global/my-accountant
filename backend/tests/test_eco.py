@@ -432,7 +432,7 @@ def test_locations_and_batch_excel():
         assert len({i.action for i in pays}) == 2 and all(len(i.action) <= 40 for i in pays)
         # Excel
         wb = openpyxl.load_workbook(io.BytesIO(sales_batch.build(db, sb)))
-        assert wb.sheetnames == ["Summary", "Dry run", "Invoices", "Credit notes"]
+        assert wb.sheetnames == ["Summary", "File check", "By GST rate", "By HSN", "By state", "Lines", "Dry run", "Invoices", "Credit notes"]
         ws = wb["Invoices"]
         head = [x.value for x in ws[1]]
         rows = {r[1]: dict(zip(head, r)) for r in ws.iter_rows(min_row=2, values_only=True)}
@@ -1109,3 +1109,60 @@ def test_two_company_profiles_read_the_same_file_their_own_way():
     assert rv["P-2"]["place_of_supply"] == "32" and rv["P-2"]["inter_state"] is True and rv["P-1"]["inter_state"] is True
     assert not dr["stopped"] and not any("locked" in p for i in rv.values() for p in i["problems"])
     assert dr["rates"] == {"tcs": 0.5, "tds": 0.1}
+
+
+def test_file_check_comes_before_the_zoho_comparison(monkeypatch):
+    """Step 1 reads the file alone: per month x GSTIN, invoices and credit notes with taxable value, CGST / SGST / IGST,
+    value and TCS / TDS, the report's figures beside them, by rate / HSN / state, and every line. Nothing is approved or
+    posted until step 2, the comparison with Zoho, has run."""
+    c = TestClient(app)
+    h = {"Authorization": "Bearer " + c.post("/api/auth/login", json={"email": "admin@sreshta.local", "password": PW}).json()["token"]}
+    cid = c.post("/api/admin/clients", headers=h, json={"name": "File Check Traders", "gstin": "29AAKFC4321L1ZI"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=h, json={"name": "File Check (Zoho Books)"}).json()["id"]
+    x = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    inv = [{"Invoice Number": "F-1", "Invoice Date": "03-04-2026", "Ship-to State": "Karnataka", "HSN": "33051090", "Quantity": 2,
+            "Taxable Value": 1000, "GST Rate %": 18, "CGST": 90, "SGST": 90, "Invoice Value": 1180, "TCS": 5, "TDS": 1},
+           {"Invoice Number": "F-2", "Invoice Date": "04-04-2026", "Ship-to State": "Kerala", "HSN": "33051090", "Quantity": 1,
+            "Taxable Value": 500, "GST Rate %": 5, "IGST": 25, "Invoice Value": 525, "TCS": 2.5, "TDS": 0.5}]
+    cns = [{"Credit Note Number": "FC-1", "Credit Note Date": "20-04-2026", "Original Invoice Number": "F-2", "Ship-to State": "Kerala",
+            "HSN": "33051090", "Quantity": 1, "Taxable Value": 100, "GST Rate %": 5, "IGST": 5, "Invoice Value": 105}]
+    ins = c.post(f"/api/clients/{cid}/eco/inspect", headers=h, data={"org_id": str(oid), "kind": "sales"},
+                 files=[("files", ("april.xlsx", template_xlsx(inv, cns), x))]).json()
+    b = _wait(c, h, c.post(f"/api/clients/{cid}/eco/sales-batches", headers=h,
+                           json={"org_id": oid, "upload_ids": ins["upload_ids"], "format_key": "template_sales"}).json()["id"])
+    assert b["status"] == "ready", b
+    fc = c.get(f"/api/sales-batches/{b['id']}/file-check", headers=h, params={"lines": True}).json()
+    assert fc["compared"] is False and not fc["stopped"]
+    rows = {r["doc_type"]: r for r in fc["rows"]}
+    i, cn = rows["invoice"], rows["credit_note"]
+    assert (i["n"], i["taxable"], i["cgst"], i["sgst"], i["igst"], i["value"]) == (2, "1500.00", "90.00", "90.00", "25.00", "1705.00")
+    assert (i["tcs"], i["tds"], i["r_taxable"], i["diff_taxable"], i["diff_tax"], i["diff_value"]) == ("7.50", "1.50", "1500.00", "0.00", "0.00", "0.00")
+    assert (cn["n"], cn["taxable"], cn["igst"], cn["value"]) == (1, "100.00", "5.00", "105.00")
+    (net,) = fc["net"]
+    assert (net["taxable"], net["igst"], net["value"], net["tcs_rate"], net["tds_rate"]) == ("1400.00", "20.00", "1600.00", "7.00", "1.40")
+    assert {(r["rate"], r["doc_type"]): r["taxable"] for r in fc["by_rate"]} == {("5", "invoice"): "500.00", ("18", "invoice"): "1000.00",
+                                                                                  ("5", "credit_note"): "100.00"}
+    assert {(r["hsn"], r["rate"]): (r["qty"], r["taxable"]) for r in fc["by_hsn"]} == {("33051090", "18"): ("2.00", "1000.00"),
+                                                                                       ("33051090", "5"): ("0.00", "400.00")}
+    assert {r["state"]: r["taxable"] for r in fc["by_state"]} == {"29": "1000.00", "32": "400.00"}
+    assert len(fc["lines"]) == 3 and fc["lines"][0]["source"].startswith("april.xlsx")
+    # step 2 not done: nothing can be approved
+    rv = {r["invoice_no"]: r for r in c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()["invoices"]}
+    assert any("Compare with Zoho first" in p for p in rv["F-1"]["problems"])
+    # the comparison with Zoho lifts the hold (Zoho itself stood in for: the recheck with no Zoho changes)
+    import app.sales.eco_service as es
+    from app.core.db import session_factory, set_tenant
+    from app.models import SalesBatch
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        sb = db.get(SalesBatch, b["id"])
+        monkeypatch.setattr(es, "zoho_check", lambda *a, **k: None)
+        monkeypatch.setattr(es, "release_deleted", lambda *a, **k: 0)
+        monkeypatch.setattr("app.zoho.connection.client_for", lambda *a, **k: None)
+        es.recheck(db, sb)
+        db.commit()
+    rv = {r["invoice_no"]: r for r in c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()["invoices"]}
+    assert not any("Compare with Zoho first" in p for p in rv["F-1"]["problems"])
+    assert c.get(f"/api/sales-batches/{b['id']}/file-check", headers=h).json()["compared"] is True
+    assert c.get(f"/api/sales-batches/{b['id']}/excel", headers=h).status_code == 200

@@ -42,7 +42,7 @@ function BatchLock({ b, onErr }: { b: SalesBatchT; onErr: (m: string) => void })
   return (
     <>
       {b.source === 'eco' && !b.locked && can('sales:prepare') && <Button size="sm" variant="outline" disabled={checking} onClick={recheck}
-        title="Runs the checks against Zoho again without uploading the file again">{checking ? 'Checking…' : 'Check against Zoho again'}</Button>}
+        title="Step 2: compares the documents with Zoho (already there, number clashes, paid originals) without uploading the file again">{checking ? 'Comparing…' : b.stats?.compared ? 'Compare with Zoho again' : 'Compare with Zoho'}</Button>}
       {b.source === 'eco' && !b.locked && can('sales:prepare') && <Button size="sm" variant="outline" disabled={checking}
         onClick={async () => { if (!confirm('Read the uploaded files again? The documents are made again from them (approvals are cleared). Only possible while nothing in the batch is in Zoho.')) return
           try { await api(`/api/eco/sales-batches/${b.id}/read-again`, { body: {} }); onErr(''); qc.invalidateQueries() } catch (e: any) { onErr(e.message) } }}
@@ -145,7 +145,8 @@ export function SalesReviewPage() {
         <Stat label="Posted to Zoho" value={st.posted ?? 0} />
       </div>
       <SourceNote stats={st} source={b.source} />
-      {b.source === 'eco' && <DryRun bid={b.id} />}
+      {b.source === 'eco' && <FileCheck bid={b.id} />}
+      {b.source === 'eco' && <DryRun bid={b.id} compared={!!(st.compared || (st.compared === undefined && st.zoho_check))} />}
       {tab === 'review' && <MissingCustomers bid={id!} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
       {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
@@ -685,16 +686,84 @@ function MarkSent({ id, onMsg, onErr }: { id: string; onMsg: (m: string) => void
 }
 
 /** Per month and seller GSTIN: what goes to Zoho beside the report's totals, TDS / TCS, and the warnings. */
-function DryRun({ bid }: { bid: number }) {
-  const [open, setOpen] = useState(false)
-  const { data } = useQuery<any>({ queryKey: ['sales-dry-run', bid], queryFn: () => api(`/api/sales-batches/${bid}/dry-run`), enabled: open })
+function FileCheck({ bid }: { bid: number }) {
+  const [open, setOpen] = useState(true)
+  const [view, setView] = useState<'rate' | 'hsn' | 'state'>('rate')
+  const { data } = useQuery<any>({ queryKey: ['sales-file-check', bid], queryFn: () => api(`/api/sales-batches/${bid}/file-check`), enabled: open })
+  const docName: Record<string, string> = { invoice: 'Invoices', credit_note: 'Credit notes' }
+  const diff = (v: string) => <span className={cn(Number(v) !== 0 && 'font-medium text-danger')}>{money(v)}</span>
+  const th = (hs: string[]) => <thead className="text-left text-muted-foreground"><tr>{hs.map((h) => <th key={h} className="py-1 pr-3 font-medium">{h}</th>)}</tr></thead>
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
-        <CardTitle className="text-base">Dry run: per month and GSTIN</CardTitle>
+        <CardTitle className="text-base">Step 1 · File check: what the file says, before Zoho</CardTitle>
         <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</Button>
       </CardHeader>
       {open && <CardContent className="space-y-3 overflow-x-auto text-xs">
+        {!data ? <p className="text-muted-foreground">Working it out…</p> : <>
+          {data.stopped?.length > 0 && <div className="rounded-md border border-danger px-3 py-2 text-sm text-danger">
+            <div className="font-medium">Nothing in this upload is posted until this is fixed (Sales › Marketplaces › Rules):</div>
+            {data.stopped.map((t: string) => <div key={t}>{t}</div>)}</div>}
+          <table className="w-full">
+            {th(['Month', 'Seller GSTIN', 'Document', 'Count', 'Taxable', 'CGST', 'SGST', 'IGST', 'Cess', 'Value', 'Discount', 'Shipping', 'TCS', 'TDS', 'Report taxable / GST / value', 'Difference taxable / GST / value'])}
+            <tbody>{data.rows.map((r: any) => (
+              <tr key={`${r.month}${r.gstin}${r.doc_type}`} className="border-t border-border tabular-nums">
+                <td className="py-1.5 pr-3">{r.month}</td><td className="pr-3 font-mono">{r.gstin}</td><td className="pr-3">{docName[r.doc_type] ?? r.doc_type}</td>
+                <td className="pr-3">{r.n}</td><td className="pr-3">{money(r.taxable)}</td><td className="pr-3">{money(r.cgst)}</td>
+                <td className="pr-3">{money(r.sgst)}</td><td className="pr-3">{money(r.igst)}</td><td className="pr-3">{money(r.cess)}</td>
+                <td className="pr-3">{money(r.value)}</td><td className="pr-3">{money(r.discount)}</td><td className="pr-3">{money(r.shipping)}</td>
+                <td className="pr-3">{money(r.tcs)}</td><td className="pr-3">{money(r.tds)}</td>
+                <td className="pr-3">{money(r.r_taxable)} / {money(r.r_tax)} / {money(r.r_value)}</td>
+                <td className="pr-3">{diff(r.diff_taxable)} / {diff(r.diff_tax)} / {diff(r.diff_value)}</td>
+              </tr>))}</tbody>
+          </table>
+          <div className="font-medium">Net: invoices less credit notes</div>
+          <table className="w-full">
+            {th(['Month', 'Seller GSTIN', 'Net taxable', 'CGST', 'SGST', 'IGST', 'Cess', 'Net value', `TCS report / at ${data.rates.tcs}%`, `TDS report / at ${data.rates.tds}%`])}
+            <tbody>{data.net.map((r: any) => (
+              <tr key={`${r.month}${r.gstin}`} className="border-t border-border tabular-nums">
+                <td className="py-1.5 pr-3">{r.month}</td><td className="pr-3 font-mono">{r.gstin}</td><td className="pr-3">{money(r.taxable)}</td>
+                <td className="pr-3">{money(r.cgst)}</td><td className="pr-3">{money(r.sgst)}</td><td className="pr-3">{money(r.igst)}</td>
+                <td className="pr-3">{money(r.cess)}</td><td className="pr-3">{money(r.value)}</td>
+                <td className="pr-3">{money(r.tcs)} / {money(r.tcs_rate)}</td><td className="pr-3">{money(r.tds)} / {money(r.tds_rate)}</td>
+              </tr>))}</tbody>
+          </table>
+          <div className="flex items-center gap-2">
+            {([['rate', 'By GST rate'], ['hsn', 'By HSN (GSTR-1 Table 12)'], ['state', 'By ship-to state']] as const).map(([k, l]) =>
+              <Button key={k} size="sm" variant={view === k ? 'default' : 'outline'} onClick={() => setView(k)}>{l}</Button>)}
+          </div>
+          {view === 'rate' && <table className="w-full">{th(['Month', 'Seller GSTIN', 'GST rate', 'Document', 'Taxable', 'CGST', 'SGST', 'IGST'])}
+            <tbody>{data.by_rate.map((r: any) => <tr key={`${r.month}${r.gstin}${r.rate}${r.doc_type}`} className="border-t border-border tabular-nums">
+              <td className="py-1 pr-3">{r.month}</td><td className="pr-3 font-mono">{r.gstin}</td><td className="pr-3">{r.rate}%</td><td className="pr-3">{docName[r.doc_type]}</td>
+              <td className="pr-3">{money(r.taxable)}</td><td className="pr-3">{money(r.cgst)}</td><td className="pr-3">{money(r.sgst)}</td><td className="pr-3">{money(r.igst)}</td></tr>)}</tbody></table>}
+          {view === 'hsn' && <table className="w-full">{th(['Seller GSTIN', 'HSN', 'GST rate', 'Quantity (net)', 'Taxable (net)', 'CGST', 'SGST', 'IGST'])}
+            <tbody>{data.by_hsn.map((r: any) => <tr key={`${r.gstin}${r.hsn}${r.rate}`} className="border-t border-border tabular-nums">
+              <td className="py-1 pr-3 font-mono">{r.gstin}</td><td className="pr-3 font-mono">{r.hsn}</td><td className="pr-3">{r.rate}%</td><td className="pr-3">{r.qty}</td>
+              <td className="pr-3">{money(r.taxable)}</td><td className="pr-3">{money(r.cgst)}</td><td className="pr-3">{money(r.sgst)}</td><td className="pr-3">{money(r.igst)}</td></tr>)}</tbody></table>}
+          {view === 'state' && <table className="w-full">{th(['Seller GSTIN', 'Place of supply', 'Documents', 'Taxable (net)', 'CGST', 'SGST', 'IGST'])}
+            <tbody>{data.by_state.map((r: any) => <tr key={`${r.gstin}${r.state}`} className="border-t border-border tabular-nums">
+              <td className="py-1 pr-3 font-mono">{r.gstin}</td><td className="pr-3">{r.state}</td><td className="pr-3">{r.n}</td>
+              <td className="pr-3">{money(r.taxable)}</td><td className="pr-3">{money(r.cgst)}</td><td className="pr-3">{money(r.sgst)}</td><td className="pr-3">{money(r.igst)}</td></tr>)}</tbody></table>}
+          {data.warnings.length > 0 && <div><div className="mb-1 font-medium">Warnings from the file and your settings</div>
+            <ul className="space-y-0.5">{data.warnings.map((w: any) => <li key={w.text}><AlertTriangle className="mr-1 inline h-3 w-3 text-warning" />{w.text} <span className="text-muted-foreground">({w.count})</span></li>)}</ul></div>}
+          <p className="text-muted-foreground">Nothing here comes from Zoho. "Report" is the file's own figures; the others are what will be posted: each line's taxable value at its GST rate (the product master's where set), CGST + SGST when the ship-to state is the seller's state, IGST otherwise. The differences should be 0. Discount and shipping are shown as the report gives them (the taxable value already includes them). Download Excel for every line ({data.lines} lines). Then press Compare with Zoho (step 2).</p>
+        </>}
+      </CardContent>}
+    </Card>
+  )
+}
+
+function DryRun({ bid, compared }: { bid: number; compared: boolean }) {
+  const [open, setOpen] = useState(false)
+  const { data } = useQuery<any>({ queryKey: ['sales-dry-run', bid], queryFn: () => api(`/api/sales-batches/${bid}/dry-run`), enabled: open && compared })
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between">
+        <CardTitle className="text-base">Step 2 · Compared with Zoho: what will be posted</CardTitle>
+        {compared ? <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</Button>
+          : <span className="text-xs text-muted-foreground">Press "Compare with Zoho" at the top once the file check is right. Nothing can be approved or posted before it.</span>}
+      </CardHeader>
+      {open && compared && <CardContent className="space-y-3 overflow-x-auto text-xs">
         {!data ? <p className="text-muted-foreground">Working it out…</p> : <>
           {data.stopped?.length > 0 && <div className="rounded-md border border-danger px-3 py-2 text-sm text-danger">
             <div className="font-medium">Nothing in this upload is posted until this is fixed:</div>

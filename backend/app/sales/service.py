@@ -468,7 +468,7 @@ def problems(db: Session, inv: SalesInvoice) -> list[str]:
         out += rule_problems(db, inv)
         from app.sales.eco_service import hsn_problem, zoho_problems
 
-        out += zoho_problems(inv)
+        out += zoho_problems(inv, db.get(SalesBatch, inv.batch_id) if inv.batch_id else None)
         if hp := hsn_problem(db, inv):
             out.append(hp)
     c = db.get(Customer, inv.customer_id) if inv.customer_id else None

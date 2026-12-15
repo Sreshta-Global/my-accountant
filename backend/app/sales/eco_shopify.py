@@ -24,7 +24,7 @@ ZERO = Decimal(0)
 P = Decimal("0.01")
 
 HEADER = ["Order", "Order Date", "Doc Type", "Original Order", "Order Id", "Ship To State", "Customer", "SKU", "Item", "Qty",
-          "Line Taxable", "Line Tax", "Line Rate", "Line Total", "Note"]
+          "Line Taxable", "Line Tax", "Line Rate", "Line Total", "Note", "Line Discount", "Line Shipping"]
 
 
 def hkey(v) -> str:
@@ -101,14 +101,15 @@ def orders_table(rows: list[list[Any]]) -> list[list[Any]]:
             gross = qty * num(x.get("lineitemprice")) - num(x.get("lineitemdiscount"))
             taxable_flag = (clean(x.get("lineitemtaxable")) or "true").lower() != "false"
             items.append({"sku": clean(x.get("lineitemsku")) or clean(x.get("lineitemname")), "item": clean(x.get("lineitemname")),
-                          "qty": qty, "gross": gross, "taxable": taxable_flag})
+                          "qty": qty, "gross": gross, "taxable": taxable_flag, "list": qty * num(x.get("lineitemprice"))})
         line_disc = sum((num(x.get("lineitemdiscount")) for x in lines), ZERO)
         alloc = max(discount - line_disc, ZERO)
         base = sum((i["gross"] for i in items), ZERO)
         for i in items:
             i["net"] = _q(i["gross"] - (alloc * i["gross"] / base if base else ZERO))
         if shipping:
-            items.append({"sku": "Shipping", "item": "Shipping charges", "qty": Decimal(1), "net": shipping, "taxable": True})
+            items.append({"sku": "Shipping", "item": "Shipping charges", "qty": Decimal(1), "net": shipping, "taxable": True,
+                          "shipping": True})
         # the lines add up to Shopify's total
         diff = total - sum((i["net"] for i in items), ZERO)
         if items and diff and abs(diff) <= Decimal("1"):
@@ -131,8 +132,9 @@ def orders_table(rows: list[list[Any]]) -> list[list[Any]]:
         note = "; ".join(notes) or None
         for i in items:
             rr = r if i["tax"] else ZERO
+            disc = _q(i["list"] - i["net"]) if "list" in i else ZERO
             out.append([name, date, kind, None, order_id, state, customer, i["sku"], i["item"], i["qty"],
-                        i["net"] - i["tax"], i["tax"], rr, i["net"], note])
+                        i["net"] - i["tax"], i["tax"], rr, i["net"], note, max(disc, ZERO), i["net"] if i.get("shipping") else ZERO])
         refunded = num(first.get("refundedamount"))
         if refunded > 0 and kind != "Cancelled" and total:
             share = refunded / total
@@ -141,5 +143,6 @@ def orders_table(rows: list[list[Any]]) -> list[list[Any]]:
                 tax = _q(i["tax"] * share)
                 out.append([f"{name}-R", None, "Refund", name, order_id, state, customer, i["sku"], i["item"], i["qty"],
                             net - tax, tax, r if tax else ZERO, net,
-                            "Refund from Shopify's order export: its date isn't in the export, set the credit note's date"])
+                            "Refund from Shopify's order export: its date isn't in the export, set the credit note's date", ZERO,
+                            net if i.get("shipping") else ZERO])
     return out

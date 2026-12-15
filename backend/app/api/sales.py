@@ -272,6 +272,22 @@ def batch_excel(bid: int, ctx: Ctx = Depends(current_ctx)):
                     headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
 
+@router.get("/sales-batches/{bid}/file-check")
+def batch_file_check(bid: int, lines: bool = False, ctx: Ctx = Depends(current_ctx)):
+    """Step 1: the uploaded file alone (no Zoho): per month and seller GSTIN, invoices and credit notes with taxable value,
+    CGST / SGST / IGST, cess, discount, shipping, value and TCS / TDS; by GST rate, HSN and ship-to state; the report's
+    own figures beside what will be posted; the warnings from the file and the settings."""
+    from app.sales.file_check import file_check
+
+    b = _batch(ctx, bid)
+    if b.source != "eco":
+        raise HTTPException(400, "The file check is for marketplace reports")
+    out = file_check(ctx.db, b)
+    if not lines:
+        out["lines"] = len(out["lines"])
+    return out
+
+
 @router.get("/sales-batches/{bid}/dry-run")
 def batch_dry_run(bid: int, ctx: Ctx = Depends(current_ctx)):
     """Per month and seller GSTIN: what would go to Zoho, beside the report's totals, with the warnings."""

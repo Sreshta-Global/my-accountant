@@ -125,6 +125,8 @@ def build(db: Session, b: SalesBatch) -> bytes:
 
     head_fill = PatternFill("solid", fgColor="E8EEF7")
     if b.source == "eco":
+        _file_check_sheets(db, b, wb, bold, head_fill)
+    if b.source == "eco":
         from app.sales.eco_service import dry_run
 
         dr = dry_run(db, b)
@@ -200,3 +202,87 @@ def build(db: Session, b: SalesBatch) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+FC_DOC = {"invoice": "Invoices", "credit_note": "Credit notes"}
+
+
+def _file_check_sheets(db: Session, b: SalesBatch, wb, bold, fill) -> None:
+    """Step 1, the file alone: summary per month x GSTIN, by rate, by HSN, by state, and every line."""
+    from app.sales.file_check import file_check
+
+    fc = file_check(db, b)
+    red = PatternFill("solid", fgColor="FDECEA")
+
+    def table(sh, cols, rows, flag=None):
+        sh.append([c[1] for c in cols])
+        for c in sh[sh.max_row]:
+            c.font, c.fill, c.alignment = bold, fill, Alignment(wrap_text=True, vertical="top")
+        for r in rows:
+            vals = []
+            for k, _ in cols:
+                v = r.get(k)
+                if k == "doc_type":
+                    v = FC_DOC.get(v, v)
+                elif isinstance(v, str) and k not in ("month", "gstin", "hsn", "state", "rate", "no", "date", "original", "order",
+                                                     "sku", "item", "source"):
+                    try:
+                        v = float(v)
+                    except ValueError:
+                        pass
+                vals.append(v)
+            sh.append(vals)
+            for j, v in enumerate(vals, 1):
+                if isinstance(v, float):
+                    sh.cell(sh.max_row, j).number_format = "#,##0.00"
+            if flag:
+                for k in flag:
+                    j = [c[0] for c in cols].index(k) + 1
+                    if r.get(k) not in (None, "0.00", "-0.00"):
+                        sh.cell(sh.max_row, j).fill = red
+        for j in range(1, len(cols) + 1):
+            sh.column_dimensions[get_column_letter(j)].width = 15
+        sh.freeze_panes = "A2" if sh.max_row > 1 else None
+
+    sh = wb.create_sheet("File check")
+    sh.append(["Step 1: the uploaded file alone, before anything is compared with Zoho. \"Report\" columns are the file's own "
+               "figures; the others are what will be posted (taxable value at the GST rate, CGST + SGST in the seller's state, "
+               "IGST otherwise)."])
+    sh.append([])
+    table(sh, [("month", "Month"), ("gstin", "Seller GSTIN"), ("doc_type", "Document"), ("n", "Count"), ("taxable", "Taxable value"),
+               ("cgst", "CGST"), ("sgst", "SGST"), ("igst", "IGST"), ("cess", "Cess"), ("value", "Invoice value"),
+               ("discount", "Discount (report)"), ("shipping", "Shipping (report)"), ("tcs", "TCS (report)"), ("tds", "TDS (report)"),
+               ("r_taxable", "Taxable (report)"), ("r_tax", "GST (report)"), ("r_value", "Value (report)"),
+               ("diff_taxable", "Taxable difference"), ("diff_tax", "GST difference"), ("diff_value", "Value difference")],
+          fc["rows"], flag=("diff_taxable", "diff_tax", "diff_value"))
+    sh.append([])
+    sh.append(["Net: invoices less credit notes"])
+    sh.cell(sh.max_row, 1).font = bold
+    table(sh, [("month", "Month"), ("gstin", "Seller GSTIN"), ("taxable", "Net taxable"), ("cgst", "CGST"), ("sgst", "SGST"),
+               ("igst", "IGST"), ("cess", "Cess"), ("value", "Net value"), ("tcs", "TCS (report)"),
+               ("tcs_rate", f"TCS at {fc['rates']['tcs']}%"), ("tds", "TDS (report)"), ("tds_rate", f"TDS at {fc['rates']['tds']}%")],
+          fc["net"])
+    sh.append([])
+    sh.append(["Warnings (from the file and the settings)", "Count"])
+    sh.cell(sh.max_row, 1).font = bold
+    for s in fc["stopped"]:
+        sh.append([f"STOPS THE UPLOAD: {s}", ""])
+        sh.cell(sh.max_row, 1).fill = red
+    for w in fc["warnings"]:
+        sh.append([w["text"], w["count"]])
+    sh.column_dimensions["A"].width = 18
+    table(wb.create_sheet("By GST rate"), [("month", "Month"), ("gstin", "Seller GSTIN"), ("rate", "GST rate %"),
+                                           ("doc_type", "Document"), ("taxable", "Taxable value"), ("cgst", "CGST"),
+                                           ("sgst", "SGST"), ("igst", "IGST")], fc["by_rate"])
+    table(wb.create_sheet("By HSN"), [("gstin", "Seller GSTIN"), ("hsn", "HSN"), ("rate", "GST rate %"), ("qty", "Quantity (net)"),
+                                      ("taxable", "Taxable value (net)"), ("cgst", "CGST"), ("sgst", "SGST"), ("igst", "IGST")],
+          fc["by_hsn"])
+    names = _state_names()
+    table(wb.create_sheet("By state"), [("gstin", "Seller GSTIN"), ("state", "Place of supply"), ("name", "State"), ("n", "Documents"),
+                                        ("taxable", "Taxable value (net)"), ("cgst", "CGST"), ("sgst", "SGST"), ("igst", "IGST")],
+          [{**r, "name": names.get(r["state"], "")} for r in fc["by_state"]])
+    table(wb.create_sheet("Lines"), [("month", "Month"), ("gstin", "Seller GSTIN"), ("doc_type", "Document"), ("no", "Number"),
+                                     ("date", "Date"), ("original", "Original invoice"), ("order", "Order ID"),
+                                     ("state", "Place of supply"), ("sku", "SKU"), ("item", "Item"), ("hsn", "HSN"),
+                                     ("qty", "Qty"), ("rate", "GST rate %"), ("taxable", "Taxable value"), ("cgst", "CGST"),
+                                     ("sgst", "SGST"), ("igst", "IGST"), ("source", "From file / rows")], fc["lines"])

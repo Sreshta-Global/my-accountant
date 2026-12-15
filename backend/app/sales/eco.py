@@ -77,6 +77,9 @@ class EcoDoc:
     total: Decimal = ZERO
     tcs: Decimal = ZERO
     tds: Decimal = ZERO
+    discount: Decimal = ZERO  # information only: what the report shows as discount (the taxable value is already after it)
+    shipping: Decimal = ZERO  # information only: shipping charged (already in the taxable value)
+    sgst: Decimal = ZERO  # the report's own SGST column (cgst holds CGST + SGST)
     eco_gstin: str | None = None
     seller_gstin: str | None = None
     warehouse: str | None = None  # the report's warehouse / fulfilment-centre code (seller GSTIN from Marketplace settings)
@@ -197,6 +200,9 @@ def build_docs(rows: list[Row], repeated: str = "auto", tol: Decimal = GST_CHECK
         d.total += amounts["total"] or (amounts["taxable"] + tax + amounts["cess"])
         d.tcs += amounts["tcs"]
         d.tds += amounts["tds"]
+        d.sgst += amounts["sgst"]
+        d.discount += abs(v.get("discount") or ZERO)
+        d.shipping += abs(v.get("shipping") or ZERO)
     out: list[EcoDoc] = []
     invoices = {k[1]: d for k, d in docs.items() if k[0] == "invoice"}
     dropped: set[str] = set()
@@ -234,7 +240,7 @@ def build_docs(rows: list[Row], repeated: str = "auto", tol: Decimal = GST_CHECK
             d.parts = d.computed_parts
             info["repeated_total"] += 1
         d.lines = {k: r2(x) for k, x in d.lines.items() if r2(x)}
-        for k in ("taxable", "tax", "igst", "cgst", "cess", "total", "tcs", "tds"):
+        for k in ("taxable", "tax", "igst", "cgst", "sgst", "cess", "total", "tcs", "tds", "discount", "shipping"):
             setattr(d, k, r2(getattr(d, k)))
         if not d.total and not d.taxable:
             info["zero_value"] += 1
