@@ -119,7 +119,7 @@ def web_payment_plan(db: Session, s, rows: list, live) -> list:
         prev = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "eco_payout", ZohoPost.entity_id == p.id,
                                                 ZohoPost.action == action[:40], ZohoPost.status.in_(("posting", "posted"))))
         it.done = {"status": prev.status, "zoho_id": prev.zoho_id, "at": prev.created_at.isoformat()} if prev else None
-        it.extra = {"payout": p.ref, "date": p.date.isoformat() if p.date else None}
+        it.extra = {"payout": p.ref, "date": p.date.isoformat() if p.date else None, "source": f"{s.name} · {p.ref}"[:300]}
         return it
 
     def account_for(method: str):

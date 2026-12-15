@@ -1012,3 +1012,58 @@ def test_web_store_payment_split(tmp_path):
         # an order paid partly with store credit that no payments file splits
         assert wp.needs_split(db, o.id, "Shopify", ["#W1", "#W9"]) == ["#W9"]
         db.rollback()
+
+
+def test_receipts_by_day_and_source_rows(tmp_path):
+    """Setting "receipts by day": a payout's receipt is split into one receipt per invoice date. Every document keeps the
+    file and rows it was read from, for the Zoho log."""
+    from app.core.db import session_factory, set_tenant
+    from app.models import Client, Customer, DepositAccount, EcoPayout, EcoSettlement, Org, SalesBatch, SalesInvoice, User
+    from app.sales import eco_service as es
+
+    f = tmp_path / "mtr.csv"
+    f.write_bytes(mtr_csv())
+    docs, _ = eco.read_sales([f], preset("sales", "amazon_mtr"))
+    d = next(x for x in docs if x.no == "IN-101")
+    assert d.source == [("mtr.csv", d.source[0][1], 2)]
+    assert es.source_text(d.source, {"mtr.csv": "Amazon April.csv"}).startswith("Amazon April.csv")
+    assert es.source_text(d.source).endswith("row 2")
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        o = db.scalar(select(Org).join(Client, Client.id == Org.client_id).where(Client.name == "Eco Test Traders"))
+        fid = o.firm_id
+        clearing = DepositAccount(firm_id=fid, org_id=o.id, name="Myntra clearing", external_account_id="MS")
+        cu = Customer(firm_id=fid, org_id=o.id, name="Myntra B2C", external_contact_id="CM")
+        db.add_all([clearing, cu])
+        db.flush()
+        es.save_settings(db, o, {"channels": {"Myntra": {"receipts": "day"}}})
+        uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+        sb = SalesBatch(firm_id=fid, client_id=o.client_id, org_id=o.id, name="m", status="ready", source="eco", created_by=uid)
+        db.add(sb)
+        db.flush()
+        for no, d_ in (("MY-1", date(2026, 5, 3)), ("MY-2", date(2026, 5, 3)), ("MY-3", date(2026, 5, 9))):
+            db.add(SalesInvoice(firm_id=fid, client_id=o.client_id, org_id=o.id, batch_id=sb.id, source="eco", filename=no, invoice_no=no,
+                                doc_type="invoice", invoice_date=d_, order_id="O" + no, marketplace="Myntra", status="posted",
+                                extracted={"order_ids": ["O" + no]}))
+        s = EcoSettlement(firm_id=fid, client_id=o.client_id, org_id=o.id, marketplace="Myntra", format_key="myntra_settlement",
+                          name="May payouts", bank_account_id=clearing.id, upload_ids=[], created_by=uid)
+        db.add(s)
+        db.flush()
+        p = EcoPayout(firm_id=fid, org_id=o.id, settlement_id=s.id, ref="UTR-5", date=date(2026, 5, 20), bank=Decimal("600"),
+                      sales=Decimal("600"), refunds=Decimal("0"), tcs=Decimal("0"), tds=Decimal("0"), charges=Decimal("0"),
+                      orders=[{"order_id": "OMY-" + str(i), "value": "200"} for i in (1, 2, 3)], others=[], problems=[], status="approved")
+        db.add(p)
+        db.flush()
+        live = es.Live(invoices={f"MY{i}": {"invoice_id": f"I{i}", "customer_id": "CM", "balance": Decimal("200"), "number": f"MY-{i}",
+                                            "date": None} for i in (1, 2, 3)}, credits={}, bills=[])
+        items = [i for i in es.payout_plan(db, s, [p], live) if i.action.startswith("payment")]
+        assert sorted((i.body["date"], i.body["amount"], len(i.body["invoices"])) for i in items) == [("2026-05-03", 400.0, 2),
+                                                                                                         ("2026-05-09", 200.0, 1)]
+        assert len({i.action for i in items}) == 2 and all(i.body["reference_number"] == "UTR-5" for i in items)
+        assert all(i.extra["source"] == "May payouts · payout UTR-5" for i in items)
+        # per payout (the default): one receipt
+        es.save_settings(db, o, {"channels": {}})
+        items = [i for i in es.payout_plan(db, s, [p], live) if i.action.startswith("payment")]
+        assert len(items) == 1 and items[0].body["amount"] == 600.0 and items[0].body["date"] == "2026-05-20"
+        db.rollback()

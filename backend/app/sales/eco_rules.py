@@ -194,7 +194,8 @@ def channel(cfg: dict, marketplace: str | None) -> dict:
             "tolerance": Decimal(str(tol)) if tol not in (None, "") else Decimal("1.00"),
             "start_seq": int(c["start_seq"]) if str(c.get("start_seq") or "").isdigit() else None,
             "operators": {str(k).strip().upper(): str(v).strip() for k, v in (c.get("operators") or {}).items() if str(v or "").strip()},
-            "cod_account_id": c.get("cod_account_id"), "fee_account_id": c.get("fee_account_id")}
+            "cod_account_id": c.get("cod_account_id"), "fee_account_id": c.get("fee_account_id"),
+            "receipts": "day" if c.get("receipts") == "day" else "payout"}
 
 
 def with_channel(fmt: dict, ch: dict) -> dict:

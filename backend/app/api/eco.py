@@ -308,6 +308,8 @@ def _rule_settings(ctx: Ctx, o: Org, cfg: dict) -> dict:
             x["date_column"] = str(c["date_column"]).strip()[:100]
         if c.get("repeated_total") in ("yes", "no"):
             x["repeated_total"] = c["repeated_total"]
+        if c.get("receipts") == "day":
+            x["receipts"] = "day"
         for k, lo, hi in (("tolerance", 0, 100), ("start_seq", 1, 10**9)):
             if c.get(k) not in (None, ""):
                 try:

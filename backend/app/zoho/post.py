@@ -553,6 +553,7 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
                   f"{what}{inv.invoice_no or inv.filename} · {c.name if c else '?'}", inv.total or Decimal(0))
         it.done = _existing(db, "sales_invoice", inv.id)
         it.last_error = None if it.done else _last_error(db, "sales_invoice", inv.id)
+        it.extra = {"source": (inv.extracted or {}).get("from_rows") or inv.filename}
         acc = accounts.get(inv.account_id)
         if inv.status not in ("approved", "posted"):
             it.problem = "Approve it first"
@@ -695,7 +696,9 @@ def execute(db: Session, z: ZohoClient, items: list[Item], *, user: User, client
             results.append({**it.out(), "result": "skipped", "message": it.problem or "Already posted"})
             continue
         rec = ZohoPost(firm_id=firm_id, client_id=client_id, org_id=org_id, entity_type=it.entity_type, entity_id=it.entity_id,
-                       action=it.action, request={"path": it.path, "body": it.body}, status="posting", posted_by=user.id)
+                       action=it.action, request={"path": it.path, "body": it.body,
+                                                  **({"source": it.extra["source"]} if (it.extra or {}).get("source") else {})},
+                       status="posting", posted_by=user.id)
         db.add(rec)
         try:
             _commit(db, firm_id, platform)

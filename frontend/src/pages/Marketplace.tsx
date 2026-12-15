@@ -534,12 +534,14 @@ function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF:
           </div>
           <table className="mt-3 w-full text-xs">
             <thead className="text-left text-muted-foreground"><tr>
-              <th className="py-1 pr-2 font-medium">Settlement account entries</th><th className="pr-2 font-medium">Payouts as transfers to</th>
+              <th className="py-1 pr-2 font-medium">Settlement account entries</th><th className="pr-2 font-medium">Receipts</th><th className="pr-2 font-medium">Payouts as transfers to</th>
               <th className="pr-2 font-medium">Pay its bills from the settlement account</th><th className="font-medium">Monthly TDS / TCS to receivables</th></tr></thead>
             <tbody>{data.marketplaces.map((m: string) => { const r = f.settlement?.[m] ?? {}; const set = (k: string, v: any) => setF({ ...f, settlement: { ...(f.settlement ?? {}), [m]: { ...r, [k]: v, ...(k === 'payout_bank_id' ? { transfers: !!v } : {}) } } })
               return (
               <tr key={m} className="border-t border-border">
                 <td className="py-1.5 pr-2 font-medium">{m}</td>
+                <td className="pr-2"><Select className="h-7 text-xs" value={f.channels?.[m]?.receipts ?? 'payout'} onChange={(e) => setF({ ...f, channels: { ...(f.channels ?? {}), [m]: { ...(f.channels?.[m] ?? {}), receipts: e.target.value === 'day' ? 'day' : null } } })} aria-label={`${m} receipts`}>
+                  <option value="payout">One per payout / settlement ID</option><option value="day">One per invoice date</option></Select></td>
                 <td className="pr-2"><Select className="h-7 text-xs" value={r.transfers ? r.payout_bank_id ?? '' : ''} onChange={(e) => set('payout_bank_id', e.target.value ? Number(e.target.value) : null)} aria-label={`${m} payout bank`}>
                   <option value="">Off (I book them)</option>{data.banks.filter((b: any) => b.id !== f.settlement_accounts?.[m]).map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</Select></td>
                 <td className="pr-2"><input type="checkbox" checked={!!r.fee_bills} onChange={(e) => set('fee_bills', e.target.checked)} aria-label={`${m} pay bills`} /></td>

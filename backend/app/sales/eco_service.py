@@ -275,6 +275,19 @@ def get_format(db: Session, client_id: int, kind: str, key: str) -> dict:
     return preset(kind, key)
 
 
+def source_text(source: list, names: dict | None = None) -> str | None:
+    """Where a document was read from, for the Zoho log: "april.csv · Sheet1 rows 12, 13, 14"."""
+    by: dict = {}
+    for f, sheet, row in source or []:
+        by.setdefault(((names or {}).get(f, f), sheet), []).append(row)
+    parts = []
+    for (f, sheet), rows in by.items():
+        where = " · ".join(x for x in (f, sheet if sheet and sheet != f else None) if x)
+        rs = ", ".join(str(r) for r in rows[:20]) + (" …" if len(rows) > 20 else "")
+        parts.append(f"{where} row{'s' if len(rows) > 1 else ''} {rs}".strip())
+    return "; ".join(parts)[:500] or None
+
+
 def paths_of(db: Session, upload_ids: list[int]) -> list[Path]:
     return [storage.path(db.get(Upload, u).storage_key) for u in upload_ids]
 
@@ -291,6 +304,7 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     cfg = settings(db, b.org_id)
     ch = eco_rules.channel(cfg, mp)
     docs, info = eco.read_sales(paths, eco_rules.with_channel(fmt, ch))
+    names = {storage.path(db.get(Upload, u).storage_key).name: db.get(Upload, u).filename for u in st["uploads"]}
     seq, given = None, {}
     if eco_rules.numbering(cfg, mp)["when"] == "sequence":  # the app's own running numbers: after the highest used
         used = [0]
@@ -368,7 +382,8 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
                          "hsn": d.hsn[:10], "tcs": str(d.tcs), "tds": str(d.tds), "eco_gstin": d.eco_gstin, "seller_gstin": d.seller_gstin, "rows": d.rows,
                          "taxable": str(d.taxable), "tax": str(d.tax), "buyer": d.customer_name if d.buyer_gstin else None,
                          "warehouse": d.warehouse, "state_raw": d.state_raw, **({"report_no": report_no} if report_no else {}),
-                         **({"seq": my_seq} if seq is not None and report_no else {}), "inclusive": ch["inclusive"]}
+                         **({"seq": my_seq} if seq is not None and report_no else {}), "inclusive": ch["inclusive"],
+                         "from_rows": source_text(d.source, names)}
         if d.doc_type in ("debit_note", "pending"):
             inv.status = "skipped"
             if d.doc_type == "pending":
@@ -1234,6 +1249,32 @@ def unmatched_choice(cfg: dict, s: EcoSettlement) -> str | None:
     return (s.stats or {}).get("unmatched")
 
 
+def _by_day(it, inv_day: dict, c, loc, make) -> list:
+    """A payout's receipt split into one receipt per invoice date (the company's setting "receipts by day"): each dated the
+    invoices' date, the same reference; money applied to no invoice (an advance) goes with the latest day."""
+    from app.zoho import post as zp
+
+    days: dict[str, list] = defaultdict(list)
+    for a in it.body["invoices"]:
+        days[inv_day.get(a["invoice_id"]) or it.body["date"] or ""].append(a)
+    if len(days) == 1 and next(iter(days)) == it.body["date"]:
+        return [it]
+    out = []
+    last = max(days)
+    for d in sorted(days):
+        alloc = days[d]
+        amt = sum((Decimal(str(a["amount_applied"])) for a in alloc), ZERO)
+        if d == last:
+            amt += Decimal(str(it.body["amount"])) - sum((Decimal(str(a["amount_applied"])) for a in it.body["invoices"]), ZERO)
+        tag = f"{(c or 'b2c')[-10:]}" + (f"@{loc[-6:]}" if loc else "")
+        x = make(f"payment:{d.replace('-', '')[2:]}:{tag}", f"{it.label} · invoices of {d}", amt)
+        x.problem, x.path, x.params = it.problem, it.path, it.params
+        x.body = {**it.body, "amount": zp._f(amt), "date": d or it.body["date"], "invoices": alloc}
+        x.extra = {**(it.extra or {}), **(x.extra or {}), "applied": len(alloc), "day": d}
+        out.append(x)
+    return out
+
+
 def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live | None, unmatched: str | None = None) -> list:
     """The Zoho entries for the given payouts, worked out against Zoho's open documents now (each payout uses what the
     ones before it leave open)."""
@@ -1266,10 +1307,11 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
             last = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "eco_payout", ZohoPost.entity_id == p.id,
                                                     ZohoPost.action == action[:40]).order_by(ZohoPost.id.desc()).limit(1))
             it.last_error = last.error if last and last.status == "failed" else None
-        it.extra = {"payout": p.ref, "date": p.date.isoformat() if p.date else None}
+        it.extra = {"payout": p.ref, "date": p.date.isoformat() if p.date else None, "source": f"{s.name} · payout {p.ref}"[:300]}
         return it
 
     choice = unmatched or unmatched_choice(cfg, s)
+    by_day = eco_rules.channel(cfg, s.marketplace).get("receipts") == "day"  # one receipt per invoice date, not per payout
     fifo = choice == "fifo"
     leave = choice == "leave"  # the receipt is only what reaches invoices; the rest stays in the settlement account
     sr = settlement_rules(cfg, s.marketplace)
@@ -1291,6 +1333,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
         # 1. receipts, per Zoho customer, applied to the payout's invoices
         apply: dict[tuple, list] = defaultdict(list)  # (customer_id, Zoho location or None) -> [(number, invoice_id, amount)]
         withheld: dict[str, Decimal] = defaultdict(lambda: ZERO)  # invoice_id -> TDS 194-O shown on the payment as tax deducted
+        inv_day: dict[str, str | None] = {}  # invoice_id -> its date, for receipts grouped by day
         unapplied = ZERO
         # orders whose invoices Zoho already has as paid: received already, so neither the sale nor its refund is in the receipt
         # A report that names each order's invoice (Flipkart does) is matched to Zoho by that number when the app has
@@ -1331,6 +1374,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                 if a == balances[k]:
                     knocked.add(k)
                 apply[(z["customer_id"], zp.sales_location(db, inv))].append((z["number"], z["invoice_id"], a))
+                inv_day[z["invoice_id"]] = inv.invoice_date.isoformat() if inv.invoice_date else z.get("date")
                 withheld[z["invoice_id"]] += r2(tds_o * a / v)
                 balances[k] -= a
                 left -= a
@@ -1343,6 +1387,7 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                     if a == balances[k]:
                         knocked.add(k)
                     apply[(z["customer_id"], z.get("location_id"))].append((z["number"], z["invoice_id"], a))
+                    inv_day[z["invoice_id"]] = z.get("date")
                     balances[k] -= a
                     left -= a
             unapplied += max(left, ZERO)
@@ -1428,6 +1473,9 @@ def payout_plan(db: Session, s: EcoSettlement, rows: list[EcoPayout], live: Live
                     it.label = f"Receipt {money(amt)} · {cname if c == main else 'B2B customer'} ({money(kept)} matched to no invoice stays in the settlement account)"
                     if amt <= 0:
                         it.done = {"status": "nothing", "zoho_id": None, "at": None}
+            if by_day and it.body and len(it.body.get("invoices") or []) > 0:
+                out.extend(_by_day(it, inv_day, c, loc, lambda a, lb, am, p=p: item(p, a, lb, am)))
+                continue
             out.append(it)
         # 2. refunds: apply each credit note to what is open on its invoice, then on the payout's other invoices
         open_here = [(n, iid, c) for (c, _), xs in apply.items() for n, iid, _ in xs]

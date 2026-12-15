@@ -283,6 +283,7 @@ class Row:
     row_no: int
     values: dict = field(default_factory=dict)
     doc_type: str = "invoice"
+    file: str | None = None  # the uploaded file the row came from
 
 
 def _shape(cells: list, width: int) -> tuple:
@@ -405,19 +406,21 @@ def read_format(paths: list[Path], fmt: dict) -> tuple[list[Row], dict]:
     used = 0
     for i, part in enumerate(fmt.get("parts") or []):
         found, miss = [], []
-        for f in (prepared(files, part)):
+        for f, path in zip(prepared(files, part), paths):
             t, m = find_table(f, part)
             if t is None:
                 miss = miss or m
             else:
-                found.append(t)
+                found.append((t, Path(path).name))
         if not found:
             if not part.get("optional"):
                 missing[part.get("label") or part.get("sheet") or f"part {i + 1}"] = miss
             continue
         used += 1
-        for t in found:
-            rows += rows_of(t, part, i)
+        for t, name in found:
+            for r in rows_of(t, part, i):
+                r.file = name
+                rows.append(r)
     if missing:
         what = "; ".join(f"{k}: {', '.join(v) or 'the header row'}" for k, v in missing.items())
         raise EcoError(f"These columns weren't found in the file ({what}). The report's format may have changed: "

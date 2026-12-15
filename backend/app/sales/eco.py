@@ -67,6 +67,7 @@ class EcoDoc:
     state: str | None = None
     hsn: list[str] = field(default_factory=list)
     lines: dict = field(default_factory=dict)  # rate (str) -> taxable
+    source: list = field(default_factory=list)  # [(file, sheet, row number)] the document was read from
     parts: dict = field(default_factory=dict)  # (rate, hsn, sku, item) -> [taxable, the report's tax-inclusive amount, qty]
     taxable: Decimal = ZERO
     tax: Decimal = ZERO
@@ -152,6 +153,8 @@ def build_docs(rows: list[Row], repeated: str = "auto", tol: Decimal = GST_CHECK
         if d is None:
             d = docs[key] = EcoDoc(kind, no[:60], sheet=r.sheet)
         d.rows += 1
+        if len(d.source) < 50:
+            d.source.append((r.file, r.sheet, r.row_no))
         d.date = d.date or day(v.get("doc_date"))
         d.original_no = d.original_no or (orig[:60] if orig else None)
         for f, lst in (("order_id", d.order_ids), ("item_id", d.item_ids), ("hsn", d.hsn)):
