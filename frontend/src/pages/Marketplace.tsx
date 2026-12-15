@@ -182,6 +182,8 @@ function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspe
   const [cnValues, setCnValues] = useState('')
   const [saleValues, setSaleValues] = useState('')
   const [skipValues, setSkipValues] = useState('')
+  const [pendingValues, setPendingValues] = useState('')
+  const [dnValues, setDnValues] = useState('')
   const [name, setName] = useState('')
   const [summary, setSummary] = useState<Record<string, any> | null>(null)
   const [err, setErr] = useState('')
@@ -200,12 +202,12 @@ function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspe
     if ((ins.tables?.length ?? 0) > 1) part.sheet = table.sheet
     if (kind === 'sales') {
       part.doc_type = typeCol
-        ? { column: typeCol, map: Object.fromEntries(([[saleValues, 'invoice'], [cnValues, 'credit_note'], [skipValues, 'skip']] as const)
+        ? { column: typeCol, map: Object.fromEntries(([[saleValues, 'invoice'], [cnValues, 'credit_note'], [skipValues, 'skip'], [pendingValues, 'pending'], [dnValues, 'debit_note']] as const)
           .flatMap(([vals, kind]) => vals.split(',').map((v) => v.trim()).filter(Boolean).map((v) => [v, kind]))) }
         : { fixed: 'invoice' }
     } else part.need = ['payout_ref']
     return { parts: [part] }
-  }, [map, typeCol, cnValues, saleValues, skipValues, t]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [map, typeCol, cnValues, saleValues, skipValues, pendingValues, dnValues, t]) // eslint-disable-line react-hooks/exhaustive-deps
   async function tryIt() {
     try {
       setSummary(await api(`/api/clients/${client!.id}/eco/preview`, { body: { kind, upload_ids: ins.upload_ids, config, org_id: org?.id } }))
@@ -259,6 +261,10 @@ function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspe
               <Input className="h-8 text-xs" value={cnValues} onChange={(e) => setCnValues(e.target.value)} aria-label="Credit note values" /></div>}
             {typeCol && <div><Label hint="Comma separated, e.g. Cancel, FreeReplacement">Values not to book</Label>
               <Input className="h-8 text-xs" value={skipValues} onChange={(e) => setSkipValues(e.target.value)} aria-label="Values not booked" /></div>}
+            {typeCol && <div><Label hint="Comma separated, e.g. Shipped, In Transit">Values that mean still in transit (pending)</Label>
+              <Input className="h-8 text-xs" value={pendingValues} onChange={(e) => setPendingValues(e.target.value)} aria-label="In transit values" /></div>}
+            {typeCol && <div><Label hint="Comma separated, e.g. Debit Note">Values that mean a debit note (reverses a cash back)</Label>
+              <Input className="h-8 text-xs" value={dnValues} onChange={(e) => setDnValues(e.target.value)} aria-label="Debit note values" /></div>}
             {typeCol && <p className="text-xs text-muted-foreground sm:col-span-2">Rows with any other value are left out and listed, never guessed.</p>}
           </div>
         )}

@@ -350,7 +350,10 @@ def rows_of(table: Table, part: dict, index: int) -> list[Row]:
             raw_type = clean(get(dt_col)) or ""
             # a type nobody has named yet is never guessed: it is left out and reported (see build_docs)
             kind = dt_map.get(hkey(raw_type), dt.get("default", "unknown"))
-        if kind == "skip":
+        if kind == "skip":  # not invoiced (cancelled, never shipped, returned to origin before delivery): counted only
+            oc = next((c for c in cols.get("order_id") or [] if clean(get(c))), None)
+            out.append(Row(index, table.title, table.header_row + 1 + k,
+                           {"_type": str(raw_type or "(blank)"), "order_id": clean(get(oc)) if oc is not None else None}, "skip"))
             continue
         use = {**cols, **{f: c for f, c in cn_cols.items() if c}} if kind == "credit_note" and cn_cols else cols
         vals: dict[str, Any] = {}

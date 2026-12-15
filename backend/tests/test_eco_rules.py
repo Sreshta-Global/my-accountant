@@ -155,3 +155,17 @@ def test_numbering_always_and_rates():
 
 def test_flipkart_layout_reads_warehouse_free():
     assert "warehouse" in preset("sales", "amazon_mtr")["parts"][0]["fields"]
+
+
+def test_cashback_reversed_in_the_same_file_and_pending_and_not_invoiced():
+    docs, info = eco.build_docs([
+        row(doc_no="FAB-1", order_id="OD1", state="KARNATAKA", taxable="100", tax="18", cgst="18", rate="18", total="118"),
+        row(kind="credit_note", doc_no="CB-1", original_no="FAB-1", order_id="OD1", state="KARNATAKA", taxable="10", tax="1.8", cgst="1.8", rate="18", total="11.80"),
+        row(kind="debit_note", doc_no="DB-1", order_id="OD1", state="KARNATAKA", taxable="10", tax="1.8", cgst="1.8", rate="18", total="11.80"),
+        row(kind="pending", order_id="OD2", state="KARNATAKA", taxable="50", tax="9", cgst="9", rate="18", total="59"),
+        row(kind="skip", _type="Cancelled", order_id="OD3")])
+    kinds = sorted(d.doc_type for d in docs)
+    assert kinds == ["invoice", "pending"] and info["cashback_reversed"] == 1
+    assert info["not_invoiced"] == {"Cancelled": 1}
+    pend = next(d for d in docs if d.doc_type == "pending")
+    assert pend.no == "OD2" and "in transit" in pend.warnings[-1]

@@ -354,7 +354,7 @@ def _summary(kind: str, paths: list[Path], fmt: dict, ctx: Ctx | None = None, or
         sellers = seller_check(ctx, org_id, docs) if ctx else {}
         inv = [d for d in docs if d.doc_type == "invoice"]
         cns = [d for d in docs if d.doc_type == "credit_note"]
-        return {"invoices": len(inv), "credit_notes": len(cns), "debit_notes": sum(d.doc_type == "debit_note" for d in docs),
+        return {"invoices": len(inv), "credit_notes": len(cns), "debit_notes": sum(d.doc_type == "debit_note" for d in docs), "pending": sum(d.doc_type == "pending" for d in docs),
                 "invoice_total": str(sum((d.total for d in inv), eco.ZERO)), "credit_total": str(sum((d.total for d in cns), eco.ZERO)),
                 "tcs": str(sum((d.tcs for d in docs), eco.ZERO)), "tds": str(sum((d.tds for d in docs), eco.ZERO)),
                 "warnings": sum(len(d.warnings) for d in docs), "info": info, "sellers": sellers,

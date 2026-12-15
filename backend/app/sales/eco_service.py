@@ -314,10 +314,13 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
                          "hsn": d.hsn[:10], "tcs": str(d.tcs), "tds": str(d.tds), "eco_gstin": d.eco_gstin, "seller_gstin": d.seller_gstin, "rows": d.rows,
                          "taxable": str(d.taxable), "tax": str(d.tax), "buyer": d.customer_name if d.buyer_gstin else None,
                          "warehouse": d.warehouse, "state_raw": d.state_raw, **({"report_no": report_no} if report_no else {})}
-        if d.doc_type == "debit_note":
+        if d.doc_type in ("debit_note", "pending"):
             inv.status = "skipped"
+            if d.doc_type == "pending":
+                inv.extracted = {**inv.extracted, "pending": True}
         made.append(inv)
     db.flush()
+    carry_over(db, b, made, mp)
     progress(60, "Checking the invoices and credit notes against Zoho")
     zoho_check(db, b, made, mp)
     progress(85, "Proposing customers and accounts")
@@ -346,6 +349,122 @@ def read_eco(db: Session, b: SalesBatch, progress=lambda p, m: None) -> dict:
     b.stats = {**b.stats, "net_taxable": money(net), "rates": rt,
                "tcs_at_rate": money(net * Decimal(str(rt["tcs"])) / 100), "tds_at_rate": money(net * Decimal(str(rt["tds"])) / 100)}
     return out
+
+
+def carry_over(db: Session, b: SalesBatch, made: list[SalesInvoice], mp: str) -> None:
+    """Across uploads of one marketplace:
+      - an order that was in transit in an earlier upload and is invoiced now is no longer pending;
+      - a debit note reversing an earlier upload's cash-back credit note of the same order and amount: if that credit
+        note isn't in Zoho yet, both are left out; if it is, the debit note stays listed to reverse it by hand."""
+    orders = {o for x in made for o in (x.extracted or {}).get("order_ids") or []}
+    if not orders:
+        return
+    earlier = [x for x in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == b.org_id, SalesInvoice.source == "eco",
+                                                                SalesInvoice.marketplace == mp, SalesInvoice.batch_id != b.id))
+               if orders & set((x.extracted or {}).get("order_ids") or [])]
+    resolved = reversed_ = 0
+    for x in made:
+        mine = set((x.extracted or {}).get("order_ids") or [])
+        if x.doc_type == "invoice":
+            for e in earlier:
+                if (e.extracted or {}).get("pending") and not e.extracted.get("pending_resolved") and mine & set(e.extracted.get("order_ids") or []):
+                    e.extracted = {**e.extracted, "pending_resolved": x.invoice_no}
+                    resolved += 1
+        elif x.doc_type == "debit_note":
+            for e in earlier:
+                if e.doc_type != "credit_note" or not mine & set((e.extracted or {}).get("order_ids") or []):
+                    continue
+                if abs((e.total or ZERO) - (x.total or ZERO)) > Decimal("1"):
+                    x.warnings = (x.warnings or []) + [f"Reverses part of cash-back credit note {e.invoice_no} ({e.total}) of an earlier "
+                                                       "upload: adjust that credit note by hand"]
+                elif e.status == "posted":
+                    x.warnings = (x.warnings or []) + [f"Reverses cash-back credit note {e.invoice_no}, already in Zoho: reverse it there by hand"]
+                elif e.status != "skipped":
+                    e.status = "skipped"
+                    e.warnings = (e.warnings or []) + [f"Reversed by debit note {x.invoice_no} in a later upload: left out"]
+                    x.warnings = (x.warnings or []) + [f"Reverses cash-back credit note {e.invoice_no} of an earlier upload: both left out"]
+                    reversed_ += 1
+                break
+    still = sum(1 for e in db.scalars(select(SalesInvoice).where(SalesInvoice.org_id == b.org_id, SalesInvoice.source == "eco",
+                                                                  SalesInvoice.marketplace == mp, SalesInvoice.doc_type == "pending"))
+                if not (e.extracted or {}).get("pending_resolved"))
+    b.stats = {**(b.stats or {}), "pending_resolved": resolved, "cashback_reversed_earlier": reversed_, "pending_open": still}
+
+
+def dry_run(db: Session, b: SalesBatch) -> dict:
+    """What the batch would do, per month and seller GSTIN: invoices and credit notes to post, already in Zoho, held,
+    left out; the report's totals beside them; TDS / TCS (report and at the set rates); and warnings, including a month
+    or GSTIN of the report with nothing going to Zoho."""
+    from app.sales import eco_rules
+    from app.sales.service import problems
+
+    cfg = settings(db, b.org_id)
+    mp = (b.stats or {}).get("marketplace")
+    rt = eco_rules.rates(cfg, mp)
+    rows: dict[tuple, dict] = {}
+    warn: dict[str, int] = defaultdict(int)
+    for x in db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id).order_by(SalesInvoice.id)):
+        ex = x.extracted or {}
+        key = (x.invoice_date.strftime("%Y-%m") if x.invoice_date else "no date", (ex.get("seller_gstin") or "not known"))
+        r = rows.setdefault(key, {"month": key[0], "gstin": key[1], "inv_n": 0, "inv": ZERO, "cn_n": 0, "cn": ZERO, "in_zoho_n": 0,
+                                  "in_zoho": ZERO, "held_n": 0, "held": ZERO, "out_n": 0, "out": ZERO, "report": ZERO, "taxable": ZERO,
+                                  "tcs": ZERO, "tds": ZERO, "pending_n": 0})
+        sign = -1 if x.doc_type == "credit_note" else 1
+        amt = x.total or ZERO
+        if x.doc_type == "pending":
+            r["pending_n"] += 1
+            warn["In transit (pending), not invoiced"] += 1
+            continue
+        if x.doc_type == "debit_note":
+            warn["Debit notes listed, not posted"] += 1
+            continue
+        if x.doc_type in ("invoice", "credit_note"):
+            r["report"] += sign * amt
+            r["taxable"] += sign * Decimal(ex.get("taxable") or 0)
+            r["tcs"] += sign * Decimal(ex.get("tcs") or 0)
+            r["tds"] += sign * Decimal(ex.get("tds") or 0)
+        if ex.get("in_zoho"):
+            r["in_zoho_n"] += 1
+            r["in_zoho"] += sign * amt
+            warn["Already in Zoho: left out"] += 1
+        elif x.status == "skipped":
+            r["out_n"] += 1
+            r["out"] += sign * amt
+            warn["Left out by hand or reversed"] += 1
+        elif x.status in ("draft", "held") and (ps := problems(db, x)):
+            r["held_n"] += 1
+            r["held"] += sign * amt
+            for p in ps:
+                warn[p.split(":")[0][:90]] += 1
+        elif x.doc_type == "invoice":
+            r["inv_n"] += 1
+            r["inv"] += amt
+        elif x.doc_type == "credit_note":
+            r["cn_n"] += 1
+            r["cn"] += amt
+        if ex.get("report_no"):
+            warn["Numbered with the prefix / suffix (Zoho had the number)"] += 1
+        for w in x.warnings or []:
+            if w.startswith("The report's invoice value") or w.startswith("GST in the report"):
+                warn["Report amounts that don't add up"] += 1
+    out = []
+    for r in sorted(rows.values(), key=lambda r: (r["month"], r["gstin"])):
+        booked = r["inv"] - r["cn"] + r["in_zoho"]
+        r["difference"] = r["report"] - booked - r["held"] - r["out"]
+        r["tcs_rate"] = r["taxable"] * Decimal(str(rt["tcs"])) / 100
+        r["tds_rate"] = r["taxable"] * Decimal(str(rt["tds"])) / 100
+        if r["inv_n"] + r["cn_n"] + r["in_zoho_n"] == 0 and (r["held_n"] or r["out_n"]):
+            warn[f"{r['month']} · GSTIN {r['gstin']}: nothing from the report goes to Zoho"] += 1
+        out.append({k: (money(v) if isinstance(v, Decimal) else v) for k, v in r.items()})
+    read = (b.stats or {}).get("read") or {}
+    for t, n in (read.get("not_invoiced") or {}).items():
+        warn[f"Not invoiced in the report: {t}"] += n
+    for t, n in (read.get("unknown_types") or {}).items():
+        warn[f"Row type nobody has named yet: {t}"] += n
+    if read.get("cashback_reversed"):
+        warn["Cash back reversed by a debit note in the same file: both left out"] += read["cashback_reversed"]
+    return {"rows": out, "warnings": [{"text": k, "count": v} for k, v in sorted(warn.items(), key=lambda kv: -kv[1])],
+            "rates": rt, "pending_open": (b.stats or {}).get("pending_open", 0)}
 
 
 def _lines_of(d) -> list[dict]:

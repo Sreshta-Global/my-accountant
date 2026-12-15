@@ -272,6 +272,17 @@ def batch_excel(bid: int, ctx: Ctx = Depends(current_ctx)):
                     headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
 
+@router.get("/sales-batches/{bid}/dry-run")
+def batch_dry_run(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """Per month and seller GSTIN: what would go to Zoho, beside the report's totals, with the warnings."""
+    from app.sales.eco_service import dry_run
+
+    b = _batch(ctx, bid)
+    if b.source != "eco":
+        raise HTTPException(400, "The dry run is for marketplace reports")
+    return dry_run(ctx.db, b)
+
+
 @router.get("/sales-invoices/{inv_id}/file")
 def invoice_file(inv_id: int, ctx: Ctx = Depends(current_ctx)):
     inv = ctx.db.get(SalesInvoice, inv_id)

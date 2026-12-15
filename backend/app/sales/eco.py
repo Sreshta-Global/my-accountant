@@ -127,6 +127,12 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
             t = info.setdefault("unknown_types", {})
             t[v.get("_type") or "(blank)"] = t.get(v.get("_type") or "(blank)", 0) + 1
             continue
+        if kind == "skip":
+            t = info.setdefault("not_invoiced", {})
+            t[v.get("_type") or "(blank)"] = t.get(v.get("_type") or "(blank)", 0) + 1
+            continue
+        if kind == "pending" and not v.get("doc_no"):
+            v = {**v, "doc_no": v.get("order_id")}  # in transit: no invoice number yet, kept by its order
         no, orig = _split_no(v.get("doc_no"), kind)
         orig = v.get("original_no") or orig
         if kind in ("credit_note", "cancel") and orig and (not no or no == orig) and kind == "credit_note":
@@ -199,8 +205,23 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
         else:
             d.doc_type, d.original_no, d.no = "credit_note", no, f"CN-{no}"[:60]
             d.warnings.append(f"A cancellation of invoice {no}, which isn't in this upload: entered as a credit note against it")
+    # a debit note that reverses a cash-back credit note of the same order in this file: both are left out
+    reversed_pairs: set = set()
+    cns = [(k, d) for k, d in docs.items() if k[0] == "credit_note"]
+    for kd, dn in docs.items():
+        if kd[0] != "debit_note":
+            continue
+        for kc, cn in cns:
+            if kc in reversed_pairs:
+                continue
+            if set(dn.order_ids) & set(cn.order_ids) and abs(abs(dn.total) - abs(cn.total)) <= GST_CHECK:
+                reversed_pairs |= {kd, kc}
+                info["cashback_reversed"] += 1
+                break
     for (group, no), d in docs.items():
         if group == "invoice" and no in dropped or group == "cancel" and no in dropped:
+            continue
+        if (group, no) in reversed_pairs:
             continue
         if repeats_total(d):  # every row carries the document's total: each row's amount is its taxable value + tax
             d.total = sum((own for _, own in d.row_totals), ZERO)
@@ -221,6 +242,9 @@ def build_docs(rows: list[Row]) -> tuple[list[EcoDoc], dict]:
             d.warnings.append(f"GST in the report is {d.tax}, the rate works out {r2(expected)}: check the rate")
         if d.doc_type == "debit_note":
             d.warnings.append("A debit note: listed here, not posted to Zoho")
+        if d.doc_type == "pending":
+            d.warnings.append("Shipped but not delivered (in transit) when the report was pulled: not invoiced; "
+                              "checked again on the next upload")
         out.append(d)
     info["documents"] = len(out)
     return out, dict(info)

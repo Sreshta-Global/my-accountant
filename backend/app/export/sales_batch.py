@@ -124,6 +124,33 @@ def build(db: Session, b: SalesBatch) -> bytes:
     ws.column_dimensions["D"].width = 16
 
     head_fill = PatternFill("solid", fgColor="E8EEF7")
+    if b.source == "eco":
+        from app.sales.eco_service import dry_run
+
+        dr = dry_run(db, b)
+        sh = wb.create_sheet("Dry run")
+        cols = [("month", "Month"), ("gstin", "Seller GSTIN"), ("inv_n", "Invoices to post"), ("inv", "Invoice value"),
+                ("cn_n", "Credit notes to post"), ("cn", "Credit note value"), ("in_zoho_n", "Already in Zoho"), ("in_zoho", "Value in Zoho"),
+                ("held_n", "Held"), ("held", "Held value"), ("out_n", "Left out"), ("out", "Left out value"), ("pending_n", "In transit"),
+                ("report", "Report net total"), ("difference", "Difference"), ("taxable", "Net taxable"), ("tcs", "TCS (report)"),
+                ("tcs_rate", f"TCS at {dr['rates']['tcs']}%"), ("tds", "TDS (report)"), ("tds_rate", f"TDS at {dr['rates']['tds']}%")]
+        sh.append([c[1] for c in cols])
+        for c in sh[1]:
+            c.font, c.fill, c.alignment = bold, head_fill, Alignment(wrap_text=True, vertical="top")
+        for r in dr["rows"]:
+            sh.append([_n(r[k]) if isinstance(r[k], str) and k not in ("month", "gstin") else r[k] for k, _ in cols])
+            for j, (k, _) in enumerate(cols, 1):
+                if k not in ("month", "gstin") and not k.endswith("_n"):
+                    sh.cell(sh.max_row, j).number_format = "#,##0.00"
+            if r["difference"] not in ("0.00", "-0.00"):
+                sh.cell(sh.max_row, 15).fill = PatternFill("solid", fgColor="FDECEA")
+        sh.append([])
+        sh.append(["Warnings", "Count"])
+        sh.cell(sh.max_row, 1).font = bold
+        for w in dr["warnings"]:
+            sh.append([w["text"], w["count"]])
+        sh.column_dimensions["A"].width = 60
+        sh.column_dimensions["B"].width = 18
     for doc, title in SHEETS:
         rows = [x for x in invs if (x.doc_type or "invoice") == doc]
         if not rows and doc == "debit_note":

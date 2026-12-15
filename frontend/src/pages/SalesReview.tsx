@@ -145,6 +145,7 @@ export function SalesReviewPage() {
         <Stat label="Posted to Zoho" value={st.posted ?? 0} />
       </div>
       <SourceNote stats={st} source={b.source} />
+      {b.source === 'eco' && <DryRun bid={b.id} />}
       {tab === 'review' && <MissingCustomers bid={id!} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
       {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
@@ -680,5 +681,42 @@ function MarkSent({ id, onMsg, onErr }: { id: string; onMsg: (m: string) => void
       <Button size="sm" disabled={m.isPending} onClick={() => { if (confirm(`Mark ${data.drafts} draft${data.drafts === 1 ? '' : 's'} in Zoho as sent (credit notes: open)?`)) m.mutate() }}>
         {m.isPending ? 'Marking…' : 'Mark them sent in Zoho'}</Button>
     </div>
+  )
+}
+
+/** Per month and seller GSTIN: what goes to Zoho beside the report's totals, TDS / TCS, and the warnings. */
+function DryRun({ bid }: { bid: number }) {
+  const [open, setOpen] = useState(false)
+  const { data } = useQuery<any>({ queryKey: ['sales-dry-run', bid], queryFn: () => api(`/api/sales-batches/${bid}/dry-run`), enabled: open })
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between">
+        <CardTitle className="text-base">Dry run: per month and GSTIN</CardTitle>
+        <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</Button>
+      </CardHeader>
+      {open && <CardContent className="space-y-3 overflow-x-auto text-xs">
+        {!data ? <p className="text-muted-foreground">Working it out…</p> : <>
+          <table className="w-full">
+            <thead className="text-left text-muted-foreground"><tr>
+              {['Month', 'Seller GSTIN', 'Invoices to post', 'Credit notes to post', 'Already in Zoho', 'Held', 'Left out', 'In transit', 'Report net', 'Difference', `TCS report / at ${data.rates.tcs}%`, `TDS report / at ${data.rates.tds}%`].map((h) =>
+                <th key={h} className="py-1 pr-3 font-medium">{h}</th>)}</tr></thead>
+            <tbody>{data.rows.map((r: any) => (
+              <tr key={`${r.month}${r.gstin}`} className="border-t border-border tabular-nums">
+                <td className="py-1.5 pr-3">{r.month}</td><td className="pr-3 font-mono">{r.gstin}</td>
+                <td className="pr-3">{r.inv_n} · {money(r.inv)}</td><td className="pr-3">{r.cn_n} · {money(r.cn)}</td>
+                <td className="pr-3">{r.in_zoho_n} · {money(r.in_zoho)}</td><td className="pr-3">{r.held_n} · {money(r.held)}</td>
+                <td className="pr-3">{r.out_n} · {money(r.out)}</td><td className="pr-3">{r.pending_n}</td>
+                <td className="pr-3">{money(r.report)}</td>
+                <td className={cn('pr-3', Number(r.difference) !== 0 && 'text-danger')}>{money(r.difference)}</td>
+                <td className="pr-3">{money(r.tcs)} / {money(r.tcs_rate)}</td><td className="pr-3">{money(r.tds)} / {money(r.tds_rate)}</td>
+              </tr>))}</tbody>
+          </table>
+          {data.warnings.length > 0 && <div><div className="mb-1 font-medium">Warnings</div>
+            <ul className="space-y-0.5">{data.warnings.map((w: any) => <li key={w.text}><AlertTriangle className="mr-1 inline h-3 w-3 text-warning" />{w.text} <span className="text-muted-foreground">({w.count})</span></li>)}</ul></div>}
+          {data.pending_open > 0 && <p className="text-muted-foreground">{data.pending_open} order(s) still in transit from this and earlier uploads: they are checked again when the next report comes in.</p>}
+          <p className="text-muted-foreground">Report net = invoices less credit notes in the report; Difference = what isn't to post, in Zoho, held or left out (should be 0). Nothing is posted until you press Post in the Post to Zoho tab.</p>
+        </>}
+      </CardContent>}
+    </Card>
   )
 }

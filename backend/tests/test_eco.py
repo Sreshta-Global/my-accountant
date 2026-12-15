@@ -342,7 +342,7 @@ def test_locations_and_batch_excel():
         assert len({i.action for i in pays}) == 2 and all(len(i.action) <= 40 for i in pays)
         # Excel
         wb = openpyxl.load_workbook(io.BytesIO(sales_batch.build(db, sb)))
-        assert wb.sheetnames == ["Summary", "Invoices", "Credit notes"]
+        assert wb.sheetnames == ["Summary", "Dry run", "Invoices", "Credit notes"]
         ws = wb["Invoices"]
         head = [x.value for x in ws[1]]
         rows = {r[1]: dict(zip(head, r)) for r in ws.iter_rows(min_row=2, values_only=True)}
