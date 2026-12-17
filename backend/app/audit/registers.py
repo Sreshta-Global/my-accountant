@@ -162,7 +162,7 @@ def _kind(header: list[Any], title: str, name: str) -> str | None:
     for k, cols in KIND_COLS:
         if any(_key(c) in keys for c in cols):
             return k
-    text = f"{title} {name}".lower()
+    text = re.sub(r"[_\-]+", " ", f"{title} {name}".lower())  # "Customer_Payment Part 1.csv" names its module too
     for k, words in TITLE_WORDS:
         if any(w in text for w in words):
             return k
