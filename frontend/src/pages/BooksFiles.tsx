@@ -63,7 +63,7 @@ export function BooksSource({ value, onChange }: { value: string; onChange: (v: 
 }
 export const sourceOf = (value: string, list?: BooksListT) => value || (list?.zoho_linked ? 'zoho' : 'upload')
 
-export function BooksFilesHome() {
+export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') => void } = {}) {
   const { client, org, can } = useAuth()
   const qc = useQueryClient()
   const list = useBooksFiles()
@@ -156,6 +156,13 @@ export function BooksFilesHome() {
             <div className="space-y-1 text-xs">
               <div>Kept {msg.added.length} file{msg.added.length === 1 ? '' : 's'}{msg.added.length ? ': ' + msg.added.map((f) => `${f.label} ${span(f.date_from, f.date_to)} (${f.count})`).join(', ') : ''}.</div>
               {msg.skipped.map((s) => <div key={s.filename} className="text-danger">{s.filename}: {s.reason}</div>)}
+            </div>
+          )}
+          {onNext && (list.data?.files.length ?? 0) > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
+              <span>Next: run the audit on these files (Books from: Uploaded books files).</span>
+              <Button size="sm" onClick={() => onNext('checks')}>Run GST checks</Button>
+              <Button size="sm" variant="outline" onClick={() => onNext('returns')}>Returns vs books</Button>
             </div>
           )}
         </CardContent>

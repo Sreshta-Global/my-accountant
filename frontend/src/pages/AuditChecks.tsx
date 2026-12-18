@@ -100,7 +100,7 @@ function GstArea() {
             className={cn('cursor-pointer rounded px-3 py-1', sub === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
         ))}
       </div>
-      {sub === 'checks' ? <GstHome /> : sub === 'returns' ? <GstReturnsHome /> : <BooksFilesHome />}
+      {sub === 'checks' ? <GstHome /> : sub === 'returns' ? <GstReturnsHome /> : <BooksFilesHome onNext={(v) => { localSet('books-source', 'upload'); pick(v) }} />}
     </div>
   )
 }
@@ -116,7 +116,7 @@ function GstHome() {
   const [from, setFrom] = useState(`${fyNow()}-04`)
   const [to, setTo] = useState(new Date().toISOString().slice(0, 7))
   const [err, setErr] = useState('')
-  const [src, setSrc] = useState('')
+  const [src, setSrc] = useState(() => { try { const v = localStorage.getItem('books-source') ?? ''; localStorage.removeItem('books-source'); return v } catch { return '' } })
   const books = useBooksFiles()
   const reg = useGstin(org?.id)
   const runs = useQuery<RunT[]>({

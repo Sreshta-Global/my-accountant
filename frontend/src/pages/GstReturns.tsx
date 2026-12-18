@@ -89,7 +89,7 @@ export function GstReturnsHome() {
   const [ticks, setTicks] = useState<Set<number>>(new Set())
   const [rereadDry, setRereadDry] = useState<RereadRes | null>(null)
   const [gaps, setGaps] = useState<{ missing: string[]; warned: string[] } | null>(null)
-  const [src, setSrc] = useState('')
+  const [src, setSrc] = useState(() => { try { const v = localStorage.getItem('books-source') ?? ''; localStorage.removeItem('books-source'); return v } catch { return '' } })
   const books = useBooksFiles()
   const reg = useGstin(org?.id)
   const files = useQuery<FileT[]>({ queryKey: ['gst-returns', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/gst-returns`), enabled: !!org })
