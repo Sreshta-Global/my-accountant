@@ -97,6 +97,12 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
     mutationFn: (id: number) => api(`/api/books-files/${id}`, { method: 'DELETE' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['books-files', org?.id] }),
   })
+  const [again, setAgain] = useState<{ read: number; failed: { filename: string; reason: string }[] } | null>(null)
+  const readAgain = useMutation({
+    mutationFn: () => api<{ read: number; failed: { filename: string; reason: string }[] }>(`/api/orgs/${org!.id}/books-files/read-again`, { method: 'POST' }),
+    onSuccess: (r) => { setAgain(r); qc.invalidateQueries({ queryKey: ['books-files', org?.id] }) },
+    onError: (e: Error) => setErr(e.message),
+  })
   const send = (fs: File[]) => {
     const ok = fs.filter((f) => EXT.some((e) => f.name.toLowerCase().endsWith(e)) && !f.name.startsWith('.'))
     if (!ok.length) { setErr('No Excel (.xlsx) or CSV files in that selection. In Zoho, pick XLSX as the export format.'); return }
@@ -157,6 +163,15 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
             <div className="space-y-1 text-xs">
               <div>Kept {msg.added.length} file{msg.added.length === 1 ? '' : 's'}{msg.added.length ? ': ' + msg.added.map((f) => `${f.label} ${span(f.date_from, f.date_to)} (${f.count})`).join(', ') : ''}.</div>
               {msg.skipped.map((s) => <div key={s.filename} className="text-danger">{s.filename}: {s.reason}</div>)}
+            </div>
+          )}
+          {edit && files.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <Button size="sm" variant="outline" disabled={readAgain.isPending} onClick={() => { setAgain(null); readAgain.mutate() }}>
+                {readAgain.isPending ? 'Reading again…' : 'Read files again'}</Button>
+              <span>Reads the kept files again with the app's latest reading, without uploading them. Run the audit again afterwards.</span>
+              {again && <span className="text-foreground">Read {again.read} file{again.read === 1 ? '' : 's'} again.</span>}
+              {again?.failed.map((f) => <span key={f.filename} className="text-danger">{f.filename}: {f.reason}</span>)}
             </div>
           )}
           {onNext && (list.data?.files.length ?? 0) > 0 && (

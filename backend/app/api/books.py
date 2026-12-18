@@ -170,3 +170,31 @@ def delete_file(fid: int, ctx: Ctx = Depends(current_ctx)):
           before={"file": f.filename, "kind": f.kind, "from": f.date_from, "to": f.date_to})
     ctx.db.delete(f)
     return {"ok": True}
+
+
+@router.post("/orgs/{org_id}/books-files/read-again")
+def read_again(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    """Read every kept books file again from its stored upload (after a fix in reading), without uploading it again."""
+    o = _org(ctx, org_id, "prepare")
+    done, failed = 0, []
+    for f in ctx.db.scalars(select(BooksFile).where(BooksFile.org_id == o.id).order_by(BooksFile.id)).all():
+        u = ctx.db.get(Upload, f.upload_id) if f.upload_id else None
+        if not u:
+            failed.append({"filename": f.filename, "reason": "The uploaded file isn't kept: upload it again"})
+            continue
+        try:
+            r = _read(u.storage_key, u.filename)
+        except (reg.RegisterError, ProfileError, ValueError) as e:
+            failed.append({"filename": f.filename, "reason": str(e)})
+            continue
+        items = r.get("docs") if r["kind"] in reg.DOC_KINDS else r.get("payments")
+        f.kind = r["kind"]
+        f.data = {k: r.get(k) for k in ("docs", "payments", "columns", "gaps", "skipped", "lines", "period_from", "period_to")
+                  if r.get(k) is not None}
+        f.date_from = date.fromisoformat(r["date_from"]) if r.get("date_from") else None
+        f.date_to = date.fromisoformat(r["date_to"]) if r.get("date_to") else None
+        f.count, f.warnings = len(items or []), r.get("warnings") or []
+        done += 1
+    audit(ctx.db, ctx.user, "books_files.read_again", "org", o.id, client_id=o.client_id, org_id=o.id,
+          after={"read": done, "failed": len(failed)})
+    return {"read": done, "failed": failed}

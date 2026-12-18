@@ -222,6 +222,13 @@ def read_register(path: Path, name: str | None = None) -> dict:
     pf, pt = _period(title)
     out = {"kind": kind, "label": LABEL[kind], "filename": name, "period_from": pf, "period_to": pt, "columns": heading,
            "skipped": {}, "warnings": []}
+    # a row with more cells than the headings has had a field split (a quote or comma in a name): its columns are shifted
+    width = max((i for i, c in enumerate(header) if c not in (None, "")), default=-1) + 1
+    odd = [h + 2 + i for i, r in enumerate(rows[h + 1:]) if any(c not in (None, "") for c in r[width:])]
+    if odd:
+        out["warnings"].append(f"{len(odd)} row(s) have more cells than the headings (rows {', '.join(map(str, odd[:10]))}"
+                               f"{' …' if len(odd) > 10 else ''}): their figures may be in the wrong columns. Export the file as "
+                               "XLSX instead, or check those rows")
     if kind in PAY_KINDS:
         return _span({**out, **_payments(kind, rows[h + 1:], get, col)})
 
