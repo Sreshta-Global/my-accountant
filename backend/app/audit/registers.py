@@ -24,6 +24,9 @@ from app.bills.gstr2b import clean_gstin
 from app.bills.service import norm_no
 from app.ingest.parser import ProfileError, _clean_str, _hkey, parse_amount, parse_date, read_table
 
+# Raise when a fix changes how files are read: books files read by an older reader are read again at the start of a run.
+READER = 2  # 2: CSV fields with doubled quotes (14"") kept whole, 18-Dec-2026
+
 DOC_KINDS = ("invoice", "creditnote", "bill", "expense", "vendorcredit")
 PAY_KINDS = ("customerpayment", "vendorpayment")
 KINDS = DOC_KINDS + PAY_KINDS
@@ -465,12 +468,46 @@ def coverage_notes(files: list[dict], need: dict[str, tuple[date, date]]) -> lis
     return out
 
 
+def kept_data(r: dict) -> dict:
+    """What a books file keeps of read_register's answer."""
+    data = {k: r.get(k) for k in ("docs", "payments", "columns", "gaps", "skipped", "lines", "period_from", "period_to") if r.get(k) is not None}
+    data["reader"] = READER
+    return data
+
+
+def reread(db, f) -> str | None:
+    """Read a kept books file again from its stored upload, in place. Returns why it couldn't be, or None."""
+    from datetime import date as _d
+
+    from app.core.storage import storage
+    from app.ingest.parser import ProfileError
+    from app.models import Upload
+
+    u = db.get(Upload, f.upload_id) if f.upload_id else None
+    if not u:
+        return "The uploaded file isn't kept: upload it again"
+    try:
+        r = read_register(storage.path(u.storage_key), u.filename)
+    except (RegisterError, ProfileError, ValueError, OSError) as e:
+        return str(e) or "couldn't be read"
+    items = r.get("docs") if r["kind"] in DOC_KINDS else r.get("payments")
+    f.kind, f.data = r["kind"], kept_data(r)
+    f.date_from = _d.fromisoformat(r["date_from"]) if r.get("date_from") else None
+    f.date_to = _d.fromisoformat(r["date_to"]) if r.get("date_to") else None
+    f.count, f.warnings = len(items or []), r.get("warnings") or []
+    return None
+
+
 def stored(db, org_id: int) -> list[dict]:
-    """The org's books files as assemble() takes them, oldest first."""
+    """The org's books files as assemble() takes them, oldest first. Files read by an older reader are read again first."""
     from sqlalchemy import select
 
     from app.models import BooksFile
 
+    for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org_id)):
+        if int((f.data or {}).get("reader") or 1) < READER:
+            reread(db, f)
+    db.flush()
     return [{**(f.data or {}), "kind": f.kind, "filename": f.filename, "date_from": f.date_from.isoformat() if f.date_from else None,
              "date_to": f.date_to.isoformat() if f.date_to else None}
             for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org_id).order_by(BooksFile.id))]

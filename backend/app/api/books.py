@@ -41,7 +41,7 @@ def _read(key: str, name: str) -> dict:
 
 def _keep(ctx: Ctx, client_id: int, org: Org, u: Upload, r: dict) -> BooksFile:
     items = r.get("docs") if r["kind"] in reg.DOC_KINDS else r.get("payments")
-    data = {k: r.get(k) for k in ("docs", "payments", "columns", "gaps", "skipped", "lines", "period_from", "period_to") if r.get(k) is not None}
+    data = reg.kept_data(r)
     f = BooksFile(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, kind=r["kind"], filename=u.filename[:255], upload_id=u.id,
                   date_from=date.fromisoformat(r["date_from"]) if r.get("date_from") else None,
                   date_to=date.fromisoformat(r["date_to"]) if r.get("date_to") else None,
@@ -178,23 +178,11 @@ def read_again(org_id: int, ctx: Ctx = Depends(current_ctx)):
     o = _org(ctx, org_id, "prepare")
     done, failed = 0, []
     for f in ctx.db.scalars(select(BooksFile).where(BooksFile.org_id == o.id).order_by(BooksFile.id)).all():
-        u = ctx.db.get(Upload, f.upload_id) if f.upload_id else None
-        if not u:
-            failed.append({"filename": f.filename, "reason": "The uploaded file isn't kept: upload it again"})
-            continue
-        try:
-            r = _read(u.storage_key, u.filename)
-        except (reg.RegisterError, ProfileError, ValueError) as e:
-            failed.append({"filename": f.filename, "reason": str(e)})
-            continue
-        items = r.get("docs") if r["kind"] in reg.DOC_KINDS else r.get("payments")
-        f.kind = r["kind"]
-        f.data = {k: r.get(k) for k in ("docs", "payments", "columns", "gaps", "skipped", "lines", "period_from", "period_to")
-                  if r.get(k) is not None}
-        f.date_from = date.fromisoformat(r["date_from"]) if r.get("date_from") else None
-        f.date_to = date.fromisoformat(r["date_to"]) if r.get("date_to") else None
-        f.count, f.warnings = len(items or []), r.get("warnings") or []
-        done += 1
+        why = reg.reread(ctx.db, f)
+        if why:
+            failed.append({"filename": f.filename, "reason": why})
+        else:
+            done += 1
     audit(ctx.db, ctx.user, "books_files.read_again", "org", o.id, client_id=o.client_id, org_id=o.id,
           after={"read": done, "failed": len(failed)})
     return {"read": done, "failed": failed}

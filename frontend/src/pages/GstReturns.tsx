@@ -259,7 +259,7 @@ export function GstReturnsHome() {
               <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : `Reconcile FY ${fyLabel(fy)}${reg.several ? (reg.gstin === '*' ? ' · all GSTINs' : ` · ${reg.gstin}`) : ''}`}</Button>
             {(files.data?.length ?? 0) > 0 && can('compliance:prepare') && (
               <Button variant="outline" disabled={reread.isPending} onClick={() => reread.mutate(false)}
-                title="Read the uploaded files again with the latest reader, without uploading them again">{reread.isPending ? 'Reading…' : 'Read the files again'}</Button>)}
+                title="Read the uploaded files again with the latest reader, without uploading them again">{reread.isPending ? 'Reading…' : 'Read GST returns again'}</Button>)}
             <span className="text-xs text-muted-foreground">Reads the year's invoices, credit notes, bills, expenses and vendor credits
               {sourceOf(src, books.data) === 'upload' ? ' from the books files uploaded under Books files.' : ' from Zoho (read only).'}</span>
           </div>
@@ -308,7 +308,7 @@ export function GstReturnsHome() {
       )}
 
       {rereadDry && (
-        <Modal title="Read the files again?" onClose={() => setRereadDry(null)} actions={<>
+        <Modal title="Read the GST returns again?" onClose={() => setRereadDry(null)} actions={<>
           <Button variant="outline" onClick={() => setRereadDry(null)}>Cancel</Button>
           <Button disabled={reread.isPending} onClick={() => reread.mutate(true)}>{reread.isPending ? 'Updating…' : `Update ${rereadDry.changed.length} file${rereadDry.changed.length === 1 ? '' : 's'}`}</Button>
         </>}>

@@ -168,8 +168,8 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
           {edit && files.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Button size="sm" variant="outline" disabled={readAgain.isPending} onClick={() => { setAgain(null); readAgain.mutate() }}>
-                {readAgain.isPending ? 'Reading again…' : 'Read files again'}</Button>
-              <span>Reads the kept files again with the app's latest reading, without uploading them. Run the audit again afterwards.</span>
+                {readAgain.isPending ? 'Reading again…' : 'Read Zoho files again'}</Button>
+              <span>Reads the kept Zoho files again with the app's latest reading, without uploading them. Runs also do this by themselves after an update.</span>
               {again && <span className="text-foreground">Read {again.read} file{again.read === 1 ? '' : 's'} again.</span>}
               {again?.failed.map((f) => <span key={f.filename} className="text-danger">{f.filename}: {f.reason}</span>)}
             </div>

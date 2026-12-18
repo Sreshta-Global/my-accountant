@@ -154,9 +154,15 @@ def test_csv_item_with_inch_mark_and_read_again(tmp_path):
     with session_factory()() as db:  # as kept by an older, wrong reading
         set_tenant(db, None, True)
         bf = db.scalar(select(BooksFile).where(BooksFile.org_id == oid))
-        bf.data = {"docs": []}
+        assert bf.data["reader"] == reg.READER
+        bf.data = {"docs": []}  # no reader version: older than the current reader
         bf.count = 0
         db.commit()
+    with session_factory()() as db:  # a run reads it again by itself
+        set_tenant(db, None, True)
+        files = reg.stored(db, oid)
+        assert {d["number"]: d for d in files[0]["docs"]}["DSKA/0292"]["tax_total"] == 18293.64
+        db.rollback()
     r = t.post(f"/api/orgs/{oid}/books-files/read-again", headers=h)
     assert r.status_code == 200 and r.json() == {"read": 1, "failed": []}
     with session_factory()() as db:
