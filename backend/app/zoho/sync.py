@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import re
+
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -73,6 +75,14 @@ def sync_accounts(db: Session, org: Org, z: ZohoClient) -> dict:
     return {"accounts": len(seen), "added": added, "updated": updated, "deactivated": gone}
 
 
+def clean_pan(v) -> str | None:
+    """A PAN as Zoho holds it, if it is one: anything else typed into the field (longer text, a GSTIN) is left out."""
+    t = re.sub(r"[^A-Za-z0-9]", "", str(v or "")).upper()
+    if len(t) == 15 and re.fullmatch(r"\d{2}[A-Z]{5}\d{4}[A-Z]\w{3}", t):
+        t = t[2:12]  # a GSTIN typed as the PAN
+    return t if re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", t) else None
+
+
 def sync_bank_accounts(db: Session, org: Org, z: ZohoClient) -> dict:
     rows = z.get_all("/bankaccounts", "bankaccounts")
     deps = db.scalars(select(DepositAccount).where(DepositAccount.org_id == org.id)).all()
@@ -115,7 +125,7 @@ def sync_vendors(db: Session, org: Org, z: ZohoClient) -> dict:
             added += 1
         gstin = clean_gstin(r.get("gst_no"))
         v.name, v.external_contact_id, v.company_name = name, ext, r.get("company_name") or None
-        v.gstin, v.pan = gstin, (r.get("pan_no") or (gstin[2:12] if gstin else None))
+        v.gstin, v.pan = gstin, clean_pan(r.get("pan_no")) or (gstin[2:12] if gstin else None)
         v.gst_treatment, v.place = r.get("gst_treatment") or None, r.get("place_of_contact") or None
         v.is_active = (r.get("status") or "active") == "active"
         if "tds_tax_id" in r:
@@ -157,7 +167,7 @@ def sync_customers(db: Session, org: Org, z: ZohoClient) -> dict:
             added += 1
         gstin = clean_gstin(r.get("gst_no"))
         c.name, c.external_contact_id, c.company_name = name, ext, r.get("company_name") or None
-        c.gstin, c.pan = gstin, (r.get("pan_no") or (gstin[2:12] if gstin else None))
+        c.gstin, c.pan = gstin, clean_pan(r.get("pan_no")) or (gstin[2:12] if gstin else None)
         c.gst_treatment, c.place = r.get("gst_treatment") or None, r.get("place_of_contact") or None
         c.is_active = (r.get("status") or "active") == "active"
     gone = 0
@@ -199,9 +209,58 @@ def sync_tds(db: Session, org: Org, z: ZohoClient) -> dict:
     return {"tds": len(seen)}
 
 
+def _loc_gstin(r: dict) -> str | None:
+    """The GSTIN a Zoho location carries, under whichever name Zoho uses for it."""
+    from app.sales.eco_read import gstin_of
+
+    for k in ("gst_no", "gstin", "tax_reg_no", "tax_registration_no", "gst_number"):
+        g = gstin_of(r.get(k))
+        if g:
+            return g
+    for v in r.values():  # nested tax settings
+        if isinstance(v, dict):
+            g = _loc_gstin(v)
+            if g:
+                return g
+    return None
+
+
+def sync_locations(db: Session, org: Org, z: ZohoClient) -> dict:
+    """Zoho Locations (a company with a GST registration in more than one state keeps one per GSTIN). Read only.
+    An org without locations switched on answers with an error: that is not a failure of the sync."""
+    from app.zoho.client import ZohoError
+
+    try:
+        rows = z.get_all("/locations", "locations")
+    except ZohoError:
+        return {"locations": 0}
+    out = []
+    for r in rows:
+        if r.get("location_id") is None or str(r.get("status") or "active").lower() not in ("active", ""):
+            continue
+        g = _loc_gstin(r)
+        if g is None:
+            try:  # the list may leave the GSTIN out; the location's own record has it
+                g = _loc_gstin(z.get(f"/locations/{r['location_id']}").get("location") or {})
+            except ZohoError:
+                g = None
+        out.append({"location_id": str(r["location_id"]), "name": r.get("location_name") or r.get("name") or "",
+                    "is_primary": bool(r.get("is_primary")), "gstin": g, "type": r.get("type")})
+    org.locations = out
+    m = dict(org.gst_locations or {})
+    ids = {x["location_id"] for x in out}
+    m = {g: lid for g, lid in m.items() if lid in ids}  # a location removed in Zoho
+    for x in out:
+        if x["gstin"] and x["gstin"] not in m:
+            m[x["gstin"]] = x["location_id"]
+    org.gst_locations = m
+    db.flush()
+    return {"locations": len(out), "with_gstin": sum(1 for x in out if x["gstin"])}
+
+
 def sync_all(db: Session, org: Org, z: ZohoClient, conn) -> dict:
     out = {"accounts": sync_accounts(db, org, z), "bank_accounts": sync_bank_accounts(db, org, z), "vendors": sync_vendors(db, org, z),
-           "customers": sync_customers(db, org, z), "tds": sync_tds(db, org, z)}
+           "customers": sync_customers(db, org, z), "tds": sync_tds(db, org, z), "locations": sync_locations(db, org, z)}
     conn.last_sync = {"at": datetime.now(timezone.utc).isoformat(), **{k: {kk: vv for kk, vv in v.items() if kk != "list"} for k, v in out.items()}}
     return out
 

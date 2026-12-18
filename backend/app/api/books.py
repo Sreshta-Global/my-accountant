@@ -41,7 +41,7 @@ def _read(key: str, name: str) -> dict:
 
 def _keep(ctx: Ctx, client_id: int, org: Org, u: Upload, r: dict) -> BooksFile:
     items = r.get("docs") if r["kind"] in reg.DOC_KINDS else r.get("payments")
-    data = {k: r.get(k) for k in ("docs", "payments", "columns", "gaps", "skipped", "lines", "period_from", "period_to") if r.get(k) is not None}
+    data = reg.kept_data(r)
     f = BooksFile(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, kind=r["kind"], filename=u.filename[:255], upload_id=u.id,
                   date_from=date.fromisoformat(r["date_from"]) if r.get("date_from") else None,
                   date_to=date.fromisoformat(r["date_to"]) if r.get("date_to") else None,
@@ -170,3 +170,19 @@ def delete_file(fid: int, ctx: Ctx = Depends(current_ctx)):
           before={"file": f.filename, "kind": f.kind, "from": f.date_from, "to": f.date_to})
     ctx.db.delete(f)
     return {"ok": True}
+
+
+@router.post("/orgs/{org_id}/books-files/read-again")
+def read_again(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    """Read every kept books file again from its stored upload (after a fix in reading), without uploading it again."""
+    o = _org(ctx, org_id, "prepare")
+    done, failed = 0, []
+    for f in ctx.db.scalars(select(BooksFile).where(BooksFile.org_id == o.id).order_by(BooksFile.id)).all():
+        why = reg.reread(ctx.db, f)
+        if why:
+            failed.append({"filename": f.filename, "reason": why})
+        else:
+            done += 1
+    audit(ctx.db, ctx.user, "books_files.read_again", "org", o.id, client_id=o.client_id, org_id=o.id,
+          after={"read": done, "failed": len(failed)})
+    return {"read": done, "failed": failed}

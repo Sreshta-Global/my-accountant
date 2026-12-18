@@ -24,6 +24,9 @@ from app.bills.gstr2b import clean_gstin
 from app.bills.service import norm_no
 from app.ingest.parser import ProfileError, _clean_str, _hkey, parse_amount, parse_date, read_table
 
+# Raise when a fix changes how files are read: books files read by an older reader are read again at the start of a run.
+READER = 2  # 2: CSV fields with doubled quotes (14"") kept whole, 18-Dec-2026
+
 DOC_KINDS = ("invoice", "creditnote", "bill", "expense", "vendorcredit")
 PAY_KINDS = ("customerpayment", "vendorpayment")
 KINDS = DOC_KINDS + PAY_KINDS
@@ -68,6 +71,8 @@ F: dict[str, tuple[str, ...]] = {
     "doc_type": ("invoice type", "inv_type", "voucher type"),
     "pos": ("place of supply", "place_of_supply", "destination of supply", "destination_of_supply"),
     "created": ("created time", "created_time", "created on", "entered on"),
+    "location": ("location name", "branch name", "location_name", "branch_name"),
+    "location_id": ("location id", "branch id", "location_id", "branch_id"),
     "applied_to": ("applied invoice number", "associated invoice number", "associated bill number"),
     # the line
     "item": ("item name", "item_name", "item desc", "description", "expense description", "item", "product", "stock item"),
@@ -160,7 +165,7 @@ def _kind(header: list[Any], title: str, name: str) -> str | None:
     for k, cols in KIND_COLS:
         if any(_key(c) in keys for c in cols):
             return k
-    text = f"{title} {name}".lower()
+    text = re.sub(r"[_\-]+", " ", f"{title} {name}".lower())  # "Customer_Payment Part 1.csv" names its module too
     for k, words in TITLE_WORDS:
         if any(w in text for w in words):
             return k
@@ -220,6 +225,13 @@ def read_register(path: Path, name: str | None = None) -> dict:
     pf, pt = _period(title)
     out = {"kind": kind, "label": LABEL[kind], "filename": name, "period_from": pf, "period_to": pt, "columns": heading,
            "skipped": {}, "warnings": []}
+    # a row with more cells than the headings has had a field split (a quote or comma in a name): its columns are shifted
+    width = max((i for i, c in enumerate(header) if c not in (None, "")), default=-1) + 1
+    odd = [h + 2 + i for i, r in enumerate(rows[h + 1:]) if any(c not in (None, "") for c in r[width:])]
+    if odd:
+        out["warnings"].append(f"{len(odd)} row(s) have more cells than the headings (rows {', '.join(map(str, odd[:10]))}"
+                               f"{' …' if len(odd) > 10 else ''}): their figures may be in the wrong columns. Export the file as "
+                               "XLSX instead, or check those rows")
     if kind in PAY_KINDS:
         return _span({**out, **_payments(kind, rows[h + 1:], get, col)})
 
@@ -339,6 +351,7 @@ def _doc(kind: str, key: str, rows: list[list[Any]], get, col: dict, by_lines: b
         "balance": r2(_n(get(first, "balance")) * fx), "tax_total": r2(tax_total), "rcm": bool(lines) and all(ln["rcm"] for ln in lines),
         "lines": lines, "payments": [], "credits": [], "text": text, "created": created.isoformat() if created else None, "modified": "",
         "heads": heads if any(heads.values()) else None, "applied_to": _s(get(first, "applied_to")), "source": "upload",
+        "location_id": _s(get(first, "location_id")), "location_name": _s(get(first, "location")),
     }
 
 
@@ -455,12 +468,46 @@ def coverage_notes(files: list[dict], need: dict[str, tuple[date, date]]) -> lis
     return out
 
 
+def kept_data(r: dict) -> dict:
+    """What a books file keeps of read_register's answer."""
+    data = {k: r.get(k) for k in ("docs", "payments", "columns", "gaps", "skipped", "lines", "period_from", "period_to") if r.get(k) is not None}
+    data["reader"] = READER
+    return data
+
+
+def reread(db, f) -> str | None:
+    """Read a kept books file again from its stored upload, in place. Returns why it couldn't be, or None."""
+    from datetime import date as _d
+
+    from app.core.storage import storage
+    from app.ingest.parser import ProfileError
+    from app.models import Upload
+
+    u = db.get(Upload, f.upload_id) if f.upload_id else None
+    if not u:
+        return "The uploaded file isn't kept: upload it again"
+    try:
+        r = read_register(storage.path(u.storage_key), u.filename)
+    except (RegisterError, ProfileError, ValueError, OSError) as e:
+        return str(e) or "couldn't be read"
+    items = r.get("docs") if r["kind"] in DOC_KINDS else r.get("payments")
+    f.kind, f.data = r["kind"], kept_data(r)
+    f.date_from = _d.fromisoformat(r["date_from"]) if r.get("date_from") else None
+    f.date_to = _d.fromisoformat(r["date_to"]) if r.get("date_to") else None
+    f.count, f.warnings = len(items or []), r.get("warnings") or []
+    return None
+
+
 def stored(db, org_id: int) -> list[dict]:
-    """The org's books files as assemble() takes them, oldest first."""
+    """The org's books files as assemble() takes them, oldest first. Files read by an older reader are read again first."""
     from sqlalchemy import select
 
     from app.models import BooksFile
 
+    for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org_id)):
+        if int((f.data or {}).get("reader") or 1) < READER:
+            reread(db, f)
+    db.flush()
     return [{**(f.data or {}), "kind": f.kind, "filename": f.filename, "date_from": f.date_from.isoformat() if f.date_from else None,
              "date_to": f.date_to.isoformat() if f.date_to else None}
             for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org_id).order_by(BooksFile.id))]

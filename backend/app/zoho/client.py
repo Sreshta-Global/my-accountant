@@ -40,6 +40,11 @@ SCOPES = ",".join([
     "ZohoBooks.expenses.READ", "ZohoBooks.expenses.CREATE", "ZohoBooks.expenses.UPDATE",
     "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ",  # customer credit notes and vendor credits, for the GST reconciliation
     "ZohoBooks.reports.READ",  # the Trial Balance report, for the financial statements
+    "ZohoBooks.creditnotes.CREATE", "ZohoBooks.creditnotes.UPDATE",  # marketplace returns, and setting them against invoices
+    "ZohoBooks.accountants.CREATE",  # journals: TCS / TDS kept back from marketplace payouts
+    "ZohoBooks.invoices.UPDATE",  # items and descriptions on invoices still a draft
+    "ZohoBooks.debitnotes.CREATE",  # vendor credits: a marketplace refunding its own charges
+    "ZohoBooks.customerpayments.READ",  # a receipt's unused amount, to apply it to open invoices
 ])
 MAX_PAGES = 100
 
@@ -111,6 +116,7 @@ class ZohoClient:
             raise ZohoError("Stored Zoho domains are not Zoho's; connect again")
         self.conn, self.app, self.zoho_org_id = login, app, zoho_org_id
         self.calls = 0
+        self.org_id: int | None = None  # the app's org, when known: its calls count against the day's allowance
 
     # ---- tokens -------------------------------------------------------------------
     def token(self, force: bool = False) -> str:
@@ -142,9 +148,19 @@ class ZohoClient:
         refreshed = False
         for attempt in range(4):
             headers = {"Authorization": f"Zoho-oauthtoken {self.token()}"}
-            with http() as h:
-                r = h.request(method, url, params=p, json=json, files=files, headers=headers)
+            try:
+                with http() as h:
+                    r = h.request(method, url, params=p, json=json, files=files, headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError):
+                # A read that timed out is safe to repeat; a write is not (Zoho may have saved it), so only reads retry.
+                if method.upper() != "GET" or attempt >= 3:
+                    raise
+                time.sleep(5 * (attempt + 1))
+                continue
             self.calls += 1
+            if self.org_id:
+                from app.zoho import usage
+                usage.add(self.org_id)
             if r.status_code == 401 and not refreshed:
                 self.token(force=True)
                 refreshed = True

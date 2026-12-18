@@ -251,6 +251,9 @@ export function NewRecoPage() {
             <Button variant="outline" size="sm" onClick={() => download('/api/reco-templates/statement', 'Payment statement template.xlsx').catch((e) => setErr(e.message))}>
               <Download className="h-3.5 w-3.5" /> Statement template
             </Button>
+            <Button variant="outline" size="sm" title="Razorpay's Payments export: upload it as it comes" onClick={() => download('/api/reco-templates/razorpay', 'Razorpay payments template.xlsx').catch((e) => setErr(e.message))}>
+              <Download className="h-3.5 w-3.5" /> Razorpay payments
+            </Button>
           </div>
         </CardHeader>
         <CardContent className="space-y-3">

@@ -21,22 +21,23 @@ type Review = { fy: string; statuses: Record<string, string>; groups: Record<str
 const TONE: Record<string, Tone> = { claimed: 'high', claimed_next: 'info', carried_forward: 'medium', reversed: 'low', lapsed: 'low' }
 const tax = (a: Amt | null) => (a ? (a.igst ?? 0) + (a.cgst ?? 0) + (a.sgst ?? 0) + (a.cess ?? 0) : 0)
 
-export function ItcReview({ orgId, fy, onRerun }: { orgId: number; fy: string; onRerun?: () => void }) {
+export function ItcReview({ orgId, fy, gstin = '', onRerun }: { orgId: number; fy: string; gstin?: string; onRerun?: () => void }) {
   const { can } = useAuth()
   const qc = useQueryClient()
-  const key = ['itc-review', orgId, fy]
-  const q = useQuery<Review>({ queryKey: key, queryFn: () => api(`/api/orgs/${orgId}/itc-review?fy=${fy}`) })
+  const key = ['itc-review', orgId, fy, gstin]
+  const g = `&gstin=${encodeURIComponent(gstin)}`
+  const q = useQuery<Review>({ queryKey: key, queryFn: () => api(`/api/orgs/${orgId}/itc-review?fy=${fy}${g}`) })
   const [group, setGroup] = useState('all')
   const [pick, setPick] = useState<Set<number>>(new Set())
   const [bulk, setBulk] = useState({ status: '', note: '' })
   const [err, setErr] = useState('')
   const done = (r: Review) => { qc.setQueryData(key, r); setErr('') }
   const setLines = useMutation({
-    mutationFn: (b: { ids: number[]; status: string | null; note?: string | null }) => api<Review>(`/api/orgs/${orgId}/itc-review/lines`, { method: 'PUT', body: { fy, ...b } }),
+    mutationFn: (b: { ids: number[]; status: string | null; note?: string | null }) => api<Review>(`/api/orgs/${orgId}/itc-review/lines`, { method: 'PUT', body: { fy, gstin, ...b } }),
     onSuccess: (r) => { done(r); setPick(new Set()) }, onError: (e: Error) => setErr(e.message),
   })
-  const approve = useMutation({ mutationFn: () => api<Review>(`/api/orgs/${orgId}/itc-review/approve`, { body: { fy } }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
-  const unlock = useMutation({ mutationFn: () => api<Review>(`/api/orgs/${orgId}/itc-review/approve?fy=${fy}`, { method: 'DELETE' }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
+  const approve = useMutation({ mutationFn: () => api<Review>(`/api/orgs/${orgId}/itc-review/approve`, { body: { fy, gstin } }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
+  const unlock = useMutation({ mutationFn: () => api<Review>(`/api/orgs/${orgId}/itc-review/approve?fy=${fy}${g}`, { method: 'DELETE' }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
   const r = q.data
   const lines = useMemo(() => (r?.lines ?? []).filter((l) => group === 'all' || (group === 'open' ? !l.effective : group === 'gone' ? !l.seen : l.group === group && l.seen)), [r, group])
   if (q.error) return <p className="text-sm text-danger">{(q.error as Error).message}</p>
@@ -56,7 +57,7 @@ export function ItcReview({ orgId, fy, onRerun }: { orgId: number; fy: string; o
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <CardTitle>ITC review for FY {fy}</CardTitle>
             <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => download(`/api/orgs/${orgId}/itc-review/excel?fy=${fy}`, `ITC review FY ${fy}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Excel</Button>
+              <Button variant="outline" size="sm" onClick={() => download(`/api/orgs/${orgId}/itc-review/excel?fy=${fy}${g}`, `ITC review ${gstin ? gstin + ' ' : ''}FY ${fy}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Excel</Button>
               {!locked && can('compliance:approve') && <Button size="sm" disabled={approve.isPending || open > 0 || !live.length} title={open ? `${open} lines still need a status` : ''} onClick={() => approve.mutate()}><CheckCircle2 className="h-4 w-4" /> Approve FY {fy}</Button>}
               {locked && r.can_unlock && <Button variant="outline" size="sm" disabled={unlock.isPending} onClick={() => unlock.mutate()}><Unlock className="h-4 w-4" /> Unlock</Button>}
             </div>

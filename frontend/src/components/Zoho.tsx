@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
-import type { ZohoAppT, ZohoItemT, ZohoLoginT, ZohoOrgT, ZohoOverviewT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
+import type { ZohoAppT, ZohoCallsT, ZohoItemT, ZohoLoginT, ZohoOrgT, ZohoOverviewT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
 import { fmtDateTime, money } from '@/lib/utils'
 
 const DC_LABEL: Record<string, string> = {
@@ -207,6 +207,7 @@ function ZohoOrgRow({ z, ov, onOv, onMsg }: { z: ZohoOrgT; ov: ZohoOverviewT; on
         </p>
       )}
       {!sync && last?.at && <p className="text-xs text-muted-foreground">Last synced {fmtDateTime(last.at)}: {last.accounts?.accounts} accounts, {last.bank_accounts?.bank_accounts} bank accounts, {last.vendors?.vendors} vendors.</p>}
+      {z.linked && <ZohoCalls orgId={z.linked.org_id} calls={z.linked.zoho_calls} onOv={onOv} onMsg={onMsg} />}
       {z.linked && <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setShowLog(!showLog)}>{showLog ? 'Hide' : 'Show'} what was sent to Zoho</button>}
       {showLog && z.linked && <PostLog orgId={z.linked.org_id} />}
     </div>
@@ -305,7 +306,7 @@ export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPo
               <span><Badge tone="info">{ACTION_LABEL[i.action] ?? ACTION_LABEL[i.action.split(':')[0]] ?? i.action}</Badge></span>
               <span className="truncate">{i.label}{i.attach && <span className="ml-1 text-xs text-muted-foreground">+ file</span>}</span>
               <span className="text-right tabular-nums">{money(i.amount)}</span>
-              <span className="text-xs">{i.posted ? <Badge tone={i.posted.status === 'posted' ? 'high' : 'medium'}>{i.posted.status === 'posted' ? `In Zoho${i.posted.zoho_id ? ` · ${i.posted.zoho_id}` : ''}` : 'No answer from Zoho: check Admin › Zoho'}</Badge>
+              <span className="text-xs">{i.posted ? <Badge tone={['posted', 'in_zoho'].includes(i.posted.status) ? 'high' : 'medium'}>{i.posted.status === 'in_zoho' ? 'Already in Zoho' : i.posted.status === 'posted' ? `In Zoho${i.posted.zoho_id ? ` · ${i.posted.zoho_id}` : ''}` : 'No answer from Zoho: check Admin › Zoho'}</Badge>
                 : i.problem ? <span className="text-danger">{i.problem}</span>
                 : i.last_error ? <span className="text-danger">Zoho refused it last time: {i.last_error}</span> : <span className="text-muted-foreground">Ready</span>}</span>
               <span>{reopen && !i.posted && (i.problem || i.last_error) && (
@@ -330,6 +331,38 @@ export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPo
           </div>
         )
       ) : <p className="text-right text-xs text-muted-foreground">You need the post permission to send entries to Zoho.</p>}
+    </div>
+  )
+}
+
+/** The API calls a day on the company's Zoho plan: a reading run (GST audit, Returns vs books) uses up to 90% of it. */
+function ZohoCalls({ orgId, calls, onOv, onMsg }: { orgId: number; calls?: ZohoCallsT; onOv: (o: ZohoOverviewT) => void; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const [v, setV] = useState(calls?.limit ? String(calls.limit) : '')
+  const [edit, setEdit] = useState(false)
+  const save = useMutation({
+    mutationFn: () => api(`/api/admin/zoho/orgs/${orgId}/calls`, { method: 'PUT', body: { limit: v.trim() ? Number(v.replace(/[, ]/g, '')) : null } }),
+    onSuccess: async () => { setEdit(false); onMsg(''); const o = await api<ZohoOverviewT>('/api/admin/zoho'); onOv(o); qc.invalidateQueries({ queryKey: ['zoho-overview'] }) },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  if (!calls) return null
+  const n = (x: number) => x.toLocaleString('en-IN')
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      {edit ? (
+        <>
+          <span>Zoho API calls a day on this company's plan</span>
+          <Input className="h-7 w-28 text-xs" inputMode="numeric" value={v} onChange={(e) => setV(e.target.value)} placeholder="e.g. 20000" aria-label="Zoho API calls a day" />
+          <Button size="sm" disabled={save.isPending} onClick={() => save.mutate()}>Save</Button>
+          <Button size="sm" variant="ghost" onClick={() => setEdit(false)}>Cancel</Button>
+          <span>Leave empty to stop each run at {n(calls.default_run)} calls. A run keeps {Math.round(calls.reserve * 100)}% of the day back for Zoho's screens, posting and other apps.</span>
+        </>
+      ) : (
+        <>
+          <span>Zoho API calls: {calls.limit ? `${n(calls.limit)} a day on the plan · ${n(calls.used_today)} used by the app today · a run can read up to ${n(calls.run_budget)} more now` : `allowance not set, so each GST audit run stops at ${n(calls.default_run)} calls · ${n(calls.used_today)} used by the app today`}</span>
+          <button className="cursor-pointer text-primary hover:underline" onClick={() => { setV(calls.limit ? String(calls.limit) : ''); setEdit(true) }}>{calls.limit ? 'Change' : 'Set the daily allowance'}</button>
+        </>
+      )}
     </div>
   )
 }

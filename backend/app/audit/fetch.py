@@ -13,6 +13,7 @@ import time
 from collections import deque
 from datetime import date, datetime, timedelta, timezone
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -21,7 +22,7 @@ from app.models import ZohoDoc
 from app.zoho.client import ZohoClient, ZohoError
 
 log = logging.getLogger(__name__)
-MAX_CALLS = 1500  # per run; Zoho's smallest paid plans allow 2,000 calls a day
+MAX_CALLS = 1500  # per run when the company's Zoho allowance isn't set (app/zoho/usage.py)
 PER_MINUTE = 80  # Zoho allows 100 a minute per org
 SKIP_STATUS = {"void", "draft"}
 LIST = {"bill": ("/bills", "bills", "bill_id"), "invoice": ("/invoices", "invoices", "invoice_id"),
@@ -119,6 +120,9 @@ def normalise(kind: str, d: dict) -> dict:
         "text": " ".join(str(d.get(k) or "") for k in ("notes", "terms", "reference_number")) + " " + _custom_text(d),
         "created": day(d.get("created_time")), "modified": str(d.get("last_modified_time") or ""),
         "heads": _heads(d.get("taxes"), fx),
+        # the Zoho Location (one per GSTIN of a company registered in several states); "" when locations are off
+        "location_id": str(d.get("location_id") or d.get("branch_id") or ""),
+        "location_name": d.get("location_name") or d.get("branch_name") or "",
     }
 
 
@@ -138,7 +142,10 @@ def _heads(taxes, fx: float) -> dict | None:
 # ---- reading from Zoho ----------------------------------------------------------------------
 class Reader:
     def __init__(self, db: Session, org, z: ZohoClient, budget: int | None = None, progress=None):
-        self.db, self.org, self.z, self.budget = db, org, z, budget or MAX_CALLS
+        from app.zoho import usage
+        self.db, self.org, self.z = db, org, z
+        self.limited = budget is None and bool(usage.limit_of(org))
+        self.budget = budget or (usage.run_budget(org) if self.limited else MAX_CALLS)
         self.progress = progress or (lambda *_: None)
         self.recent: deque = deque()
         self.read = self.cached = self.pending = 0
@@ -155,7 +162,11 @@ class Reader:
 
     def _call(self, fn, *a, **kw):
         if self.z.calls >= self.budget:
-            raise OutOfCalls(f"stopped after {self.z.calls} Zoho calls, this run's limit")
+            if self.limited:
+                raise OutOfCalls(f"stopped after {self.z.calls} Zoho calls: today's Zoho allowance for this company is used up "
+                                 f"(keeping 10% back); run again tomorrow")
+            raise OutOfCalls(f"stopped after {self.z.calls} Zoho calls, this run's limit. Set this company's Zoho calls a day "
+                             f"in Admin › Zoho Books to read more in one run")
         self._pace()
         try:
             return fn(*a, **kw)
@@ -163,15 +174,30 @@ class Reader:
             if e.status == 429:  # Zoho's daily or per-minute limit
                 raise OutOfCalls(f"Zoho's API limit was reached ({e})") from None
             raise
+        except httpx.HTTPError as e:  # Zoho didn't answer even after retries: stop here, the next run carries on
+            raise OutOfCalls(f"Zoho stopped answering ({type(e).__name__}: {e}); what was read is kept, press Run again to carry on") from None
 
     def contacts(self, kind: str) -> dict[str, dict]:
-        rows = self._call(self.z.get_all, "/contacts", "contacts", contact_type=kind)
+        try:
+            rows = self._call(self.z.get_all, "/contacts", "contacts", contact_type=kind)
+        except OutOfCalls as e:  # out of calls: the run carries on with what it has and ends as partial
+            self.stopped = self.stopped or str(e)
+            self.pending += 1
+            return {}
         return {str(r.get("contact_id")): {"treatment": str(r.get("gst_treatment") or "").lower(), "currency": (r.get("currency_code") or "").upper(),
                                            "gstin": r.get("gst_no") or "", "name": r.get("contact_name") or ""} for r in rows}
 
     def listing(self, kind: str, start: date, end: date) -> list[dict]:
         path, key, _ = LIST[kind]
-        rows = self._call(self.z.get_all, path, key, date_start=start.isoformat(), date_end=end.isoformat())
+        if self.stopped:
+            self.pending += 1
+            return []
+        try:
+            rows = self._call(self.z.get_all, path, key, date_start=start.isoformat(), date_end=end.isoformat())
+        except OutOfCalls as e:  # out of calls before this kind was even listed: partial, the next run lists it
+            self.stopped = str(e)
+            self.pending += 1
+            return []
         return [r for r in rows if str(r.get("status") or "").lower() not in SKIP_STATUS]
 
     def doc(self, kind: str, row: dict) -> dict | None:
@@ -179,7 +205,11 @@ class Reader:
         zid = str(row.get(LIST[kind][2]) or "")
         have = self.cache.get((kind, zid))
         mod = str(row.get("last_modified_time") or "")
-        if have and (have.modified == mod if mod else num(have.data.get("balance")) == num(row.get("balance")) * (num(row.get("exchange_rate")) or 1)):
+        if have and self.org.locations and "location_id" not in (have.data or {}):
+            have_ok = False  # read before locations were kept: read again once to learn its location
+        else:
+            have_ok = True
+        if have and have_ok and (have.modified == mod if mod else num(have.data.get("balance")) == num(row.get("balance")) * (num(row.get("exchange_rate")) or 1)):
             self.cached += 1
             return have.data
         if self.stopped:
@@ -216,10 +246,19 @@ class Reader:
         for i, r in enumerate(rows):
             if i % 25 == 0:
                 self.progress(lo + (hi - lo) * i // max(1, len(rows)), f"Reading {label} from Zoho ({i} of {len(rows)})")
+                self.keep_count()
             n = self.doc(kind, r)
             if n:
                 out.append(n)
+        self.keep_count()
         return out
+
+    def keep_count(self) -> None:
+        from app.zoho import usage
+        try:
+            usage.save(self.org)
+        except Exception:  # noqa: BLE001 - counting never stops a run
+            log.exception("could not keep the Zoho call count")
 
 
 def _d(s: str | None) -> date | None:

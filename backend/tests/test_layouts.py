@@ -130,3 +130,37 @@ def test_map_a_clients_own_layout_once_and_reuse_it(c, admin, horizon):
     assert c.delete(f"/api/profiles/{billing_pid}", headers=admin).status_code == 200
     builtin = next(x["id"] for x in c.get("/api/profiles", headers=admin).json() if x["key"] == "payment_statement")
     assert c.delete(f"/api/profiles/{builtin}", headers=admin).status_code == 400
+
+
+RAZORPAY = """id,amount,currency,status,order_id,invoice_id,international,method,amount_refunded,amount_transferred,refund_status,captured,description,card_id,card,bank,wallet,vpa,email,contact,notes,fee,tax,error_code,error_description,created_at,card_type,card_network,shopify_order_id
+pay_T1,650,INR,captured,order_A,,0,upi,0,0,,1,,,,,,a@okx,buyer1@example.com,9.1E+11,"{""x"":1}",15.34,2.34,,,01-04-2026,,,sessA
+pay_T2,650,INR,failed,order_B,,0,upi,0,0,,0,,,,,,,buyer2@example.com,9.1E+11,{},0,0,BAD_REQUEST_ERROR,timed out,01-04-2026,,,sessB
+pay_T3,1200.5,INR,refunded,order_C,,0,card,1200.5,0,full,1,,,,,,,buyer3@example.com,9.1E+11,{},28.3,4.32,,,02-04-2026,debit,Visa,
+pay_T4,300,INR,captured,order_D,,0,wallet,0,0,,1,QRv2 Payment,,,,,,,9.1E+11,{},7,1.07,,,03-04-2026,,,
+"""
+
+
+def test_razorpay_payments_export_reads_with_no_setup(c, admin, horizon):
+    cid = horizon["id"]
+    d = c.post(f"/api/clients/{cid}/uploads/{_upload(c, admin, cid, 'payments.csv', RAZORPAY.encode())}/detect", headers=admin).json()
+    assert d["role"] == "statement" and d["fits"][0]["name"].startswith("Razorpay payments")
+    assert d["fits"][0]["rows"] == 3 and Decimal(d["fits"][0]["total"]) == Decimal("2150.5")  # the failed payment is left out
+    from app.ingest.builtins import PROFILES
+    from app.ingest.parser import _parse_rows
+    import csv
+    rows = _parse_rows(list(csv.reader(io.StringIO(RAZORPAY))), next(p for p in PROFILES if p["key"] == "razorpay_payments")["config"])
+    assert [(r.reference, r.date, r.payment_ref) for r in rows][0] == ("pay_T1", date(2026, 4, 1), "sessA")
+    assert rows[0].counterparty == "buyer1@example.com" and rows[2].payment_ref is None and rows[2].description == "wallet"
+    assert c.get("/api/reco-templates/razorpay", headers=admin).status_code == 200
+
+
+def test_razorpay_settlements_report_is_a_bank_credit_list():
+    import csv
+    from app.ingest.builtins import PROFILES
+    from app.ingest.parser import _parse_rows
+
+    text = ("id,amount,status,fees,tax,utr,created_at,additional_utr\n"
+            "setl_A1,6123.4,processed,0,0,AXISCN0000000001,02/04/2026 10:15:01,UTIBN00000000000000001\n"
+            "setl_A2,99,failed,0,0,AXISCN0000000002,03/04/2026 10:15:01,\n")
+    rows = _parse_rows(list(csv.reader(io.StringIO(text))), next(p for p in PROFILES if p["key"] == "razorpay_settlements")["config"])
+    assert [(r.date, r.amount, r.reference, r.description) for r in rows] == [(date(2026, 4, 2), Decimal("6123.40"), "AXISCN0000000001", "setl_A1")]

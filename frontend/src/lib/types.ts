@@ -140,7 +140,8 @@ export type BillReviewT = {
 export type ZohoConnT = {
   status: 'not_linked' | 'connected' | 'signin_needed'; zoho_org_id?: string; zoho_org_name?: string | null; last_sync?: any; last_error?: string | null; login_label?: string | null
 }
-export type ZohoAppOrgT = { org_id: number; org_name: string; client_id: number; client_name: string | null; zoho_org_id?: string | null }
+export type ZohoAppOrgT = { org_id: number; org_name: string; client_id: number; client_name: string | null; zoho_org_id?: string | null; zoho_calls?: ZohoCallsT }
+export type ZohoCallsT = { limit: number | null; used_today: number; reserve: number; run_budget: number; default_run: number }
 export type ZohoOrgT = {
   organization_id: string; name: string; gst_no: string | null; is_default: boolean; missing?: boolean; login_id: number | null
   linked: (ZohoAppOrgT & { last_sync: any }) | null; suggested_org_id?: number | null
@@ -162,7 +163,8 @@ export type ZohoResultT = ZohoItemT & { result: 'posted' | 'failed' | 'unknown' 
 // ---- Sales ----
 export type CustomerT = { id: number; name: string; company_name: string | null; gstin: string | null; gst_treatment: string | null; is_active: boolean }
 export type SalesBatchT = {
-  id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr1'
+  id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr1' | 'eco'
+  locked?: { by: string; at: string } | null
   stats: Record<string, any>; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
 }
 export type SalesInvoiceT = {
@@ -172,7 +174,8 @@ export type SalesInvoiceT = {
   place_of_supply: string | null; inter_state: boolean
   lines: BillLineT[]; cess: string; adjustment: string; total: string | null; computed: { taxable: string; tax: string }
   notes: string | null; suggestion: { customer?: BillSuggestT; account?: BillSuggestT }; duplicate_of: number | null; duplicate_ok: boolean
-  status: 'draft' | 'approved' | 'skipped' | 'posted'; source: 'upload' | 'gstr1'; has_file: boolean; problems: string[]
+  status: 'draft' | 'approved' | 'skipped' | 'posted'; source: 'upload' | 'gstr1' | 'eco'; has_file: boolean; problems: string[]
+  doc_type?: 'invoice' | 'credit_note' | 'debit_note'; ref_invoice_no?: string | null; order_id?: string | null; marketplace?: string | null
 }
 export type SalesReviewT = {
   batch: SalesBatchT; invoices: SalesInvoiceT[]; customers: CustomerT[]; accounts: (LedgerT & { income: boolean })[]

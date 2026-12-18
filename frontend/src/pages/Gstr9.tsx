@@ -17,16 +17,17 @@ type Out = { fy: string; approvals: Record<string, { by: string; at: string }>; 
 const COLS = ['taxable', 'cgst', 'sgst', 'igst', 'cess'] as const
 const LABEL: Record<string, string> = { taxable: 'Value', cgst: 'Central tax', sgst: 'State/UT tax', igst: 'Integrated tax', cess: 'Cess' }
 
-export function Gstr9({ orgId, fy, onReview }: { orgId: number; fy: string; onReview: () => void }) {
+export function Gstr9({ orgId, fy, gstin = '', onReview }: { orgId: number; fy: string; gstin?: string; onReview: () => void }) {
   const { can } = useAuth()
   const qc = useQueryClient()
-  const key = ['gstr9', orgId, fy]
-  const q = useQuery<Out>({ queryKey: key, queryFn: () => api(`/api/orgs/${orgId}/gstr9?fy=${fy}`) })
+  const key = ['gstr9', orgId, fy, gstin]
+  const g = `&gstin=${encodeURIComponent(gstin)}`
+  const q = useQuery<Out>({ queryKey: key, queryFn: () => api(`/api/orgs/${orgId}/gstr9?fy=${fy}${g}`) })
   const [form, setForm] = useState<'gstr9' | 'gstr9c'>('gstr9')
   const [err, setErr] = useState('')
   const done = (o: Out) => { qc.setQueryData(key, o); setErr('') }
-  const approve = useMutation({ mutationFn: () => api<Out>(`/api/orgs/${orgId}/gstr1-approval`, { body: { fy } }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
-  const unlock = useMutation({ mutationFn: () => api<Out>(`/api/orgs/${orgId}/gstr1-approval?fy=${fy}`, { method: 'DELETE' }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
+  const approve = useMutation({ mutationFn: () => api<Out>(`/api/orgs/${orgId}/gstr1-approval`, { body: { fy, gstin } }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
+  const unlock = useMutation({ mutationFn: () => api<Out>(`/api/orgs/${orgId}/gstr1-approval?fy=${fy}${g}`, { method: 'DELETE' }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
   const o = q.data
   if (q.error) return <p className="text-sm text-danger">{(q.error as Error).message}</p>
   if (!o) return <p className="text-sm text-muted-foreground">Loading…</p>
@@ -40,7 +41,7 @@ export function Gstr9({ orgId, fy, onReview }: { orgId: number; fy: string; onRe
         <CardHeader className="flex-col items-start gap-1">
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <CardTitle>GSTR-9 and GSTR-9C for FY {fy}</CardTitle>
-            {o.gstr9 && <Button size="sm" onClick={() => download(`/api/orgs/${orgId}/gstr9/excel?fy=${fy}`, `GSTR-9 and 9C FY ${fy}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Download Excel</Button>}
+            {o.gstr9 && <Button size="sm" onClick={() => download(`/api/orgs/${orgId}/gstr9/excel?fy=${fy}${g}`, `GSTR-9 and 9C ${gstin ? gstin + ' ' : ''}FY ${fy}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Download Excel</Button>}
           </div>
           <p className="text-xs font-normal text-muted-foreground">Prepared once GSTR-1 vs books and the ITC review are both approved. Figures are worked out from the uploaded returns, this reconciliation and the ITC review; any figure can be changed, and figures the app can't know are typed in, each with a reason.</p>
         </CardHeader>
@@ -56,20 +57,20 @@ export function Gstr9({ orgId, fy, onReview }: { orgId: number; fy: string; onRe
       {o.gstr9 && o.gstr9c && (
         <>
           <Tabs value={form} onChange={setForm} items={[{ value: 'gstr9', label: 'GSTR-9' }, { value: 'gstr9c', label: 'GSTR-9C' }]} />
-          <Form orgId={orgId} fy={fy} form={form} rows={form === 'gstr9' ? o.gstr9 : o.gstr9c} onDone={done} />
+          <Form orgId={orgId} fy={fy} gstin={gstin} form={form} rows={form === 'gstr9' ? o.gstr9 : o.gstr9c} onDone={done} />
         </>
       )}
     </div>
   )
 }
 
-function Form({ orgId, fy, form, rows, onDone }: { orgId: number; fy: string; form: 'gstr9' | 'gstr9c'; rows: Row[]; onDone: (o: Out) => void }) {
+function Form({ orgId, fy, gstin, form, rows, onDone }: { orgId: number; fy: string; gstin: string; form: 'gstr9' | 'gstr9c'; rows: Row[]; onDone: (o: Out) => void }) {
   const { can } = useAuth()
   const [edit, setEdit] = useState<string | null>(null)
   const [vals, setVals] = useState<Record<string, string>>({})
   const [err, setErr] = useState('')
   const save = useMutation({
-    mutationFn: (lines: Record<string, any>) => api<Out>(`/api/orgs/${orgId}/gstr9`, { method: 'PUT', body: { fy, form, lines } }),
+    mutationFn: (lines: Record<string, any>) => api<Out>(`/api/orgs/${orgId}/gstr9`, { method: 'PUT', body: { fy, gstin, form, lines } }),
     onSuccess: (o) => { onDone(o); setEdit(null); setErr('') }, onError: (e: Error) => setErr(e.message),
   })
   const open = (r: Row) => { setEdit(r.code); setErr(''); setVals({ ...Object.fromEntries(COLS.map((k) => [k, String(r.value[k])])), note: r.note }) }

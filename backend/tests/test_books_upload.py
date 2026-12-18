@@ -105,3 +105,75 @@ def test_zoho_api_documents_unchanged():
     """Documents read from Zoho carry no gaps, so the checks treat them as before."""
     d = {"payments": [{"date": "2025-01-01", "amount": 5}], "credits": [], "total": 10, "balance": 0, "date": "2025-01-01"}
     assert gst._paid(d) == (d["payments"], [])
+
+
+def test_csv_item_with_inch_mark_and_read_again(tmp_path):
+    """A Zoho CSV with an item name like 14"" plus a comma, first seen after 4 KB, keeps its columns;
+    the Read files again endpoint re-reads kept files from their stored upload."""
+    import csv
+    import io
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+
+    from app.core.db import session_factory, set_tenant
+    from app.main import app
+    from app.models import BooksFile, Client, Org, Upload, User
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(BILL_HEAD)
+    for i in range(40):
+        w.writerow(_bill("2025-07-01", str(i), "Vendor", f"B{i}", 1180, 0, f"Plain item {i}", "Inventory", 180, 1000))
+    w.writerow(_bill("2025-07-10", "X", "Deccan", "DSKA/0292", 119925, 0, 'Evans 14" Snare Wire, 30 Strands', "Inventory",
+                     18293.64, 101631.36))
+    text = buf.getvalue()
+    assert text.index('14""') > 4096
+    got = reg.read_register((tmp_path / "Bill.csv").write_text(text) and tmp_path / "Bill.csv")
+    by = {d["number"]: d for d in got["docs"]}
+    assert by["DSKA/0292"]["tax_total"] == 18293.64 and not got["warnings"]
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+        f = db.get(User, uid).firm_id
+        c = Client(firm_id=f, name="Inch Mark Traders")
+        db.add(c)
+        db.flush()
+        o = Org(firm_id=f, client_id=c.id, name="Inch Mark Traders (Zoho Books)")
+        db.add(o)
+        db.commit()
+        oid, cid = o.id, c.id
+    t = TestClient(app)
+    h = {"Authorization": f"Bearer {t.post('/api/auth/login', json={'email': 'admin@sreshta.local', 'password': 'ChangeMe-2026!'}).json()['token']}"}
+    chk = t.post(f"/api/clients/{cid}/books-files/check", data={"org_id": str(oid)}, files=[("files", ("Bill.csv", text.encode(), "text/csv"))],
+                 headers=h)
+    assert chk.status_code == 200, chk.text
+    up = chk.json()["items"][0]["upload_id"]
+    assert t.post(f"/api/clients/{cid}/books-files/confirm", json={"org_id": oid, "upload_ids": [up]}, headers=h).status_code == 200
+    with session_factory()() as db:  # as kept by an older, wrong reading
+        set_tenant(db, None, True)
+        bf = db.scalar(select(BooksFile).where(BooksFile.org_id == oid))
+        assert bf.data["reader"] == reg.READER
+        bf.data = {"docs": []}  # no reader version: older than the current reader
+        bf.count = 0
+        db.commit()
+    with session_factory()() as db:  # a run reads it again by itself
+        set_tenant(db, None, True)
+        files = reg.stored(db, oid)
+        assert {d["number"]: d for d in files[0]["docs"]}["DSKA/0292"]["tax_total"] == 18293.64
+        db.rollback()
+    r = t.post(f"/api/orgs/{oid}/books-files/read-again", headers=h)
+    assert r.status_code == 200 and r.json() == {"read": 1, "failed": []}
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        bf = db.scalar(select(BooksFile).where(BooksFile.org_id == oid))
+        assert bf.count == 41
+        assert {d["number"]: d for d in bf.data["docs"]}["DSKA/0292"]["tax_total"] == 18293.64
+        db.delete(bf)
+        db.flush()
+        for u in db.scalars(select(Upload).where(Upload.client_id == cid)):
+            db.delete(u)
+        db.delete(db.get(Org, oid))
+        db.delete(db.get(Client, cid))
+        db.commit()

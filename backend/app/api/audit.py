@@ -66,6 +66,7 @@ class RunIn(BaseModel):
     period_from: date
     period_to: date
     source: str | None = None  # zoho | upload; left out: Zoho when the org is linked to it, else the uploaded books files
+    gstin: str = ""  # the registration; "" = the main GSTIN, "*" = all of them
 
 
 def _source(ctx: Ctx, org: Org, asked: str | None) -> str:
@@ -105,6 +106,7 @@ def start_run(client_id: int, body: RunIn, ctx: Ctx = Depends(current_ctx)):
     if (body.period_to - body.period_from).days > 400:
         raise HTTPException(400, "Pick a period of one financial year or less")
     src = _source(ctx, org, body.source)
+    g, _ = _reg(ctx, org, body.gstin, allow_all=True)
     busy = ctx.db.scalar(select(AuditRun).where(AuditRun.org_id == org.id, AuditRun.status == "running"))
     if busy:
         raise HTTPException(409, "A check is already running for this org; wait for it to finish")
@@ -114,11 +116,11 @@ def start_run(client_id: int, body: RunIn, ctx: Ctx = Depends(current_ctx)):
     ctx.db.add(job)
     ctx.db.flush()
     r = AuditRun(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, area=body.area, period_from=body.period_from,
-                 period_to=body.period_to, as_of=as_of, status="running", job_id=job.id, created_by=ctx.user.id, stats={"source": src})
+                 period_to=body.period_to, as_of=as_of, status="running", job_id=job.id, created_by=ctx.user.id, stats={"source": src, "gstin": g})
     ctx.db.add(r)
     ctx.db.flush()
     audit(ctx.db, ctx.user, "audit.run", "audit_run", r.id, client_id=client_id, org_id=org.id,
-          after={"area": body.area, "from": body.period_from, "to": body.period_to, "as_of": as_of, "source": src})
+          after={"area": body.area, "from": body.period_from, "to": body.period_to, "as_of": as_of, "source": src, "gstin": g})
     ctx.db.commit()
     set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
     enqueue(job.id, ctx.user.firm_id)
@@ -347,18 +349,36 @@ def _rlabel(kind: str, period: str | None) -> str:
     return f"{KIND_LABEL.get(kind, kind)} {label(period) if period else '(month not known)'}"
 
 
-def _read_stored(client, key: str, name: str) -> tuple[dict, list[str]]:
+def _read_stored(client, key: str, name: str, gstins: list[str] | None = None) -> tuple[dict, list[str]]:
+    """gstins: the company's registrations (app.audit.regs); a return of any of them is its own."""
     from app.audit.returns import read_return
     from app.core.storage import storage
 
     r = read_return(storage.path(key), name)
     warn = list(r["warnings"])
-    if client and client.gstin and r["gstin"] and r["gstin"] != client.gstin:
-        warn.append(f"GSTIN {r['gstin']} is not {client.name}'s ({client.gstin})")
+    own = gstins or ([client.gstin] if client and client.gstin else [])
+    if client and client.gstin and r["gstin"] and r["gstin"] not in own:
+        warn.append(f"GSTIN {r['gstin']} is not {client.name}'s ({', '.join(own)}). If it is another registration of the company, add it "
+                    "in Sales › Marketplaces › GST registrations (or run Sync from Zoho for a Zoho Location)")
     elif client and not client.gstin and r["gstin"]:
         warn.append(f"{client.name} has no GSTIN entered, so the app can't check this return is its own (it is for GSTIN {r['gstin']}). "
                     "Enter the GSTIN on the Bills page or in Admin")
     return r, warn
+
+
+def _gstins(ctx: Ctx, org: Org) -> list[str]:
+    from app.audit import regs
+
+    return [r["gstin"] for r in regs.registrations(ctx.db, org)]
+
+
+@router.get("/orgs/{org_id}/gst-registrations")
+def gst_registrations(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    """The company's GSTINs, main one first, for the GSTIN picker on Audit › GST."""
+    from app.audit import regs
+
+    o = _org(ctx, org_id, "view")
+    return {"registrations": regs.registrations(ctx.db, o), "main": regs.main_gstin(ctx.db, o)}
 
 
 def _return_data(r: dict) -> dict:
@@ -410,7 +430,7 @@ async def _received(ctx: Ctx, client_id: int, org_id: int, files: list[UploadFil
     for name, data in items:
         key, sha = storage.save(ctx.user.firm_id or 0, name, data)
         try:
-            r, warn = _read_stored(client, key, name)
+            r, warn = _read_stored(client, key, name, _gstins(ctx, org))
         except ProfileError as e:
             skipped.append({"filename": name, "reason": str(e)})
             continue
@@ -442,15 +462,22 @@ def _issues(ctx: Ctx, org: Org, props: list[dict]) -> None:
 
     on_file = list(ctx.db.execute(select(ReturnFile, Upload.sha256).join(Upload, Upload.id == ReturnFile.upload_id, isouter=True)
                                   .where(ReturnFile.org_id == org.id).order_by(ReturnFile.id)))
+    from app.audit import regs
+
+    main = regs.main_gstin(ctx.db, org)
+    several = len(regs.registrations(ctx.db, org)) > 1
     latest: dict = {}
     same: dict = {}
     for f, sha in on_file:
-        latest[(f.kind, f.period)] = f
+        latest[(f.kind, f.period, regs.clean(f.gstin) or main)] = f
         if sha:
             same.setdefault((sha, f.kind, f.period), f)
     for i, p in enumerate(props):
         iss, take = [], True
+        g = regs.clean(p.get("gstin")) or main
         lab = _rlabel(p["kind"], p["period"])
+        if several:
+            p["label"] = f"{lab} · {g}"
         for w in p["warnings"]:
             iss.append({"level": "warn", "text": w})
         if not p["period"]:
@@ -467,16 +494,17 @@ def _issues(ctx: Ctx, org: Org, props: list[dict]) -> None:
             iss.append({"level": "info", "text": f"The same file as {twin['filename']} in this upload."})
             take = False
         else:
-            old = latest.get((p["kind"], p["period"]))
+            old = latest.get((p["kind"], p["period"], g))
             if old is not None and p["period"]:
                 iss.append({"level": "warn", "text": f"Replaces {old.filename}, the {lab} on file (uploaded {old.created_at:%d-%b-%Y})."})
-            later = [q for q in props[i + 1:] if (q["kind"], q["period"]) == (p["kind"], p["period"]) and q["sha"] != p["sha"]]
+            later = [q for q in props[i + 1:] if (q["kind"], q["period"], regs.clean(q.get("gstin")) or main) == (p["kind"], p["period"], g)
+                     and q["sha"] != p["sha"]]
             if later and p["period"]:
                 iss.append({"level": "warn", "text": f"{later[-1]['filename']} in this upload is also the {lab}; the one lower in the "
                                                      "list is used. Untick the one you don't want."})
         if p["kind"] == "GSTR1A" and p["period"]:
-            cons = any(q.get("with_1a") and q["period"] == p["period"] for q in props) or \
-                (latest.get(("GSTR1", p["period"])) is not None and (latest[("GSTR1", p["period"])].data or {}).get("with_1a"))
+            cons = any(q.get("with_1a") and q["period"] == p["period"] and (regs.clean(q.get("gstin")) or main) == g for q in props) or \
+                (latest.get(("GSTR1", p["period"], g)) is not None and (latest[("GSTR1", p["period"], g)].data or {}).get("with_1a"))
             iss.append({"level": "info", "text": (f"A GSTR-1A. The consolidated GSTR-1 + GSTR-1A summary for {lab.split(' ', 1)[1]} already "
                                                   "includes it, so it won't be added again.") if cons else
                         f"A GSTR-1A: it will be added to the GSTR-1 for {lab.split(' ', 1)[1]}."})
@@ -489,7 +517,7 @@ def _issues(ctx: Ctx, org: Org, props: list[dict]) -> None:
 async def check_returns(client_id: int, org_id: int = Form(...), files: list[UploadFile] = File(...), ctx: Ctx = Depends(current_ctx)):
     """Read the returns sent and say what was found, without keeping them: the user confirms (gst-returns/confirm)."""
     org, _, read, skipped = await _received(ctx, client_id, org_id, files)
-    props = [{"upload_id": u.id, "filename": u.filename, "sha": u.sha256, "kind": r["kind"], "period": r["period"],
+    props = [{"upload_id": u.id, "filename": u.filename, "sha": u.sha256, "kind": r["kind"], "period": r["period"], "gstin": r["gstin"],
               "name_period": r.get("name_period"), "source": r["source"], "with_1a": bool(r.get("with_1a")), "warnings": warn,
               "label": _rlabel(r["kind"], r["period"])} for u, r, warn in read]
     _issues(ctx, org, props)
@@ -523,7 +551,7 @@ def confirm_returns(client_id: int, body: ConfirmIn, ctx: Ctx = Depends(current_
             skipped.append({"filename": u.filename, "reason": "already kept"})
             continue
         try:
-            r, warn = _read_stored(client, u.storage_key, u.filename)
+            r, warn = _read_stored(client, u.storage_key, u.filename, _gstins(ctx, org))
         except (ProfileError, Exception):  # noqa: BLE001
             skipped.append({"filename": u.filename, "reason": "couldn't be read"})
             continue
@@ -538,11 +566,15 @@ def list_returns(org_id: int, ctx: Ctx = Depends(current_ctx)):
     from app.models import ReturnFile
 
     o = _org(ctx, org_id, "view")
+    from app.audit import regs
+
+    main = regs.main_gstin(ctx.db, o)
     fs = list(ctx.db.scalars(select(ReturnFile).where(ReturnFile.org_id == o.id).order_by(ReturnFile.period, ReturnFile.kind, ReturnFile.id)))
     latest = {}
     for f in fs:
-        latest[(f.kind, f.period)] = f.id
-    return [{**_file_out(f), "replaced": latest.get((f.kind, f.period)) != f.id} for f in fs]
+        latest[(f.kind, f.period, regs.clean(f.gstin) or main)] = f.id
+    return [{**_file_out(f), "registration": regs.clean(f.gstin) or main,
+             "replaced": latest.get((f.kind, f.period, regs.clean(f.gstin) or main)) != f.id} for f in fs]
 
 
 def _nonzero(tables: dict | None) -> dict:
@@ -591,7 +623,7 @@ def reread_returns(org_id: int, apply: bool = True, ctx: Ctx = Depends(current_c
         if u is None:
             continue
         try:
-            r, warn = _read_stored(client, u.storage_key, rf.filename)
+            r, warn = _read_stored(client, u.storage_key, rf.filename, _gstins(ctx, org))
         except ProfileError as e:
             failed.append({"filename": rf.filename, "reason": str(e)})
             continue
@@ -599,7 +631,7 @@ def reread_returns(org_id: int, apply: bool = True, ctx: Ctx = Depends(current_c
             failed.append({"filename": rf.filename, "reason": "couldn't be read"})
             continue
         data = _return_data(r)
-        if (rf.kind, rf.period, rf.data, rf.warnings or []) == (r["kind"], r["period"], data, warn):
+        if (rf.kind, rf.period, rf.gstin, rf.data, rf.warnings or []) == (r["kind"], r["period"], r["gstin"], data, warn):
             continue
         what = []
         if (rf.kind, rf.period) != (r["kind"], r["period"]):
@@ -639,6 +671,7 @@ class RecoIn(BaseModel):
     org_id: int
     fy: str
     source: str | None = None  # as for a run: zoho | upload
+    gstin: str = ""  # the registration; "" = the main GSTIN, "*" = all of them added together
 
 
 def _reco(ctx: Ctx, rid: int, action: str = "view"):
@@ -656,13 +689,19 @@ def _reco_out(ctx: Ctx, r, full: bool = False) -> dict:
 
     job = ctx.db.get(Job, r.job_id) if r.job_id else None
     org = ctx.db.get(Org, r.org_id)
+    from app.audit import regs
+    from app.audit.recon import reg_of
+
+    gst = reg_of(r) or (regs.main_gstin(ctx.db, org) if org else "")
     out = {"id": r.id, "client_id": r.client_id, "org_id": r.org_id, "org_name": org.name if org else None, "fy": r.fy, "status": r.status,
+           "gstin": gst,
            "stats": r.stats or {}, "created_at": r.created_at.isoformat(),
            "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None}
     if full and r.result:
         from app.audit import itc_review
 
-        annual = itc_review.with_patch(r.result.get("annual") or {}, itc_review.annual_patch(ctx.db, r.org_id, r.fy))
+        patch = None if gst == regs.ALL else itc_review.annual_patch(ctx.db, r.org_id, r.fy, regs.key(ctx.db, org, gst))
+        annual = itc_review.with_patch(r.result.get("annual") or {}, patch)
         out["result"] = {**r.result, "annual_rows": annual_rows(annual, r.overrides)}
     return out
 
@@ -692,19 +731,22 @@ def start_reco(client_id: int, body: RecoIn, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(400, f"No GST returns are uploaded for FY {body.fy}. "
                             + (f"The returns on file are for FY {', '.join(have)}: pick that year." if have else "Upload the returns first."))
     src = _source(ctx, org, body.source)
+    g, _ = _reg(ctx, org, body.gstin, allow_all=True)
     if ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.status == "running")) or \
             ctx.db.scalar(select(AuditRun).where(AuditRun.org_id == org.id, AuditRun.status == "running")):
         raise HTTPException(409, "Something is already reading this org's books; wait for it to finish")
-    prev = ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.fy == body.fy).order_by(ReturnReco.id.desc()))
+    from app.audit.recon import recos_for
+
+    prev = next(iter(recos_for(ctx.db, org.id, body.fy, g)), None)
     job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="returns_reco", created_by=ctx.user.id, message="Queued")
     ctx.db.add(job)
     ctx.db.flush()
     r = ReturnReco(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, fy=body.fy, status="running", job_id=job.id,
-                   created_by=ctx.user.id, overrides=(prev.overrides if prev else None), stats={"source": src})
+                   created_by=ctx.user.id, overrides=(prev.overrides if prev else None), stats={"source": src, "gstin": g})
     ctx.db.add(r)
     ctx.db.flush()
     audit(ctx.db, ctx.user, "audit.returns_reco", "return_reco", r.id, client_id=client_id, org_id=org.id,
-          after={"fy": body.fy, "source": src})
+          after={"fy": body.fy, "source": src, "gstin": g})
     ctx.db.commit()
     set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
     enqueue(job.id, ctx.user.firm_id)
@@ -787,25 +829,37 @@ def _fy_ok(fy: str) -> str:
     return fy
 
 
-def _review_out(ctx: Ctx, org: Org, fy: str) -> dict:
-    from app.audit import itc_review as ir
-    from app.models import ReturnReco
+def _reg(ctx: Ctx, org: Org, gstin: str | None, allow_all: bool = False) -> tuple[str, str]:
+    """(the GSTIN, how it is stored) for a registration asked for: the main GSTIN when none is given."""
+    from app.audit import regs
 
-    lines = ir.lines_of(ctx.db, org.id, fy)
+    try:
+        g = regs.pick(ctx.db, org, gstin, allow_all)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return g, ("*" if g == regs.ALL else regs.key(ctx.db, org, g))
+
+
+def _review_out(ctx: Ctx, org: Org, fy: str, gstin: str = "") -> dict:
+    from app.audit import itc_review as ir
+    from app.audit.recon import recos_for
+
+    g, reg = _reg(ctx, org, gstin)
+    lines = ir.lines_of(ctx.db, org.id, fy, reg)
     ids = {ln.set_by for ln in lines if ln.set_by}
-    appr = ir.approval(ctx.db, org.id, fy)
-    py_appr = ir.approval(ctx.db, org.id, ir.prev_fy(fy))
+    appr = ir.approval(ctx.db, org.id, fy, reg=reg)
+    py_appr = ir.approval(ctx.db, org.id, ir.prev_fy(fy), reg=reg)
     if appr:
         ids.add(appr.approved_by)
     users = {u.id: u.name for u in ctx.db.scalars(select(User).where(User.id.in_(ids)))} if ids else {}
-    py_count = len(ir.lines_of(ctx.db, org.id, ir.prev_fy(fy)))
-    last = ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.fy == fy).order_by(ReturnReco.id.desc()))
+    py_count = len(ir.lines_of(ctx.db, org.id, ir.prev_fy(fy), reg))
+    last = next(iter(recos_for(ctx.db, org.id, fy, g)), None)
     live = [ln for ln in lines if ln.seen]
     from app.models import ReturnFile
 
     inward = ctx.db.scalar(select(func.count()).select_from(ReturnFile).where(ReturnFile.org_id == org.id, ReturnFile.fy == fy,
                                                                                ReturnFile.kind.in_(("GSTR2A", "GSTR2B"))))
-    return {"org_id": org.id, "fy": fy, "inward_files": inward or 0, "statuses": ir.STATUSES, "groups": ir.GROUPS,
+    return {"org_id": org.id, "fy": fy, "gstin": g, "inward_files": inward or 0, "statuses": ir.STATUSES, "groups": ir.GROUPS,
             "deadline": ir.deadline(fy).isoformat(),
             "lines": [ir.line_out(ln, users) for ln in lines], "totals": ir.totals(live),
             "approval": {"by": users.get(appr.approved_by), "at": appr.approved_at.isoformat(), "totals": appr.totals} if appr else None,
@@ -816,8 +870,8 @@ def _review_out(ctx: Ctx, org: Org, fy: str) -> dict:
 
 
 @router.get("/orgs/{org_id}/itc-review")
-def get_review(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
-    return _review_out(ctx, _org(ctx, org_id, "view"), _fy_ok(fy))
+def get_review(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(current_ctx)):
+    return _review_out(ctx, _org(ctx, org_id, "view"), _fy_ok(fy), gstin)
 
 
 class ReviewLinesIn(BaseModel):
@@ -825,6 +879,7 @@ class ReviewLinesIn(BaseModel):
     ids: list[int]
     status: str | None = None  # None takes the line back to the suggestion
     note: str | None = None
+    gstin: str = ""
 
 
 @router.put("/orgs/{org_id}/itc-review/lines")
@@ -833,23 +888,25 @@ def put_review_lines(org_id: int, body: ReviewLinesIn, ctx: Ctx = Depends(curren
     from app.models import ItcLine
 
     org, fy = _org(ctx, org_id, "prepare"), _fy_ok(body.fy)
-    if ir.approval(ctx.db, org.id, fy):
+    g, reg = _reg(ctx, org, body.gstin)
+    if ir.approval(ctx.db, org.id, fy, reg=reg):
         raise HTTPException(409, f"FY {fy} is approved; a firm admin must unlock it before statuses change")
     if body.status is not None and body.status not in ir.STATUSES:
         raise HTTPException(400, "Unknown status")
-    lines = list(ctx.db.scalars(select(ItcLine).where(ItcLine.org_id == org.id, ItcLine.fy == fy, ItcLine.id.in_(body.ids))))
+    lines = list(ctx.db.scalars(select(ItcLine).where(ItcLine.org_id == org.id, ItcLine.reg == reg, ItcLine.fy == fy, ItcLine.id.in_(body.ids))))
     if len(lines) != len(set(body.ids)):
         raise HTTPException(404, "Some lines were not found")
     before = {ln.id: [ln.status, ln.note] for ln in lines}
     ir.set_status(lines, body.status, body.note, ctx.user.id)
     audit(ctx.db, ctx.user, "audit.itc_review_status", "org", org.id, client_id=org.client_id, org_id=org.id,
-          before=before, after={"fy": fy, "ids": body.ids, "status": body.status, "note": body.note})
+          before=before, after={"fy": fy, "gstin": g, "ids": body.ids, "status": body.status, "note": body.note})
     ctx.db.flush()
-    return _review_out(ctx, org, fy)
+    return _review_out(ctx, org, fy, g)
 
 
 class FyIn(BaseModel):
     fy: str
+    gstin: str = ""
 
 
 @router.post("/orgs/{org_id}/itc-review/approve")
@@ -857,43 +914,48 @@ def approve_review(org_id: int, body: FyIn, ctx: Ctx = Depends(current_ctx)):
     from app.audit import itc_review as ir
 
     org, fy = _org(ctx, org_id, "approve"), _fy_ok(body.fy)
-    if ir.approval(ctx.db, org.id, fy):
+    g, reg = _reg(ctx, org, body.gstin)
+    if ir.approval(ctx.db, org.id, fy, reg=reg):
         raise HTTPException(409, f"FY {fy} is already approved")
-    if not ir.lines_of(ctx.db, org.id, fy):
+    if not ir.lines_of(ctx.db, org.id, fy, reg):
         raise HTTPException(400, f"There is nothing to approve for FY {fy}: run GST returns vs books for the year first")
     try:
-        a = ir.approve(ctx.db, org.firm_id, org.client_id, org.id, fy, ctx.user.id)
+        a = ir.approve(ctx.db, org.firm_id, org.client_id, org.id, fy, ctx.user.id, reg)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    audit(ctx.db, ctx.user, "audit.itc_review_approve", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy, "totals": a.totals})
+    audit(ctx.db, ctx.user, "audit.itc_review_approve", "org", org.id, client_id=org.client_id, org_id=org.id,
+          after={"fy": fy, "gstin": g, "totals": a.totals})
     ctx.db.flush()
-    return _review_out(ctx, org, fy)
+    return _review_out(ctx, org, fy, g)
 
 
 @router.delete("/orgs/{org_id}/itc-review/approve")
-def unlock_review(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+def unlock_review(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(current_ctx)):
     from app.audit import itc_review as ir
 
     org, fy = _org(ctx, org_id, "view"), _fy_ok(fy)
+    g, reg = _reg(ctx, org, gstin)
     if not ctx.is_firm_admin:
         raise HTTPException(403, "Only a firm admin can unlock an approved year")
-    a = ir.approval(ctx.db, org.id, fy)
+    a = ir.approval(ctx.db, org.id, fy, reg=reg)
     if not a:
         raise HTTPException(404, f"FY {fy} is not approved")
-    audit(ctx.db, ctx.user, "audit.itc_review_unlock", "org", org.id, client_id=org.client_id, org_id=org.id, before={"fy": fy, "totals": a.totals})
+    audit(ctx.db, ctx.user, "audit.itc_review_unlock", "org", org.id, client_id=org.client_id, org_id=org.id,
+          before={"fy": fy, "gstin": g, "totals": a.totals})
     ctx.db.delete(a)
     ctx.db.flush()
-    return _review_out(ctx, org, fy)
+    return _review_out(ctx, org, fy, g)
 
 
 @router.get("/orgs/{org_id}/itc-review/excel")
-def review_excel(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+def review_excel(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(current_ctx)):
     from app.audit import itc_review_excel
 
     org, fy = _org(ctx, org_id, "view"), _fy_ok(fy)
     client = ctx.db.get(Client, org.client_id)
-    data = itc_review_excel.workbook(_review_out(ctx, org, fy), client.name if client else "", client.gstin if client else "")
-    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"ITC_review_{client.name if client else ''}_FY{fy}").strip("_")
+    out = _review_out(ctx, org, fy, gstin)
+    data = itc_review_excel.workbook(out, client.name if client else "", out["gstin"])
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"ITC_review_{client.name if client else ''}_{out['gstin']}_FY{fy}").strip("_")
     audit(ctx.db, ctx.user, "audit.itc_review_excel", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy})
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})
@@ -905,71 +967,78 @@ def approve_gstr1(org_id: int, body: FyIn, ctx: Ctx = Depends(current_ctx)):
     from app.audit import itc_review as ir
     from app.models import GstApproval, ReturnReco
 
+    from app.audit.recon import recos_for
+
     org, fy = _org(ctx, org_id, "approve"), _fy_ok(body.fy)
-    if ir.approval(ctx.db, org.id, fy, "gstr1"):
+    g, reg = _reg(ctx, org, body.gstin)
+    if ir.approval(ctx.db, org.id, fy, "gstr1", reg):
         raise HTTPException(409, f"GSTR-1 for FY {fy} is already approved")
-    rec = ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == org.id, ReturnReco.fy == fy, ReturnReco.status == "ready")
-                        .order_by(ReturnReco.id.desc()))
+    rec = next(iter(recos_for(ctx.db, org.id, fy, g, ("ready",))), None)
     if not rec or not rec.result:
         raise HTTPException(400, f"Run GST returns vs books for FY {fy} first (a complete run)")
     tables = {t["code"]: t for t in rec.result.get("tables") or []}
     t = tables.get("r1_books")
     totals = {"reco_id": rec.id, **({m["key"]: t["total"][i] for i, m in enumerate(t["measures"])} if t else {})}
-    a = GstApproval(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, fy=fy, area="gstr1", totals=totals, approved_by=ctx.user.id)
+    a = GstApproval(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, reg=reg, fy=fy, area="gstr1", totals=totals,
+                    approved_by=ctx.user.id)
     ctx.db.add(a)
-    audit(ctx.db, ctx.user, "audit.gstr1_approve", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy, "totals": totals})
+    audit(ctx.db, ctx.user, "audit.gstr1_approve", "org", org.id, client_id=org.client_id, org_id=org.id,
+          after={"fy": fy, "gstin": g, "totals": totals})
     ctx.db.flush()
-    return _gstr9_out(ctx, org, fy)
+    return _gstr9_out(ctx, org, fy, g)
 
 
 @router.delete("/orgs/{org_id}/gstr1-approval")
-def unlock_gstr1(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+def unlock_gstr1(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(current_ctx)):
     from app.audit import itc_review as ir
 
     org, fy = _org(ctx, org_id, "view"), _fy_ok(fy)
+    g, reg = _reg(ctx, org, gstin)
     if not ctx.is_firm_admin:
         raise HTTPException(403, "Only a firm admin can unlock an approved year")
-    a = ir.approval(ctx.db, org.id, fy, "gstr1")
+    a = ir.approval(ctx.db, org.id, fy, "gstr1", reg)
     if not a:
         raise HTTPException(404, f"GSTR-1 for FY {fy} is not approved")
-    audit(ctx.db, ctx.user, "audit.gstr1_unlock", "org", org.id, client_id=org.client_id, org_id=org.id, before={"fy": fy, "totals": a.totals})
+    audit(ctx.db, ctx.user, "audit.gstr1_unlock", "org", org.id, client_id=org.client_id, org_id=org.id,
+          before={"fy": fy, "gstin": g, "totals": a.totals})
     ctx.db.delete(a)
     ctx.db.flush()
-    return _gstr9_out(ctx, org, fy)
+    return _gstr9_out(ctx, org, fy, g)
 
 
-def _annual_rec(ctx: Ctx, org: Org, fy: str, create: bool = False):
+def _annual_rec(ctx: Ctx, org: Org, fy: str, create: bool = False, reg: str = ""):
     from app.models import GstAnnual
 
-    a = ctx.db.scalar(select(GstAnnual).where(GstAnnual.org_id == org.id, GstAnnual.fy == fy))
+    a = ctx.db.scalar(select(GstAnnual).where(GstAnnual.org_id == org.id, GstAnnual.reg == reg, GstAnnual.fy == fy))
     if a is None and create:
-        a = GstAnnual(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, fy=fy, overrides={})
+        a = GstAnnual(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, reg=reg, fy=fy, overrides={})
         ctx.db.add(a)
         ctx.db.flush()
     return a
 
 
-def _gstr9_out(ctx: Ctx, org: Org, fy: str) -> dict:
+def _gstr9_out(ctx: Ctx, org: Org, fy: str, gstin: str = "") -> dict:
     from app.audit import gstr9
     from app.audit import itc_review as ir
 
+    g, reg = _reg(ctx, org, gstin)
     appr = {}
     for area in ("gstr1", "itc"):
-        a = ir.approval(ctx.db, org.id, fy, area)
+        a = ir.approval(ctx.db, org.id, fy, area, reg)
         if a:
             u = ctx.db.get(User, a.approved_by)
             appr[area] = {"by": u.name if u else "", "at": a.approved_at.isoformat()}
-    missing = gstr9.gate(ctx.db, org.id, fy)
-    out = {"org_id": org.id, "fy": fy, "approvals": appr, "missing": missing, "can_unlock": ctx.is_firm_admin}
+    missing = gstr9.gate(ctx.db, org.id, fy, reg)
+    out = {"org_id": org.id, "fy": fy, "gstin": g, "approvals": appr, "missing": missing, "can_unlock": ctx.is_firm_admin}
     if not missing:
-        a = _annual_rec(ctx, org, fy)
-        out.update(gstr9.prepare(ctx.db, org.id, fy, a.overrides if a else None))
+        a = _annual_rec(ctx, org, fy, reg=reg)
+        out.update(gstr9.prepare(ctx.db, org.id, fy, a.overrides if a else None, g))
     return out
 
 
 @router.get("/orgs/{org_id}/gstr9")
-def get_gstr9(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
-    return _gstr9_out(ctx, _org(ctx, org_id, "view"), _fy_ok(fy))
+def get_gstr9(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(current_ctx)):
+    return _gstr9_out(ctx, _org(ctx, org_id, "view"), _fy_ok(fy), gstin)
 
 
 class HeadsIn(BaseModel):
@@ -985,6 +1054,7 @@ class Gstr9In(BaseModel):
     fy: str
     form: str  # gstr9 | gstr9c
     lines: dict[str, HeadsIn | None]  # code -> figures, or null to go back to the worked-out figure
+    gstin: str = ""
 
 
 @router.put("/orgs/{org_id}/gstr9")
@@ -992,13 +1062,14 @@ def put_gstr9(org_id: int, body: Gstr9In, ctx: Ctx = Depends(current_ctx)):
     from app.audit import gstr9
 
     org, fy = _org(ctx, org_id, "prepare"), _fy_ok(body.fy)
-    if gstr9.gate(ctx.db, org.id, fy):
+    g, reg = _reg(ctx, org, body.gstin)
+    if gstr9.gate(ctx.db, org.id, fy, reg):
         raise HTTPException(409, "Approve GSTR-1 vs books and the ITC review first")
     spec = {"gstr9": gstr9.GSTR9, "gstr9c": gstr9.GSTR9C}.get(body.form)
     if spec is None:
         raise HTTPException(400, "Unknown form")
     editable = {c for c, _, op in spec if op in ("", "in")}
-    a = _annual_rec(ctx, org, fy, create=True)
+    a = _annual_rec(ctx, org, fy, create=True, reg=reg)
     ov = {k: dict(v) for k, v in (a.overrides or {}).items()}
     cur = dict(ov.get(body.form) or {})
     for code, v in body.lines.items():
@@ -1014,22 +1085,23 @@ def put_gstr9(org_id: int, body: Gstr9In, ctx: Ctx = Depends(current_ctx)):
     before = a.overrides
     ov[body.form] = cur
     a.overrides, a.updated_by = ov, ctx.user.id
-    audit(ctx.db, ctx.user, "audit.gstr9_lines", "org", org.id, client_id=org.client_id, org_id=org.id, before=before, after=ov)
+    audit(ctx.db, ctx.user, "audit.gstr9_lines", "org", org.id, client_id=org.client_id, org_id=org.id, before=before,
+          after={**ov, "gstin": g})
     ctx.db.flush()
-    return _gstr9_out(ctx, org, fy)
+    return _gstr9_out(ctx, org, fy, g)
 
 
 @router.get("/orgs/{org_id}/gstr9/excel")
-def gstr9_excel(org_id: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+def gstr9_excel(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(current_ctx)):
     from app.audit import gstr9_excel as gx
 
     org, fy = _org(ctx, org_id, "view"), _fy_ok(fy)
-    out = _gstr9_out(ctx, org, fy)
+    out = _gstr9_out(ctx, org, fy, gstin)
     if out["missing"]:
         raise HTTPException(409, "; ".join(out["missing"]))
     client = ctx.db.get(Client, org.client_id)
-    data = gx.workbook(out, client.name if client else "", client.gstin if client else "")
-    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"GSTR-9_9C_{client.name if client else ''}_FY{fy}").strip("_")
+    data = gx.workbook(out, client.name if client else "", out["gstin"])
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"GSTR-9_9C_{client.name if client else ''}_{out['gstin']}_FY{fy}").strip("_")
     audit(ctx.db, ctx.user, "audit.gstr9_excel", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy})
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})

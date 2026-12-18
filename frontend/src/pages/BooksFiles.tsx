@@ -50,7 +50,7 @@ export function BooksSource({ value, onChange }: { value: string; onChange: (v: 
   const q = useBooksFiles()
   const linked = q.data?.zoho_linked
   const files = q.data?.files.length ?? 0
-  const v = value || (linked ? 'zoho' : 'upload')
+  const v = sourceOf(value, q.data)
   return (
     <div>
       <Label>Books from</Label>
@@ -61,9 +61,10 @@ export function BooksSource({ value, onChange }: { value: string; onChange: (v: 
     </div>
   )
 }
-export const sourceOf = (value: string, list?: BooksListT) => value || (list?.zoho_linked ? 'zoho' : 'upload')
+// uploaded books files, once there are any, else Zoho when linked (a company with uploads chose them on purpose)
+export const sourceOf = (value: string, list?: BooksListT) => value || (list?.files.length || !list?.zoho_linked ? 'upload' : 'zoho')
 
-export function BooksFilesHome() {
+export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') => void } = {}) {
   const { client, org, can } = useAuth()
   const qc = useQueryClient()
   const list = useBooksFiles()
@@ -95,6 +96,12 @@ export function BooksFilesHome() {
   const remove = useMutation({
     mutationFn: (id: number) => api(`/api/books-files/${id}`, { method: 'DELETE' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['books-files', org?.id] }),
+  })
+  const [again, setAgain] = useState<{ read: number; failed: { filename: string; reason: string }[] } | null>(null)
+  const readAgain = useMutation({
+    mutationFn: () => api<{ read: number; failed: { filename: string; reason: string }[] }>(`/api/orgs/${org!.id}/books-files/read-again`, { method: 'POST' }),
+    onSuccess: (r) => { setAgain(r); qc.invalidateQueries({ queryKey: ['books-files', org?.id] }) },
+    onError: (e: Error) => setErr(e.message),
   })
   const send = (fs: File[]) => {
     const ok = fs.filter((f) => EXT.some((e) => f.name.toLowerCase().endsWith(e)) && !f.name.startsWith('.'))
@@ -156,6 +163,22 @@ export function BooksFilesHome() {
             <div className="space-y-1 text-xs">
               <div>Kept {msg.added.length} file{msg.added.length === 1 ? '' : 's'}{msg.added.length ? ': ' + msg.added.map((f) => `${f.label} ${span(f.date_from, f.date_to)} (${f.count})`).join(', ') : ''}.</div>
               {msg.skipped.map((s) => <div key={s.filename} className="text-danger">{s.filename}: {s.reason}</div>)}
+            </div>
+          )}
+          {edit && files.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <Button size="sm" variant="outline" disabled={readAgain.isPending} onClick={() => { setAgain(null); readAgain.mutate() }}>
+                {readAgain.isPending ? 'Reading again…' : 'Read Zoho files again'}</Button>
+              <span>Reads the kept Zoho files again with the app's latest reading, without uploading them. Runs also do this by themselves after an update.</span>
+              {again && <span className="text-foreground">Read {again.read} file{again.read === 1 ? '' : 's'} again.</span>}
+              {again?.failed.map((f) => <span key={f.filename} className="text-danger">{f.filename}: {f.reason}</span>)}
+            </div>
+          )}
+          {onNext && (list.data?.files.length ?? 0) > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
+              <span>Next: run the audit on these files (Books from: Uploaded books files).</span>
+              <Button size="sm" onClick={() => onNext('checks')}>Run GST checks</Button>
+              <Button size="sm" variant="outline" onClick={() => onNext('returns')}>Returns vs books</Button>
             </div>
           )}
         </CardContent>

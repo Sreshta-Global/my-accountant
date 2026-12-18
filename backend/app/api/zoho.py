@@ -25,6 +25,7 @@ from app.models import (BankLine, BankMatch, BankSession, Bill, BillBatch, Clien
 from app.zoho import client as zc
 from app.zoho import post as zp
 from app.zoho import sync
+from app.zoho import usage
 from app.zoho.connection import app_for, client_for, conn_for, login_of, logins_for, sees
 
 router = APIRouter(prefix="/api", tags=["zoho"])
@@ -50,7 +51,7 @@ def _conn_out(db, org: Org) -> dict:
     login = login_of(db, conn)
     status = "connected" if login and login.status == "connected" else "signin_needed"
     return {"status": status, "zoho_org_id": conn.zoho_org_id, "zoho_org_name": conn.zoho_org_name, "last_sync": conn.last_sync,
-            "login_label": _label(login) if login else None,
+            "login_label": _label(login) if login else None, "zoho_calls": usage.status(org),
             "last_error": None if status == "connected" else (login.last_error if login else
                                                               "Sign in to the Zoho account that has this organization (Admin › Zoho Books)")}
 
@@ -105,9 +106,13 @@ def _orgs_of(o: list[dict]) -> list[dict]:
 
 SCOPE_LABELS = {"ZohoBooks.contacts.CREATE": "create vendors and customers", "ZohoBooks.invoices.CREATE": "create sales invoices",
                 "ZohoBooks.creditnotes.READ": "read credit notes", "ZohoBooks.debitnotes.READ": "read vendor credits",
-                "ZohoBooks.reports.READ": "read reports (the trial balance)"}
+                "ZohoBooks.reports.READ": "read reports (the trial balance)", "ZohoBooks.creditnotes.CREATE": "create credit notes",
+                "ZohoBooks.creditnotes.UPDATE": "apply credit notes to invoices", "ZohoBooks.accountants.CREATE": "create journals",
+                "ZohoBooks.invoices.UPDATE": "update draft invoices", "ZohoBooks.debitnotes.CREATE": "create vendor credits",
+                "ZohoBooks.customerpayments.READ": "read customer payments"}
 LATER = {"ZohoBooks.contacts.CREATE", "ZohoBooks.invoices.CREATE", "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ",
-         "ZohoBooks.reports.READ"}
+         "ZohoBooks.reports.READ", "ZohoBooks.creditnotes.CREATE", "ZohoBooks.creditnotes.UPDATE", "ZohoBooks.accountants.CREATE",
+         "ZohoBooks.invoices.UPDATE", "ZohoBooks.debitnotes.CREATE", "ZohoBooks.customerpayments.READ"}
 
 
 def missing_scopes(login: ZohoLogin) -> list[str]:
@@ -142,7 +147,8 @@ def _overview(ctx: Ctx) -> dict:
     linked_org = {c.org_id: c.zoho_org_id for c in links.values()}
 
     def app_org(o: Org) -> dict:
-        return {"org_id": o.id, "org_name": o.name, "client_id": o.client_id, "client_name": clients[o.client_id].name if o.client_id in clients else None}
+        return {"org_id": o.id, "org_name": o.name, "client_id": o.client_id, "client_name": clients[o.client_id].name if o.client_id in clients else None,
+                "zoho_calls": usage.status(o)}
 
     def norm(t: str | None) -> str:
         return re.sub(r"[^a-z0-9]", "", (t or "").lower().replace("zoho books", ""))
@@ -244,6 +250,16 @@ def callback(request: Request):
             if login is None:  # the same Zoho account signing in again is recognised by what it sees
                 same = login = next((lg for lg in existing if lg.accounts_domain == tok["accounts_domain"] and ids
                                      and {o["organization_id"] for o in lg.organizations or []} == ids), None)
+            if login is not None and not same:  # signing in again: it must be the account the links were made with
+                linked = {c.zoho_org_id: c for c in db.scalars(select(ZohoConnection).where(ZohoConnection.login_id == login.id))}
+                lost = [k for k in linked if k not in ids]
+                if lost:
+                    names = {o.get("organization_id"): o.get("name") for o in login.organizations or []}
+                    db.rollback()
+                    return _back(zoho="error", msg=(
+                        f"Zoho signed in an account ({tok['accounts_domain'].replace('https://', '')}) that doesn't see "
+                        f"{', '.join(names.get(k) or k for k in lost[:4])}{' and more' if len(lost) > 4 else ''}. Nothing was changed. "
+                        "Sign out of Zoho in this browser (or use a private window), then Sign in again as the account that owns them."))
             if login is None:
                 login = ZohoLogin(firm_id=st["firm"], connected_by=user.id, api_domain="", accounts_domain="", refresh_token_enc="")
                 db.add(login)
@@ -398,6 +414,26 @@ def disconnect(ctx: Ctx = Depends(require_firm_admin)):
 
 
 # ---- per org --------------------------------------------------------------------------
+class CallsIn(BaseModel):
+    limit: int | None = None  # API calls a day on the company's Zoho plan; None = not set (each run stops at 1,500)
+
+
+@router.put("/admin/zoho/orgs/{org_id}/calls")
+def set_calls(org_id: int, body: CallsIn, ctx: Ctx = Depends(require_firm_admin)):
+    o = _org(ctx, org_id)
+    lim = body.limit or None
+    if lim is not None and not 100 <= lim <= 1_000_000:
+        raise HTTPException(400, "Enter the API calls a day on this company's Zoho plan, e.g. 2000, 5000, 10000 or 20000")
+    before = usage.limit_of(o)
+    cur = dict(o.zoho_calls or {})
+    cur["limit"] = lim
+    o.zoho_calls = cur
+    audit(ctx.db, ctx.user, "zoho.calls_limit", "org", o.id, client_id=o.client_id, org_id=o.id,
+          before={"limit": before}, after={"limit": lim})
+    ctx.db.flush()
+    return usage.status(o)
+
+
 @router.get("/orgs/{org_id}/zoho")
 def status(org_id: int, ctx: Ctx = Depends(current_ctx)):
     o = _org(ctx, org_id)
