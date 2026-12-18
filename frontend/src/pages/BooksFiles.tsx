@@ -50,7 +50,7 @@ export function BooksSource({ value, onChange }: { value: string; onChange: (v: 
   const q = useBooksFiles()
   const linked = q.data?.zoho_linked
   const files = q.data?.files.length ?? 0
-  const v = value || (linked ? 'zoho' : 'upload')
+  const v = sourceOf(value, q.data)
   return (
     <div>
       <Label>Books from</Label>
@@ -61,7 +61,8 @@ export function BooksSource({ value, onChange }: { value: string; onChange: (v: 
     </div>
   )
 }
-export const sourceOf = (value: string, list?: BooksListT) => value || (list?.zoho_linked ? 'zoho' : 'upload')
+// uploaded books files, once there are any, else Zoho when linked (a company with uploads chose them on purpose)
+export const sourceOf = (value: string, list?: BooksListT) => value || (list?.files.length || !list?.zoho_linked ? 'upload' : 'zoho')
 
 export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') => void } = {}) {
   const { client, org, can } = useAuth()
