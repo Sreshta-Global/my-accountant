@@ -198,6 +198,15 @@ def outward_books(invoices: list[dict], notes: list[dict], customers: dict, own:
     return out
 
 
+def net_itc(ret) -> dict | None:
+    """GSTR-3B net ITC by head: 4A (all rows) less 4B(1) and 4B(2), which is how the portal works out 4C."""
+    if ret is None:
+        return None
+    out = _t(ret, "4A1", "4A2", "4A3", "4A4", "4A5")
+    acc(out, _t(ret, "4B1", "4B2"), -1)
+    return out
+
+
 def itc_books(purchases: list[dict], vendors: dict, own: str | None) -> dict:
     """month -> 3B row (4A1 imports of goods, 4A2 imports of services, 4A3 reverse charge, 4A5 all other) -> eligible ITC."""
     out: dict = defaultdict(lambda: defaultdict(zero))
@@ -285,7 +294,7 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
         books = {k: b[k] for k in reg.DOC_KINDS}
         rd = reg.Offline()
         warnings += reg.coverage_notes(bfiles, {"invoice": (start, end), "creditnote": (start, end),
-                                                "bill": (start - timedelta(days=181), end),
+                                                "bill": (start - timedelta(days=181), end),  # Rule 37
                                                 "expense": (start, end), "vendorcredit": (start, end)})
     else:
         z = client_for(db, org.id)
@@ -303,10 +312,13 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                 warnings.append(f"Couldn't read {name} from Zoho ({e}). If it says not authorised, sign in to Zoho again in Admin.")
                 continue
             books[kind] = rd.docs(kind, rows, name, lo, hi)
-        # Rule 37: a bill of the 180 days before the year whose 180 days run out in this year is this year's reversal
+        # Rule 37: a bill of the 180 days before the year whose 180 days run out in this year is this year's reversal, and an
+        # older bill paid in the year is a re-claim in the year (it was unpaid, or Zoho changed it, during the year)
         try:
-            rows = rd.listing("bill", start - timedelta(days=181), start - timedelta(days=1))
-            books["bill_r37"] = rd.docs("bill", rows, "bills of the 6 months before the year (Rule 37)", 90, 91)
+            rows = [r for r in rd.listing("bill", start - timedelta(days=545), start - timedelta(days=1))
+                    if str(r.get("date") or "") >= (start - timedelta(days=181)).isoformat() or float(r.get("balance") or 0) > 0.5
+                    or str(r.get("last_modified_time") or "")[:10] >= start.isoformat()]
+            books["bill_r37"] = rd.docs("bill", rows, "bills of the 18 months before the year (Rule 37)", 90, 91)
         except ZohoError as e:
             books["bill_r37"] = []
             warnings.append(f"Couldn't read the bills of the 6 months before the year from Zoho ({e}), so Rule 37 in the annual "
@@ -338,6 +350,19 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
             gone = [k.replace("GSTR", "GSTR-") for k in kinds if (k, p) not in files and not (k == "GSTR2A" and ("GSTR2B", p) in files)]
             return f"{', '.join(gone)} not uploaded" if gone else ""
         return n
+
+    adj = itc_adjustments(books["bill"] + books.get("bill_r37", []), books["bill"] + books["expense"], vendors,
+                          rules_for(db, rec.firm_id), own, start, end)
+
+    def books_gross(p):
+        return plus(*(itc[p].get(k) for k in ("4A1", "4A2", "4A3", "4A5")))
+
+    def books_net(p):
+        out = books_gross(p)
+        acc(out, adj[p]["blocked"], -1)
+        acc(out, adj[p]["r37"], -1)
+        acc(out, adj[p]["back"])
+        return out
 
     R1_TAXABLE = ("b2b", "sez", "b2b_rcm", "b2cl", "b2cs", "exp", "notes")
     BK_TAXABLE = ("b2b", "b2c", "exp", "sez", "b2b_rcm")
@@ -372,10 +397,22 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                lambda p: {"b_taxable": ob(p, "exp", "sez")["taxable"], "b_igst": ob(p, "exp", "sez")["igst"],
                           "c": ob(p, "nil", "exempt")["taxable"], "d_taxable": (itc[p].get("rcm_inward") or zero())["taxable"],
                           "d_tax": tax_of(itc[p].get("rcm_inward")), "e": ob(p, "nongst")["taxable"]}], miss("GSTR3B")),
-        table("itc_books", "ITC: GSTR-3B vs Books", "ITC claimed in GSTR-3B Table 4A (all rows) against eligible ITC on bills, expenses "
-              "and vendor credits in the books, by bill date.", ["GSTR-3B 4A", "Books"], head_m, months,
-              [lambda p: b3(p, "4A1", "4A2", "4A3", "4A4", "4A5"), lambda p: plus(*(itc[p].get(k) for k in ("4A1", "4A2", "4A3", "4A5")))],
-              miss("GSTR3B")),
+        table("itc_books", "ITC: GSTR-3B vs Books", "Net ITC: GSTR-3B Table 4C (4A, all rows, less the reversals in 4B(1) and 4B(2)) "
+              "against the books' net ITC: eligible ITC on bills, expenses and vendor credits by bill date, less blocked credit under "
+              "17(5) (Audit › credit rules), less Rule 37 reversals in the month the 180 days ran out, plus Rule 37 re-claims in the "
+              "month the vendor was paid. Rules 42/43 reversals are not worked out by month, so they show as a difference. The next "
+              "table shows how each side is made up.", ["GSTR-3B 4C (net)", "Books (net)"], head_m, months,
+              [lambda p: net_itc(files.get(("GSTR3B", p))), lambda p: books_net(p)], miss("GSTR3B")),
+        table("itc_net_parts", "Net ITC: how each side is made up", "Total ITC, all heads. GSTR-3B: 4A less 4B is 4C. Books: eligible "
+              "ITC less blocked credit, less Rule 37 reversals, plus Rule 37 re-claims, is the net compared in the table above.",
+              ["Amount"],
+              [("b3_4a", "3B 4A"), ("b3_4b", "3B 4B(1)+(2)"), ("b3_4c", "3B net"), ("bk_elig", "Books eligible"), ("bk_blocked", "Blocked 17(5)"),
+               ("bk_r37", "Rule 37 reversed"), ("bk_back", "Rule 37 re-claimed"), ("bk_net", "Books net")], months,
+              [lambda p: {**({} if ("GSTR3B", p) not in files else {
+                  "b3_4a": tax_of(b3(p, "4A1", "4A2", "4A3", "4A4", "4A5")), "b3_4b": tax_of(b3(p, "4B1", "4B2")),
+                  "b3_4c": tax_of(net_itc(files.get(("GSTR3B", p))))}),
+                  "bk_elig": tax_of(books_gross(p)), "bk_blocked": tax_of(adj[p]["blocked"]), "bk_r37": tax_of(adj[p]["r37"]),
+                  "bk_back": tax_of(adj[p]["back"]), "bk_net": tax_of(books_net(p))}], miss("GSTR3B")),
         table("itc_rows", "ITC by GSTR-3B row vs Books", "Total ITC (all heads) row by row of Table 4A.", ["GSTR-3B", "Books"],
               [("4A1", "(1) Import of goods"), ("4A2", "(2) Import of services"), ("4A3", "(3) Reverse charge"), ("4A5", "(5) All other ITC")],
               months, [lambda p: None if ("GSTR3B", p) not in files else {k: tax_of(b3(p, k)) for k in ("4A1", "4A2", "4A3", "4A5")},
@@ -548,6 +585,53 @@ def _h(r: dict | None) -> dict:
     return {k: r2(float((r or {}).get(k) or 0)) for k in H3}
 
 
+def itc_adjustments(bills: list[dict], purchases: list[dict], vendors: dict, rules, own: str | None, start: date, end: date) -> dict:
+    """month -> {"blocked", "r37", "back"} by head: blocked credit under 17(5) by document month, Rule 37 reversals in the month
+    the 180 days ran out, and Rule 37 re-claims in the month the vendor was paid after the 180 days (bills of earlier years too)."""
+    out: dict = defaultdict(lambda: {"blocked": zero(), "r37": zero(), "back": zero()})
+    by_key = {f"{d['kind']}:{d['id']}": d for d in purchases}
+    for fnd in gst.blocked(purchases, vendors, rules, start, end):
+        if fnd["level"] != "blocked":
+            continue
+        kind_id, idx = fnd["key"].rsplit(":", 1)
+        d = by_key.get(kind_id)
+        if d and idx.isdigit() and d["date"]:
+            acc(out[d["date"][:7]]["blocked"], _split(d, d["lines"][int(idx)], fnd["tax"], own))
+    r37 = {f"{d['kind']}:{d['id']}": d for d in bills}
+    for fnd in gst.rule37(list(r37.values()), date(2000, 1, 1), end):
+        d = r37.get(fnd["key"])
+        if not d:
+            continue
+        f = fnd["data"]
+        if start.isoformat() <= f["day180"] <= end.isoformat():
+            for k, v in _bill_heads(d, fnd["tax"], own).items():
+                out[f["day180"][:7]]["r37"][k] = r2(out[f["day180"][:7]]["r37"][k] + v)
+        left = f["unpaid_at_180"]
+        pays, _ = gst._paid(d)
+        for pmt in pays:
+            if left <= 0.5:
+                break
+            if pmt["date"] <= f["day180"]:
+                continue
+            part = min(pmt["amount"], left)
+            left -= part
+            if start.isoformat() <= pmt["date"] <= end.isoformat():
+                share = fnd["tax"] * part / f["unpaid_at_180"]
+                for k, v in _bill_heads(d, share, own).items():
+                    out[pmt["date"][:7]]["back"][k] = r2(out[pmt["date"][:7]]["back"][k] + v)
+    return out
+
+
+def _bill_heads(d: dict, amount: float, own: str | None) -> dict:
+    """A bill-level ITC amount over IGST / CGST / SGST, in the share of the bill's lines that carry credit."""
+    lines = [ln for ln in d["lines"] if not ln["rcm"] and gst._itc_line(ln) > 0]
+    tot = sum(gst._itc_line(ln) for ln in lines) or 1
+    out = zero()
+    for ln in lines:
+        acc(out, _split(d, ln, amount * gst._itc_line(ln) / tot, own))
+    return out
+
+
 def rule37_year(bills: list[dict], start: date, as_of: date, own: str | None) -> dict:
     """Line 9: the year's Rule 37 reversals, by head. They are the bills whose 180 days ran out in the year, so bills of the
     6 months before it count too; a bill whose 180 days ran out in an earlier year belongs to that year's statement even if
@@ -558,10 +642,7 @@ def rule37_year(bills: list[dict], start: date, as_of: date, own: str | None) ->
         d = by_key.get(fnd["key"])
         if not d or fnd["data"]["day180"] < start.isoformat():
             continue
-        lines = [ln for ln in d["lines"] if not ln["rcm"] and gst._itc_line(ln) > 0]
-        tot = sum(gst._itc_line(ln) for ln in lines) or 1
-        for ln in lines:
-            acc(r37, _split(d, ln, fnd["tax"] * gst._itc_line(ln) / tot, own))
+        acc(r37, _bill_heads(d, fnd["tax"], own))
     return r37
 
 

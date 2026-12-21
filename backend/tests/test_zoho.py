@@ -1215,8 +1215,16 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     secs = [m["key"] for m in t["r1_sections"]["measures"]]
     assert sep("r1_sections")["cells"][secs.index("nil")] == [2000, 2000, 0]
     # ITC: Sep 3B 90/90 against the meal bill; Oct from the 3B PDF against the car bill
-    assert sep("itc_books")["cells"][1] == [90, 90, 0]
-    assert octo("itc_books")["cells"][1] == [112000, 112000, 0] and octo("itc_books")["cells"][0][0] == 500
+    # ITC, net: Sep 3B claimed 90 on the meal bill, blocked under 17(5) in the books, so the books' net is nil
+    assert sep("itc_books")["cells"][1] == [90, 0, 90]
+    # Oct: 3B 4A 2,24,500 less 4B(1) 2,24,000 on the car; books: car blocked, CH-3's 180 days ran out on 28-Oct (1,800 reversed)
+    assert octo("itc_books")["cells"][1] == [0, -900, 900] and octo("itc_books")["cells"][0][0] == 500
+    parts = [m["key"] for m in t["itc_net_parts"]["measures"]]
+    oc = dict(zip(parts, [c[0] for c in octo("itc_net_parts")["cells"]]))
+    assert (oc["b3_4a"], oc["b3_4b"], oc["b3_4c"]) == (224500, 224000, 500)
+    assert (oc["bk_elig"], oc["bk_blocked"], oc["bk_r37"], oc["bk_back"], oc["bk_net"]) == (224000, 224000, 1800, 0, -1800)
+    dec = dict(zip(parts, [c[0] for c in next(r for r in t["itc_net_parts"]["rows"] if r["period"] == "2025-12")["cells"]]))
+    assert dec["bk_back"] == 1800  # CH-3 paid on 15-Dec: claimed again
     assert octo("itc_3b_only")["cells"][1] == [224000]  # 4B(1)
     # 3B vs 2A/2B: Sep from 2A, Oct from 2B (less its credit note)
     assert sep("itc_2a")["cells"][1] == [90, 90, 0] and "from GSTR-2A" in sep("itc_2a")["note"]
