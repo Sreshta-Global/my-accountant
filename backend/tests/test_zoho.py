@@ -665,7 +665,8 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
     keys = ("vendor_id", "account_id", "paid_through_id", "bill_no", "bill_date", "due_date", "inter_state", "lines", "cess", "adjustment",
             "total", "notes", "duplicate_ok")
     for x in (new, rcm):
-        r = c.put(f"/api/bills/{x['id']}", headers=staff, json={**{k: x[k] for k in keys}, "account_id": ledgers["IT and Internet Expenses"]})
+        extra = {"reference_no": "PO-5", "discount": "100", "total": "3422.40"} if x is new else {}  # 100 off before GST: 2900 + 18%
+        r = c.put(f"/api/bills/{x['id']}", headers=staff, json={**{k: x[k] for k in keys}, "account_id": ledgers["IT and Internet Expenses"], **extra})
         assert r.json()["problems"] == [], r.json()
         assert c.post(f"/api/bills/{x['id']}/approve", headers=admin).status_code == 200
     pv = c.get(f"/api/bill-batches/{b['id']}/zoho-preview", headers=admin).json()
@@ -676,7 +677,12 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
     sent = {x[3]["bill_number"]: x[3] for x in zoho.posts("/bills") if x[1].endswith("/bills")}
     assert sent["CH-2026-950"]["line_items"][0]["tax_id"] == "TI18" and sent["CH-2026-950"]["adjustment"] == 0.4
     assert "is_reverse_charge_applied" not in sent["CH-2026-950"]
+    assert (sent["CH-2026-950"]["reference_number"], sent["CH-2026-950"]["discount_type"], sent["CH-2026-950"]["discount"],
+            sent["CH-2026-950"]["is_discount_before_tax"]) == ("PO-5", "entity_level", 100.0, True)
     assert sent["CH-RCM-1"]["is_reverse_charge_applied"] is True
+    # Zoho keeps an RCM line's GST as reverse_charge_tax_id: no tax is charged to the supplier's balance
+    rl = sent["CH-RCM-1"]["line_items"][0]
+    assert "tax_id" not in rl and rl["reverse_charge_tax_id"]
     assert len(zoho.posts("/attachment")) == n_att  # no file to attach
     # a second upload of the same 2B finds them in Zoho now
     b2 = wait(c, staff, f"/api/bill-batches/{up('again.json', gstr2b_json()).json()['id']}")
@@ -705,6 +711,9 @@ def test_bills_from_gstr2b(c, admin, staff, org, zoho):
         db.scalars(select(ZohoLogin)).one().scopes = keep
         db.commit()
     assert c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=staff, json=ask).status_code == 403
+    # a bill saved before the vendor existed (so marked edited) still takes the vendor once it is created
+    bc = next(x for x in c.get(f"/api/bill-batches/{b2['id']}/review", headers=staff).json()["bills"] if x["bill_no"] == "BC/77")
+    assert c.put(f"/api/bills/{bc['id']}", headers=staff, json={**{k: bc[k] for k in keys}, "notes": "saved first"}).status_code == 200
     r = c.post(f"/api/bill-batches/{b2['id']}/create-vendors", headers=admin, json=ask).json()
     assert r["created"] == 1 and r["results"][0]["bills"] == 1, r
     (made,) = [x[3] for x in zoho.posts("/contacts")]
@@ -734,7 +743,7 @@ def test_suggestions_catch_up_with_zoho(c, admin, staff, org, zoho):
     first, second = sorted(rv["bills"], key=lambda x: x["filename"])
     assert first["extracted"]["hsn"] == ["997212"] and first["vendor_id"] is None
     # the HSN/SAC map already proposes the head
-    assert first["suggestion"]["account"]["score"] == 75 and "997212" in first["suggestion"]["account"]["reason"]
+    assert first["suggestion"]["account"]["score"] == 75 and "997212" in first["suggestion"]["account"]["reason"], first
     # a person saves the second one without a vendor: later suggestions don't overwrite their choice
     keys = ("vendor_id", "account_id", "paid_through_id", "bill_no", "bill_date", "due_date", "inter_state", "lines", "cess", "adjustment",
             "total", "notes", "duplicate_ok")
@@ -752,8 +761,10 @@ def test_suggestions_catch_up_with_zoho(c, admin, staff, org, zoho):
     assert first["vendor_id"] and first["account_id"] == ledgers["Staff Welfare"], first["suggestion"]
     sa = first["suggestion"]["account"]
     assert sa["score"] == 85 and "SF-77" in sa["reason"] and "in Zoho" in sa["reason"]
-    assert second["vendor_id"] is None and second["account_id"] is None  # saved by a person: left alone
-    assert second["suggestion"]["vendor"]["score"] == 95  # but the suggestion is there to use
+    # saved by a person before the vendor existed, with no vendor and no Paid Through: the new vendor (same GSTIN) is
+    # taken, with the best head suggested now, since nothing the person chose is overwritten
+    assert second["vendor_id"] == first["vendor_id"] and second["account_id"] == second["suggestion"]["account"]["id"]
+    assert second["suggestion"]["vendor"]["score"] == 95
 
     # approving teaches the HSN/SAC: the next bill with it gets that head first
     body = {**{k: first[k] for k in keys}, "account_id": ledgers["Rent Expense"]}

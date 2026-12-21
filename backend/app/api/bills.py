@@ -97,6 +97,10 @@ def _bill_out(ctx: Ctx, bill: Bill) -> dict:
             "inter_state": bill.inter_state, "lines": bill.lines or [], "cess": str(bill.cess or 0), "adjustment": str(bill.adjustment or 0),
             "total": str(bill.total) if bill.total is not None else None, "computed": {"taxable": money(taxable), "tax": money(tax)},
             "notes": bill.notes, "suggestion": bill.suggestion or {}, "duplicate_of": bill.duplicate_of, "duplicate_ok": bill.duplicate_ok,
+            "reference_no": bill.reference_no, "discount": str(bill.discount or 0),
+            "discount_percent": format(Decimal(bill.discount_percent).normalize(), "f") if bill.discount_percent else None,
+            "discount_before_tax": bill.discount_before_tax is not False, "location_id": bill.location_id,
+            "amounts": {k: money(v) for k, v in service.amounts(bill).items()},
             "tds_tax_id": bill.tds_tax_id, "tds": _tds_out(bill, ctx.db.get(TdsTax, bill.tds_tax_id) if bill.tds_tax_id else None),
             "company_check": _company_out(ctx, bill) if bill.status == "draft" else None,
             "status": bill.status, "source": bill.source, "reverse_charge": service.reverse_charge(bill), "target": service.target(bill), "problems": service.problems(ctx.db, bill) if bill.status == "draft" else [],
@@ -305,7 +309,9 @@ def review(bid: int, ctx: Ctx = Depends(current_ctx)):
             "vendors": [_vendor_out(v) for v in vendors],
             "accounts": [{"id": a.id, "name": a.name, "account_type": a.account_type, "is_active": a.is_active} for a in accounts],
             "paid_through": [{"id": d.id, "name": d.name, "account_type": d.account_type, "is_active": d.is_active} for d in paid],
-            "rates": [format(r.normalize(), "f") for r in GST_RATES]}
+            "rates": [format(r.normalize(), "f") for r in GST_RATES],
+            "locations": [{"id": str(x["location_id"]), "name": x.get("name") or x.get("location_name") or str(x["location_id"]),
+                           "gstin": x.get("gstin")} for x in (ctx.db.get(Org, b.org_id).locations or []) if x.get("location_id")]}
 
 
 @router.get("/bills/{bill_id}/file")
@@ -401,6 +407,11 @@ class LineIn(BaseModel):
     qty: str | None = None
     unit_rate: str | None = None
     account_id: int | None = None  # none: the bill's account
+    discount: str | None = None  # the line's discount in rupees
+    itc: str | None = None  # eligible | ineligible_section17 | ineligible_others
+
+
+ITC = ("eligible", "ineligible_section17", "ineligible_others")
 
 
 class BillIn(BaseModel):
@@ -418,6 +429,12 @@ class BillIn(BaseModel):
     notes: str | None = None
     duplicate_ok: bool = False
     tds_tax_id: int | None = None
+    reference_no: str | None = None
+    discount: str = "0"  # the bill's discount in rupees, or its % when discount_percent is given
+    discount_percent: str | None = None
+    discount_before_tax: bool = True
+    reverse_charge: bool | None = None
+    location_id: str | None = None
 
 
 def _amount(s: str | None, what: str) -> Decimal | None:
@@ -443,6 +460,15 @@ def _line(l: LineIn) -> dict:
         out["unit_rate"] = money(u)
     if l.account_id:
         out["account_id"] = l.account_id
+    d = _amount(l.discount, "Line discount")
+    if d:
+        if d < 0 or d >= Decimal(out["taxable"]):
+            raise HTTPException(400, "A line's discount must be more than zero and less than its amount")
+        out["discount"] = money(d)
+    if l.itc and l.itc != "eligible":
+        if l.itc not in ITC:
+            raise HTTPException(400, "ITC must be eligible, ineligible under section 17(5), or ineligible for other reasons")
+        out["itc"] = l.itc
     return out
 
 
@@ -483,6 +509,26 @@ def update_bill(bill_id: int, body: BillIn, ctx: Ctx = Depends(current_ctx)):
     bill.adjustment = _amount(body.adjustment, "Round off") or Decimal(0)
     bill.total = _amount(body.total, "Total")
     bill.notes, bill.duplicate_ok = body.notes, body.duplicate_ok
+    bill.reference_no = (body.reference_no or "").strip()[:100] or None
+    pct = _amount(body.discount_percent, "Discount %")
+    if pct is not None and not (0 <= pct < 100):
+        raise HTTPException(400, "Discount % must be between 0 and 100")
+    bill.discount_percent = pct or None
+    bill.discount = Decimal(0) if pct else (_amount(body.discount, "Discount") or Decimal(0))
+    if bill.discount < 0:
+        raise HTTPException(400, "Type the discount as a positive amount")
+    bill.discount_before_tax = body.discount_before_tax
+    if bill.discount_percent:  # keep the rupee amount too, for lists and sheets
+        sub = service.amounts(bill)["sub_total"]
+        bill.discount = service.bill_discount(bill, sub)
+        bill.discount_percent = pct
+    rc_now = service.reverse_charge(bill)
+    if body.reverse_charge is not None and body.reverse_charge != rc_now:
+        bill.reverse_charge_set = body.reverse_charge
+    locs = {str(x.get("location_id")) for x in (ctx.db.get(Org, b.org_id).locations or []) if x.get("location_id")}
+    if body.location_id and body.location_id not in locs:
+        raise HTTPException(400, "Pick the branch from this company's Zoho locations (Sync from Zoho)")
+    bill.location_id = body.location_id or None
     bill.edited = True
     if bill.vendor_id and bill.account_id is None:  # suggest the head from the vendor's earlier Zoho bills
         from app.zoho import history
@@ -682,7 +728,8 @@ def _rows(ctx: Ctx, b: BillBatch, kind: str, bills: list[Bill]) -> list[dict]:
     if kind == "bills":
         vendors = {v.id: v for v in ctx.db.scalars(select(Vendor).where(Vendor.org_id == b.org_id))}
         tds = {t.id: t for t in ctx.db.scalars(select(TdsTax).where(TdsTax.org_id == b.org_id))}
-        return zb.bill_rows(bills, vendors, accounts, tds=tds, gst_cost=bool(bills) and service.gst_cost(ctx.db, bills[0]))
+        locs = {str(x["location_id"]): x.get("name") or "" for x in (ctx.db.get(Org, b.org_id).locations or []) if x.get("location_id")}
+        return zb.bill_rows(bills, vendors, accounts, tds=tds, gst_cost=bool(bills) and service.gst_cost(ctx.db, bills[0]), locations=locs)
     paid = {d.id: d for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == b.org_id))}
     return zb.expense_rows(bills, accounts, paid, gst_cost=bool(bills) and service.gst_cost(ctx.db, bills[0]))
 

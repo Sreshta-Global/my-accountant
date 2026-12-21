@@ -561,8 +561,9 @@ class BillExport(Base):
 class Bill(Base):
     """One purchase document. With a vendor it goes to Zoho as a Bill; without one, as an Expense.
 
-    lines holds what is posted: [{"taxable": "1000.00", "rate": "18"}]; Zoho computes the tax from the rate,
-    and adjustment carries the bill's round-off. What was read from the file is kept in extracted."""
+    lines holds what is posted: [{"taxable": "1000.00", "rate": "18"}], plus optional "discount" (the line's discount
+    amount, taxable being the amount before it) and "itc" (eligible | ineligible_section17 | ineligible_others);
+    Zoho computes the tax from the rate, and adjustment carries the bill's round-off. What was read from the file is kept in extracted."""
 
     __tablename__ = "bills"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -591,6 +592,13 @@ class Bill(Base):
     lines: Mapped[list | None] = mapped_column(JSON)
     cess: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
     adjustment: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    # Zoho's bill-level discount: the amount, and the % when it was given as one; before tax it lowers the GST
+    discount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, server_default="0")
+    discount_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
+    discount_before_tax: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    reverse_charge_set: Mapped[bool | None] = mapped_column("reverse_charge", Boolean)  # None: as the GSTR-2B or the bill says
+    reference_no: Mapped[str | None] = mapped_column(String(100))  # Zoho's "Order Number" / reference#
+    location_id: Mapped[str | None] = mapped_column(String(40))  # Zoho location (branch); None = Zoho's default
     total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     notes: Mapped[str | None] = mapped_column(Text)
     suggestion: Mapped[dict | None] = mapped_column(JSON)

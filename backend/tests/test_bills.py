@@ -147,6 +147,60 @@ def test_extract_inter_state_and_round_off():
     assert any("add up" in c for c in bad.checks)
 
 
+DISCOUNTED = """TAX INVOICE
+ACME TRADERS
+GSTIN: 29ABCDE1234F1ZW
+Invoice No.: AT/77          Invoice Date: 14-10-2026
+Sub Total        10,000.00
+Less: Discount 5%   500.00
+Taxable Value     9,500.00
+CGST @ 9%           855.00
+SGST @ 9%           855.00
+Grand Total      11,210.00"""
+
+FREIGHT_RCM = """TAX INVOICE
+SAFE MOVERS
+GSTIN: 29ABCDE1234F1ZW
+Invoice No.: SM-9   Date: 01-11-2026
+Freight charges  20,000.00
+Taxable Value 20,000.00
+IGST @ 5% 1,000.00
+Reverse Charge: Yes
+Total 20,000.00
+TDS u/s 194C @ 2% 400.00"""
+
+
+def test_extract_discount_rcm_and_tds_on_purchase_bills():
+    ex = extract(DISCOUNTED, purchase=True)
+    # the line keeps its amount before the discount (as Zoho's item rate); the discount comes off before GST
+    assert (ex.taxable, ex.discount, ex.discount_percent, ex.discount_after_tax, ex.rate, ex.total) == (
+        "10000.00", "500.00", "5", False, "18", "11210.00")
+    assert ex.checks == []
+    ex = extract(FREIGHT_RCM, purchase=True)
+    assert (ex.reverse_charge, ex.taxable, ex.rate, ex.total, ex.tds, ex.tds_rate) == (True, "20000.00", "5", "20000.00", "400.00", "2")
+    # sales invoices are read as before: no discount or reverse charge logic
+    assert extract(DISCOUNTED).discount is None
+
+
+def test_amounts_with_discount_and_reverse_charge():
+    from decimal import Decimal as D
+
+    from app.bills.service import amounts
+    from app.models import Bill
+
+    b = Bill(lines=[{"taxable": "6000.00", "rate": "18"}, {"taxable": "4000.00", "rate": "18"}], cess=D(0), adjustment=D(0),
+             discount=D(0), discount_percent=D(5), discount_before_tax=True, extracted={}, source="upload")
+    a = amounts(b)
+    assert (a["sub_total"], a["discount"], a["taxable"], a["tax"], a["total"]) == (D("10000.00"), D("500.00"), D("9500.00"), D("1710.00"), D("11210.00"))
+    b.discount_before_tax = False  # a cash discount after tax: GST on the full amount, 5% off the total
+    a = amounts(b)
+    assert (a["taxable"], a["tax"], a["total"]) == (D("10000.00"), D("1800.00"), D("11210.00"))
+    b = Bill(lines=[{"taxable": "1000.00", "rate": "18", "discount": "100.00"}], cess=D(0), adjustment=D(0), discount=D(0),
+             discount_before_tax=True, extracted={}, source="upload", reverse_charge_set=True)
+    a = amounts(b)  # reverse charge: GST is worked out but not payable to the supplier
+    assert (a["taxable"], a["tax"], a["total"]) == (D("900.00"), D("162.00"), D("900.00"))
+
+
 # ---- API -----------------------------------------------------------------------------
 @pytest.fixture(scope="module")
 def c():
