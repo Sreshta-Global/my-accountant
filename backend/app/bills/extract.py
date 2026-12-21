@@ -49,6 +49,11 @@ NOT_TOTAL = re.compile(r"sub\s*-?\s*total|total\s+tax|tax\s+total|total\s+(?:cgs
                        r"in\s+words|total\s+discount|items?\b", re.I)
 TAXABLE_LABEL = re.compile(r"taxable\s*(?:value|amount|amt)?|sub\s*-?\s*total|assessable\s+value|total\s+before\s+tax|amount\s+before\s+tax", re.I)
 ROUND_LABEL = re.compile(r"round(?:ed|ing)?\s*-?\s*off|rounding", re.I)
+DISCOUNT_LABEL = re.compile(r"(?:less\s*:?\s*)?(?:trade\s+|cash\s+|special\s+)?(?:discount|disc\.?)(?!\w)", re.I)
+NOT_DISCOUNT = re.compile(r"total\s+discount\s*%|discount\s+(?:allowed\s+)?on\s+payment|after\s+discount", re.I)
+TDS_LABEL = re.compile(r"\bT\.?D\.?S\.?\b", re.I)
+TCS_LABEL = re.compile(r"\bT\.?C\.?S\.?\b", re.I)
+RCM_LABEL = re.compile(r"(?:reverse\s+charge|\bRCM\b)[^\n]{0,40}?[:\-]?\s*\(?\s*(yes|no|y|n)\b", re.I)
 TAX_LABELS = {"cgst": re.compile(r"\bC\.?\s?GST\b", re.I), "sgst": re.compile(r"\b(?:S|U)\.?\s?T?GST\b", re.I),
               "igst": re.compile(r"\bI\.?\s?GST\b", re.I), "cess": re.compile(r"\bcess\b", re.I)}
 HEADER_WORDS = re.compile(
@@ -75,6 +80,13 @@ class Extracted:
     hsn: list[str] = field(default_factory=list)  # HSN / SAC codes on the bill
     checks: list[str] = field(default_factory=list)  # problems found while reading
     found: list[str] = field(default_factory=list)  # fields that were read, not derived
+    discount: str | None = None  # a discount on the whole bill, as printed (before tax unless printed after the taxes)
+    discount_percent: str | None = None
+    discount_after_tax: bool = False
+    tds: str | None = None  # TDS printed on the bill (some suppliers show what you should deduct)
+    tds_rate: str | None = None
+    tcs: str | None = None  # TCS the supplier collected (206C), part of the total
+    reverse_charge: bool | None = None  # "Reverse charge: Yes / No" on the bill
     items: list[dict] | None = None  # the item table, one dict per row (see app.bills.items), when it adds up
     items_note: str | None = None  # why the item table wasn't used
 
@@ -433,8 +445,10 @@ def _supplier_name(lines: list[str], buyer_words: set[str] = frozenset(), names:
     return next((t for t in ok if COMPANY.search(t)), ok[0] if ok else None)
 
 
-def extract(text: str, buyer_names: list[str] | None = None, company_names: list[str] | None = None) -> Extracted:
-    """buyer_names: this company's names. company_names: every company of the firm, cut off a seller's name printed beside them."""
+def extract(text: str, buyer_names: list[str] | None = None, company_names: list[str] | None = None,
+            purchase: bool = False) -> Extracted:
+    """buyer_names: this company's names. company_names: every company of the firm, cut off a seller's name printed beside them.
+    purchase: a bill from a supplier: also read the discount, TDS, TCS and reverse charge (sales invoices read as before)."""
     ex = Extracted()
     ex.gstins = find_gstins(text)
     text = fix_ocr_digits(text or "")
@@ -471,6 +485,11 @@ def extract(text: str, buyer_names: list[str] | None = None, company_names: list
                 v = vals[-1]
                 neg = re.search(r"\(-\)|-\s*\d|less", line[m.end():], re.I)
                 round_off = -abs(v) if neg else v
+    disc, disc_pct, disc_after = _discount(lines) if purchase else (None, None, False)
+    tds_amt, tds_rate = _rate_and_amount(lines, TDS_LABEL) if purchase else (None, None)
+    tcs_amt, _ = _rate_and_amount(lines, TCS_LABEL) if purchase else (None, None)
+    rcm = RCM_LABEL.search(text) if purchase else None
+    ex.reverse_charge = rcm.group(1).lower().startswith("y") if rcm else None
     if total is None:  # no label: the largest amount on the bill
         every = [v for l in lines for v in amounts_in(l) if v < Decimal("100000000")]
         total = max(every) if every else None
@@ -517,18 +536,34 @@ def extract(text: str, buyer_names: list[str] | None = None, company_names: list
         ex.checks.append("CGST and SGST differ on the bill; check them")
     tax = cg + sg + ig
     ro = round_off or Decimal(0)
+    extra = (tcs_amt or Decimal(0)) - (disc if disc and disc_after else Decimal(0))  # TCS is added after tax, as is a discount after tax
+    pre = disc if disc and not disc_after else Decimal(0)  # a discount before tax: the lines are kept at their amount before it
+    if pre and taxable is not None and total is not None:
+        rest = tax + ce + ro + extra
+        if abs(total - (taxable - pre + rest)) <= 1:
+            pass  # the taxable read is the sub total before the discount
+        elif abs(total - (taxable + rest)) <= 1:
+            taxable += pre  # the taxable read is already after the discount
+        else:
+            pre = Decimal(0)  # can't tell how the discount fits: leave it to the reviewer
+            ex.checks.append(f"A discount of {money(disc)} is printed, but it doesn't fit the totals; check it")
+    extra -= pre
+    if ex.reverse_charge and tax and total is not None and taxable is not None and abs(total - (taxable + ce + ro + extra)) <= 1:
+        tax_payable = Decimal(0)  # reverse charge: the GST is printed but not charged to you
+    else:
+        tax_payable = tax
     if taxable is None and total is not None:
-        taxable = total - tax - ce - ro
+        taxable = total - tax_payable - ce - ro - extra
     elif taxable is not None:
         ex.found.append("taxable")
     if total is not None and taxable is not None:
-        diff = total - (taxable + tax + ce + ro)
+        diff = total - (taxable + tax_payable + ce + ro + extra)
         if abs(diff) > Decimal("1.00"):
             if not tax:  # tax not read: derive it from the difference
-                tax = total - taxable - ce - ro
+                tax = total - taxable - ce - ro - extra
                 ex.checks.append("Tax amount not found on the bill; worked out as total minus taxable value")
             else:
-                ex.checks.append(f"Amounts don't add up: taxable + tax + cess is {money(taxable + tax + ce + ro)} but total is {money(total)}")
+                ex.checks.append(f"Amounts don't add up: taxable + tax + cess is {money(taxable + tax_payable + ce + ro + extra)} but total is {money(total)}")
         elif round_off is None and diff:
             ro = diff
     ex.inter_state = True if ig else False if (cg or sg) else None
@@ -536,7 +571,7 @@ def extract(text: str, buyer_names: list[str] | None = None, company_names: list
     if no_tax_on_bill and "taxable" not in ex.found:
         ex.checks.append("No GST amounts found on the bill; enter the rate (0 if no GST was charged)")
     elif taxable and taxable > 0 and tax >= 0:
-        r = nearest_rate(tax / taxable * 100)
+        r = nearest_rate(tax / (taxable - pre) * 100) if taxable - pre > 0 else None
         if r is None:
             ex.checks.append("Tax is not one GST rate on the taxable value; the bill may have several rates")
         ex.rate = str(r.normalize()) if r is not None else None
@@ -547,6 +582,8 @@ def extract(text: str, buyer_names: list[str] | None = None, company_names: list
     items, note = find_items(lines, taxable, total, ex.rate, ex.hsn)
     if items:
         line_tax = sum((Decimal(x["taxable"]) * Decimal(x["rate"] or 0) / 100 for x in items), Decimal(0))
+        if pre and taxable:
+            line_tax = line_tax * (taxable - pre) / taxable  # the bill's discount before tax lowers each line's GST
         if tax and abs(line_tax - tax) > Decimal("1") + Decimal("0.5") * len(items):
             items, note = None, (f"The item lines' GST comes to {money(line_tax)}, the bill shows {money(tax)}; "
                                  "one line per GST rate is used instead")
@@ -558,7 +595,50 @@ def extract(text: str, buyer_names: list[str] | None = None, company_names: list
     ex.cgst, ex.sgst, ex.igst = (money(v) if v else None for v in (cg, sg, ig))
     ex.cess = money(ce) if ce else None
     ex.round_off = money(ro) if ro else None
+    ex.discount = money(disc) if disc else None
+    ex.discount_percent = str(disc_pct.normalize()) if disc and disc_pct else None
+    ex.discount_after_tax = bool(disc and disc_after)
+    ex.tds = money(tds_amt) if tds_amt else None
+    ex.tds_rate = str(tds_rate.normalize()) if tds_amt and tds_rate else None
+    ex.tcs = money(tcs_amt) if tcs_amt else None
     return ex
+
+
+def _rate_and_amount(lines: list[str], label: re.Pattern) -> tuple[Decimal | None, Decimal | None]:
+    """'TDS @ 2% : 1,000.00' or 'Less: TDS u/s 194C (2%) 1000' -> (1000, 2). The last labelled line wins."""
+    amt = rate = None
+    for line in lines:
+        m = label.search(line)
+        if not m or re.search(r"tds\s+(?:not|nil)|tan\b|no\s+tds", line, re.I):
+            continue
+        rest = line[m.end():]
+        rest = re.sub(r"(?:u/?s|section|sec\.?)\s*\d{3}[A-Z]{0,3}(?:\(\d\))?", " ", rest, flags=re.I)  # 194C, 206C(1H)
+        pm = re.search(r"(\d{1,2}(?:\.\d+)?)\s*%", rest)
+        vals = [v for v in amounts_in(re.sub(r"\d{1,2}(?:\.\d+)?\s*%", " ", rest)) if v > 0]
+        if vals:
+            amt, rate = vals[-1], Decimal(pm.group(1)) if pm else None
+    return amt, rate
+
+
+def _discount(lines: list[str]) -> tuple[Decimal | None, Decimal | None, bool]:
+    """(amount, % if printed, after tax?) of a discount on the whole bill. A discount column in the item table is not this:
+    only a line that is mostly the label and one amount counts. After tax = it comes below the CGST/SGST/IGST lines."""
+    found, pct, at = None, None, -1
+    for i, line in enumerate(lines):
+        m = DISCOUNT_LABEL.search(line)
+        if not m or NOT_DISCOUNT.search(line):
+            continue
+        rest = line[m.end():]
+        pm = re.search(r"(\d{1,2}(?:\.\d+)?)\s*%", rest)
+        vals = [abs(v) for v in amounts_in(re.sub(r"\d{1,2}(?:\.\d+)?\s*%", " ", rest))]
+        words = re.sub(r"[\d.,%₹()\-:@/]+", " ", line).split()
+        if len(vals) == 1 and vals[0] > 0 and len(words) <= 6:
+            found, pct, at = vals[0], Decimal(pm.group(1)) if pm else None, i
+    if found is None:
+        return None, None, False
+    tax_rows = [i for i, l in enumerate(lines) if any(rx.search(l) for k, rx in TAX_LABELS.items() if k != "cess") and amounts_in(l)]
+    after = bool(tax_rows) and at > max(tax_rows)
+    return found, pct, after
 
 
 def quality(ex: Extracted, method: str) -> str:

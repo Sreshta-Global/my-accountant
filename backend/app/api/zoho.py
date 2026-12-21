@@ -668,6 +668,25 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
             "found": sum(1 for r in results if r["result"] == "found")}
 
 
+@router.post("/bill-batches/{bid}/refresh-vendors")
+def refresh_vendors(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """Read Zoho's vendor list again (read only) and pick new vendors on the batch's bills that have none."""
+    b = _batch(ctx, bid, "prepare")
+    from app.bills import service
+
+    try:
+        z = client_for(ctx.db, b.org_id)
+        res = sync.sync_vendors(ctx.db, ctx.db.get(Org, b.org_id), z)
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    before = {x.id for x in ctx.db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft", Bill.vendor_id.is_not(None)))}
+    service.refresh(ctx.db, b)
+    service.mark_duplicates(ctx.db, b)
+    service.stats(ctx.db, b)
+    after = {x.id for x in ctx.db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft", Bill.vendor_id.is_not(None)))}
+    return {"sync": res, "picked": len(after - before)}
+
+
 # ---- the write log ------------------------------------------------------------------------
 @router.get("/orgs/{org_id}/zoho/posts")
 def posts(org_id: int, ctx: Ctx = Depends(current_ctx)):

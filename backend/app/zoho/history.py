@@ -29,17 +29,20 @@ def _fresh(v: Vendor) -> bool:
 
 
 def read_vendor(z: ZohoClient, v: Vendor, names: dict[str, str]) -> dict:
-    """{account_ext, account, label, docs, lines, tds_ext}: the most used account on the vendor's latest bills and expenses
+    """{account_ext, account, label, docs, lines, tds_ext, location_ext}: the most used account on the vendor's latest bills and expenses
     (newest first on a tie), each bill line's description and account, and the TDS on the latest bill that had one."""
     seen: Counter = Counter()
     lines: list[dict] = []
     tds_ext, tds_label = None, None
+    location_ext = None
     first: dict[str, int] = {}
     label: dict[str, str] = {}
     order = 0
     bills = z.get("/bills", vendor_id=v.external_contact_id, sort_column="date", sort_order="D", per_page=BILLS + 3).get("bills") or []
     for bl in [b for b in bills if str(b.get("status") or "").lower() != "void"][:BILLS]:
         d = z.get(f"/bills/{bl['bill_id']}").get("bill") or {}
+        if location_ext is None and d.get("location_id"):
+            location_ext = str(d["location_id"])
         if tds_ext is None and d.get("tds_tax_id"):
             tds_ext = str(d["tds_tax_id"])
             tds_label = f"bill {bl.get('bill_number') or ''} of {bl.get('date') or ''}".strip()
@@ -67,6 +70,8 @@ def read_vendor(z: ZohoClient, v: Vendor, names: dict[str, str]) -> dict:
     out = {"at": datetime.now(timezone.utc).isoformat(), "docs": order, "lines": lines[:20]}
     if tds_ext:
         out.update(tds_ext=tds_ext, tds_label=tds_label)
+    if location_ext:
+        out["location_ext"] = location_ext  # the branch the vendor's latest bill is under
     if seen:
         best = max(seen, key=lambda a: (seen[a], -first[a]))
         out.update(account_ext=best, account=names.get(best), label=label[best], uses=seen[best])

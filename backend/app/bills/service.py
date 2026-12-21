@@ -71,11 +71,11 @@ def read_batch(db: Session, b: BillBatch, progress=lambda p, m: None) -> dict:
         up = db.get(Upload, bill.upload_id)
         path = storage.path(up.storage_key)
         rr = read_file(path, up.filename)
-        ex = extract(rr.text, buyer_names, company_names)
+        ex = extract(rr.text, buyer_names, company_names, purchase=True)
         if rr.method == "text" and quality(ex, "text") != "good" and tesseract_cmd():
             # the text layer may be partial (images inside) or a scanner's poor OCR: read the pages ourselves too
             rr2 = read_file(path, up.filename, ocr=True)
-            ex2 = extract(rr2.text, buyer_names, company_names)
+            ex2 = extract(rr2.text, buyer_names, company_names, purchase=True)
             if rr2.method == "ocr" and _score(ex2) > _score(ex):
                 rr, ex = rr2, ex2
         bill.read_method, bill.raw_text = rr.method, rr.text[:200_000]
@@ -245,7 +245,10 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
 
 
 def reverse_charge(bill: Bill) -> bool:
-    return bool((bill.extracted or {}).get("reverse_charge")) and bill.source == "gstr2b"
+    """Set by a person on the bill, else as the GSTR-2B or the bill's own "Reverse charge: Yes" says."""
+    if bill.reverse_charge_set is not None:
+        return bool(bill.reverse_charge_set)
+    return bool((bill.extracted or {}).get("reverse_charge"))
 
 
 def _with_history(db: Session, b: BillBatch) -> None:
@@ -334,6 +337,13 @@ def apply_extracted(bill: Bill, ex: Extracted, buyer: set[str], vendors: list[Ve
         bill.inter_state = by_states
     bill.cess = to_dec(ex.cess) or Decimal(0)
     bill.adjustment = to_dec(ex.round_off) or Decimal(0)
+    bill.discount = to_dec(ex.discount) or Decimal(0)
+    bill.discount_percent = to_dec(ex.discount_percent)
+    bill.discount_before_tax = not ex.discount_after_tax
+    if ex.tcs:  # TCS collected by the supplier is part of what you owe: kept with the round off so the total ties
+        bill.adjustment += to_dec(ex.tcs)
+        bill.warnings = (bill.warnings or []) + [f"TCS of {ex.tcs} on the bill is added to the adjustment line; "
+                                                 "book it to TCS receivable in Zoho if you claim it"]
     bill.total = to_dec(ex.total)
     taxable = to_dec(ex.taxable)
     if ex.items:
@@ -652,13 +662,19 @@ def suggest_all(db: Session, b: BillBatch, only: list[Bill] | None = None) -> in
     live = {a.id: a for a in accounts if a.is_active}
     tds = db.scalars(select(TdsTax).where(TdsTax.org_id == b.org_id)).all()
     mems = {m.key: m for m in db.scalars(select(BillMemory).where(BillMemory.org_id == b.org_id))}
+    org = db.get(Org, b.org_id)
     bills = only if only is not None else db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft")).all()
     for bill in bills:
         mem = next((mems[k] for k in memory_keys(bill) if k in mems), None)
         # until a person saves the bill, its vendor and account are the suggestions' and follow the best one
         sv = suggest_vendor(bill, vendors, mem)
+        filled_vendor = False
         if sv and sv["score"] >= 80 and not bill.edited:
             bill.vendor_id = sv["id"]
+        elif sv and sv["score"] >= 95 and bill.edited and bill.vendor_id is None and bill.paid_through_id is None:
+            # saved without a vendor because there was none yet: a vendor with the bill's GSTIN (or approved before) now exists
+            bill.vendor_id = sv["id"]
+            filled_vendor = True
         vendor = by_id.get(bill.vendor_id) if bill.vendor_id else None
         sa = suggest_account(bill, accounts, mem, mems, vendor)
         lines = [dict(ln) for ln in bill.lines or []]
@@ -666,6 +682,8 @@ def suggest_all(db: Session, b: BillBatch, only: list[Bill] | None = None) -> in
                     for ln in lines]
         if len(lines) == 1 and per_line[0] and (not sa or per_line[0]["score"] > sa["score"]):
             sa = per_line[0]  # one line: its own description is the best clue for the bill
+        if filled_vendor and sa and bill.account_id is None:
+            bill.account_id = sa["id"]
         if not bill.edited:
             if sa:
                 bill.account_id = sa["id"]
@@ -674,9 +692,13 @@ def suggest_all(db: Session, b: BillBatch, only: list[Bill] | None = None) -> in
                     ln["account_id"] = sl["id"] if sl else None
                 bill.lines = lines
         st = suggest_tds(bill, vendor, mem, tds, acc_by_id)
-        if not bill.edited:
+        if not bill.edited or (filled_vendor and bill.tds_tax_id is None):
             bill.tds_tax_id = st["id"] if st and st.get("auto") else None
         bill.suggestion = {"vendor": sv, "account": sa, "lines": per_line if len(lines) > 1 else [], "tds": st}
+        if bill.location_id is None and vendor and (vendor.history or {}).get("location_ext"):
+            locs = {str(x.get("location_id")) for x in (org.locations or []) if x.get("location_id")} if org else set()
+            if vendor.history["location_ext"] in locs:
+                bill.location_id = vendor.history["location_ext"]  # the branch of the vendor's latest Zoho bill
         if mem and mem.paid_through_id and bill.paid_through_id is None and bill.vendor_id is None and not bill.edited:
             bill.paid_through_id = mem.paid_through_id
     db.flush()
@@ -732,13 +754,47 @@ def mark_duplicates(db: Session, b: BillBatch) -> int:
 
 # ---- validation and approval --------------------------------------------------------
 def computed(bill: Bill) -> tuple[Decimal, Decimal]:
-    """(taxable, tax) from the lines as Zoho will compute them."""
-    taxable = tax = Decimal(0)
+    """(taxable, tax) from the lines as Zoho will compute them: after line discounts and a discount before tax."""
+    a = amounts(bill)
+    return a["taxable"], a["tax"]
+
+
+def bill_discount(bill: Bill, base: Decimal) -> Decimal:
+    """The bill-level discount in rupees: its % of the base when it was given as a %."""
+    if bill.discount_percent:
+        return (base * Decimal(bill.discount_percent) / 100).quantize(Decimal("0.01"))
+    return Decimal(bill.discount or 0)
+
+
+def amounts(bill: Bill) -> dict[str, Decimal]:
+    """The bill's figures as Zoho works them out.
+    sub_total     the lines' amounts less their own discounts
+    discount      the bill-level discount; before tax it is spread over the lines in proportion and lowers each line's GST
+    taxable       what GST is charged on
+    tax           GST, line by line at its rate (0 under reverse charge is NOT applied here: see payable)
+    total         what the bill should come to: taxable + GST (unless reverse charge) + cess + round off - a discount after tax"""
+    nets: list[tuple[Decimal, Decimal]] = []
+    line_disc = Decimal(0)
     for ln in bill.lines or []:
         t, r = to_dec(ln.get("taxable")) or Decimal(0), to_dec(ln.get("rate")) or Decimal(0)
-        taxable += t
-        tax += (t * r / 100).quantize(Decimal("0.01"))
-    return taxable, tax
+        d = to_dec(ln.get("discount")) or Decimal(0)
+        line_disc += d
+        nets.append((t - d, r))
+    sub = sum((n for n, _ in nets), Decimal(0))
+    before = bool(bill.discount_before_tax) if bill.discount_before_tax is not None else True
+    disc = bill_discount(bill, sub) if before else Decimal(0)
+    taxable = tax = Decimal(0)
+    left = disc
+    for k, (n, r) in enumerate(nets):
+        share = left if k == len(nets) - 1 else ((disc * n / sub).quantize(Decimal("0.01")) if sub else Decimal(0))
+        left -= share
+        taxable += n - share
+        tax += ((n - share) * r / 100).quantize(Decimal("0.01"))
+    after = Decimal(0) if before else bill_discount(bill, sub + tax)
+    gst = Decimal(0) if reverse_charge(bill) else tax
+    total = taxable + gst + (bill.cess or 0) + (bill.adjustment or 0) - after
+    return {"sub_total": sub, "line_discount": line_disc, "discount": disc + after, "taxable": taxable, "tax": tax,
+            "total": total}
 
 
 UNREGISTERED = ("none", "unregistered", "consumer", "overseas")
@@ -776,7 +832,7 @@ def gst_problems(db: Session, bill: Bill) -> list[str]:
         out.append(f"Supplier GSTIN and yours are {'in different states' if seller != buyer else 'in the same state'}: "
                    f"use {'IGST (tick Inter-state)' if seller != buyer else 'CGST+SGST (untick Inter-state)'}")
     v = db.get(Vendor, bill.vendor_id) if bill.vendor_id else None
-    if taxed and unregistered(v):
+    if taxed and unregistered(v) and not reverse_charge(bill):  # rent from an unregistered landlord under RCM is fine
         out.append(f"Zoho has {v.name} as an unregistered vendor ({v.gst_treatment}), so it won't take GST on the bill. "
                    "Correct the vendor's GST treatment in Zoho and Sync from Zoho, or set the rate to 0")
     return out
@@ -845,13 +901,15 @@ def problems(db: Session, bill: Bill) -> list[str]:
     if bill.total is None or bill.total <= 0:
         out.append("Total is missing")
     elif bill.lines:
-        taxable, tax = computed(bill)
-        if reverse_charge(bill):
-            tax = Decimal(0)  # under reverse charge the GST is paid to the government, not to the supplier
-        diff = bill.total - (taxable + tax + (bill.cess or 0) + (bill.adjustment or 0))
+        a = amounts(bill)  # under reverse charge the GST is paid to the government, not to the supplier
+        diff = bill.total - a["total"]
         if abs(diff) > TOLERANCE:
-            out.append(f"Amounts don't add up: taxable {money(taxable)} + tax {money(tax)} + cess + round off is "
-                       f"{money(taxable + tax + (bill.cess or 0) + (bill.adjustment or 0))}, the bill total is {money(bill.total)}")
+            disc = f" - discount {money(a['discount'])}" if a["discount"] or a["line_discount"] else ""
+            gst = "GST under reverse charge (not payable to the supplier)" if reverse_charge(bill) else f"tax {money(a['tax'])}"
+            out.append(f"Amounts don't add up: taxable {money(a['taxable'])} + {gst}{disc} + cess + round off is "
+                       f"{money(a['total'])}, the bill total is {money(bill.total)}")
+    if (bill.discount or bill.discount_percent) and any(to_dec(ln.get("discount")) for ln in bill.lines or []):
+        out.append("Zoho takes either a discount on the whole bill or discounts on the lines, not both: keep one")
     if bill.duplicate_of and not bill.duplicate_ok:
         o = db.get(Bill, bill.duplicate_of)
         ob = db.get(BillBatch, o.batch_id) if o else None

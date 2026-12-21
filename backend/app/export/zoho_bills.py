@@ -25,7 +25,9 @@ from app.bills.extract import money, to_dec
 COLUMNS = {
     "bills": ["Bill Date", "Due Date", "Bill Number", "Vendor Name", "GST Treatment", "GST Identification Number (GSTIN)",
               "Source of Supply", "Is Inclusive Tax", "Account", "Description", "Quantity", "Rate", "Tax Name", "Tax Percentage",
-              "HSN/SAC", "Adjustment", "TDS Name", "TDS Percentage", "Notes"],
+              "HSN/SAC", "Discount", "ITC Eligibility", "Is Reverse Charge Applied", "Discount Type", "Is Discount Before Tax",
+              "Entity Discount Percent", "Entity Discount Amount", "Order Number", "Branch Name",
+              "Adjustment", "TDS Name", "TDS Percentage", "Notes"],
     "expenses": ["Expense Date", "Expense Account", "Paid Through", "Amount", "Is Inclusive Tax", "Tax Name", "Tax Percentage",
                  "GST Identification Number (GSTIN)", "Source of Supply", "Reference#", "Description"],
 }
@@ -48,10 +50,20 @@ def _desc(bill) -> str:
     return " ".join(filter(None, [bill.supplier_name, f"({bill.filename})" if bill.filename else None]))[:200]
 
 
-def bill_rows(bills, vendors: dict, accounts: dict, fmt="%Y-%m-%d", tds: dict | None = None, gst_cost: bool = False) -> list[dict]:
-    """gst_cost: the company is not registered under GST, so each line carries its GST in the amount and no tax."""
+ITC_LABELS = {"eligible": "Eligible For ITC", "ineligible_section17": "Ineligible - As per Section 17(5)",
+              "ineligible_others": "Ineligible Others"}
+
+
+def bill_rows(bills, vendors: dict, accounts: dict, fmt="%Y-%m-%d", tds: dict | None = None, gst_cost: bool = False,
+              locations: dict | None = None) -> list[dict]:
+    """gst_cost: the company is not registered under GST, so each line carries its GST in the amount and no tax.
+    locations: Zoho location id -> name, for the Branch column."""
     rows = []
     for b in bills:
+        rc = bool(getattr(b, "reverse_charge_set", None)) if getattr(b, "reverse_charge_set", None) is not None \
+            else bool((getattr(b, "extracted", None) or {}).get("reverse_charge"))
+        item_disc = any(ln.get("discount") for ln in b.lines or [])
+        ent = not item_disc and bool(getattr(b, "discount", 0) or getattr(b, "discount_percent", None))
         t = (tds or {}).get(b.tds_tax_id) if getattr(b, "tds_tax_id", None) else None
         v = vendors[b.vendor_id]
         treatment = v.gst_treatment or ("Registered Business - Regular" if (v.gstin or b.vendor_gstin) else "Unregistered Business")
@@ -71,6 +83,15 @@ def bill_rows(bills, vendors: dict, accounts: dict, fmt="%Y-%m-%d", tds: dict | 
                 "Quantity": 1 if qty == 1 else format(qty.normalize(), "f"), "Rate": money(unit),
                 "Tax Name": "" if gst_cost else tax_name(rate, b.inter_state), "Tax Percentage": "" if gst_cost else format(rate.normalize(), "f"),
                 "HSN/SAC": ln.get("hsn") or "",
+                "Discount": money(to_dec(ln["discount"])) if ln.get("discount") and not gst_cost else "",
+                "ITC Eligibility": ITC_LABELS.get(ln.get("itc") or "eligible", "") if not gst_cost else "",
+                "Is Reverse Charge Applied": "true" if rc else "false",
+                "Discount Type": "item_level" if item_disc else "entity_level" if ent else "",
+                "Is Discount Before Tax": ("false" if getattr(b, "discount_before_tax", True) is False else "true") if item_disc or ent else "",
+                "Entity Discount Percent": format(Decimal(b.discount_percent).normalize(), "f") if ent and b.discount_percent else "",
+                "Entity Discount Amount": money(b.discount) if ent and not getattr(b, "discount_percent", None) else "",
+                "Order Number": getattr(b, "reference_no", None) or "",
+                "Branch Name": (locations or {}).get(getattr(b, "location_id", None), "") if getattr(b, "location_id", None) else "",
                 "Adjustment": money(b.adjustment or Decimal(0)), "TDS Name": t.name if t else "",
                 "TDS Percentage": format(Decimal(t.rate).normalize(), "f") if t else "", "Notes": b.notes or "",
             })

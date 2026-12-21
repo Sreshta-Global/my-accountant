@@ -237,8 +237,14 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
             line = {"account_id": la.external_account_id, "description": desc[:2000], "rate": float(unit), "quantity": float(qty)}
             if qty == 1:
                 line["quantity"] = 1
-            if tid:
+            if tid and reverse_charge(b):
+                line["reverse_charge_tax_id"] = tid  # how Zoho keeps an RCM line: no tax charged, the GST self-assessed
+            elif tid:
                 line["tax_id"] = tid
+            if ln.get("discount") and not unreg:
+                line["discount"] = _f(Decimal(ln["discount"]))
+            if ln.get("itc") and v:
+                line["itc_eligibility"] = ln["itc"]
             if ln.get("hsn"):
                 line["hsn_or_sac"] = str(ln["hsn"])
             lines.append(line)
@@ -256,6 +262,15 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
                 it.body["destination_of_supply"] = dst
             if reverse_charge(b):
                 it.body["is_reverse_charge_applied"] = True
+            if b.reference_no:
+                it.body["reference_number"] = b.reference_no
+            if b.location_id:
+                it.body["location_id"] = b.location_id
+            if any(ln.get("discount") for ln in b.lines or []):
+                it.body["discount_type"] = "item_level"
+            elif b.discount or b.discount_percent:
+                it.body.update(discount_type="entity_level", is_discount_before_tax=b.discount_before_tax is not False,
+                               discount=f"{format(Decimal(b.discount_percent).normalize(), 'f')}%" if b.discount_percent else _f(b.discount))
             if t:
                 it.body["tds_tax_id"] = t.external_id  # Zoho works out the TDS on the bill and books it to its TDS account
             it.attach = ("/bills/{id}/attachment", "attachment", b.upload_id) if b.upload_id else None
@@ -268,6 +283,8 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
                 it.body["tax_id"] = lines[0]["tax_id"]
             if b.vendor_gstin:
                 it.body["gst_no"] = b.vendor_gstin
+            if b.location_id:
+                it.body["location_id"] = b.location_id
             it.attach = ("/expenses/{id}/receipt", "receipt", b.upload_id) if b.upload_id else None
     return out
 
