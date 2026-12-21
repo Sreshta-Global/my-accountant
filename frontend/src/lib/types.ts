@@ -113,6 +113,7 @@ export type BillBatchT = {
 export type BillLineT = {
   taxable: string; rate: string | null
   description?: string | null; hsn?: string | null; qty?: string | null; unit_rate?: string | null; account_id?: number | null
+  discount?: string | null; itc?: 'eligible' | 'ineligible_section17' | 'ineligible_others' | null
 }
 export type TdsTaxT = { id: number; name: string; rate: string; section: string | null; is_active: boolean }
 export type CompanyCheckT = {
@@ -129,12 +130,15 @@ export type BillT = {
   notes: string | null; duplicate_of: number | null; duplicate_ok: boolean
   suggestion: { vendor?: BillSuggestT; account?: BillSuggestT; lines?: BillSuggestT[]; tds?: (BillSuggestT & { auto?: boolean }) | null }
   tds_tax_id: number | null; tds: { id: number; name: string; rate: string; amount: string; payable: string } | null
+  reference_no: string | null; discount: string; discount_percent: string | null; discount_before_tax: boolean; location_id: string | null
+  amounts: { sub_total: string; line_discount: string; discount: string; taxable: string; tax: string; total: string }
   company_check: CompanyCheckT | null; gst_cost?: boolean
   status: 'draft' | 'approved' | 'skipped' | 'exported' | 'posted'; source: 'upload' | 'gstr2b'; reverse_charge: boolean; target: 'bill' | 'expense'; problems: string[]; exported: boolean; files_exported: boolean
 }
 export type BillReviewT = {
   batch: BillBatchT; bills: BillT[]; vendors: VendorT[]; accounts: LedgerT[]; tds_taxes: TdsTaxT[]
   paid_through: { id: number; name: string; account_type: string | null; is_active: boolean }[]; rates: string[]
+  locations: { id: string; name: string; gstin: string | null }[]
 }
 
 export type ZohoConnT = {
