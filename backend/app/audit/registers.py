@@ -29,10 +29,12 @@ READER = 2  # 2: CSV fields with doubled quotes (14"") kept whole, 18-Dec-2026
 
 DOC_KINDS = ("invoice", "creditnote", "bill", "expense", "vendorcredit")
 PAY_KINDS = ("customerpayment", "vendorpayment")
-KINDS = DOC_KINDS + PAY_KINDS
+LEDGER = "itcledger"  # the ITC ledgers' entries (Zoho's Account Transactions report, Tally's ledger vouchers)
+KINDS = DOC_KINDS + PAY_KINDS + (LEDGER,)
 PURCHASE = ("bill", "expense", "vendorcredit")
 LABEL = {"invoice": "Invoices", "creditnote": "Credit notes", "customerpayment": "Payments received", "bill": "Bills",
-         "expense": "Expenses", "vendorcredit": "Vendor credits", "vendorpayment": "Payments made"}
+         "expense": "Expenses", "vendorcredit": "Vendor credits", "vendorpayment": "Payments made",
+         LEDGER: "ITC ledgers (account transactions)"}
 SKIP_STATUS = {"void", "draft", "rejected", "cancelled", "canceled", "pending_approval"}
 
 # How each kind is recognised: a column only that kind's file has (checked in this order), or the heading of its first date.
@@ -206,12 +208,127 @@ def _status(v: Any) -> str:
     return _s(v).lower().replace(" ", "_")
 
 
+def items_of(r: dict) -> list:
+    return r.get("docs") if r["kind"] in DOC_KINDS else r.get("entries") if r["kind"] == LEDGER else r.get("payments")
+
+
+# ---- the ITC ledgers' entries ----------------------------------------------------------------------
+L: dict[str, tuple[str, ...]] = {
+    "date": ("date", "transaction date", "voucher date", "vch date"),
+    "account": ("account", "account name", "ledger", "ledger name"),
+    "type": ("transaction type", "type", "vch type", "voucher type"),
+    "number": ("transaction#", "transaction number", "transaction no", "entry number", "vch no", "voucher no", "voucher number",
+               "journal number"),
+    "ref": ("reference#", "reference number", "reference no", "reference"),
+    "details": ("transaction details", "particulars", "description", "narration", "details"),
+    "against": ("contra account", "offset account", "against"),
+    "debit": ("debit", "debit amount", "debit (inr)", "dr"),
+    "credit": ("credit", "credit amount", "credit (inr)", "cr"),
+}
+L_TITLE = ("account transactions", "general ledger", "ledger vouchers", "ledger report", "account statement")
+
+
+def itc_head(name: str) -> str | None:
+    """The tax head an input tax ledger is for (Input CGST / SGST / UTGST / IGST / Cess), or None for any other ledger."""
+    low = (name or "").lower()
+    if "input" not in low or "not due" in low or "output" in low:
+        return None
+    return ("igst" if "igst" in low else "cgst" if "cgst" in low else "sgst" if ("sgst" in low or "utgst" in low)
+            else "cess" if "cess" in low else None)
+
+
+def _ledger_cols(header: list[Any]) -> dict[str, int]:
+    keys = [_key(c) for c in header]
+    out = {}
+    for f, names in L.items():
+        for n in names:
+            if _key(n) in keys:
+                out[f] = keys.index(_key(n))
+                break
+    return out
+
+
+def looks_like_ledger(rows: list[list[Any]], name: str) -> bool:
+    title = " ".join(str(c) for r in rows[:8] for c in r if c not in (None, "")).lower()
+    for r in rows[:30]:
+        col = _ledger_cols(r)
+        if {"date", "debit", "credit"} <= col.keys() and ({"type", "details", "account"} & col.keys()):
+            return True
+    return any(w in title or w in name.lower() for w in L_TITLE) and any({"debit", "credit"} <= _ledger_cols(r).keys() for r in rows[:30])
+
+
+def read_ledger(rows: list[list[Any]], name: str) -> dict:
+    """The entries on the input tax ledgers in an account transactions / general ledger report. The ledger of a row is its Account
+    column, else the last heading row above it that names a ledger (a general ledger lists ledger by ledger), else the report's
+    title or the file's name (a report of one ledger). Entries on other ledgers are left out."""
+    h = next((i for i, r in enumerate(rows[:30]) if {"date", "debit", "credit"} <= _ledger_cols(r).keys()), -1)
+    if h < 0:
+        raise RegisterError("Couldn't find the Date, Debit and Credit columns in the first 30 rows")
+    col = _ledger_cols(rows[h])
+    get = lambda r, f: r[col[f]] if f in col and col[f] < len(r) else None  # noqa: E731
+    title = " ".join(str(c) for r in rows[:h] for c in r if c not in (None, ""))
+    current = next((x for x in (title, name) if itc_head(x)), "")
+    current = re.sub(r"(?i).*?(input[^,;|]*?(cgst|sgst|utgst|igst|cess)\w*).*", r"\1", current).strip() if current else ""
+    entries, skipped, others = [], Counter(), set()
+    for r in rows[h + 1:]:
+        if not any(c not in (None, "") for c in r):
+            continue
+        d = parse_date(get(r, "date"))
+        acct = _s(get(r, "account"))
+        if not d:
+            text = " ".join(_s(c) for c in r if c not in (None, ""))
+            if itc_head(text) and not re.search(r"(?i)\b(total|closing|opening)\b", text):
+                current = text.strip()
+            else:
+                skipped["rows without a date (totals, opening and closing balances)"] += 1
+            continue
+        ledger = acct or current
+        head = itc_head(ledger)
+        if not head:
+            others.add(ledger or "(no ledger named)")
+            continue
+        amt = round(_n(get(r, "debit")) - _n(get(r, "credit")), 2)
+        if not amt:
+            continue
+        entries.append({"date": d.isoformat(), "ledger": ledger, "head": head, "type": _s(get(r, "type")),
+                        "number": _s(get(r, "number")) or _s(get(r, "ref")), "against": _s(get(r, "against")),
+                        "description": _s(get(r, "details"))[:200], "amount": amt})
+    if not entries:
+        raise RegisterError("No entries on an Input CGST / SGST / IGST / Cess ledger were found. Export Zoho's Account Transactions "
+                            "report for those ledgers (or Tally's ledger vouchers), with each ledger named in an Account column or "
+                            "in the report's title")
+    pf, pt = _period(title)
+    dates = sorted(e["date"] for e in entries)
+    warnings = []
+    if others:
+        warnings.append(f"Entries on {len(others)} other ledger(s) left out: {', '.join(sorted(others)[:5])}{' …' if len(others) > 5 else ''}")
+    return _span({"kind": LEDGER, "label": LABEL[LEDGER], "filename": name, "period_from": pf, "period_to": pt,
+                  "columns": {f: str(rows[h][i]).strip() for f, i in col.items()}, "entries": entries,
+                  "ledgers": sorted({e["ledger"] for e in entries}), "skipped": dict(skipped), "warnings": warnings,
+                  "date_from": dates[0], "date_to": dates[-1]})
+
+
+def ledger_entries(files: list[dict]) -> list[dict] | None:
+    """The ITC ledgers' entries from the stored files (a later file replaces what an earlier one had in its period); None if none."""
+    fs = [f for f in files if f["kind"] == LEDGER]
+    if not fs:
+        return None
+    out: list[dict] = []
+    for f in fs:
+        lo, hi = f.get("date_from") or "", f.get("date_to") or "9999"
+        out = [e for e in out if not (lo <= e["date"] <= hi)] + list(f.get("entries") or [])
+    return sorted(out, key=lambda e: (e["date"], e["ledger"]))
+
+
 def read_register(path: Path, name: str | None = None) -> dict:
-    """One uploaded file: {kind, label, filename, period_from, period_to, date_from, date_to, columns, docs | payments, skipped, warnings}."""
+    """One uploaded file: {kind, label, filename, period_from, period_to, date_from, date_to, columns, docs | payments | entries,
+    skipped, warnings}."""
     name = name or path.name
     rows = read_table(path)
     if not rows:
         raise RegisterError("The file is empty")
+    if looks_like_ledger(rows, name):
+        return read_ledger(rows, name)
     h = _header_row(rows)
     header = rows[h]
     title = " ".join(str(c) for r in rows[:h] for c in r if c not in (None, ""))
@@ -390,6 +507,8 @@ def assemble(files: list[dict]) -> dict:
     for f in files:
         lo, hi = f.get("date_from") or "", f.get("date_to") or "9999"
         inside = lambda x: lo <= x <= hi  # noqa: E731
+        if f["kind"] == LEDGER:
+            continue
         if f["kind"] in PAY_KINDS:
             pays[f["kind"]] = [p for p in pays[f["kind"]] if not inside(p["paid_on"])] + list(f.get("payments") or [])
             continue
@@ -470,7 +589,8 @@ def coverage_notes(files: list[dict], need: dict[str, tuple[date, date]]) -> lis
 
 def kept_data(r: dict) -> dict:
     """What a books file keeps of read_register's answer."""
-    data = {k: r.get(k) for k in ("docs", "payments", "columns", "gaps", "skipped", "lines", "period_from", "period_to") if r.get(k) is not None}
+    data = {k: r.get(k) for k in ("docs", "payments", "entries", "ledgers", "columns", "gaps", "skipped", "lines", "period_from", "period_to")
+            if r.get(k) is not None}
     data["reader"] = READER
     return data
 
@@ -490,7 +610,7 @@ def reread(db, f) -> str | None:
         r = read_register(storage.path(u.storage_key), u.filename)
     except (RegisterError, ProfileError, ValueError, OSError) as e:
         return str(e) or "couldn't be read"
-    items = r.get("docs") if r["kind"] in DOC_KINDS else r.get("payments")
+    items = items_of(r)
     f.kind, f.data = r["kind"], kept_data(r)
     f.date_from = _d.fromisoformat(r["date_from"]) if r.get("date_from") else None
     f.date_to = _d.fromisoformat(r["date_to"]) if r.get("date_to") else None

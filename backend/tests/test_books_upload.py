@@ -177,3 +177,31 @@ def test_csv_item_with_inch_mark_and_read_again(tmp_path):
         db.delete(db.get(Org, oid))
         db.delete(db.get(Client, cid))
         db.commit()
+
+
+def test_itc_ledger_account_transactions(tmp_path):
+    from app.audit.recon import ledger_by_month
+
+    # Zoho's Account Transactions report: an Account column, title rows above the headings
+    head = ["Date", "Account", "Transaction Details", "Transaction Type", "Transaction#", "Reference#", "Debit", "Credit", "Amount"]
+    rows = [["Neuron Techno Solutions"], ["Account Transactions"], ["From 01/04/2025 To 31/03/2026"], head,
+            ["Opening Balance", None, None, None, None, None, 500, None, None],
+            ["10/09/2025", "Input CGST", "Cloud Hosting Co", "Bill", "CH-1", "", 900, None, 900],
+            ["31/10/2025", "Input CGST", "Rule 37 reversal", "Journal", "JV-12", "", None, 300, -300],
+            ["31/10/2025", "Input SGST", "Rule 37 reversal", "Journal", "JV-12", "", None, 300, -300],
+            ["31/10/2025", "Rent Expense", "Rent", "Journal", "JV-13", "", 1000, None, 1000],
+            ["Total", None, None, None, None, None, 1900, 600, None]]
+    r = reg.read_register(_xlsx(tmp_path / "Account Transactions.xlsx", rows))
+    assert r["kind"] == reg.LEDGER and (r["date_from"], r["date_to"]) == ("2025-04-01", "2026-03-31")
+    assert [(e["ledger"], e["head"], e["amount"]) for e in r["entries"]] == [("Input CGST", "cgst", 900), ("Input CGST", "cgst", -300),
+                                                                             ("Input SGST", "sgst", -300)]
+    assert "Rent Expense" in r["warnings"][0]
+    move, other, listed = ledger_by_month(reg.ledger_entries([r]), date(2025, 4, 1), date(2026, 3, 31))
+    assert move["2025-09"]["cgst"] == 900 and move["2025-10"]["cgst"] == -300 and other["2025-09"]["cgst"] == 0
+    assert [(x["number"], x["amount"]) for x in listed] == [("JV-12", -300), ("JV-12", -300)]
+    # Tally's ledger vouchers for one ledger: the ledger is named in the title
+    t = [["Neuron Techno Solutions"], ["Input IGST"], ["Ledger Vouchers"], ["Date", "Particulars", "Vch Type", "Vch No.", "Debit", "Credit"],
+         ["05-11-2025", "Metro Traders", "Purchase", "P-7", 1800, None], ["30-11-2025", "Rule 42 reversal", "Journal", "J-2", None, 180]]
+    r2 = reg.read_register(_xlsx(tmp_path / "igst.xlsx", t))
+    assert r2["kind"] == reg.LEDGER and [(e["ledger"], e["head"], e["type"], e["amount"]) for e in r2["entries"]] == [
+        ("Input IGST", "igst", "Purchase", 1800), ("Input IGST", "igst", "Journal", -180)]

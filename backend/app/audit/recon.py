@@ -345,8 +345,18 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                 warnings.append("ITC: GSTR-3B vs Books: the ITC ledgers couldn't all be read (Zoho calls ran out), so the books side is "
                                 "the ITC on bills, expenses and vendor credits only. Run again to read them.")
             else:
-                move, other, entries = ledger_by_month(lgs, txns, start, end)
-                ledger = {"ledgers": lgs, "move": move, "other": other, "entries": entries}
+                move, other, entries = ledger_by_month(zoho_entries(lgs, txns), start, end)
+                ledger = {"ledgers": [lg["name"] for lg in lgs], "move": move, "other": other, "entries": entries}
+    else:
+        got = reg.ledger_entries(bfiles)
+        one_reg = sel == regs.ALL or len(regs.registrations(db, org)) <= 1
+        if got is not None and one_reg:
+            move, other, entries = ledger_by_month(got, start, end)
+            ledger = {"ledgers": sorted({e["ledger"] for e in got}), "move": move, "other": other, "entries": entries}
+            warnings += reg.coverage_notes(bfiles, {reg.LEDGER: (start, end)})
+        elif got is not None:
+            warnings.append("ITC: GSTR-3B vs Books: the ITC ledgers are company-wide and this company has more than one GSTIN, so the "
+                            "books side is the ITC on this GSTIN's bills, expenses and vendor credits, without entries booked by journal.")
     books, notes = regs.split(db, org, books, sel or own_gstin)
     warnings += notes
     for k in books:
@@ -383,12 +393,13 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
         return plus(ledger["move"].get(p)) if ledger else books_gross(p)
 
     if ledger:
-        books_about = ("the books' net ITC: what the ITC ledgers (" + ", ".join(lg["name"] for lg in ledger["ledgers"]) + ") moved by in "
+        books_about = ("the books' net ITC: what the ITC ledgers (" + ", ".join(ledger["ledgers"]) + ") moved by in "
                        "the month, debits less credits, so reversals booked in the books (Rule 37, Rules 42/43 or any other) are in it "
                        "and nothing is worked out by the app.")
     else:
         books_about = ("the ITC on bills, expenses and vendor credits by bill date. " + ("Uploaded books files carry no journals, so "
-                       "reversals booked by journal are not in it." if upload else "The ITC ledgers couldn't be used (see the notes)."))
+                       "reversals booked by journal are not in it: upload the ITC ledgers' account transactions under Books files to compare with "
+                       "the ledger." if upload else "The ITC ledgers couldn't be used (see the notes)."))
 
     R1_TAXABLE = ("b2b", "sez", "b2b_rcm", "b2cl", "b2cs", "exp", "notes")
     BK_TAXABLE = ("b2b", "b2c", "exp", "sez", "b2b_rcm")
@@ -620,20 +631,19 @@ def _h(r: dict | None) -> dict:
 
 
 # ---- the books' ITC ledgers -----------------------------------------------------------------------
-DOC_TXN = {"bill", "bills", "expense", "expenses", "vendor_credits", "vendor_credit", "vendorcredit", "vendor_credit_refund"}
+DOC_TXN = {"bill", "bills", "expense", "expenses", "vendor credits", "vendor credit", "vendorcredit", "vendor credit refund",
+           "purchase", "purchases", "debit note"}
 
 
 def itc_ledgers(accounts: list[dict]) -> list[dict]:
     """The input tax ledgers in a chart of accounts (Input CGST / SGST / UTGST / IGST / Cess), with the head each one is."""
+    from app.audit.registers import itc_head
+
     out = []
     for a in accounts or []:
         name = str(a.get("account_name") or a.get("name") or "")
-        low = name.lower()
-        if "input" not in low or "not due" in low or "output" in low or a.get("is_active") is False:
-            continue
-        head = ("igst" if "igst" in low else "cgst" if "cgst" in low else "sgst" if ("sgst" in low or "utgst" in low)
-                else "cess" if "cess" in low else None)
-        if head and a.get("account_id"):
+        head = itc_head(name)
+        if head and a.get("account_id") and a.get("is_active") is not False:
             out.append({"id": str(a["account_id"]), "name": name, "head": head})
     return out
 
@@ -645,32 +655,37 @@ def _amt(v) -> float:
         return 0.0
 
 
-def ledger_by_month(ledgers: list[dict], txns: dict[str, list[dict]], start: date, end: date) -> tuple[dict, dict, list[dict]]:
+def zoho_entries(ledgers: list[dict], txns: dict[str, list[dict]]) -> list[dict]:
+    """Zoho's account transactions on the ITC ledgers, as the entries an uploaded account transactions file gives."""
+    out = []
+    for lg in ledgers:
+        for x in txns.get(lg["id"]) or []:
+            amt = r2(_amt(x.get("debit_amount") or x.get("debit")) - _amt(x.get("credit_amount") or x.get("credit")))
+            out.append({"date": str(x.get("transaction_date") or x.get("date") or "")[:10], "ledger": lg["name"], "head": lg["head"],
+                        "type": str(x.get("transaction_type") or "").replace("_", " "),
+                        "number": x.get("entry_number") or x.get("transaction_number") or x.get("reference_number") or "",
+                        "against": x.get("offset_account_name") or "",
+                        "description": str(x.get("description") or x.get("transaction_details") or "")[:200], "amount": amt})
+    return out
+
+
+def ledger_by_month(entries: list[dict], start: date, end: date) -> tuple[dict, dict, list[dict]]:
     """From the ITC ledgers' entries: month -> movement (debit less credit) by head, month -> the part from entries other than
     bills, expenses and vendor credits, and those other entries one by one."""
     move: dict = defaultdict(zero)
     other: dict = defaultdict(zero)
     rows = []
-    for lg in ledgers:
-        for x in txns.get(lg["id"]) or []:
-            when = str(x.get("transaction_date") or x.get("date") or "")[:10]
-            if not (start.isoformat() <= when <= end.isoformat()):
-                continue
-            amt = r2(_amt(x.get("debit_amount") or x.get("debit")) - _amt(x.get("credit_amount") or x.get("credit")))
-            if not amt:
-                continue
-            m = when[:7]
-            move[m][lg["head"]] = r2(move[m][lg["head"]] + amt)
-            kind = str(x.get("transaction_type") or "").lower()
-            if kind not in DOC_TXN:
-                other[m][lg["head"]] = r2(other[m][lg["head"]] + amt)
-                rows.append({"date": when, "type": kind.replace("_", " ").title() or "Entry",
-                             "number": x.get("entry_number") or x.get("transaction_number") or x.get("reference_number") or "",
-                             "ledger": lg["name"], "against": x.get("offset_account_name") or "",
-                             "description": str(x.get("description") or x.get("transaction_details") or "")[:200], "amount": amt})
+    for e in entries:
+        if not (start.isoformat() <= e["date"] <= end.isoformat()) or not e["amount"]:
+            continue
+        m, h = e["date"][:7], e["head"]
+        move[m][h] = r2(move[m][h] + e["amount"])
+        kind = str(e.get("type") or "").lower().strip()
+        if kind not in DOC_TXN:
+            other[m][h] = r2(other[m][h] + e["amount"])
+            rows.append({**e, "type": kind.title() or "Entry"})
     rows.sort(key=lambda r: (r["date"], r["ledger"]))
     return move, other, rows
-
 
 def _bill_heads(d: dict, amount: float, own: str | None) -> dict:
     """A bill-level ITC amount over IGST / CGST / SGST, in the share of the bill's lines that carry credit."""

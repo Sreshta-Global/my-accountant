@@ -40,7 +40,7 @@ def _read(key: str, name: str) -> dict:
 
 
 def _keep(ctx: Ctx, client_id: int, org: Org, u: Upload, r: dict) -> BooksFile:
-    items = r.get("docs") if r["kind"] in reg.DOC_KINDS else r.get("payments")
+    items = reg.items_of(r)
     data = reg.kept_data(r)
     f = BooksFile(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, kind=r["kind"], filename=u.filename[:255], upload_id=u.id,
                   date_from=date.fromisoformat(r["date_from"]) if r.get("date_from") else None,
@@ -94,7 +94,7 @@ async def check_files(client_id: int, org_id: int = Form(...), files: list[Uploa
                    scan_status=scan_for_viruses(data), uploaded_by=ctx.user.id)
         ctx.db.add(u)
         ctx.db.flush()
-        n = len(r.get("docs") or r.get("payments") or [])
+        n = len(reg.items_of(r) or [])
         issues = [{"level": "warn", "text": w} for w in r.get("warnings") or []]
         if not n:
             issues.append({"level": "warn", "text": "Nothing in it to use (no dated rows)."})

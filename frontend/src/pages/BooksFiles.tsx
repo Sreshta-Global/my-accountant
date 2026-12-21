@@ -17,8 +17,8 @@ type CheckItemT = { upload_id: number; filename: string; kind: string; label: st
   date_to: string | null; issues: IssueT[]; take: boolean }
 type CheckResT = { items: CheckItemT[]; skipped: { filename: string; reason: string }[] }
 
-// The seven Zoho Books exports, in the order the upload screen explains them.
-const STEPS: { kind: string; label: string; where: string; range: string; why: string }[] = [
+// The Zoho Books exports, in the order the upload screen explains them (how: when it isn't a module list's ⋯ › Export).
+const STEPS: { kind: string; label: string; where: string; range: string; why: string; how?: string }[] = [
   { kind: 'invoice', label: 'Invoices', where: 'Sales › Invoices', range: 'the financial year (for Rule 96A on exports, the year before too)',
     why: 'Outward supplies, nil-rated and exempt sales, LUT, exports' },
   { kind: 'creditnote', label: 'Credit notes', where: 'Sales › Credit Notes', range: 'the financial year', why: 'Returns vs books (GSTR-1 notes)' },
@@ -30,6 +30,9 @@ const STEPS: { kind: string; label: string; where: string; range: string; why: s
   { kind: 'vendorcredit', label: 'Vendor credits', where: 'Purchases › Vendor Credits', range: 'the financial year', why: 'ITC reduced by debit notes' },
   { kind: 'vendorpayment', label: 'Payments made', where: 'Purchases › Payments Made', range: 'the same range as bills',
     why: 'Payment dates for Rule 37' },
+  { kind: 'itcledger', label: 'ITC ledgers', where: '', range: 'the financial year',
+    how: 'Reports › Account Transactions: pick the Input CGST, SGST, IGST and Cess accounts, then Export › XLSX (from Tally: Ledger Vouchers of each input tax ledger)',
+    why: "GSTR-3B vs Books: the books' net ITC as the ledgers show it, reversals booked by journal included" },
 ]
 const EXT = ['.xlsx', '.xlsm', '.csv']
 
@@ -138,7 +141,7 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
                         <td className="py-1 pr-2 font-medium">{s.label}
                           <div className={cn('font-normal', cov.length ? 'text-[oklch(0.42_0.12_150)]' : 'text-muted-foreground')}>
                             {cov.length ? cov.map((c) => span(c.from, c.to)).join('; ') : 'not uploaded'}</div></td>
-                        <td className="py-1 pr-2">{s.where} › ⋯ › Export</td>
+                        <td className="py-1 pr-2">{s.how ?? `${s.where} › ⋯ › Export`}</td>
                         <td className="py-1 pr-2">{s.range}</td>
                         <td className="py-1 text-muted-foreground">{s.why}</td>
                       </tr>
@@ -156,7 +159,7 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
             <input {...dz.getInputProps()} aria-label="Books files" />
             <UploadCloud className="h-7 w-7 text-muted-foreground" />
             <div className="text-sm font-medium">{check.isPending ? 'Reading the files…' : 'Drop the Zoho exports here, or click to choose them'}</div>
-            <div className="text-xs text-muted-foreground">Excel (.xlsx) or CSV. Any of the seven, any months, several at once.</div>
+            <div className="text-xs text-muted-foreground">Excel (.xlsx) or CSV. Any of the files above, any months, several at once.</div>
           </div>
           {err && <p className="text-sm text-danger">{err}</p>}
           {msg && (
