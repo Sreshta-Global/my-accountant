@@ -54,6 +54,12 @@ class FakeZoho:
         self.tds: list[dict] = []  # TDS rates set up in Zoho (Settings > Taxes > TDS)
         self.endless_customers = False  # a retail org with more customers than a sync reads
         self.itc_ledgers: dict[tuple[str, str], list[dict]] = {}  # (account id, name) -> entries: input tax ledgers, when set
+        self.booked: dict[str, list[dict]] = {}  # bank account id -> categorized transactions (Banking history)
+        self.expenses: list[dict] = []  # expenses listed by /expenses without a date range
+        self.extra_banks: list[dict] = []  # more bank accounts (each also in the chart of accounts)
+        self.extra_accounts: list[dict] = []  # more chart of accounts rows
+        self.uncat: dict[str, list[dict]] = {}  # more uncategorized lines per bank account id
+        self.more_invoices: list[dict] = []  # more open invoices
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -119,6 +125,7 @@ class FakeZoho:
                     acc("A3", "IT and Internet Expenses", "expense"), acc("A4", "Staff Welfare", "expense"), acc("A5", "Petty Cash", "cash"),
                     acc("A6", "Rent Expense", "expense"), acc("A7", "Sales", "income")]
             rows += [acc(i, name, "other_current_asset") for i, name in self.itc_ledgers]
+            rows += [acc(b["account_id"], b["account_name"], "bank") for b in self.extra_banks] + self.extra_accounts
             # two pages, to prove paging
             return ok(chartofaccounts=rows[:4] if page == 1 else rows[4:], page_context={"has_more_page": page == 1})
         if p == "/chartofaccounts/transactions":
@@ -126,7 +133,9 @@ class FakeZoho:
             return ok(transactions=got, page_context={"has_more_page": False})
         if p == "/bankaccounts":
             return ok(bankaccounts=[{"account_id": "B1", "account_name": "HDFC Bank", "account_type": "bank", "is_active": True,
-                                     "uncategorized_transactions": 3, "balance": 100000}], page_context={"has_more_page": False})
+                                     "uncategorized_transactions": 3, "balance": 100000},
+                                    *[{**b, "is_active": True, "uncategorized_transactions": len(self.uncat.get(b["account_id"], [])), "balance": 0}
+                                      for b in self.extra_banks]], page_context={"has_more_page": False})
         if p == "/contacts" and q.get("contact_type") == "customer":
             if self.endless_customers:
                 return ok(contacts=[{"contact_id": f"W{page}", "contact_name": f"Walk-in {page}", "status": "active"}],
@@ -139,9 +148,14 @@ class FakeZoho:
                                  "gst_treatment": "business_gst"},
                                 {"contact_id": "V2", "contact_name": "Shree Rentals", "status": "active", "gst_treatment": "business_none"},
                                 *self.contacts], page_context={"has_more_page": False})
+        if p == "/banktransactions" and q.get("filter_by") == "Status.All":  # what was booked before (Banking history)
+            return ok(banktransactions=self.booked.get(q.get("account_id"), []), page_context={"has_more_page": False})
+        if p == "/banktransactions" and q.get("account_id") != "B1":
+            assert q.get("filter_by") == "Status.Uncategorized"
+            return ok(banktransactions=self.uncat.get(q.get("account_id"), []), page_context={"has_more_page": False})
         if p == "/banktransactions":
             assert q.get("account_id") == "B1" and q.get("filter_by") == "Status.Uncategorized"
-            return ok(banktransactions=[
+            return ok(banktransactions=self.uncat.get("B1", []) + [
                 # Zoho books from the bank's side: a deposit is a debit, a withdrawal a credit
                 {"transaction_id": "T1", "date": "2026-10-05", "amount": 11800, "debit_or_credit": "debit",
                  "description": "NEFT CR-HDFC0000123-ACME TRADING PVT LTD-HORIZON-N1234567890 INV-101"},
@@ -166,7 +180,7 @@ class FakeZoho:
             paid = {"invoice_id": "I0", "invoice_number": "INV-099", "customer_name": "Paid", "customer_id": "C9", "date": "2026-09-01",
                     "total": 500, "balance": 0}
             # the same invoice under two filters is read once
-            rows = [inv, paid] if q.get("filter_by") in ("Status.Unpaid", "Status.OverDue") else [] if q.get("filter_by") else self.zinvoices
+            rows = [inv, paid, *self.more_invoices] if q.get("filter_by") in ("Status.Unpaid", "Status.OverDue") else [] if q.get("filter_by") else self.zinvoices
             return ok(invoices=rows, page_context={"has_more_page": False})
         if p == "/bills":
             rows = [b for b in self.zbills if not q.get("vendor_id") or b["vendor_id"] == q["vendor_id"]]
@@ -177,7 +191,7 @@ class FakeZoho:
             bl = next((b for b in self.zbills if b["bill_id"] == p.split("/")[2]), None)
             return ok(bill=bl) if bl else httpx.Response(404, json={"code": 1002, "message": "Bill does not exist"})
         if p == "/expenses":
-            return ok(expenses=[], page_context={"has_more_page": False})
+            return ok(expenses=self.expenses, page_context={"has_more_page": False})
         if p == "/settings/taxes" and q.get("is_tds_request") == "true":
             return ok(taxes=self.tds, page_context={"has_more_page": False})
         if p == "/settings/taxes":
@@ -1390,6 +1404,134 @@ def test_second_zoho_account(c, admin, staff, org, zoho):
     ov = c.put(f"/api/admin/zoho/logins/{india['id']}", headers=admin, json={"label": "sreshtaglobal (India)"}).json()
     assert ov["logins"][0]["label"] == "sreshtaglobal (India)"
     c.delete(f"/api/admin/zoho/links/{other['org_id']}", headers=admin)
+
+
+def test_banking_every_account_history_salary_tds(c, admin, staff, org, zoho):
+    """Banking › From Zoho › every bank account: suggestions from what Zoho booked before, salaries, own transfers, TDS short receipts."""
+    o, cid = org["org"], org["client"]
+    zoho.extra_banks = [{"account_id": "B2", "account_name": "ICICI Current", "account_type": "bank"}]
+    zoho.extra_accounts = [acc("A8", "Salaries and Employee Wages", "expense")]
+    zoho.more_invoices = [{"invoice_id": "I2", "invoice_number": "INV-102", "customer_name": "Beta Retail LLP", "customer_id": "C2",
+                           "date": "2026-11-01", "total": 23600, "balance": 23600}]
+    w = {"debit_or_credit": "credit", "transaction_type": "withdrawal"}
+    d = {"debit_or_credit": "debit", "transaction_type": "deposit"}
+    zoho.uncat = {
+        "B1": [{"transaction_id": "T9", "date": "2026-11-20", "amount": 50000, **w, "description": "IB FUNDS TRANSFER TO ICICI CURRENT"}],
+        "B2": [
+            {"transaction_id": "U1", "date": "2026-11-21", "amount": 50000, **d, "description": "NEFT CR-HDFC0000001-TEST CO-N556677889"},
+            {"transaction_id": "U2", "date": "2026-11-30", "amount": 25000, **w, "description": "UPI-RAMESH KUMAR-ramesh@okaxis-UTIB0001-433311112222-SALARY"},
+            {"transaction_id": "U3", "date": "2026-11-15", "amount": 5000, **w, "description": "UPI-RAMESH KUMAR-ramesh@okaxis-UTIB0001-433300001111-ADV"},
+            {"transaction_id": "U4", "date": "2026-11-30", "amount": 18000, **w, "description": "UPI-SURESH M-suresh.m@okhdfc-HDFC0001-433322223333-NOV"},
+            {"transaction_id": "U5", "date": "2026-11-05", "amount": 45000, **w, "description": "NEFT DR-SBIN0001234-SHREE RENTALS-N998877665 NOV RENT"},
+            {"transaction_id": "U6", "date": "2026-11-25", "amount": 23200, **d, "description": "NEFT CR-ICIC0000555-BETA RETAIL LLP-N1122334455"},
+        ]}
+    sal = lambda i, dt, amt, vpa, who: {"transaction_id": i, "date": dt, "amount": amt, **w, "status": "categorized", "transaction_type": "expense",
+                                        "description": f"UPI-{who}-{vpa}-UTIB0001-4333{i}-SALARY", "offset_account_name": "Salaries and Employee Wages"}
+    zoho.booked = {"B2": [
+        sal("H1", "2026-10-31", 25000, "ramesh@okaxis", "RAMESH KUMAR"), sal("H2", "2026-09-30", 25000, "ramesh@okaxis", "RAMESH KUMAR"),
+        sal("H3", "2026-08-31", 24500, "ramesh@okaxis", "RAMESH KUMAR"),
+        sal("H4", "2026-10-31", 18000, "suresh.m@okhdfc", "SURESH M"), sal("H5", "2026-09-30", 18000, "suresh.m@okhdfc", "SURESH M"),
+        {"transaction_id": "H6", "date": "2026-10-05", "amount": 45000, **w, "status": "categorized", "transaction_type": "expense",
+         "description": "NEFT DR-SBIN0001234-SHREE RENTALS-N12121212 OCT RENT", "offset_account_name": None},
+        {"transaction_id": "H7", "date": "2026-09-05", "amount": 45000, **w, "status": "categorized", "transaction_type": "expense",
+         "description": "NEFT DR-SBIN0001234-SHREE RENTALS-N34343434 SEP RENT", "offset_account_name": "Rent Expense"},
+        {"transaction_id": "H8", "date": "2026-11-02", "amount": 999, **w, "status": "uncategorized", "description": "NOT BOOKED YET"},
+    ]}
+    # H6 came from an expense: its account is on the expense (joined on the id)
+    zoho.expenses = [{"expense_id": "H6", "date": "2026-10-05", "total": 45000, "account_name": "Rent Expense", "paid_through_account_id": "B2",
+                      "vendor_name": "Shree Rentals", "description": "NEFT DR-SBIN0001234-SHREE RENTALS-N12121212 OCT RENT"},
+                     {"expense_id": "X1", "date": "2026-10-09", "total": 100, "account_name": "Staff Welfare", "paid_through_account_id": "ZZ"}]
+    try:
+        assert c.post(f"/api/orgs/{o}/zoho/sync", headers=admin).status_code == 200
+        # an earlier session this week read (an empty) history: read it again on request
+        job = wait_job(c, admin, c.post(f"/api/orgs/{o}/banking-history/read", headers=staff).json()["job_id"])
+        assert job["status"] == "done", job
+        assert job["result"]["added"] == 8 and not job["result"]["partial"]  # 7 booked bank lines (not the uncategorized one) + 1 expense from a bank
+        r = c.post(f"/api/clients/{cid}/bank-sessions/zoho", headers=staff, json={"org_id": o})
+        assert r.status_code == 200, r.text
+        assert r.json()["bank_account"] == "All bank accounts" and r.json()["bank_account_id"] is None
+        s = wait(c, admin, f"/api/bank-sessions/{r.json()['id']}")
+        assert s["status"] == "ready", s
+        sid = s["id"]
+        assert s["stats"]["load"]["accounts"] == {"HDFC Bank": 4, "ICICI Current": 6}
+        assert "history" not in s["stats"]  # read minutes ago: not again
+        rv = c.get(f"/api/bank-sessions/{sid}/review", headers=admin).json()
+        ledgers = {a["name"]: a["id"] for a in rv["accounts"]}
+        banks = {v: int(k) for k, v in rv["banks"].items()}
+        assert rv["salary_account_ids"] == [ledgers["Salaries and Employee Wages"]]  # by its name, until chosen in settings
+        by = {l["zoho_id"]: l for l in rv["lines"]}
+        assert by["U2"]["bank_account_id"] == banks["ICICI Current"] and by["T9"]["bank_account_id"] == banks["HDFC Bank"]
+
+        # TDS: 23,600 less 2% on 20,000 before GST
+        (tds,) = [m for m in rv["matches"] if m["pass"] == "tds"]
+        assert tds["items"][0]["number"] == "INV-102" and tds["difference"] == "400.00" and "2% TDS" in tds["reason"]
+        assert tds["lines"][0]["zoho_id"] == "U6"
+
+        # salary: Suresh as always -> high; Ramesh paid twice in November -> flagged, never bulk-approved
+        su = by["U4"]["suggestion"]
+        assert su["salary"] and su["source"] == "zoho" and su["score"] == 90 and not su["flags"]
+        assert by["U4"]["account_id"] == ledgers["Salaries and Employee Wages"]
+        ra_adv, ra = by["U3"]["suggestion"], by["U2"]["suggestion"]
+        assert ra_adv["salary"] and ra_adv["score"] <= 80 and "differs from the usual" in ra_adv["flags"][0]
+        assert ra["salary"] and ra["score"] <= 80 and any("Second salary payment" in f for f in ra["flags"])
+        assert "3 of 3 times" in ra["reason"] and "₹25,000" in ra["reason"]
+        # rent: booked to Rent Expense twice before (once known only from the expense)
+        rent = by["U5"]["suggestion"]
+        assert rent["source"] == "zoho" and rent["score"] == 90 and not rent["salary"] and by["U5"]["account_id"] == ledgers["Rent Expense"]
+        # own transfer: HDFC -> ICICI; the ICICI side is to be skipped
+        assert by["T9"]["suggestion"]["source"] == "own_transfer" and by["T9"]["category"] == "transfer_out"
+        assert by["T9"]["account_id"] == ledgers["ICICI Current"]
+        assert by["U1"]["suggestion"]["flags"] and by["U1"]["category"] is None
+
+        # post the TDS receipt, the rent and Suresh's salary: each from its own bank
+        assert c.post(f"/api/bank-matches/{tds['id']}/accept", headers=admin).status_code == 200
+        for z in ("U5", "U4", "T9"):
+            assert c.post(f"/api/bank-lines/{by[z]['id']}/approve", headers=admin).status_code == 200
+        pv = c.get(f"/api/bank-sessions/{sid}/zoho-preview", headers=admin).json()
+        assert pv["ready"] == 4, pv
+        refs = [i["ref"] for i in pv["items"] if not i["problem"]]
+        assert c.post(f"/api/bank-sessions/{sid}/zoho-post", headers=admin, json={"refs": refs}).json()["posted"] == 4
+        (cp,) = [x for x in zoho.posts("/U6/categorize/customerpayments")]
+        assert (cp[3]["amount"], cp[3]["tax_amount_withheld"], cp[3]["account_id"]) == (23200.0, 400.0, "B2")
+        assert cp[3]["invoices"] == [{"invoice_id": "I2", "amount_applied": 23600.0}]
+        (rx,) = zoho.posts("/U5/categorize/expenses")
+        assert (rx[3]["account_id"], rx[3]["paid_through_account_id"]) == ("A6", "B2")
+        (tx,) = [x for x in zoho.posts("/T9/categorize") if x[1].endswith("/T9/categorize")]
+        assert (tx[3]["transaction_type"], tx[3]["from_account_id"], tx[3]["to_account_id"]) == ("transfer_fund", "B1", "B2")
+        # the sheets name each line's own bank
+        ex = c.get(f"/api/bank-sessions/{sid}/export-preview", headers=admin).json()
+        assert ex["bank_account"] == "All bank accounts"
+
+        # settings: staff can't change them; with no salary accounts chosen, nothing is a salary
+        assert c.put(f"/api/orgs/{o}/banking-settings", headers=staff, json={"salary_account_ids": []}).status_code == 403
+        st = c.put(f"/api/orgs/{o}/banking-settings", headers=admin, json={"salary_account_ids": [], "history_months": 6}).json()
+        assert st["salary_account_ids"] == [] and st["salary_chosen"] and st["history_months"] == 6
+        rv = c.get(f"/api/bank-sessions/{sid}/review", headers=admin).json()
+        after = {l["zoho_id"]: l for l in rv["lines"]}
+        assert not after["U2"]["suggestion"]["salary"]
+        assert after["U1"]["suggestion"]["flags"]  # still the other side of the transfer, now that the HDFC line is posted
+        st = c.put(f"/api/orgs/{o}/banking-settings", headers=admin, json={"salary_account_ids": None}).json()
+        assert st["salary_account_ids"] == [ledgers["Salaries and Employee Wages"]] and not st["salary_chosen"]
+        # read again on request: a job, nothing doubled
+        j = c.post(f"/api/orgs/{o}/banking-history/read", headers=staff).json()["job_id"]
+        job = wait_job(c, admin, j)
+        assert job["status"] == "done" and job["result"]["added"] == 0 and job["result"]["updated"] == 8, job
+        # a second session within the week doesn't read the history again
+        n = len([x for x in zoho.calls if x[2].get("filter_by") == "Status.All"])
+        r = c.post(f"/api/clients/{cid}/bank-sessions/zoho", headers=admin, json={"org_id": o})
+        assert wait(c, admin, f"/api/bank-sessions/{r.json()['id']}")["status"] == "ready"
+        assert len([x for x in zoho.calls if x[2].get("filter_by") == "Status.All"]) == n
+    finally:
+        zoho.extra_banks, zoho.extra_accounts, zoho.more_invoices, zoho.uncat, zoho.booked, zoho.expenses = [], [], [], {}, {}, []
+
+
+def wait_job(c, h, jid):
+    for _ in range(600):
+        j = c.get(f"/api/jobs/{jid}", headers=h).json()
+        if j["status"] in ("done", "failed"):
+            return j
+        time.sleep(0.1)
+    raise AssertionError("job did not finish")
 
 
 def test_disconnect(c, admin, org, zoho):

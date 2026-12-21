@@ -133,17 +133,19 @@ function FromZoho({ clientId, orgId, title, onFiles }: { clientId: number; orgId
   const { can, me } = useAuth()
   const nav = useNavigate()
   const { data: banks = [], isLoading, error } = useQuery<ZohoBankT[]>({ queryKey: ['zoho-banks', orgId], queryFn: () => api(`/api/orgs/${orgId}/zoho/bank-accounts`) })
-  const [pick, setPick] = useState<string>('')
+  const [pick, setPick] = useState<string>('all')
   const [name, setName] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const b = banks.find((x) => x.zoho_account_id === pick)
+  const all = pick === 'all'
+  const synced = banks.filter((x) => x.bank_account_id)
   async function start() {
-    if (!b?.bank_account_id) return
+    if (!all && !b?.bank_account_id) return
     setBusy(true)
     setErr('')
     try {
-      const s = await api(`/api/clients/${clientId}/bank-sessions/zoho`, { body: { org_id: orgId, bank_account_id: b.bank_account_id, name: name || null } })
+      const s = await api(`/api/clients/${clientId}/bank-sessions/zoho`, { body: { org_id: orgId, bank_account_id: all ? null : b!.bank_account_id, name: name || null } })
       nav(`/banking/${s.id}`)
     } catch (e: any) {
       setErr(e.message)
@@ -157,10 +159,18 @@ function FromZoho({ clientId, orgId, title, onFiles }: { clientId: number; orgId
         <p className="text-sm text-muted-foreground">{title} · <button className="cursor-pointer text-primary hover:underline" onClick={onFiles}>upload exported files instead</button></p>
       </div>
       <Card>
-        <CardHeader><CardTitle>Which bank account?</CardTitle><span className="text-xs text-muted-foreground">Its uncategorized lines, and all open invoices and bills, are read from Zoho now. Receipts are matched to invoices and payments to bills.</span></CardHeader>
+        <CardHeader><CardTitle>Which bank account?</CardTitle><span className="text-xs text-muted-foreground">The uncategorized lines, and all open invoices and bills, are read from Zoho now. Receipts are matched to invoices and payments to bills; the rest are suggested from how Zoho booked the same payee before (the last 12 months, read once a week), with salaries on their own tab.</span></CardHeader>
         <CardContent className="space-y-2">
           {isLoading && <p className="text-sm text-muted-foreground">Asking Zoho…</p>}
           {error && <p className="text-sm text-danger">{(error as Error).message}</p>}
+          {!isLoading && !error && (
+            <label className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-sm ${all ? 'border-primary bg-primary/5' : 'border-border'}`}>
+              <input type="radio" name="bank" checked={all} disabled={!synced.length} onChange={() => setPick('all')} />
+              <span className="font-medium">All bank accounts</span>
+              <span className="text-xs text-muted-foreground">fetch all: every account in one screen, each line keeps its own account</span>
+              <span className="ml-auto text-xs">{synced.reduce((t, x) => t + (x.uncategorized ?? 0), 0)} uncategorized</span>
+            </label>
+          )}
           {banks.map((x) => (
             <label key={x.zoho_account_id} className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-sm ${pick === x.zoho_account_id ? 'border-primary bg-primary/5' : 'border-border'}`}>
               <input type="radio" name="bank" checked={pick === x.zoho_account_id} disabled={!x.bank_account_id} onChange={() => setPick(x.zoho_account_id)} />
@@ -175,12 +185,12 @@ function FromZoho({ clientId, orgId, title, onFiles }: { clientId: number; orgId
             <p className="flex items-center gap-1 text-xs text-warning"><AlertTriangle className="h-3.5 w-3.5" /> Some accounts are new in Zoho.
               {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Run Sync from Zoho in Admin</Link> : ' Ask a firm admin to run Sync from Zoho.'}</p>
           )}
-          <div className="max-w-sm pt-2"><Label>Name</Label><Input value={name} placeholder={b ? `${b.name} · from Zoho` : ''} onChange={(e) => setName(e.target.value)} /></div>
+          <div className="max-w-sm pt-2"><Label>Name</Label><Input value={name} placeholder={all ? 'All bank accounts · from Zoho' : b ? `${b.name} · from Zoho` : ''} onChange={(e) => setName(e.target.value)} /></div>
         </CardContent>
       </Card>
       {err && <p className="text-sm text-danger">{err}</p>}
       <div className="flex justify-end">
-        <Button disabled={busy || !b?.bank_account_id || !can('banking:prepare')} onClick={start}>{busy ? 'Starting…' : 'Read from Zoho and match'}</Button>
+        <Button disabled={busy || (all ? !synced.length : !b?.bank_account_id) || !can('banking:prepare')} onClick={start}>{busy ? 'Starting…' : 'Read from Zoho and match'}</Button>
       </div>
     </div>
   )

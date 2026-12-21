@@ -285,23 +285,40 @@ def is_deposit(t: dict) -> bool:
 
 
 def load_bank_session(db: Session, s: BankSession, z: ZohoClient, progress=lambda p, m: None) -> dict:
-    bank = db.get(DepositAccount, s.bank_account_id)
-    if not bank or not bank.external_account_id:
-        raise ZohoError("This bank account has no Zoho id yet; run Sync from Zoho in Admin")
-    progress(10, f"Fetching uncategorized lines of {bank.name} from Zoho")
-    txs = z.get_all("/banktransactions", "banktransactions", account_id=bank.external_account_id, filter_by="Status.Uncategorized")
+    """The uncategorized lines of the session's bank account (or of every bank account of the org, when the session has
+    none), plus the org's open invoices and bills."""
+    if s.bank_account_id:
+        bank = db.get(DepositAccount, s.bank_account_id)
+        if not bank or not bank.external_account_id:
+            raise ZohoError("This bank account has no Zoho id yet; run Sync from Zoho in Admin")
+        banks = [bank]
+    else:
+        deps = {d.external_account_id: d for d in db.scalars(select(DepositAccount).where(DepositAccount.org_id == s.org_id, DepositAccount.is_active))
+                if d.external_account_id}
+        live = z.get_all("/bankaccounts", "bankaccounts")
+        banks = [deps[str(r.get("account_id"))] for r in live
+                 if r.get("is_active", True) and str(r.get("account_id")) in deps and (r.get("uncategorized_transactions") is None or int(r.get("uncategorized_transactions") or 0) > 0)]
+        if not deps:
+            raise ZohoError("No bank accounts from Zoho yet; run Sync from Zoho in Admin")
     from app.banking.narration import read_narration
 
     lines = []
-    for k, t in enumerate(txs, start=1):
-        amt = _amt(t.get("amount"))
-        credit = is_deposit(t)
-        text = " ".join(filter(None, [t.get("description"), t.get("payee")]))
-        n = read_narration(text)
-        lines.append(BankLine(firm_id=s.firm_id, client_id=s.client_id, session_id=s.id, row_no=k, date=_d(t.get("date")),
-                              amount=amt if credit else -amt, direction="CR" if credit else "DR", narration=text or None,
-                              reference=t.get("reference_number") or None, channel=n.channel, party=n.party or t.get("payee") or None,
-                              party_ref=n.party_ref, external_id=str(t.get("transaction_id"))))
+    per_bank = {}
+    k = 0
+    for b in banks:
+        progress(10, f"Fetching uncategorized lines of {b.name} from Zoho")
+        txs = z.get_all("/banktransactions", "banktransactions", account_id=b.external_account_id, filter_by="Status.Uncategorized")
+        per_bank[b.name] = len(txs)
+        for t in txs:
+            k += 1
+            amt = _amt(t.get("amount"))
+            credit = is_deposit(t)
+            text = " ".join(filter(None, [t.get("description"), t.get("payee")]))
+            n = read_narration(text)
+            lines.append(BankLine(firm_id=s.firm_id, client_id=s.client_id, session_id=s.id, row_no=k, date=_d(t.get("date")),
+                                  amount=amt if credit else -amt, direction="CR" if credit else "DR", narration=text or None,
+                                  reference=t.get("reference_number") or None, channel=n.channel, party=n.party or t.get("payee") or None,
+                                  party_ref=n.party_ref, external_id=str(t.get("transaction_id")), bank_account_id=b.id))
     progress(25, "Fetching open invoices and bills from Zoho")
     items = []
     for k, r in enumerate(_open_docs(z, "/invoices", "invoices", ["Status.Unpaid", "Status.PartiallyPaid", "Status.OverDue"]), start=1):
@@ -316,4 +333,4 @@ def load_bank_session(db: Session, s: BankSession, z: ZohoClient, progress=lambd
     db.flush()
     return {"lines": len(lines), "credits": sum(1 for l in lines if l.direction == "CR"), "debits": sum(1 for l in lines if l.direction == "DR"),
             "open_invoices": sum(1 for i in items if i.kind == "INV"), "open_bills": sum(1 for i in items if i.kind == "BILL"), "source": "zoho",
-            "directions": 2}  # 2: deposits read as Zoho debits (sessions without it had deposits and withdrawals swapped)
+            "directions": 2, **({} if s.bank_account_id else {"accounts": per_bank})}  # 2: deposits read as Zoho debits (sessions without it had deposits and withdrawals swapped)

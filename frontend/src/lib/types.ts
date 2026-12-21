@@ -86,15 +86,17 @@ export type ProfileT = { id: number; key: string; name: string; kind: string; co
 export type RuleSetT = { id: number; key: string; name: string; config: any; builtin: boolean; client_id: number | null }
 export type LedgerT = { id: number; name: string; account_type: string | null; is_active: boolean }
 export type BankSessionT = {
-  id: number; name: string; client_id: number; org_id: number; org_name: string | null; bank_account: string; bank_account_id: number
+  id: number; name: string; client_id: number; org_id: number; org_name: string | null; bank_account: string; bank_account_id: number | null
   status: string; stats: any; files: { statement: string | null; invoices: string | null; bills: string | null }
   locked_by: number | null; created_at: string; source: 'file' | 'zoho'; job: { id: number; status: string; progress: number; message: string | null } | null
 }
-export type SuggestionT = { category: string; account_id: number | null; contact: string | null; score: number; confidence: 'high' | 'medium' | 'low'; source: string; reason: string; rule_id: number | null }
+export type SuggestionT = { category: string; account_id: number | null; contact: string | null; score: number; confidence: 'high' | 'medium' | 'low'; source: string; reason: string; rule_id: number | null
+  salary?: boolean; flags?: string[]; usual?: string | null }
 export type BankLineT = {
   id: number; row_no: number; date: string | null; amount: string; direction: 'CR' | 'DR'; narration: string | null; reference: string | null
   channel: string | null; party: string | null; party_ref: string | null; category: string | null; account_id: number | null
   contact: string | null; notes: string | null; suggestion: SuggestionT | null; status: 'open' | 'approved' | 'skipped' | 'exported' | 'posted'; exported: boolean
+  bank_account_id?: number | null
 }
 export type BankItemT = { id: number; kind: 'INV' | 'BILL'; date: string | null; number: string | null; party: string | null; amount: string; total: string | null }
 export type BankMatchT = {
@@ -102,7 +104,11 @@ export type BankMatchT = {
   status: 'proposed' | 'accepted' | 'posted'; note: string | null; exported: boolean; lines: BankLineT[]; items: BankItemT[]
 }
 export type CategoryT = { key: string; dir: 'CR' | 'DR' | 'ANY'; label: string; sheet: string }
-export type BankReviewT = { session: BankSessionT; matches: BankMatchT[]; lines: BankLineT[]; open_items: BankItemT[]; accounts: LedgerT[]; categories: CategoryT[] }
+export type BankHistoryT = { read_at: string | null; from: string | null; partial: boolean | null; note: string | null; months: number }
+export type BankReviewT = {
+  session: BankSessionT; matches: BankMatchT[]; lines: BankLineT[]; open_items: BankItemT[]; accounts: LedgerT[]; categories: CategoryT[]
+  banks?: Record<string, string>; history?: BankHistoryT; salary_account_ids?: number[]
+}
 
 // ---- Bills ----
 export type VendorT = { id: number; name: string; company_name: string | null; gstin: string | null; is_active: boolean }

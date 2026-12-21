@@ -85,10 +85,15 @@ def payment_rows(kind: str, session, matches, lines: dict, items: dict, fmt="%Y-
             number = f"MA-B{session.id}-{m.id}-{seq}" if len(alloc) > 1 else ""
             for doc, a in alloc:
                 rows.append({"Payment Number": number, "Date": _d(l, fmt), party_col: party, "Payment Mode": MODE.get(l.channel or "", "Bank Transfer"),
-                             acct_col: session.bank_account, "Reference Number": _ref(l), "Amount": float(abs(l.amount)), "Bank Charges": 0,
+                             acct_col: bank_name(session, l), "Reference Number": _ref(l), "Amount": float(abs(l.amount)), "Bank Charges": 0,
                              "Description": f"My Accountant banking #{session.id}: {(l.narration or '')[:150]}", doc_col: doc, applied_col: float(a),
                              "_ref": f"match:{m.id}"})
     return rows, problems
+
+
+def bank_name(session, l) -> str:
+    """The line's own bank (a session over every bank account sets it), else the session's."""
+    return getattr(l, "bank_name", None) or session.bank_account
 
 
 def expense_rows(session, lines, accounts: dict, fmt="%Y-%m-%d") -> tuple[list[dict], list[Problem]]:
@@ -98,7 +103,7 @@ def expense_rows(session, lines, accounts: dict, fmt="%Y-%m-%d") -> tuple[list[d
         if not acc:
             problems.append(Problem(f"line:{l.id}", "No expense account"))
             continue
-        rows.append({"Expense Date": _d(l, fmt), "Expense Account": acc.name, "Paid Through": session.bank_account,
+        rows.append({"Expense Date": _d(l, fmt), "Expense Account": acc.name, "Paid Through": bank_name(session, l),
                      "Amount": float(abs(l.amount)), "Vendor Name": l.contact or "", "Reference#": _ref(l),
                      "Description": (l.notes or l.narration or "")[:250], "_ref": f"line:{l.id}"})
     return rows, problems
@@ -115,7 +120,7 @@ def journal_rows(session, lines, accounts: dict, fmt="%Y-%m-%d") -> tuple[list[d
         money_in = l.amount > 0
         base = {"Journal Date": _d(l, fmt), "Journal Number": f"MA-B{session.id}-{l.id}", "Reference Number": _ref(l),
                 "Notes": f"{CATEGORIES[l.category]['label']}: {(l.narration or '')[:180]}", "_ref": f"line:{l.id}"}
-        bank = {**base, "Account": session.bank_account, "Contact Name": "", "Description": l.notes or "",
+        bank = {**base, "Account": bank_name(session, l), "Contact Name": "", "Description": l.notes or "",
                 "Debit": amt if money_in else "", "Credit": "" if money_in else amt}
         other = {**base, "Account": acc.name, "Contact Name": l.contact or "", "Description": l.notes or "",
                  "Debit": "" if money_in else amt, "Credit": amt if money_in else ""}
