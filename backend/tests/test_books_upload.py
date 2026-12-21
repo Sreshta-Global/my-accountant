@@ -205,3 +205,15 @@ def test_itc_ledger_account_transactions(tmp_path):
     r2 = reg.read_register(_xlsx(tmp_path / "igst.xlsx", t))
     assert r2["kind"] == reg.LEDGER and [(e["ledger"], e["head"], e["type"], e["amount"]) for e in r2["entries"]] == [
         ("Input IGST", "igst", "Purchase", 1800), ("Input IGST", "igst", "Journal", -180)]
+
+
+def test_itc_ledger_named_otherwise_and_mapping(tmp_path):
+    from app.audit import itc_ledgers as il
+
+    t = [["Neuron Techno Solutions"], ["CGST Receivable"], ["Ledger Vouchers"], ["Date", "Particulars", "Vch Type", "Vch No.", "Debit", "Credit"],
+         ["05-11-2025", "Metro Traders", "Purchase", "P-7", 900, None]]
+    r = reg.read_register(_xlsx(tmp_path / "cgst.xlsx", t))
+    assert r["kind"] == reg.LEDGER and r["ledgers"] == ["CGST Receivable"] and r["entries"][0]["head"] is None
+    fn = il.head_fn({"cgst": ["CGST Receivable"], "sgst": [], "igst": [], "cess": []})
+    assert fn("cgst receivable") == "cgst" and fn("Input CGST") is None  # a mapping decides alone
+    assert il.unmapped(["CGST Receivable", "Input IGST", "GST Payable", "Rent"], il.head_fn(None)) == ["CGST Receivable"]

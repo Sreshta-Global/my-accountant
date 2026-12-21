@@ -25,7 +25,7 @@ from app.bills.service import norm_no
 from app.ingest.parser import ProfileError, _clean_str, _hkey, parse_amount, parse_date, read_table
 
 # Raise when a fix changes how files are read: books files read by an older reader are read again at the start of a run.
-READER = 2  # 2: CSV fields with doubled quotes (14"") kept whole, 18-Dec-2026
+READER = 3  # 2: CSV fields with doubled quotes (14"") kept whole, 18-Dec-2026; 3: ITC ledger files keep every tax ledger
 
 DOC_KINDS = ("invoice", "creditnote", "bill", "expense", "vendorcredit")
 PAY_KINDS = ("customerpayment", "vendorpayment")
@@ -226,6 +226,7 @@ L: dict[str, tuple[str, ...]] = {
     "credit": ("credit", "credit amount", "credit (inr)", "cr"),
 }
 L_TITLE = ("account transactions", "general ledger", "ledger vouchers", "ledger report", "account statement")
+L_TITLE_RE = re.compile("|".join(L_TITLE), re.I)
 
 
 def itc_head(name: str) -> str | None:
@@ -260,7 +261,10 @@ def looks_like_ledger(rows: list[list[Any]], name: str) -> bool:
 def read_ledger(rows: list[list[Any]], name: str) -> dict:
     """The entries on the input tax ledgers in an account transactions / general ledger report. The ledger of a row is its Account
     column, else the last heading row above it that names a ledger (a general ledger lists ledger by ledger), else the report's
-    title or the file's name (a report of one ledger). Entries on other ledgers are left out."""
+    title or the file's name (a report of one ledger). Entries on ledgers that can't hold tax are left out; the head of each kept
+    ledger is guessed from its name and can be changed by the company's ITC ledger mapping (app.audit.itc_ledgers)."""
+    from app.audit.itc_ledgers import taxish
+
     h = next((i for i, r in enumerate(rows[:30]) if {"date", "debit", "credit"} <= _ledger_cols(r).keys()), -1)
     if h < 0:
         raise RegisterError("Couldn't find the Date, Debit and Credit columns in the first 30 rows")
@@ -269,6 +273,8 @@ def read_ledger(rows: list[list[Any]], name: str) -> dict:
     title = " ".join(str(c) for r in rows[:h] for c in r if c not in (None, ""))
     current = next((x for x in (title, name) if itc_head(x)), "")
     current = re.sub(r"(?i).*?(input[^,;|]*?(cgst|sgst|utgst|igst|cess)\w*).*", r"\1", current).strip() if current else ""
+    if not current:  # a one-ledger report named otherwise ("CGST Receivable"): the title line that names a tax ledger
+        current = next((_s(c) for r in rows[:h] for c in r if taxish(_s(c)) and not L_TITLE_RE.search(_s(c))), "")
     entries, skipped, others = [], Counter(), set()
     for r in rows[h + 1:]:
         if not any(c not in (None, "") for c in r):
@@ -277,14 +283,14 @@ def read_ledger(rows: list[list[Any]], name: str) -> dict:
         acct = _s(get(r, "account"))
         if not d:
             text = " ".join(_s(c) for c in r if c not in (None, ""))
-            if itc_head(text) and not re.search(r"(?i)\b(total|closing|opening)\b", text):
+            if taxish(text) and not re.search(r"(?i)\b(total|closing|opening)\b", text):
                 current = text.strip()
             else:
                 skipped["rows without a date (totals, opening and closing balances)"] += 1
             continue
         ledger = acct or current
         head = itc_head(ledger)
-        if not head:
+        if not taxish(ledger):
             others.add(ledger or "(no ledger named)")
             continue
         amt = round(_n(get(r, "debit")) - _n(get(r, "credit")), 2)
@@ -294,7 +300,7 @@ def read_ledger(rows: list[list[Any]], name: str) -> dict:
                         "number": _s(get(r, "number")) or _s(get(r, "ref")), "against": _s(get(r, "against")),
                         "description": _s(get(r, "details"))[:200], "amount": amt})
     if not entries:
-        raise RegisterError("No entries on an Input CGST / SGST / IGST / Cess ledger were found. Export Zoho's Account Transactions "
+        raise RegisterError("No entries on a GST ledger (Input CGST / SGST / IGST / Cess or the like) were found. Export Zoho's Account Transactions "
                             "report for those ledgers (or Tally's ledger vouchers), with each ledger named in an Account column or "
                             "in the report's title")
     pf, pt = _period(title)

@@ -1279,6 +1279,21 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     # a re-run keeps the hand-changed line
     rec2 = wait(c, admin, f"/api/gst-recos/{c.post(f'/api/clients/{cid}/gst-recos', headers=admin, json={'org_id': o, 'fy': '2025-26'}).json()['id']}")
     assert next(r for r in rec2["result"]["annual_rows"] if r["key"] == "5")["changed"]
+    # ITC ledgers: by name until mapped; a mapping decides alone (here SGST's ledger put under IGST, to see it move)
+    il = c.get(f"/api/orgs/{o}/itc-ledgers", headers=admin).json()
+    by = {x["name"]: x for x in il["ledgers"]}
+    assert not il["mapped"] and by["Input CGST"]["head"] == "cgst" and by["Reverse Charge Tax Input but not due"]["head"] is None
+    assert not by["Reverse Charge Tax Input but not due"]["looks_itc"]
+    assert c.put(f"/api/orgs/{o}/itc-ledgers", headers=staff, json={"cgst": ["Input CGST"]}).status_code == 403
+    assert c.put(f"/api/orgs/{o}/itc-ledgers", headers=admin, json={"cgst": ["Input CGST"], "igst": ["Input CGST"]}).status_code == 400
+    put = c.put(f"/api/orgs/{o}/itc-ledgers", headers=admin, json={"cgst": ["Input CGST"], "igst": ["Input SGST"]}).json()
+    assert put["mapped"] and {x["name"]: x["head"] for x in put["ledgers"]}["Input SGST"] == "igst"
+    rec3 = wait(c, admin, f"/api/gst-recos/{c.post(f'/api/clients/{cid}/gst-recos', headers=admin, json={'org_id': o, 'fy': '2025-26'}).json()['id']}")
+    sep3 = next(r for r in next(x for x in rec3["result"]["tables"] if x["code"] == "itc_books")["rows"] if r["period"] == "2025-09")
+    assert (sep3["cells"][0][1], sep3["cells"][1][1], sep3["cells"][2][1]) == (90, 90, 0)  # IGST, CGST, SGST books
+    assert rec3["result"]["itc_ledgers"]["used"] == ["Input CGST", "Input SGST"] and rec3["result"]["itc_ledgers"]["mapped"]
+    c.put(f"/api/orgs/{o}/itc-ledgers", headers=admin, json={})  # back to the name match
+    assert not c.get(f"/api/orgs/{o}/itc-ledgers", headers=admin).json()["mapped"]
     # check first, then keep what the user ticked
     folder = {n.split("/")[-1]: zipfile.ZipFile(zip_buf).read(n) for n in zipfile.ZipFile(zip_buf).namelist()}
     nov_named_dec = _pdf(["FORM GSTR-1", f"GSTIN {BUYER}", "Tax period November", "Financial year 2025-26", "Tax Period: November 2025",

@@ -320,18 +320,24 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
             books["bill_r37"] = []
             warnings.append(f"Couldn't read the bills of the 6 months before the year from Zoho ({e}), so Rule 37 in the annual "
                             "ITC statement leaves out bills whose 180 days ran out in this year.")
-    # the books' ITC ledgers (Zoho only): the books' net ITC is what those ledgers moved by, reversals booked by journal included
-    ledger = None
-    if not upload:
-        one_reg = sel == regs.ALL or len(regs.registrations(db, org)) <= 1
-        accts = rd.accounts() if one_reg else None
-        lgs = itc_ledgers(accts) if accts is not None else []
-        if not one_reg:
-            warnings.append("ITC: GSTR-3B vs Books: the ITC ledgers are company-wide and this company has more than one GSTIN, so the "
-                            "books side is the ITC on this GSTIN's bills, expenses and vendor credits, without entries booked by journal.")
-        elif accts is not None and not lgs:
-            warnings.append("ITC: GSTR-3B vs Books: no Input CGST / SGST / IGST / Cess ledger was found in Zoho's chart of accounts, "
-                            "so the books side is the ITC on bills, expenses and vendor credits only.")
+    # the books' ITC ledgers: the books' net ITC is what those ledgers moved by, reversals booked by journal included
+    from app.audit import itc_ledgers as il
+
+    ledger, seen = None, []
+    lmap = il.get_map(org, "" if sel == regs.ALL else regs.key(db, org, sel or own_gstin))
+    head = il.head_fn(lmap)
+    usable = sel == regs.ALL or len(regs.registrations(db, org)) <= 1 or lmap is not None
+    fallback = "so the books side is the ITC on bills, expenses and vendor credits only"
+    if not usable:
+        warnings.append("ITC: GSTR-3B vs Books: this company has more than one GSTIN and no ITC ledgers are mapped for this one, "
+                        f"{fallback}. Map this GSTIN's ITC ledgers (ITC: GSTR-3B vs Books › ITC ledgers) and run again.")
+    elif not upload:
+        accts = rd.accounts()
+        seen = sorted({str(a.get("account_name") or "") for a in accts or [] if il.taxish(str(a.get("account_name") or ""))})
+        lgs = itc_ledgers(accts, head) if accts is not None else []
+        if accts is not None and not lgs:
+            warnings.append(f"ITC: GSTR-3B vs Books: no ITC ledger was found in Zoho's chart of accounts, {fallback}. Map the ITC "
+                            "ledgers (ITC: GSTR-3B vs Books › ITC ledgers) and run again.")
         elif lgs:
             progress(91, "Reading the ITC ledgers from Zoho")
             txns = {}
@@ -342,21 +348,28 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                     break
                 txns[lg["id"]] = got
             if txns is None:
-                warnings.append("ITC: GSTR-3B vs Books: the ITC ledgers couldn't all be read (Zoho calls ran out), so the books side is "
-                                "the ITC on bills, expenses and vendor credits only. Run again to read them.")
+                warnings.append(f"ITC: GSTR-3B vs Books: the ITC ledgers couldn't all be read (Zoho calls ran out), {fallback}. Run "
+                                "again to read them.")
             else:
                 move, other, entries = ledger_by_month(zoho_entries(lgs, txns), start, end)
                 ledger = {"ledgers": [lg["name"] for lg in lgs], "move": move, "other": other, "entries": entries}
     else:
         got = reg.ledger_entries(bfiles)
-        one_reg = sel == regs.ALL or len(regs.registrations(db, org)) <= 1
-        if got is not None and one_reg:
-            move, other, entries = ledger_by_month(got, start, end)
-            ledger = {"ledgers": sorted({e["ledger"] for e in got}), "move": move, "other": other, "entries": entries}
-            warnings += reg.coverage_notes(bfiles, {reg.LEDGER: (start, end)})
-        elif got is not None:
-            warnings.append("ITC: GSTR-3B vs Books: the ITC ledgers are company-wide and this company has more than one GSTIN, so the "
-                            "books side is the ITC on this GSTIN's bills, expenses and vendor credits, without entries booked by journal.")
+        if got is not None:
+            seen = sorted({e["ledger"] for e in got})
+            mine = [{**e, "head": head(e["ledger"])} for e in got]
+            mine = [e for e in mine if e["head"]]
+            if mine:
+                move, other, entries = ledger_by_month(mine, start, end)
+                ledger = {"ledgers": sorted({e["ledger"] for e in mine}), "move": move, "other": other, "entries": entries}
+                warnings += reg.coverage_notes(bfiles, {reg.LEDGER: (start, end)})
+            else:
+                warnings.append(f"ITC: GSTR-3B vs Books: none of the ledgers in the uploaded ITC ledger files counts as an ITC ledger, "
+                                f"{fallback}. Map them (ITC: GSTR-3B vs Books › ITC ledgers) and run again.")
+    loose = il.unmapped(seen, head) if usable else []
+    if loose and (ledger or lmap):
+        warnings.append(f"ITC: GSTR-3B vs Books: {len(loose)} ledger(s) look like ITC but aren't counted: {', '.join(loose[:6])}"
+                        f"{' …' if len(loose) > 6 else ''}. Map them under ITC ledgers if they should be.")
     books, notes = regs.split(db, org, books, sel or own_gstin)
     warnings += notes
     for k in books:
@@ -494,7 +507,8 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
              "docs": {k: len(v) for k, v in books.items()}, "files": len(files), "source": "upload" if upload else "zoho",
              "itc_review": review, "gstin": sel}
     return {"months": [{"period": p, "label": label(p)} for p in months], "tables": tables, "details": details, "annual": annual,
-            "coverage": coverage, "warnings": warnings, "stats": stats}
+            "coverage": coverage, "warnings": warnings, "stats": stats,
+            "itc_ledgers": {"seen": seen, "used": ledger["ledgers"] if ledger else [], "mapped": lmap is not None}}
 
 
 def _inward_itc(files, p) -> dict | None:
@@ -635,16 +649,17 @@ DOC_TXN = {"bill", "bills", "expense", "expenses", "vendor credits", "vendor cre
            "purchase", "purchases", "debit note"}
 
 
-def itc_ledgers(accounts: list[dict]) -> list[dict]:
-    """The input tax ledgers in a chart of accounts (Input CGST / SGST / UTGST / IGST / Cess), with the head each one is."""
+def itc_ledgers(accounts: list[dict], head=None) -> list[dict]:
+    """The input tax ledgers in a chart of accounts, with the head each one is (by name, or by the company's mapping)."""
     from app.audit.registers import itc_head
 
+    head = head or itc_head
     out = []
     for a in accounts or []:
         name = str(a.get("account_name") or a.get("name") or "")
-        head = itc_head(name)
-        if head and a.get("account_id") and a.get("is_active") is not False:
-            out.append({"id": str(a["account_id"]), "name": name, "head": head})
+        h = head(name)
+        if h and a.get("account_id") and a.get("is_active") is not False:
+            out.append({"id": str(a["account_id"]), "name": name, "head": h})
     return out
 
 

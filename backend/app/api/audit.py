@@ -240,6 +240,59 @@ def put_settings(org_id: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx))
     return get_settings(org_id, ctx)
 
 
+# ---- the books' ITC ledgers for GSTR-3B vs Books --------------------------------------------
+class ItcLedgersIn(BaseModel):
+    gstin: str = ""
+    cgst: list[str] = []
+    sgst: list[str] = []
+    igst: list[str] = []
+    cess: list[str] = []
+
+
+@router.get("/orgs/{org_id}/itc-ledgers")
+def get_itc_ledgers(org_id: int, gstin: str = "", ctx: Ctx = Depends(current_ctx)):
+    """The ledgers that may be ITC ledgers (from the synced chart of accounts, the uploaded ITC ledger files and the last run's
+    Zoho chart of accounts), the head each one goes to, and whether that is a saved mapping or the name match."""
+    from app.audit import itc_ledgers as il
+    from app.audit import regs
+    from app.audit import registers as reg
+    from app.models import BooksFile, LedgerAccount, ReturnReco
+
+    o = _org(ctx, org_id, "view")
+    key = regs.key(ctx.db, o, gstin)
+    names = {n for n in ctx.db.scalars(select(LedgerAccount.name).where(LedgerAccount.org_id == o.id)) if il.taxish(n)}
+    for f in ctx.db.scalars(select(BooksFile).where(BooksFile.org_id == o.id, BooksFile.kind == reg.LEDGER)):
+        names |= set((f.data or {}).get("ledgers") or [])
+    last = ctx.db.scalar(select(ReturnReco).where(ReturnReco.org_id == o.id).order_by(ReturnReco.id.desc()))
+    names |= set(((last.result or {}).get("itc_ledgers") or {}).get("seen") or []) if last else set()
+    m = il.get_map(o, key)
+    for h in il.HEADS:
+        names |= set((m or {}).get(h) or [])
+    fn = il.head_fn(m)
+    rows = [{"name": n, "head": fn(n), "auto": reg.itc_head(n), "looks_itc": il.looks_itc(n)} for n in sorted(names, key=str.lower)]
+    return {"gstin": key, "mapped": m is not None, "ledgers": rows}
+
+
+@router.put("/orgs/{org_id}/itc-ledgers")
+def put_itc_ledgers(org_id: int, body: ItcLedgersIn, ctx: Ctx = Depends(current_ctx)):
+    """Save which ledgers are ITC ledgers, head by head, for a GSTIN; nothing ticked goes back to the name match."""
+    from app.audit import itc_ledgers as il
+    from app.audit import regs
+
+    o = _org(ctx, org_id, "prepare")
+    key = regs.key(ctx.db, o, body.gstin)
+    new = {h: getattr(body, h) for h in il.HEADS}
+    dup = {n for h in il.HEADS for n in new[h] if sum(n in new[x] for x in il.HEADS) > 1}
+    if dup:
+        raise HTTPException(400, f"A ledger can count under one head only: {', '.join(sorted(dup))}")
+    before = il.get_map(o, key)
+    il.set_map(ctx.db, o, key, new)
+    audit(ctx.db, ctx.user, "audit.itc_ledgers", "org", o.id, client_id=o.client_id, org_id=o.id,
+          before={"gstin": key, "map": before}, after={"gstin": key, "map": il.get_map(o, key)})
+    ctx.db.flush()
+    return get_itc_ledgers(org_id, body.gstin, ctx)
+
+
 # ---- firm's blocked/restricted credit rules -------------------------------------------------
 def _rules_out(ctx: Ctx) -> list[dict]:
     return [{"code": r.code, "match": r.match, "pattern": r.pattern, "category": r.category, "level": r.level, "section": r.section,
