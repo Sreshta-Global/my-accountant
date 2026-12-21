@@ -200,6 +200,37 @@ class Reader:
             return []
         return [r for r in rows if str(r.get("status") or "").lower() not in SKIP_STATUS]
 
+    def accounts(self) -> list[dict] | None:
+        """The chart of accounts as Zoho lists it; None if it couldn't be read."""
+        if self.stopped:
+            self.pending += 1
+            return None
+        try:
+            return self._call(self.z.get_all, "/chartofaccounts", "chartofaccounts")
+        except OutOfCalls as e:
+            self.stopped = str(e)
+            self.pending += 1
+            return None
+
+    def account_txns(self, account_id: str, start: date, end: date) -> list[dict] | None:
+        """A ledger's entries from start to end (Zoho may send more; callers filter by date); None if they couldn't all be read."""
+        out: list[dict] = []
+        for page in range(1, 51):
+            if self.stopped:
+                self.pending += 1
+                return None
+            try:
+                d = self._call(self.z.get, "/chartofaccounts/transactions", account_id=account_id,
+                               **{"date.start": start.isoformat(), "date.end": end.isoformat()}, page=page, per_page=200) or {}
+            except OutOfCalls as e:
+                self.stopped = str(e)
+                self.pending += 1
+                return None
+            out.extend(d.get("transactions") or [])
+            if not (d.get("page_context") or {}).get("has_more_page"):
+                return out
+        return out
+
     def doc(self, kind: str, row: dict) -> dict | None:
         """The full document for a list row: kept copy if Zoho hasn't changed it, else read from Zoho. None once out of calls."""
         zid = str(row.get(LIST[kind][2]) or "")

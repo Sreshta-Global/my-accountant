@@ -53,6 +53,7 @@ class FakeZoho:
         self.books: dict | None = None  # {"bill": {id: doc}, "invoice": {...}, "expense": {...}}: served for date-range lists
         self.tds: list[dict] = []  # TDS rates set up in Zoho (Settings > Taxes > TDS)
         self.endless_customers = False  # a retail org with more customers than a sync reads
+        self.itc_ledgers: dict[tuple[str, str], list[dict]] = {}  # (account id, name) -> entries: input tax ledgers, when set
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -117,8 +118,12 @@ class FakeZoho:
             rows = [acc("B1", "HDFC Bank", "bank"), acc("A1", "Bank Fees and Charges", "expense"), acc("A2", "Interest Income", "other_income"),
                     acc("A3", "IT and Internet Expenses", "expense"), acc("A4", "Staff Welfare", "expense"), acc("A5", "Petty Cash", "cash"),
                     acc("A6", "Rent Expense", "expense"), acc("A7", "Sales", "income")]
+            rows += [acc(i, name, "other_current_asset") for i, name in self.itc_ledgers]
             # two pages, to prove paging
             return ok(chartofaccounts=rows[:4] if page == 1 else rows[4:], page_context={"has_more_page": page == 1})
+        if p == "/chartofaccounts/transactions":
+            got = next((v for (i, _), v in self.itc_ledgers.items() if i == q.get("account_id")), [])
+            return ok(transactions=got, page_context={"has_more_page": False})
         if p == "/bankaccounts":
             return ok(bankaccounts=[{"account_id": "B1", "account_name": "HDFC Bank", "account_type": "bank", "is_active": True,
                                      "uncategorized_transactions": 3, "balance": 100000}], page_context={"has_more_page": False})
@@ -1176,6 +1181,18 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
 
     o, cid = org["org"], org["client"]
     zoho.books = audit_books()
+    # the ITC ledgers: Oct's car bill posted 1,12,000 to each, and a journal reversed it as blocked credit; Sep's meal bill
+    zoho.itc_ledgers = {
+        ("L-C", "Input CGST"): [{"transaction_date": "2025-09-10", "transaction_type": "bill", "debit_amount": 90},
+                                {"transaction_date": "2025-10-01", "transaction_type": "bill", "debit_amount": 112000},
+                                {"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "JV-7",
+                                 "credit_amount": 112000, "description": "Motor car: blocked under 17(5)"},
+                                {"transaction_date": "2024-12-01", "transaction_type": "journal", "credit_amount": 5}],  # outside the year
+        ("L-S", "Input SGST"): [{"transaction_date": "2025-09-10", "transaction_type": "bill", "debit_amount": 90},
+                                {"transaction_date": "2025-10-01", "transaction_type": "bill", "debit_amount": 112000},
+                                {"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "JV-7",
+                                 "credit_amount": 112000}],
+        ("L-X", "Reverse Charge Tax Input but not due"): [{"transaction_date": "2025-10-01", "transaction_type": "bill", "debit_amount": 1}]}
     zoho.books["creditnote"] = {"CN1": _bk("invoice", "CN1", "CN-1", "2025-09-15", 1180, 0, [_li(1000, 18, "8471")], party="C1",
                                            tax_total=180, place_of_supply="MH") | {"creditnote_id": "CN1", "creditnote_number": "CN-1"}}
     zip_buf = io.BytesIO()
@@ -1215,14 +1232,16 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     secs = [m["key"] for m in t["r1_sections"]["measures"]]
     assert sep("r1_sections")["cells"][secs.index("nil")] == [2000, 2000, 0]
     # ITC: Sep 3B 90/90 against the meal bill; Oct from the 3B PDF against the car bill
-    # ITC, net: Sep 3B claimed 90 on the meal bill, blocked under 17(5) in the books, so the books' net is nil
-    assert sep("itc_books")["cells"][1] == [90, 0, 90]
-    # Oct: 3B 4A 2,24,500 less 4B(1) 2,24,000 on the car; books: the car is blocked; no Rule 37 adjustment on the books side
+    # ITC, net: 3B 4C against what the ITC ledgers moved by. Sep: 90 on the meal bill each side
+    assert sep("itc_books")["cells"][1] == [90, 90, 0]
+    # Oct: 3B 4A 2,24,500 less 4B(1) 2,24,000 on the car; ledger: the car bill 1,12,000 less the JV-7 reversal
     assert octo("itc_books")["cells"][1] == [0, 0, 0] and octo("itc_books")["cells"][0][0] == 500
     parts = [m["key"] for m in t["itc_net_parts"]["measures"]]
     oc = dict(zip(parts, [c[0] for c in octo("itc_net_parts")["cells"]]))
     assert (oc["b3_4a"], oc["b3_4b"], oc["b3_4c"]) == (224500, 224000, 500)
-    assert (oc["bk_elig"], oc["bk_blocked"], oc["bk_net"]) == (224000, 224000, 0)
+    assert (oc["bk_docs"], oc["bk_other"], oc["bk_net"], oc["bk_app"]) == (224000, -224000, 0, 224000)
+    jv = next(d for d in res["result"]["details"] if d["code"] == "itc_ledger")["rows"]
+    assert [(r["number"], r["ledger"], r["amount"]) for r in jv] == [("JV-7", "Input CGST", -112000), ("JV-7", "Input SGST", -112000)]
     assert octo("itc_3b_only")["cells"][1] == [224000]  # 4B(1)
     # 3B vs 2A/2B: Sep from 2A, Oct from 2B (less its credit note)
     assert sep("itc_2a")["cells"][1] == [90, 90, 0] and "from GSTR-2A" in sep("itc_2a")["note"]

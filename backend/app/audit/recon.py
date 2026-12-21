@@ -320,6 +320,33 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
             books["bill_r37"] = []
             warnings.append(f"Couldn't read the bills of the 6 months before the year from Zoho ({e}), so Rule 37 in the annual "
                             "ITC statement leaves out bills whose 180 days ran out in this year.")
+    # the books' ITC ledgers (Zoho only): the books' net ITC is what those ledgers moved by, reversals booked by journal included
+    ledger = None
+    if not upload:
+        one_reg = sel == regs.ALL or len(regs.registrations(db, org)) <= 1
+        accts = rd.accounts() if one_reg else None
+        lgs = itc_ledgers(accts) if accts is not None else []
+        if not one_reg:
+            warnings.append("ITC: GSTR-3B vs Books: the ITC ledgers are company-wide and this company has more than one GSTIN, so the "
+                            "books side is the ITC on this GSTIN's bills, expenses and vendor credits, without entries booked by journal.")
+        elif accts is not None and not lgs:
+            warnings.append("ITC: GSTR-3B vs Books: no Input CGST / SGST / IGST / Cess ledger was found in Zoho's chart of accounts, "
+                            "so the books side is the ITC on bills, expenses and vendor credits only.")
+        elif lgs:
+            progress(91, "Reading the ITC ledgers from Zoho")
+            txns = {}
+            for lg in lgs:
+                got = rd.account_txns(lg["id"], start, end)
+                if got is None:
+                    txns = None
+                    break
+                txns[lg["id"]] = got
+            if txns is None:
+                warnings.append("ITC: GSTR-3B vs Books: the ITC ledgers couldn't all be read (Zoho calls ran out), so the books side is "
+                                "the ITC on bills, expenses and vendor credits only. Run again to read them.")
+            else:
+                move, other, entries = ledger_by_month(lgs, txns, start, end)
+                ledger = {"ledgers": lgs, "move": move, "other": other, "entries": entries}
     books, notes = regs.split(db, org, books, sel or own_gstin)
     warnings += notes
     for k in books:
@@ -348,15 +375,20 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
             return f"{', '.join(gone)} not uploaded" if gone else ""
         return n
 
-    blk = blocked_by_month(books["bill"] + books["expense"], vendors, rules_for(db, rec.firm_id), own, start, end)
-
     def books_gross(p):
         return plus(*(itc[p].get(k) for k in ("4A1", "4A2", "4A3", "4A5")))
 
     def books_net(p):
-        out = books_gross(p)
-        acc(out, blk[p], -1)
-        return out
+        """The books' net ITC: what the ITC ledgers moved by in the month; without them, the ITC on the month's documents."""
+        return plus(ledger["move"].get(p)) if ledger else books_gross(p)
+
+    if ledger:
+        books_about = ("the books' net ITC: what the ITC ledgers (" + ", ".join(lg["name"] for lg in ledger["ledgers"]) + ") moved by in "
+                       "the month, debits less credits, so reversals booked in the books (Rule 37, Rules 42/43 or any other) are in it "
+                       "and nothing is worked out by the app.")
+    else:
+        books_about = ("the ITC on bills, expenses and vendor credits by bill date. " + ("Uploaded books files carry no journals, so "
+                       "reversals booked by journal are not in it." if upload else "The ITC ledgers couldn't be used (see the notes)."))
 
     R1_TAXABLE = ("b2b", "sez", "b2b_rcm", "b2cl", "b2cs", "exp", "notes")
     BK_TAXABLE = ("b2b", "b2c", "exp", "sez", "b2b_rcm")
@@ -392,19 +424,21 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                           "c": ob(p, "nil", "exempt")["taxable"], "d_taxable": (itc[p].get("rcm_inward") or zero())["taxable"],
                           "d_tax": tax_of(itc[p].get("rcm_inward")), "e": ob(p, "nongst")["taxable"]}], miss("GSTR3B")),
         table("itc_books", "ITC: GSTR-3B vs Books", "Net ITC: GSTR-3B Table 4C (4A, all rows, less the reversals in 4B(1) and 4B(2)) "
-              "against the books' net ITC: eligible ITC on bills, expenses and vendor credits by bill date, less blocked credit under "
-              "17(5) (Audit › credit rules). No Rule 37 adjustment is made on the books side, so Rule 37 and Rules 42/43 reversals "
-              "in 4B show as a difference. The next table shows how each side is made up.", ["GSTR-3B 4C (net)", "Books (net)"], head_m, months,
-              [lambda p: net_itc(files.get(("GSTR3B", p))), lambda p: books_net(p)], miss("GSTR3B")),
-        table("itc_net_parts", "Net ITC: how each side is made up", "Total ITC, all heads. GSTR-3B: 4A less 4B is 4C. Books: eligible "
-              "ITC less blocked credit is the net compared in the table above.",
-              ["Amount"],
-              [("b3_4a", "3B 4A"), ("b3_4b", "3B 4B(1)+(2)"), ("b3_4c", "3B net"), ("bk_elig", "Books eligible"), ("bk_blocked", "Blocked 17(5)"),
-               ("bk_net", "Books net")], months,
+              "against " + books_about + " The next table shows how each side is made up.", ["GSTR-3B 4C (net)", "Books (net)"],
+              head_m, months, [lambda p: net_itc(files.get(("GSTR3B", p))), lambda p: books_net(p)], miss("GSTR3B")),
+        table("itc_net_parts", "Net ITC: how each side is made up", "Total ITC, all heads. GSTR-3B: 4A less 4B is 4C. Books: the ITC "
+              "ledgers' movement, split into entries from bills, expenses and vendor credits and other entries (journals and the like, "
+              "listed under ITC ledger entries). 'ITC on documents (app)' is the ITC the app reads on the month's documents: a gap between "
+              "it and the ledger's document entries is a document dated in one month and posted in another, or a credit the app reads "
+              "differently.", ["Amount"],
+              [("b3_4a", "3B 4A"), ("b3_4b", "3B 4B(1)+(2)"), ("b3_4c", "3B net"), ("bk_docs", "Ledger: documents"),
+               ("bk_other", "Ledger: journals & other"), ("bk_net", "Books net"), ("bk_app", "ITC on documents (app)")], months,
               [lambda p: {**({} if ("GSTR3B", p) not in files else {
                   "b3_4a": tax_of(b3(p, "4A1", "4A2", "4A3", "4A4", "4A5")), "b3_4b": tax_of(b3(p, "4B1", "4B2")),
                   "b3_4c": tax_of(net_itc(files.get(("GSTR3B", p))))}),
-                  "bk_elig": tax_of(books_gross(p)), "bk_blocked": tax_of(blk[p]), "bk_net": tax_of(books_net(p))}], miss("GSTR3B")),
+                  **({"bk_docs": r2(tax_of(ledger["move"].get(p)) - tax_of(ledger["other"].get(p))),
+                      "bk_other": tax_of(ledger["other"].get(p))} if ledger else {}),
+                  "bk_net": tax_of(books_net(p)), "bk_app": tax_of(books_gross(p))}], miss("GSTR3B")),
         table("itc_rows", "ITC by GSTR-3B row vs Books", "Total ITC (all heads) row by row of Table 4A.", ["GSTR-3B", "Books"],
               [("4A1", "(1) Import of goods"), ("4A2", "(2) Import of services"), ("4A3", "(3) Reverse charge"), ("4A5", "(5) All other ITC")],
               months, [lambda p: None if ("GSTR3B", p) not in files else {k: tax_of(b3(p, k)) for k in ("4A1", "4A2", "4A3", "4A5")},
@@ -424,6 +458,14 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
     ]
     details = [invoice_diffs(files, months, books["invoice"], books["creditnote"], customers),
                supplier_diffs(files, months, books["bill"] + books["expense"] + books["vendorcredit"], vendors)]
+    if ledger:
+        details.append({"code": "itc_ledger", "title": "ITC ledger entries other than documents",
+                        "about": "Entries on the ITC ledgers that don't come from a bill, expense or vendor credit: journals (reversals under "
+                                 "Rule 37, Rules 42/43 and the like) and other entries. A credit (reversal) is negative.",
+                        "columns": [{"key": k, "label": lb, "type": t} for k, lb, t in [
+                            ("date", "Date", "date"), ("type", "Type", "text"), ("number", "Number", "text"), ("ledger", "Ledger", "text"),
+                            ("against", "Against", "text"), ("description", "Description", "text"), ("amount", "Amount", "money")]],
+                        "rows": ledger["entries"]})
     annual = annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end)
     from app.audit import itc_review
 
@@ -577,18 +619,57 @@ def _h(r: dict | None) -> dict:
     return {k: r2(float((r or {}).get(k) or 0)) for k in H3}
 
 
-def blocked_by_month(purchases: list[dict], vendors: dict, rules, own: str | None, start: date, end: date) -> dict:
-    """month -> blocked credit under 17(5) by head, by document month (the lines annual line 8 takes)."""
-    out: dict = defaultdict(zero)
-    by_key = {f"{d['kind']}:{d['id']}": d for d in purchases}
-    for fnd in gst.blocked(purchases, vendors, rules, start, end):
-        if fnd["level"] != "blocked":
+# ---- the books' ITC ledgers -----------------------------------------------------------------------
+DOC_TXN = {"bill", "bills", "expense", "expenses", "vendor_credits", "vendor_credit", "vendorcredit", "vendor_credit_refund"}
+
+
+def itc_ledgers(accounts: list[dict]) -> list[dict]:
+    """The input tax ledgers in a chart of accounts (Input CGST / SGST / UTGST / IGST / Cess), with the head each one is."""
+    out = []
+    for a in accounts or []:
+        name = str(a.get("account_name") or a.get("name") or "")
+        low = name.lower()
+        if "input" not in low or "not due" in low or "output" in low or a.get("is_active") is False:
             continue
-        kind_id, idx = fnd["key"].rsplit(":", 1)
-        d = by_key.get(kind_id)
-        if d and idx.isdigit() and d["date"]:
-            acc(out[d["date"][:7]], _split(d, d["lines"][int(idx)], fnd["tax"], own))
+        head = ("igst" if "igst" in low else "cgst" if "cgst" in low else "sgst" if ("sgst" in low or "utgst" in low)
+                else "cess" if "cess" in low else None)
+        if head and a.get("account_id"):
+            out.append({"id": str(a["account_id"]), "name": name, "head": head})
     return out
+
+
+def _amt(v) -> float:
+    try:
+        return float(str(v or 0).replace(",", ""))
+    except ValueError:
+        return 0.0
+
+
+def ledger_by_month(ledgers: list[dict], txns: dict[str, list[dict]], start: date, end: date) -> tuple[dict, dict, list[dict]]:
+    """From the ITC ledgers' entries: month -> movement (debit less credit) by head, month -> the part from entries other than
+    bills, expenses and vendor credits, and those other entries one by one."""
+    move: dict = defaultdict(zero)
+    other: dict = defaultdict(zero)
+    rows = []
+    for lg in ledgers:
+        for x in txns.get(lg["id"]) or []:
+            when = str(x.get("transaction_date") or x.get("date") or "")[:10]
+            if not (start.isoformat() <= when <= end.isoformat()):
+                continue
+            amt = r2(_amt(x.get("debit_amount") or x.get("debit")) - _amt(x.get("credit_amount") or x.get("credit")))
+            if not amt:
+                continue
+            m = when[:7]
+            move[m][lg["head"]] = r2(move[m][lg["head"]] + amt)
+            kind = str(x.get("transaction_type") or "").lower()
+            if kind not in DOC_TXN:
+                other[m][lg["head"]] = r2(other[m][lg["head"]] + amt)
+                rows.append({"date": when, "type": kind.replace("_", " ").title() or "Entry",
+                             "number": x.get("entry_number") or x.get("transaction_number") or x.get("reference_number") or "",
+                             "ledger": lg["name"], "against": x.get("offset_account_name") or "",
+                             "description": str(x.get("description") or x.get("transaction_details") or "")[:200], "amount": amt})
+    rows.sort(key=lambda r: (r["date"], r["ledger"]))
+    return move, other, rows
 
 
 def _bill_heads(d: dict, amount: float, own: str | None) -> dict:
