@@ -30,7 +30,8 @@ CHECKS = [
      "Bills with input tax credit where the vendor was not paid in full within 180 days of the bill date. The credit on the "
      "unpaid part must be reversed (with interest) and can be claimed again once paid. Reverse-charge bills are left out.",
      [("doc_no", "Bill no.", "text"), ("doc_date", "Bill date", "date"), ("party", "Vendor", "text"), ("gstin", "GSTIN", "text"),
-      ("day180", "180 days ended", "date"), ("total", "Bill value", "money"), ("paid_by_180", "Paid within 180 days", "money"),
+      ("day180", "180 days ended", "date"), ("falls_in", "Reversal falls in FY", "text"), ("total", "Bill value", "money"),
+      ("paid_by_180", "Paid within 180 days", "money"),
       ("unpaid_at_180", "Unpaid at 180 days", "money"), ("itc", "ITC on the bill", "money"), ("itc_reverse", "ITC to reverse", "money"),
       ("paid_after", "Paid after 180 days", "money"), ("last_paid", "Last paid on", "date"), ("balance", "Balance now", "money"),
       ("status", "Status", "text")]),
@@ -112,6 +113,13 @@ def _itc_line(ln: dict) -> float:
     return ln["rcm_tax"] if ln["rcm"] else ln["tax"]
 
 
+def fy_of(iso: str) -> str:
+    """The financial year a date falls in, as 2025-26."""
+    y, m = int(iso[:4]), int(iso[5:7])
+    y = y if m >= 4 else y - 1
+    return f"{y}-{str(y + 1)[2:]}"
+
+
 # ---- the checks --------------------------------------------------------------------------------
 def rule37(bills: list[dict], frm: date, as_of: date) -> list[dict]:
     out = []
@@ -141,7 +149,7 @@ def rule37(bills: list[dict], frm: date, as_of: date) -> list[dict]:
             status = ("Not paid" if paid_by <= 0 else "Part paid") + " as per the register's balance (no payment dates)"
         rev = itc * unpaid / b["total"]
         out.append(_f("rule37", b, {
-            "doc_no": b["number"], "doc_date": b["date"], "party": b["party"], "gstin": b["gstin"], "day180": d180, "total": b["total"],
+            "doc_no": b["number"], "doc_date": b["date"], "party": b["party"], "gstin": b["gstin"], "day180": d180, "falls_in": fy_of(d180), "total": b["total"],
             "paid_by_180": r2(paid_by), "unpaid_at_180": r2(unpaid), "itc": r2(itc), "itc_reverse": r2(rev), "paid_after": r2(paid_after),
             "last_paid": after[-1]["date"] if after else None, "balance": b["balance"], "status": status}, amount=unpaid, tax=rev))
     return out

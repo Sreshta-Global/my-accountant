@@ -49,6 +49,20 @@ def test_rule37_part_paid_and_credit_note():
     assert f["status"].startswith("Paid late on 2026-01-10")
 
 
+def test_rule37_year_takes_bills_whose_180_days_end_in_the_year():
+    from app.audit.recon import rule37_year
+
+    line = [{"item_total": 10000, "tax_percentage": 18, "tax_id": "T", "tax_name": "GST18"}]
+    old = bill("O1", "2024-06-01", line, total=11800, balance=11800)  # 180 days ran out in FY 2024-25: that year's reversal
+    prior = bill("B1", "2024-11-01", line, total=11800, balance=11800)  # 180 days ran out 30-Apr-2025: this year's
+    late = bill("L1", "2025-11-01", line, total=11800, balance=11800)  # 180 days run out after 31-Mar-2026: next year's
+    this = bill("T1", "2025-05-01", line, total=11800, balance=0, payments=[{"date": "2026-01-10", "amount": 11800}])
+    found = {f["doc_no"]: f["data"]["falls_in"] for f in gst.rule37([old, prior, late, this], FROM, TO)}
+    assert found == {"O1": "2024-25", "B1": "2025-26", "T1": "2025-26"}
+    r = rule37_year([old, prior, late, this], FROM, TO, "KA")
+    assert (r["cgst"], r["sgst"], r["igst"]) == (1800, 1800, 0)  # B1 and T1, 1,800 each
+
+
 def test_lut_on_template():
     inv = normalise("invoice", {"invoice_id": "X", "invoice_number": "E1", "date": "2025-06-01", "customer_id": "C", "total": 10,
                                 "currency_code": "USD", "line_items": [{"item_total": 10}]})

@@ -284,7 +284,8 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
         vendors, customers = b["vendors"], b["customers"]
         books = {k: b[k] for k in reg.DOC_KINDS}
         rd = reg.Offline()
-        warnings += reg.coverage_notes(bfiles, {"invoice": (start, end), "creditnote": (start, end), "bill": (start, end),
+        warnings += reg.coverage_notes(bfiles, {"invoice": (start, end), "creditnote": (start, end),
+                                                "bill": (start - timedelta(days=181), end),
                                                 "expense": (start, end), "vendorcredit": (start, end)})
     else:
         z = client_for(db, org.id)
@@ -302,10 +303,18 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                 warnings.append(f"Couldn't read {name} from Zoho ({e}). If it says not authorised, sign in to Zoho again in Admin.")
                 continue
             books[kind] = rd.docs(kind, rows, name, lo, hi)
+        # Rule 37: a bill of the 180 days before the year whose 180 days run out in this year is this year's reversal
+        try:
+            rows = rd.listing("bill", start - timedelta(days=181), start - timedelta(days=1))
+            books["bill_r37"] = rd.docs("bill", rows, "bills of the 6 months before the year (Rule 37)", 90, 91)
+        except ZohoError as e:
+            books["bill_r37"] = []
+            warnings.append(f"Couldn't read the bills of the 6 months before the year from Zoho ({e}), so Rule 37 in the annual "
+                            "ITC statement leaves out bills whose 180 days ran out in this year.")
     books, notes = regs.split(db, org, books, sel or own_gstin)
     warnings += notes
     for k in books:
-        contacts = vendors if k in PURCHASE else customers
+        contacts = vendors if k in PURCHASE or k == "bill_r37" else customers
         for d in books[k]:
             c = contacts.get(d["party_id"]) or {}
             d["treatment"] = d["treatment"] or c.get("treatment", "")
@@ -539,6 +548,23 @@ def _h(r: dict | None) -> dict:
     return {k: r2(float((r or {}).get(k) or 0)) for k in H3}
 
 
+def rule37_year(bills: list[dict], start: date, as_of: date, own: str | None) -> dict:
+    """Line 9: the year's Rule 37 reversals, by head. They are the bills whose 180 days ran out in the year, so bills of the
+    6 months before it count too; a bill whose 180 days ran out in an earlier year belongs to that year's statement even if
+    it is still unpaid (the Checks sheet still lists it, under that year)."""
+    by_key = {f"{d['kind']}:{d['id']}": d for d in bills}
+    r37 = zero()
+    for fnd in gst.rule37(list(by_key.values()), start, as_of):
+        d = by_key.get(fnd["key"])
+        if not d or fnd["data"]["day180"] < start.isoformat():
+            continue
+        lines = [ln for ln in d["lines"] if not ln["rcm"] and gst._itc_line(ln) > 0]
+        tot = sum(gst._itc_line(ln) for ln in lines) or 1
+        for ln in lines:
+            acc(r37, _split(d, ln, fnd["tax"] * gst._itc_line(ln) / tot, own))
+    return r37
+
+
 def annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end) -> dict:
     fy_start, fy_end = start.isoformat(), end.isoformat()
     use = "GSTR2B" if any(("GSTR2B", p) in files for p in months) else "GSTR2A"
@@ -593,17 +619,10 @@ def annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, star
             ln = d["lines"][int(idx)]
             acc(bl, _split(d, ln, fnd["tax"], own))
     comp["8"], src["8"] = _h(bl), "Books: lines under a blocked rule (Audit › credit rules) with ITC taken"
-    r37 = zero()
     as_of = min(end, date.today())
-    for fnd in gst.rule37(books["bill"], start, as_of):
-        d = by_key.get(fnd["key"])
-        if not d:
-            continue
-        lines = [ln for ln in d["lines"] if not ln["rcm"] and gst._itc_line(ln) > 0]
-        tot = sum(gst._itc_line(ln) for ln in lines) or 1
-        for ln in lines:
-            acc(r37, _split(d, ln, fnd["tax"] * gst._itc_line(ln) / tot, own))
-    comp["9"], src["9"] = _h(r37), f"Books: bills not paid within 180 days, as on {as_of:%d-%b-%Y}"
+    r37 = rule37_year(books["bill"] + books.get("bill_r37", []), start, as_of, own)
+    comp["9"], src["9"] = _h(r37), (f"Books: bills not paid in full within 180 days, where the 180 days ran out between {start:%d-%b-%Y} and "
+                                f"{as_of:%d-%b-%Y} (bills of the 6 months before the year included)")
     _, turnover = gst.nil_exempt(books["invoice"], customers, start, end)
     share = turnover["exempt"] / turnover["taxable"] if turnover["taxable"] else 0
     pre = {k: comp["1"][k] + comp["2"][k] + comp["3"][k] + comp["4"][k] + comp["5"][k] - comp["6"][k] - comp["7"][k] - comp["8"][k] - comp["9"][k]

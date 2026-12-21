@@ -9,7 +9,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from app.audit.gst import CHECKS
+from app.audit.gst import CHECKS, fy_of
 
 HEAD = PatternFill("solid", fgColor="1F3A5F")
 WHITE = Font(bold=True, color="FFFFFF")
@@ -32,6 +32,11 @@ def _val(v, t):
         except (TypeError, ValueError):
             return v
     return v
+
+
+def _falls_in(data: dict) -> str:
+    d = str(data.get("day180") or "")[:10]
+    return data.get("falls_in") or (fy_of(d) if len(d) == 10 else "")
 
 
 def workbook(run, client_name: str, org_name: str, findings: list, users: dict[int, str]) -> bytes:
@@ -61,6 +66,18 @@ def workbook(run, client_name: str, org_name: str, findings: list, users: dict[i
                    sum(1 for f in rows if f.reviewed), about])
         ws.cell(ws.max_row, 3).number_format = ws.cell(ws.max_row, 4).number_format = MONEY
         ws.cell(ws.max_row, 6).alignment = Alignment(wrap_text=True, vertical="top")
+    r37 = by.get("rule37", [])
+    years: dict[str, float] = {}
+    for f in r37:
+        y = _falls_in(f.data)
+        years[y] = years.get(y, 0.0) + float(f.tax or 0)
+    if len(years) > 1:
+        ws.append([])
+        ws.append(["Rule 37 by year", "The year a reversal falls in is the year its 180 days ran out. Only that year's amount goes "
+                                      "in that year's annual ITC statement (line 9) and GSTR-9 Table 7A."])
+        for y in sorted(years):
+            ws.append([f"  FY {y}" if y else "  Unknown", "", "", years[y]])
+            ws.cell(ws.max_row, 4).number_format = MONEY
     r42 = stats.get("rule42") or {}
     if r42.get("exempt_turnover"):
         ws.append([])
@@ -78,7 +95,8 @@ def workbook(run, client_name: str, org_name: str, findings: list, users: dict[i
             c.alignment = Alignment(wrap_text=True, vertical="center")
         rows = by.get(code, [])
         for f in rows:
-            sh.append([_val(f.data.get(k), t) for k, _, t in cols] +
+            data = {**f.data, "falls_in": _falls_in(f.data)} if code == "rule37" else f.data  # runs made before the column
+            sh.append([_val(data.get(k), t) for k, _, t in cols] +
                       ["Yes" if f.reviewed else "", f.remark or "", users.get(f.reviewed_by, "") if f.reviewed_by else ""])
         for i, (_, label, t) in enumerate(cols, start=1):
             letter = get_column_letter(i)

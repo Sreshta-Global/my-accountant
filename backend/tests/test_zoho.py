@@ -1231,7 +1231,7 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     assert rows["1"]["value"] == {"cgst": 112050, "sgst": 112050, "igst": 0}
     assert rows["2"]["value"]["igst"] == 500 and rows["6"]["value"]["cgst"] == 50 and rows["7"]["value"]["igst"] == 18
     assert rows["8"]["value"]["cgst"] == 112540  # meal 90 + car 1,12,000 + gifts 450
-    assert rows["9"]["value"]["cgst"] == 1800  # CH-1 and CH-3
+    assert rows["9"]["value"]["cgst"] == 2250  # CH-1, CH-3 and OLD-1 (dated Dec-2024, its 180 days ran out in May-2025)
     assert rows["12"]["value"] == {"cgst": 90, "sgst": 90, "igst": 500}
     a = rows["A"]["value"]["cgst"]
     assert a == 112050 and rows["C"]["value"]["cgst"] == r2_(90 - rows["B"]["value"]["cgst"])
