@@ -102,6 +102,12 @@ def test_run_takes_revised_less_original():
              [_doc("b2b", "F-1", "2026-02-05", 90),
               _doc("b2b amend", "517A-2025-26", "2025-12-31", 49028.94, orig_no="517-2025-26", orig_date="2025-12-22", orig_section="b2b"),
               _doc("b2b amend", "OLD-9A", "2025-03-30", 900, orig_no="OLD-9", orig_date="2025-03-28", orig_section="b2b")])
+    net2b = round(90 + 900 + 49028.94 - 52220.70, 2)
+    h = lambda v: {"taxable": 0, "igst": 0, "cgst": v, "sgst": v, "cess": 0}  # noqa: E731
+    b3 = ReturnFile(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, kind="GSTR3B", period="2026-02", fy="2025-26",
+                    source="json", filename="3b.json", data={"tables": {"4A5": h(net2b + 52221), "4D1": h(52221)}, "docs": []},
+                    uploaded_by=uid)
+    db.add(b3)
     rec = ReturnReco(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, fy="2025-26", status="running", created_by=uid,
                      stats={"source": "upload"})
     db.add_all([jan, feb, rec])
@@ -113,9 +119,11 @@ def test_run_takes_revised_less_original():
     # own B2B 90 + OLD-9A taken in full (original not on file) 900 + (49,028.94 - 52,220.70)
     assert row["cells"][cg][1] == round(90 + 900 + 49028.94 - 52220.70, 2)
     assert "includes 2 amendments" in row["note"]
+    assert row["cells"][cg] == [net2b, net2b, 0]  # 3B 4A(5) less 4D(1), the reclaim of ITC reversed earlier
     parts = next(r for r in tabs["itc_2a_parts"]["rows"] if r["period"] == "2026-02")
     keys = [m["key"] for m in tabs["itc_2a_parts"]["measures"]]
     assert parts["cells"][keys.index("am")][0] == round(2 * (900 + 49028.94 - 52220.70), 2)
+    assert parts["cells"][keys.index("b3_4d1")][0] == -104442 and parts["cells"][keys.index("diff")][0] == 0
     det = next(d for d in rec.result["details"] if d["code"] == "amendments")
     by = {r["no"]: r for r in det["rows"]}
     assert by["517A-2025-26"]["orig_in"] == recon.label("2026-01")
