@@ -63,6 +63,7 @@ def test_gstr9_flow(c):
     db.add(ItcLine(firm_id=org.firm_id, client_id=org.client_id, org_id=oid, fy=FY, key="X|I|1", group="matched", doc_type="invoice",
                    two={"cgst": 4, "sgst": 4}, books={"cgst": 4, "sgst": 4}, status="claimed_next"))
     db.commit()
+    rid = rec.id
     db.close()
 
     r = c.get(f"/api/orgs/{oid}/gstr9", params={"fy": FY}, headers=admin).json()
@@ -97,6 +98,37 @@ def test_gstr9_flow(c):
     x = c.get(f"/api/orgs/{oid}/gstr9/excel", params={"fy": FY}, headers=admin)
     wb = openpyxl.load_workbook(io.BytesIO(x.content))
     assert wb.sheetnames[:2] == ["GSTR-9", "GSTR-9C"]
+    # the whole working: a draft Excel, then finalise and lock
+    x = c.get(f"/api/orgs/{oid}/annual-working/excel", params={"fy": FY}, headers=admin)
+    assert x.status_code == 200 and "DRAFT" in x.headers["content-disposition"]
+    wb = openpyxl.load_workbook(io.BytesIO(x.content))
+    assert wb["Cover"]["A2"].value == "DRAFT"
+    assert {"Annual ITC statement", "GSTR-9", "GSTR-9C", "ITC review lines"} <= set(wb.sheetnames)
+    cover = [r[0] for r in wb["Cover"].iter_rows(values_only=True)]
+    assert "GSTR-9C" in cover  # hand changes listed
+    x = c.post(f"/api/orgs/{oid}/annual-working/lock", json={"fy": FY}, headers=admin)
+    assert x.status_code == 200 and x.json()["locked"]["reco_id"] == rid
+    assert c.post(f"/api/orgs/{oid}/annual-working/lock", json={"fy": FY}, headers=admin).status_code == 409
+    assert c.put(f"/api/orgs/{oid}/gstr9", json={"fy": FY, "form": "gstr9c", "lines": {"5A": None}}, headers=admin).status_code == 409
+    assert c.put(f"/api/gst-recos/{rid}/annual", json={"lines": {"10": None}}, headers=admin).status_code == 409
+    assert c.delete(f"/api/orgs/{oid}/gstr1-approval", params={"fy": FY}, headers=admin).status_code == 409
+    assert c.delete(f"/api/orgs/{oid}/itc-review/approve", params={"fy": FY}, headers=admin).status_code == 409
+    # a later upload doesn't move the locked figures
+    db = session_factory()()
+    set_tenant(db, None, True)
+    db.add(ReturnFile(kind="GSTR3B", period="2023-07", filename="3b7.json", **base, data={"tables": {"4A5": h(0, cgst=10, sgst=10)}}))
+    db.commit()
+    db.close()
+    g6 = lambda r: next(x for x in r["gstr9"] if x["code"] == "6B")["value"]["cgst"]  # noqa: E731
+    assert g6(c.get(f"/api/orgs/{oid}/gstr9", params={"fy": FY}, headers=admin).json()) == 60
+    wb = openpyxl.load_workbook(io.BytesIO(c.get(f"/api/orgs/{oid}/annual-working/excel", params={"fy": FY}, headers=admin).content))
+    assert wb["Cover"]["A2"].value == "FINAL"
+    staff = login(c, "staff@sreshta.local")
+    assert c.post(f"/api/orgs/{oid}/annual-working/unlock", json={"fy": FY, "reason": "x"}, headers=staff).status_code in (403, 404)
+    assert c.post(f"/api/orgs/{oid}/annual-working/unlock", json={"fy": FY, "reason": " "}, headers=admin).status_code == 400
+    r = c.post(f"/api/orgs/{oid}/annual-working/unlock", json={"fy": FY, "reason": "Supplier amendment"}, headers=admin).json()
+    assert "locked" not in r and g6(r) == 70
+
     # unlocking GSTR-1 takes GSTR-9 away again
     assert c.delete(f"/api/orgs/{oid}/gstr1-approval", params={"fy": FY}, headers=admin).json()["missing"] == ["GSTR-1 vs books is not approved yet"]
 

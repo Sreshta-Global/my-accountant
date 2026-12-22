@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.audit import itc_review as ir
 from app.audit.fetch import r2
 from app.audit.recon import _t, annual_rows, files_by_month, fy_months, plus
-from app.models import ReturnReco
+from app.models import Org, ReturnReco
 
 H = ("taxable", "cgst", "sgst", "igst", "cess")  # GSTR-9's column order
 TAXH = H[1:]
@@ -74,7 +74,7 @@ class Sources:
         """The annual ITC statement's lines as shown (hand changes and the approved review applied)."""
         if not self.reco or not self.reco.result:
             return {}
-        a = ir.with_patch(self.reco.result.get("annual") or {}, ir.annual_patch(self.db, self.org_id, self.fy, self.reg))
+        a = ir.annual_view(self.db, self.db.get(Org, self.org_id), self.fy, self.gstin, self.reco.result.get("annual") or {})
         return {r["key"]: r["value"] for r in annual_rows(a, self.reco.overrides)}
 
     def books_itc(self) -> dict | None:

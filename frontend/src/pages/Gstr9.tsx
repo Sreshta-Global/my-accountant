@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, Circle, Download, Pencil, Unlock } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Circle, Download, Lock, Pencil, Unlock } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -13,7 +13,53 @@ type V = { taxable: number; cgst: number; sgst: number; igst: number; cess: numb
 type Row = { code: string; text: string; kind: 'head' | 'worked' | 'entry' | 'total'; amount?: boolean; value: V; computed: V; changed: boolean
   note: string; by?: string; source: string }
 type Out = { fy: string; approvals: Record<string, { by: string; at: string }>; missing: string[]; can_unlock: boolean
-  gstr9?: Row[]; gstr9c?: Row[]; warnings?: string[]; have?: Record<string, number> }
+  gstr9?: Row[]; gstr9c?: Row[]; warnings?: string[]; have?: Record<string, number>
+  locked?: { by: string; at: string; reco_id: number | null }; newer_run?: number }
+
+/** Finalise and lock the year's whole annual working (annual ITC, GSTR-9, 9C), unlock it (firm admin, with a reason), and download
+ * every working in one Excel. Shown on the Annual ITC and GSTR-9 / 9C tabs. */
+export function AnnualLockBar({ orgId, fy, gstin = '' }: { orgId: number; fy: string; gstin?: string }) {
+  const { can } = useAuth()
+  const qc = useQueryClient()
+  const key = ['gstr9', orgId, fy, gstin]
+  const g = `&gstin=${encodeURIComponent(gstin)}`
+  const q = useQuery<Out>({ queryKey: key, queryFn: () => api(`/api/orgs/${orgId}/gstr9?fy=${fy}${g}`) })
+  const [err, setErr] = useState('')
+  const [reason, setReason] = useState<string | null>(null)
+  const done = (o: Out) => {
+    qc.setQueryData(key, o); setErr(''); setReason(null)
+    qc.invalidateQueries({ queryKey: ['gst-reco'] }); qc.invalidateQueries({ queryKey: ['itc-review'] })
+  }
+  const lock = useMutation({ mutationFn: () => api<Out>(`/api/orgs/${orgId}/annual-working/lock`, { body: { fy, gstin } }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
+  const unlock = useMutation({ mutationFn: () => api<Out>(`/api/orgs/${orgId}/annual-working/unlock`, { body: { fy, gstin, reason: reason ?? '' } }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
+  const o = q.data
+  if (!o) return null
+  const xl = () => download(`/api/orgs/${orgId}/annual-working/excel?fy=${fy}${g}`, `Annual GST working ${gstin ? gstin + ' ' : ''}FY ${fy}${o.locked ? '' : ' DRAFT'}.xlsx`).catch((e) => setErr(e.message))
+  return (
+    <div className={cn('space-y-2 rounded-md border p-3 text-sm', o.locked ? 'border-[oklch(0.75_0.1_150)] bg-[oklch(0.97_0.03_150)]' : 'border-border bg-card')}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          {o.locked ? <><Lock className="h-4 w-4 text-[oklch(0.5_0.13_150)]" /> <span><b>Locked</b> by {o.locked.by}, {fmtDateTime(o.locked.at)}{o.locked.reco_id ? ` · from Returns vs books run #${o.locked.reco_id}` : ''}. The annual ITC statement, GSTR-9 and 9C show the locked figures.</span></>
+            : <span>Annual working <b>not locked</b>: figures follow the latest run and approvals. {o.missing.length ? `To lock: ${o.missing.join('; ')}.` : 'Lock it once the figures are final.'}</span>}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={xl}><Download className="h-4 w-4" /> All workings (Excel{o.locked ? '' : ', draft'})</Button>
+          {!o.locked && can('compliance:approve') && <Button size="sm" disabled={!!o.missing.length || lock.isPending} onClick={() => lock.mutate()}><Lock className="h-4 w-4" /> Finalise and lock</Button>}
+          {o.locked && o.can_unlock && reason === null && <Button size="sm" variant="ghost" onClick={() => setReason('')}><Unlock className="h-4 w-4" /> Unlock</Button>}
+        </div>
+      </div>
+      {o.locked && o.newer_run && <p className="text-xs text-[oklch(0.45_0.1_70)]">Run #{o.newer_run} is newer than the locked working; it doesn't change the locked figures.</p>}
+      {reason !== null && (
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-72 flex-1"><Label>Why unlock?</Label><Input value={reason} placeholder="e.g. supplier amendment received after lock" onChange={(e) => setReason(e.target.value)} /></div>
+          <Button size="sm" disabled={!reason.trim() || unlock.isPending} onClick={() => unlock.mutate()}>Unlock</Button>
+          <Button size="sm" variant="ghost" onClick={() => setReason(null)}>Cancel</Button>
+        </div>
+      )}
+      {err && <p className="text-danger">{err}</p>}
+    </div>
+  )
+}
 const COLS = ['taxable', 'cgst', 'sgst', 'igst', 'cess'] as const
 const LABEL: Record<string, string> = { taxable: 'Value', cgst: 'Central tax', sgst: 'State/UT tax', igst: 'Integrated tax', cess: 'Cess' }
 
@@ -37,6 +83,7 @@ export function Gstr9({ orgId, fy, gstin = '', onReview }: { orgId: number; fy: 
 
   return (
     <div className="space-y-3">
+      <AnnualLockBar orgId={orgId} fy={fy} gstin={gstin} />
       <Card>
         <CardHeader className="flex-col items-start gap-1">
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -46,7 +93,7 @@ export function Gstr9({ orgId, fy, gstin = '', onReview }: { orgId: number; fy: 
           <p className="text-xs font-normal text-muted-foreground">Prepared once GSTR-1 vs books and the ITC review are both approved. Figures are worked out from the uploaded returns, this reconciliation and the ITC review; any figure can be changed, and figures the app can't know are typed in, each with a reason.</p>
         </CardHeader>
         <CardContent className="space-y-2 pt-0 text-sm">
-          {step(!!g1, g1 ? <>GSTR-1 vs books approved by {g1.by}, {fmtDateTime(g1.at)} {o.can_unlock && <button className="ml-2 inline-flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => unlock.mutate()}><Unlock className="h-3 w-3" /> Unlock</button>}</>
+          {step(!!g1, g1 ? <>GSTR-1 vs books approved by {g1.by}, {fmtDateTime(g1.at)} {o.can_unlock && !o.locked && <button className="ml-2 inline-flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => unlock.mutate()}><Unlock className="h-3 w-3" /> Unlock</button>}</>
             : <span className="flex flex-wrap items-center gap-2">GSTR-1 vs books: check the GSTR-1 tables of this reconciliation, then approve them.
               {can('compliance:approve') && <Button size="sm" disabled={approve.isPending} onClick={() => approve.mutate()}>Approve GSTR-1 vs books</Button>}</span>)}
           {step(!!itc, itc ? <>ITC review approved by {itc.by}, {fmtDateTime(itc.at)}</> : <span>ITC review: set a status on every line and approve it in the <button className="cursor-pointer text-primary underline" onClick={onReview}>ITC review</button> tab.</span>)}
@@ -57,14 +104,14 @@ export function Gstr9({ orgId, fy, gstin = '', onReview }: { orgId: number; fy: 
       {o.gstr9 && o.gstr9c && (
         <>
           <Tabs value={form} onChange={setForm} items={[{ value: 'gstr9', label: 'GSTR-9' }, { value: 'gstr9c', label: 'GSTR-9C' }]} />
-          <Form orgId={orgId} fy={fy} gstin={gstin} form={form} rows={form === 'gstr9' ? o.gstr9 : o.gstr9c} onDone={done} />
+          <Form orgId={orgId} fy={fy} gstin={gstin} form={form} rows={form === 'gstr9' ? o.gstr9 : o.gstr9c} onDone={done} locked={!!o.locked} />
         </>
       )}
     </div>
   )
 }
 
-function Form({ orgId, fy, gstin, form, rows, onDone }: { orgId: number; fy: string; gstin: string; form: 'gstr9' | 'gstr9c'; rows: Row[]; onDone: (o: Out) => void }) {
+function Form({ orgId, fy, gstin, form, rows, onDone, locked }: { orgId: number; fy: string; gstin: string; form: 'gstr9' | 'gstr9c'; rows: Row[]; onDone: (o: Out) => void; locked: boolean }) {
   const { can } = useAuth()
   const [edit, setEdit] = useState<string | null>(null)
   const [vals, setVals] = useState<Record<string, string>>({})
@@ -107,7 +154,7 @@ function Form({ orgId, fy, gstin, form, rows, onDone }: { orgId: number; fy: str
                   )}
                 </td>
                 {COLS.map((k) => <td key={k} className={cn('whitespace-nowrap px-3 py-2 text-right tabular-nums', ['5R', '7G', '9R', '12F', '6J', '8D'].includes(r.code) && Math.abs(r.value[k]) > 1 && 'text-danger')}>{r.amount && k !== 'taxable' ? '' : money(r.value[k])}</td>)}
-                <td className="px-2 py-2">{r.kind !== 'total' && can('compliance:prepare') && edit !== r.code && <button className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label={`Change ${r.code}`} onClick={() => open(r)}><Pencil className="h-3.5 w-3.5" /></button>}</td>
+                <td className="px-2 py-2">{r.kind !== 'total' && !locked && can('compliance:prepare') && edit !== r.code && <button className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label={`Change ${r.code}`} onClick={() => open(r)}><Pencil className="h-3.5 w-3.5" /></button>}</td>
               </tr>
             ))}
           </tbody>

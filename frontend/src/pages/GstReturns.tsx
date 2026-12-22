@@ -13,7 +13,7 @@ import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
 import { GstinSelect, regLabel, useGstin } from '@/components/GstinPicker'
-import { Gstr9 } from './Gstr9'
+import { AnnualLockBar, Gstr9 } from './Gstr9'
 import { ItcReview } from './ItcReview'
 
 type FileT = { id: number; kind: string; period: string | null; fy: string | null; gstin: string | null; source: string; filename: string
@@ -25,7 +25,7 @@ type TableT = { code: string; title: string; about: string; sides: string[]; mea
 type DetailT = { code: string; title: string; about: string; columns: { key: string; label: string; type: string }[]; rows: Record<string, any>[] }
 type Heads = { cgst: number; sgst: number; igst: number }
 type LineT = { no: string; key: string; text: string; total: boolean; value: Heads; computed?: Heads; changed?: boolean; note?: string; source?: string }
-type RecoDetailT = RecoT & { result?: { months: { period: string; label: string }[]; tables: TableT[]; details: DetailT[]; annual_rows: LineT[]
+type RecoDetailT = RecoT & { annual_locked?: { by: string; at: string; reco_id: number | null }; result?: { months: { period: string; label: string }[]; tables: TableT[]; details: DetailT[]; annual_rows: LineT[]
   coverage: Record<string, Record<string, string | null>>; warnings: string[]; annual: { source: string; share: number }
   itc_ledgers?: { seen: string[]; used: string[]; mapped: boolean } } }
 
@@ -565,8 +565,11 @@ function Annual({ r }: { r: RecoDetailT }) {
     onError: (e: Error) => setErr(e.message),
   })
   const rows = r.result!.annual_rows
+  const locked = !!r.annual_locked
   const open = (l: LineT) => { setEdit(l.key); setErr(''); setForm({ cgst: String(l.value.cgst), sgst: String(l.value.sgst), igst: String(l.value.igst), note: l.note ?? '' }) }
   return (
+    <div className="space-y-3">
+    {r.gstin !== '*' && <AnnualLockBar orgId={r.org_id} fy={r.fy} gstin={r.gstin ?? ''} />}
     <Card>
       <CardHeader className="flex-col items-start gap-1">
         <CardTitle>GST – ITC Reconciliation for FY {r.fy}</CardTitle>
@@ -602,13 +605,14 @@ function Annual({ r }: { r: RecoDetailT }) {
                   )}
                 </td>
                 {(['cgst', 'sgst', 'igst'] as const).map((h) => <td key={h} className={cn('whitespace-nowrap px-3 py-2 text-right tabular-nums', l.key === 'C' && l.value[h] !== 0 && (l.value[h] > 0 ? 'text-danger' : 'text-[oklch(0.45_0.1_70)]'))}>{money(l.value[h])}</td>)}
-                <td className="px-2 py-2">{!l.total && can('compliance:prepare') && edit !== l.key && <button className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label={`Change line ${l.no}`} onClick={() => open(l)}><Pencil className="h-3.5 w-3.5" /></button>}</td>
+                <td className="px-2 py-2">{!l.total && !locked && can('compliance:prepare') && edit !== l.key && <button className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label={`Change line ${l.no}`} onClick={() => open(l)}><Pencil className="h-3.5 w-3.5" /></button>}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
     </Card>
+    </div>
   )
 }
 

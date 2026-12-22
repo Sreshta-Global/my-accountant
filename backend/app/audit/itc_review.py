@@ -357,3 +357,13 @@ def with_patch(annual: dict, patch: dict | None) -> dict:
     for no, (v, s) in patch.items():
         comp[no], src[no] = v, s
     return {**annual, "computed": comp, "sources": src}
+
+
+def annual_view(db: Session, org, fy: str, gstin: str, annual: dict) -> dict:
+    """The annual ITC statement as shown: lines 2 and 6 from the approved review, lines 8 and 9 after the treatments under Checks."""
+    from app.audit import regs, treat
+
+    if not annual or gstin == regs.ALL:
+        return annual
+    out = with_patch(annual, annual_patch(db, org.id, fy, regs.key(db, org, gstin)))
+    return with_patch(out, treat.patch(db, org, fy, gstin, out))
