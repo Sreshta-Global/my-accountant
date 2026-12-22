@@ -54,6 +54,7 @@ class FakeZoho:
         self.tds: list[dict] = []  # TDS rates set up in Zoho (Settings > Taxes > TDS)
         self.endless_customers = False  # a retail org with more customers than a sync reads
         self.itc_ledgers: dict[tuple[str, str], list[dict]] = {}  # (account id, name) -> entries: input tax ledgers, when set
+        self.report_down = False  # the Account Transactions report answers with an empty body
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -121,9 +122,20 @@ class FakeZoho:
             rows += [acc(i, name, "other_current_asset") for i, name in self.itc_ledgers]
             # two pages, to prove paging
             return ok(chartofaccounts=rows[:4] if page == 1 else rows[4:], page_context={"has_more_page": page == 1})
-        if p == "/chartofaccounts/transactions":
-            got = next((v for (i, _), v in self.itc_ledgers.items() if i == q.get("account_id")), [])
-            return ok(transactions=got, page_context={"has_more_page": False})
+        if p == "/chartofaccounts/transactions":  # some organizations get an empty body here (Neuron, Dec-2026)
+            return httpx.Response(200, content=b"", headers={"content-type": "application/json"})
+        if p == "/reports/accounttransactions" and self.report_down:
+            return httpx.Response(200, content=b"", headers={"content-type": "application/json"})
+        if p == "/reports/accounttransactions":  # every account, whatever account_id says; two pages
+            assert q.get("filter_by") == "TransactionDate.CustomDate" and q.get("from_date") and q.get("to_date")
+            rows = [{"date": x["transaction_date"], "account_id": i, "account_name": name, "transaction_type": x["transaction_type"],
+                     "entity_number": x.get("entry_number", ""), "description": x.get("description", ""),
+                     "debit": x.get("debit_amount", 0), "credit": x.get("credit_amount", 0)}
+                    for (i, name), xs in self.itc_ledgers.items() for x in xs]
+            rows.append({"date": "2025-10-01", "account_id": "A6", "account_name": "Rent Expense", "transaction_type": "bill", "debit": 50000})
+            half = len(rows) // 2
+            return ok(account_transactions=[{"account_transactions": rows[:half] if page == 1 else rows[half:]}],
+                      page_context={"has_more_page": page == 1})
         if p == "/bankaccounts":
             return ok(bankaccounts=[{"account_id": "B1", "account_name": "HDFC Bank", "account_type": "bank", "is_active": True,
                                      "uncategorized_transactions": 3, "balance": 100000}], page_context={"has_more_page": False})
@@ -1293,6 +1305,14 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     assert (sep3["cells"][0][1], sep3["cells"][1][1], sep3["cells"][2][1]) == (90, 90, 0)  # IGST, CGST, SGST books
     assert rec3["result"]["itc_ledgers"]["used"] == ["Input CGST", "Input SGST"] and rec3["result"]["itc_ledgers"]["mapped"]
     c.put(f"/api/orgs/{o}/itc-ledgers", headers=admin, json={})  # back to the name match
+    # a ledger read that fails never fails the run: the books side is the ITC on documents, with a note
+    zoho.report_down = True
+    rec4 = wait(c, admin, f"/api/gst-recos/{c.post(f'/api/clients/{cid}/gst-recos', headers=admin, json={'org_id': o, 'fy': '2025-26'}).json()['id']}")
+    zoho.report_down = False
+    assert rec4["status"] == "ready", rec4["stats"]
+    assert any("ITC ledgers couldn't be read" in w for w in rec4["result"]["warnings"])
+    oct4 = next(r for r in next(x for x in rec4["result"]["tables"] if x["code"] == "itc_books")["rows"] if r["period"] == "2025-10")
+    assert oct4["cells"][1][1] == 112000  # CGST on the car bill, as the documents carry it
     assert not c.get(f"/api/orgs/{o}/itc-ledgers", headers=admin).json()["mapped"]
     # check first, then keep what the user ticked
     folder = {n.split("/")[-1]: zipfile.ZipFile(zip_buf).read(n) for n in zipfile.ZipFile(zip_buf).namelist()}

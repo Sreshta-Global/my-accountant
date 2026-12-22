@@ -29,13 +29,23 @@ def _num(v) -> Decimal:
 
 
 def _txns(z, account_id: str, f: date, t: date) -> list[dict]:
+    """The ledger's entries: /chartofaccounts/transactions, or where Zoho answers that with an empty body, the Account
+    Transactions report filtered to the ledger (app.zoho.ledger)."""
+    from app.zoho import ledger
+    from app.zoho.client import ZohoError
+
     out = []
-    for page in range(1, 26):
-        d = z.get("/chartofaccounts/transactions", account_id=account_id, **{"date.start": f.isoformat(), "date.end": t.isoformat()},
-                  page=page, per_page=200)
-        out.extend(d.get("transactions") or [])
-        if not (d.get("page_context") or {}).get("has_more_page"):
-            break
+    try:
+        for page in range(1, 26):
+            d = z.get("/chartofaccounts/transactions", account_id=account_id, **{"date.start": f.isoformat(), "date.end": t.isoformat()},
+                      page=page, per_page=200)
+            out.extend(d.get("transactions") or [])
+            if not (d.get("page_context") or {}).get("has_more_page"):
+                break
+    except ZohoError as e:
+        if "without JSON" not in str(e):
+            raise
+        return [ledger.as_txn(r) for r in ledger.report_rows(z.get, f, t, {str(account_id)})]
     return out
 
 

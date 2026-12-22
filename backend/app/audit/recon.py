@@ -340,16 +340,20 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                             "ledgers (ITC: GSTR-3B vs Books › ITC ledgers) and run again.")
         elif lgs:
             progress(91, "Reading the ITC ledgers from Zoho")
-            txns = {}
-            for lg in lgs:
-                got = rd.account_txns(lg["id"], start, end)
-                if got is None:
-                    txns = None
-                    break
-                txns[lg["id"]] = got
+            try:
+                rows, why = rd.ledger_entries({lg["id"] for lg in lgs}, start, end)
+            except Exception as e:  # noqa: BLE001 - a ledger read never fails the run: the books side falls back to the documents
+                log.exception("ITC ledger read failed")
+                rows, why = None, f"{type(e).__name__}: {e}"
+            if rows == []:
+                rows, why = None, "Zoho's Account Transactions report gave no entries on them for the year"
+            txns = None
+            if rows is not None:
+                txns = defaultdict(list)
+                for x in rows:
+                    txns[str(x["account_id"])].append(x)
             if txns is None:
-                warnings.append(f"ITC: GSTR-3B vs Books: the ITC ledgers couldn't all be read (Zoho calls ran out), {fallback}. Run "
-                                "again to read them.")
+                warnings.append(f"ITC: GSTR-3B vs Books: the ITC ledgers couldn't be read ({why}), {fallback}. Run again to read them.")
             else:
                 move, other, entries = ledger_by_month(zoho_entries(lgs, txns), start, end)
                 ledger = {"ledgers": [lg["name"] for lg in lgs], "move": move, "other": other, "entries": entries}

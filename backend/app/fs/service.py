@@ -274,11 +274,20 @@ def _trim(d, depth=0):
 def ledger_transactions(db: Session, org: Org, zoho_account_id: str, f: date, t: date) -> list[dict]:
     from app.zoho.connection import client_for
 
+    from app.zoho import ledger
+    from app.zoho.client import ZohoError
+
     z = client_for(db, org.id)
     out = []
     for page in range(1, 6):  # up to 1,000 lines on screen; the rest are in Zoho
-        d = z.get("/chartofaccounts/transactions", account_id=zoho_account_id, **{"date.start": f.isoformat(), "date.end": t.isoformat()},
-                  page=page, per_page=200)
+        try:
+            d = z.get("/chartofaccounts/transactions", account_id=zoho_account_id, **{"date.start": f.isoformat(), "date.end": t.isoformat()},
+                      page=page, per_page=200)
+        except ZohoError as e:  # an empty body for some organizations: the Account Transactions report, filtered to the ledger
+            if "without JSON" not in str(e):
+                raise
+            d = {"transactions": [ledger.as_txn(r) for r in ledger.report_rows(z.get, f, t, {str(zoho_account_id)})][:1000],
+                 "page_context": {"has_more_page": False}}
         for x in d.get("transactions") or []:
             out.append({"date": x.get("transaction_date") or x.get("date"), "type": x.get("transaction_type") or x.get("type"),
                         "number": x.get("entry_number") or x.get("transaction_number") or x.get("reference_number"),
