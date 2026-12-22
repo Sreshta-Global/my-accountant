@@ -149,6 +149,33 @@ def _twob_header(rows: list[list[Any]]) -> tuple[int, dict[str, int]] | None:
     return None
 
 
+AMEND_FIELDS = {"doc_no": TWOB_FIELDS["doc_no"], "date": TWOB_FIELDS["date"], "doc_kind": TWOB_FIELDS["doc_kind"]}
+
+
+def amend_header(rows: list[list[Any]]) -> tuple[int, dict[str, int]] | None:
+    """The header of an amendment sheet (B2BA, B2B-CDNRA, CDNRA): the original document's number, date and note type come first, the
+    revised document's after them. Returns the fields of the revised document plus orig_no, orig_date and orig_kind."""
+    h = _twob_header(rows)
+    if not h:
+        return None
+    start, cols = h
+    i = next(k for k, r in enumerate(rows[:15]) if any(_hnorm(c).startswith("gstin of supplier") for c in r))
+    width = max(len(r) for r in rows[max(0, i - 1):start])
+    names = []
+    for j in range(width):
+        cand = [_hnorm(rows[k][j]) if j < len(rows[k]) else "" for k in range(start - 1, max(0, i - 1) - 1, -1)]
+        names.append(next((c for c in cand if c and not c.startswith(("original", "revised"))), ""))
+    for f, aliases in AMEND_FIELDS.items():
+        hits = [j for j, n in enumerate(names) if any(n == a or n.startswith(a + " ") for a in aliases)]
+        cols.pop(f, None)
+        if len(hits) >= 2:
+            cols["orig_" + {"doc_no": "no", "date": "date", "doc_kind": "kind"}[f]] = hits[0]
+            cols[f] = hits[1]
+        elif hits:
+            cols[f] = hits[0]
+    return start, cols
+
+
 def parse_gstr2b(path: Path) -> list[Doc]:
     if path.suffix.lower() == ".json":
         return _parse_gstr2b_json(path)

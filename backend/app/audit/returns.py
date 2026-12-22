@@ -16,7 +16,7 @@ from typing import Any
 
 import openpyxl
 
-from app.bills.gstr2b import _hnorm, _twob_header, clean_gstin
+from app.bills.gstr2b import _hnorm, _twob_header, amend_header, clean_gstin
 from app.ingest.parser import ProfileError, _clean_str, parse_amount, parse_date
 
 HEADS = ("taxable", "igst", "cgst", "sgst", "cess")
@@ -82,6 +82,10 @@ def period_from_name(name: str) -> str | None:
 def _out(kind, gstin, period, source, tables, docs=None, warnings=None) -> dict:
     return {"kind": kind, "gstin": gstin, "period": period, "source": source, "tables": tables, "docs": docs or [],
             "warnings": warnings or []}
+
+
+def _iso(d) -> str | None:
+    return d.isoformat() if d else None
 
 
 def _doc(section, gstin, party, no, d, taxable, igst, cgst, sgst, cess, **kw) -> dict:
@@ -191,6 +195,25 @@ def _2a_json(data: dict) -> dict:
             add(t, "cdn_debit" if debit else "cdn_credit", *v)
             docs.append(_doc("debit note" if debit else "credit note", ctin, sup.get("trdnm"), nt.get("nt_num"), parse_date(nt.get("nt_dt")),
                              *v, rcm=False, itc=True))
+    for sup in data.get("b2ba") or []:
+        ctin = clean_gstin(sup.get("ctin"))
+        for inv in sup.get("inv") or []:
+            v = _sum_items(inv.get("itms"))
+            rcm = str(inv.get("rchrg") or "N").upper() == "Y"
+            add(t, "amend_" + ("b2b_rcm" if rcm else "b2b"), *v)
+            docs.append(_doc("b2b amend", ctin, sup.get("trdnm"), inv.get("inum"), parse_date(inv.get("idt")), *v, rcm=rcm, itc=True,
+                             orig_no=str(inv.get("oinum") or ""), orig_date=_iso(parse_date(inv.get("oidt"))), orig_section="b2b"))
+    for sup in data.get("cdna") or data.get("cdnra") or []:
+        ctin = clean_gstin(sup.get("ctin"))
+        for nt in sup.get("nt") or []:
+            v = _sum_items(nt.get("itms"))
+            debit = str(nt.get("ntty") or "C").upper().startswith("D")
+            okind = str(nt.get("ont_ty") or nt.get("ntty") or "C").upper()
+            add(t, "amend_" + ("cdn_debit" if debit else "cdn_credit"), *v)
+            docs.append(_doc(("debit note" if debit else "credit note") + " amend", ctin, sup.get("trdnm"), nt.get("nt_num"),
+                             parse_date(nt.get("nt_dt")), *v, rcm=False, itc=True, orig_no=str(nt.get("ont_num") or ""),
+                             orig_date=_iso(parse_date(nt.get("ont_dt"))),
+                             orig_section="debit note" if okind.startswith("D") else "credit note"))
     return _out("GSTR2A", gstin, period, "json", t, docs)
 
 
@@ -215,6 +238,25 @@ def _2b_json(data: dict) -> dict:
             add(t, ("cdn_debit" if debit else "cdn_credit") if avail else "itc_not_available", *v)
             docs.append(_doc("debit note" if debit else "credit note", clean_gstin(sup.get("ctin")), sup.get("trdnm"), nt.get("ntnum"),
                              parse_date(nt.get("dt")), *v, rcm=False, itc=avail))
+    for sup in dd.get("b2ba") or []:
+        for inv in sup.get("inv") or []:
+            v = _sum_items(inv.get("items") or [inv])
+            rcm, avail = str(inv.get("rev") or "N").upper() == "Y", str(inv.get("itcavl") or "Y").upper() != "N"
+            add(t, "amend_" + ("b2b_rcm" if rcm else ("b2b" if avail else "itc_not_available")), *v)
+            docs.append(_doc("b2b amend", clean_gstin(sup.get("ctin")), sup.get("trdnm"), inv.get("inum"), parse_date(inv.get("dt")), *v,
+                             rcm=rcm, itc=avail, orig_no=str(inv.get("oinum") or ""), orig_date=_iso(parse_date(inv.get("oidt"))),
+                             orig_section="b2b"))
+    for sup in dd.get("cdnra") or []:
+        for nt in sup.get("nt") or []:
+            v = _sum_items(nt.get("items") or [nt])
+            debit = str(nt.get("typ") or "C").upper().startswith("D")
+            avail = str(nt.get("itcavl") or "Y").upper() != "N"
+            okind = str(nt.get("onttyp") or nt.get("typ") or "C").upper()
+            add(t, "amend_" + (("cdn_debit" if debit else "cdn_credit") if avail else "itc_not_available"), *v)
+            docs.append(_doc(("debit note" if debit else "credit note") + " amend", clean_gstin(sup.get("ctin")), sup.get("trdnm"),
+                             nt.get("ntnum"), parse_date(nt.get("dt")), *v, rcm=False, itc=avail, orig_no=str(nt.get("ontnum") or ""),
+                             orig_date=_iso(parse_date(nt.get("ontdt"))),
+                             orig_section="debit note" if okind.startswith("D") else "credit note"))
     for key, sec in (("isd", "isd"), ("impg", "impg"), ("impgsez", "impg")):
         for r in dd.get(key) or []:
             for it in r.get("doclist") or [r]:
@@ -407,11 +449,16 @@ def _2ab_excel(wb, name: str) -> dict:
             sec = "b2b"
         elif base in ("cdnr", "b2b-cdnr", "cdn"):
             sec = "cdn"
+        elif base == "b2ba":
+            sec = "b2ba"
+        elif base in ("b2b-cdnra", "cdnra", "cdna"):
+            sec = "cdna"
         else:
             continue
+        amend = sec in ("b2ba", "cdna")
         ws = sheets[key]
         rows = [list(r) for r in ws.iter_rows(values_only=True)]
-        h = _twob_header(rows)
+        h = amend_header(rows) if amend else _twob_header(rows)
         if not h:
             continue
         start, c = h
@@ -429,11 +476,20 @@ def _2ab_excel(wb, name: str) -> dict:
             v = (f(g(r, "taxable")), f(g(r, "igst")), f(g(r, "cgst")), f(g(r, "sgst")), f(g(r, "cess")))
             rcm = str(g(r, "rcm") or "").strip().upper() in ("Y", "YES")
             avail = str(g(r, "itc") or "Yes").strip().upper() not in ("NO", "N")
-            if sec == "cdn":
+            if sec in ("cdn", "cdna"):
                 debit = str(g(r, "doc_kind") or "C").strip().upper().startswith("D")
                 label, tkey = ("debit note", "cdn_debit") if debit else ("credit note", "cdn_credit")
             else:
                 label, tkey = "b2b", "b2b_rcm" if rcm else "b2b"
+            if amend:
+                # the revised document in full; the change against the original is worked out in recon.amendments
+                okind = str(g(r, "orig_kind") or g(r, "doc_kind") or "").strip().upper()
+                orig = ("debit note" if okind.startswith("D") else "credit note") if sec == "cdna" else "b2b"
+                add(t, "amend_" + (tkey if avail else "itc_not_available"), *v)
+                docs.append(_doc(label + " amend", gst, _clean_str(g(r, "party")), no, parse_date(g(r, "date")), *v, rcm=rcm, itc=avail,
+                                 orig_no=_clean_str(g(r, "orig_no")) or "", orig_date=_iso(parse_date(g(r, "orig_date"))),
+                                 orig_section=orig))
+                continue
             add(t, tkey if avail else "itc_not_available", *v)
             docs.append(_doc(label, gst, _clean_str(g(r, "party")), no, parse_date(g(r, "date")), *v, rcm=rcm, itc=avail))
     if not t:
