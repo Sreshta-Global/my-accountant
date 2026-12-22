@@ -4,6 +4,8 @@ import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input, Label } from '@/components/ui/input'
+import { ClientGstin, DeleteClient } from '@/pages/Admin'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { ClientT, Org, ZohoConnT } from '@/lib/types'
@@ -13,8 +15,19 @@ import { fmtDateTime } from '@/lib/utils'
 // Linking, unlinking and moving books stay under Connect (firm admins only).
 export function ClientsPage() {
   const { me } = useAuth()
+  const qc = useQueryClient()
   const [msg, setMsg] = useState('')
   const clients = me?.clients ?? []
+  const isAdmin = !!me && me.user.role !== 'member'
+  // Firm admins also change the GSTIN, add and delete clients here (staff can't, and the API refuses them).
+  const { data: full = [] } = useQuery<any[]>({ queryKey: ['clients'], queryFn: () => api('/api/admin/clients'), enabled: isAdmin })
+  const fullOf = (id: number) => full.find((x) => x.id === id)
+  const [nc, setNc] = useState({ name: '', gstin: '' })
+  const addClient = useMutation({
+    mutationFn: () => api('/api/admin/clients', { body: { name: nc.name, gstin: nc.gstin || null } }),
+    onSuccess: () => { setNc({ name: '', gstin: '' }); setMsg('Client added. Connect it to Zoho or Tally under Connect.'); qc.invalidateQueries() },
+    onError: (e: Error) => setMsg(e.message),
+  })
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
@@ -26,7 +39,24 @@ export function ClientsPage() {
         <CardHeader><CardTitle>Companies ({clients.length})</CardTitle></CardHeader>
         <CardContent className="divide-y divide-border p-0">
           {clients.length === 0 && <p className="p-4 text-sm text-muted-foreground">No company has been given to you yet. Ask a firm admin.</p>}
-          {clients.flatMap((c) => (c.orgs.length ? c.orgs : [null]).map((o) => <ClientRow key={`${c.id}-${o?.id ?? 0}`} c={c} o={o} onMsg={setMsg} />))}
+          {clients.map((c) => (
+            <div key={c.id}>
+              {(c.orgs.length ? c.orgs : [null]).map((o) => <ClientRow key={o?.id ?? 0} c={c} o={o} onMsg={setMsg} />)}
+              {isAdmin && fullOf(c.id) && (
+                <div className="space-y-1 px-4 pb-3 text-sm">
+                  <ClientGstin client={fullOf(c.id)} onMsg={setMsg} />
+                  <DeleteClient client={fullOf(c.id)} onMsg={setMsg} />
+                </div>
+              )}
+            </div>
+          ))}
+          {isAdmin && (
+            <div className="grid gap-3 p-4 md:grid-cols-6">
+              <div className="md:col-span-3"><Label>Client name</Label><Input value={nc.name} onChange={(e) => setNc({ ...nc, name: e.target.value })} /></div>
+              <div className="md:col-span-2"><Label>GSTIN</Label><Input value={nc.gstin} onChange={(e) => setNc({ ...nc, gstin: e.target.value })} /></div>
+              <div className="flex items-end"><Button className="w-full" onClick={() => addClient.mutate()} disabled={!nc.name || addClient.isPending}>Add client</Button></div>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

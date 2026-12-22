@@ -1636,4 +1636,8 @@ def test_staff_cannot_link_unlink_or_change_books(c, staff, org):
     assert c.put(f"/api/admin/orgs/{o}/books", headers=staff, json={"provider": "tally"}).status_code == 403
     assert c.get("/api/admin/clients", headers=staff).status_code == 403
     assert c.get("/api/admin/users", headers=staff).status_code == 403
+    cid = org["client"]
+    assert c.post("/api/admin/clients", headers=staff, json={"name": "X"}).status_code == 403
+    assert c.put(f"/api/clients/{cid}/gstin", headers=staff, json={"gstin": "29AAAAA0000A1Z5"}).status_code == 403
+    assert c.post(f"/api/admin/clients/{cid}/delete", headers=staff, json={"confirm_name": "Test Co (app)"}).status_code == 403
     assert c.get(f"/api/orgs/{o}/zoho", headers=staff).status_code == 200

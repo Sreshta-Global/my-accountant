@@ -1,7 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { bookOf } from '@/pages/Connect'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
@@ -34,12 +32,6 @@ export function AdminPage() {
   const saveFirm = useMutation({ mutationFn: () => api('/api/admin/firm', { method: 'PATCH', body: firm }), onSuccess: done('Firm branding saved.'), onError: fail })
   const [nu, setNu] = useState({ name: '', email: '', password: '', role: 'member' })
   const addUser = useMutation({ mutationFn: () => api('/api/admin/users', { body: nu }), onSuccess: done('User added.'), onError: fail })
-  const [nc, setNc] = useState({ name: '', gstin: '', pan: '', state: '' })
-  const addClient = useMutation({
-    mutationFn: () => api('/api/admin/clients', { body: { name: nc.name, gstin: nc.gstin || null, pan: nc.pan || null, state: nc.state || null } }),
-    onSuccess: () => { setNc({ name: '', gstin: '', pan: '', state: '' }); done('Client added. Connect it to Zoho or Tally under Connect.')() },
-    onError: fail,
-  })
   const setGrants = useMutation({
     mutationFn: ({ uid, cid, perms }: { uid: number; cid: number; perms: string[] }) => api(`/api/admin/users/${uid}/grants`, { method: 'PUT', body: { client_id: cid, permissions: perms } }),
     onSuccess: done('Permissions updated.'),
@@ -119,24 +111,6 @@ export function AdminPage() {
       </Card>
 
       <Card>
-        <CardHeader><CardTitle>Clients</CardTitle><span className="text-xs text-muted-foreground">Zoho and Tally connections, sync and Deposit To accounts are under <Link to="/connect" className="text-primary underline">Connect</Link>.</span></CardHeader>
-        <CardContent className="space-y-3">
-          {clients.map((c) => (
-            <div key={c.id} className="text-sm">
-              <span className="font-medium">{c.name}</span>{' '}
-              <Link to={`/connect?tab=${bookOf(c)}`}>{bookOf(c) === 'zoho' ? <Badge tone="high">Zoho</Badge> : bookOf(c) === 'tally' ? <Badge tone="info">Tally</Badge> : <Badge tone="medium">Not connected</Badge>}</Link>
-              <ClientGstin client={c} onMsg={setMsg} />
-              <DeleteClient client={c} onMsg={setMsg} />
-            </div>
-          ))}
-          <div className="grid gap-3 border-t border-border pt-3 md:grid-cols-6">
-            <div className="md:col-span-3"><Label>Client name</Label><Input value={nc.name} onChange={(e) => setNc({ ...nc, name: e.target.value })} /></div>
-            <div className="md:col-span-2"><Label>GSTIN</Label><Input value={nc.gstin} onChange={(e) => setNc({ ...nc, gstin: e.target.value })} /></div>
-            <div className="flex items-end"><Button className="w-full" onClick={() => addClient.mutate()} disabled={!nc.name}>Add client</Button></div>
-          </div>
-        </CardContent>
-      </Card>
-      <Card>
         <CardHeader>
           <CardTitle className="shrink-0">File layouts</CardTitle>
           <span className="text-xs text-muted-foreground">Layouts mapped from a client's own billing sheets and statements (Map columns on New reconciliation). Each is used for that client only. To change a layout's columns, add one of its files on New reconciliation and press Change columns.</span>
@@ -156,7 +130,7 @@ const TABLE_LABEL: Record<string, string> = {
   rule_sets: 'matching rule sets', grants: 'user permissions', export_batches: 'export sheets', bank_exports: 'banking sheets', bill_exports: 'bill sheets',
 }
 
-function DeleteClient({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
+export function DeleteClient({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
   const [typed, setTyped] = useState('')
@@ -197,7 +171,7 @@ function DeleteClient({ client, onMsg }: { client: any; onMsg: (m: string) => vo
 }
 
 /** The company's own GSTIN, changeable here (firm admin). Saving checks every bill under review again. */
-function ClientGstin({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
+export function ClientGstin({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
   const qc = useQueryClient()
   const [edit, setEdit] = useState(false)
   const [g, setG] = useState('')
