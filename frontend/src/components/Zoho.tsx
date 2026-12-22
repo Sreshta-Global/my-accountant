@@ -15,7 +15,10 @@ const DC_LABEL: Record<string, string> = {
 }
 
 // ---- Connect › Zoho ----------------------------------------------------------------
-export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
+// linkFor: a company being connected from the Not connected tab; the unlinked Zoho organizations open with it pre-picked.
+export function ZohoAdmin({ onMsg, linkFor, openUnlinked, onLinkDone }: {
+  onMsg: (m: string) => void; linkFor?: { client_id: number; org_id?: number; name: string } | null; openUnlinked?: boolean; onLinkDone?: () => void
+}) {
   const qc = useQueryClient()
   const { data: app } = useQuery<ZohoAppT>({ queryKey: ['zoho-app'], queryFn: () => api('/api/admin/zoho-app') })
   const { data: ov } = useQuery<ZohoOverviewT>({ queryKey: ['zoho-overview'], queryFn: () => api('/api/admin/zoho') })
@@ -36,6 +39,9 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
   })
   const refresh = useMutation({ mutationFn: () => api<ZohoOverviewT>('/api/admin/zoho/organizations/refresh', { method: 'POST' }), onSuccess: setOv, onError: (e: Error) => onMsg(e.message) })
   const [adding, setAdding] = useState(false)
+  const [showUnlinked, setShowUnlinked] = useState(!!openUnlinked || !!linkFor)
+  useEffect(() => { if (openUnlinked || linkFor) setShowUnlinked(true) }, [openUnlinked, linkFor])
+  const preset = linkFor ? (linkFor.org_id ? String(linkFor.org_id) : `c:${linkFor.client_id}`) : undefined
   const [add, setAdd] = useState({ data_center: '', label: '' })
   const console_ = f.data_center === 'com' ? 'https://api-console.zoho.com' : `https://api-console.zoho.${f.data_center === 'au' ? 'com.au' : f.data_center}`
   const logins = ov?.logins ?? []
@@ -101,12 +107,23 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
             </div>
           </div>
         )}
+        {ov && linkFor && !ov.organizations.some((z) => !z.linked) && <p className="text-sm text-warning">Every Zoho organization the signed-in accounts can see is already linked. To connect {linkFor.name}, sign in with the Zoho ID that has its organization (Add another Zoho account), then pick it.</p>}
         {ov && ov.organizations.some((z) => !z.linked) && (
           <div className="space-y-2">
-            <div className="text-sm font-medium">4. Zoho organizations not linked yet <span className="font-normal text-muted-foreground">: link each to a company in the app, or leave it</span></div>
-            <div className="divide-y divide-border rounded-lg border border-border">
-              {ov.organizations.filter((z) => !z.linked).map((z) => <ZohoOrgRow key={z.organization_id} z={z} ov={ov} onOv={setOv} onMsg={onMsg} />)}
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              {showUnlinked
+                ? <span className="font-medium">{linkFor ? `Connecting ${linkFor.name}: pick its Zoho organization below and click Link` : 'Zoho organizations not linked yet'} <span className="font-normal text-muted-foreground">({ov.organizations.filter((z) => !z.linked).length})</span></span>
+                : <span className="text-muted-foreground">{ov.organizations.filter((z) => !z.linked).length} Zoho organizations not linked to any company are hidden.</span>}
+              <span className="ml-auto flex gap-2">
+                {showUnlinked && linkFor && <Button size="sm" variant="ghost" onClick={() => { setShowUnlinked(false); onLinkDone?.() }}>Cancel</Button>}
+                {!linkFor && <Button size="sm" variant="outline" onClick={() => setShowUnlinked(!showUnlinked)}>{showUnlinked ? 'Hide' : <><Plus className="h-3.5 w-3.5" /> Connect a company</>}</Button>}
+              </span>
             </div>
+            {showUnlinked && (
+              <div className="divide-y divide-border rounded-lg border border-border">
+                {ov.organizations.filter((z) => !z.linked).map((z) => <ZohoOrgRow key={`${z.organization_id}-${preset ?? ''}`} z={z} ov={ov} onOv={(o) => { setOv(o); if (linkFor && o.organizations.some((x) => x.linked && (x.linked.client_id === linkFor.client_id))) { setShowUnlinked(false); onLinkDone?.() } }} onMsg={onMsg} preset={preset} />)}
+              </div>
+            )}
           </div>
         )}
       </CardContent>
@@ -152,11 +169,11 @@ function ZohoLoginRow({ lg, ov, canSignIn, onConnect, onOv, onMsg }: {
   )
 }
 
-function ZohoOrgRow({ z, ov, onOv, onMsg }: { z: ZohoOrgT; ov: ZohoOverviewT; onOv: (o: ZohoOverviewT) => void; onMsg: (m: string) => void }) {
+function ZohoOrgRow({ z, ov, onOv, onMsg, preset }: { z: ZohoOrgT; ov: ZohoOverviewT; onOv: (o: ZohoOverviewT) => void; onMsg: (m: string) => void; preset?: string }) {
   const qc = useQueryClient()
   const free = ov.app_orgs.filter((o) => !o.zoho_org_id || o.zoho_org_id === z.organization_id)
     .filter((o) => !ov.organizations.some((x) => x.linked?.org_id === o.org_id))
-  const [pick, setPick] = useState<string>(z.suggested_org_id ? String(z.suggested_org_id) : '')
+  const [pick, setPick] = useState<string>(preset ?? (z.suggested_org_id ? String(z.suggested_org_id) : ''))
   const [confirmNew, setConfirmNew] = useState(false)
   const [sync, setSync] = useState<any>(null)
   const [showLog, setShowLog] = useState(false)
