@@ -10,8 +10,17 @@ import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { ProfileT } from '@/lib/types'
 
-const ACTIONS = ['view', 'prepare', 'approve', 'post']
-const MODS = [['reco', 'Reco'], ['banking', 'Banking'], ['bills', 'Bills'], ['sales', 'Sales'], ['compliance', 'Audit'], ['statements', 'Financial statements'], ['fixed_assets', 'Fixed assets']] as const
+// Staff get one access level per client, applied to every module (Connect and Admin stay with firm admins).
+const STAFF_MODULES = ['reco', 'banking', 'bills', 'sales', 'compliance', 'statements', 'fixed_assets']
+type Level = 'none' | 'prepare' | 'full' | 'custom'
+const LEVELS: [Level, string][] = [['none', 'No access'], ['prepare', 'Prepare'], ['full', 'Prepare, approve and post']]
+const LEVEL_ACTIONS: Record<string, string[]> = { none: [], prepare: ['view', 'prepare'], full: ['view', 'prepare', 'approve', 'post'] }
+const permsFor = (lv: Level) => STAFF_MODULES.flatMap((m) => (LEVEL_ACTIONS[lv] ?? []).map((a) => `${m}:${a}`))
+function accessLevel(have: string[]): Level {
+  const h = [...new Set(have)].sort().join(',')
+  for (const lv of ['none', 'prepare', 'full'] as Level[]) if (permsFor(lv).sort().join(',') === h) return lv
+  return 'custom'
+}
 
 export function AdminPage() {
   const { me } = useAuth()
@@ -57,39 +66,46 @@ export function AdminPage() {
 
 
       <Card>
-        <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Firm admins have every permission. For members, tick what they may do per client.</span></CardHeader>
+        <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Staff can use every module for the clients given to them, but not Connect or Admin. Prepare: view and prepare entries, sync from Zoho/Tally. Prepare, approve and post: also approve and post to Zoho/Tally. Firm admins have everything.</span></CardHeader>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
-              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Role</th>{clients.flatMap((c) => MODS.map(([m, label]) => <th key={`${c.id}-${m}`} className="px-4 py-2 font-medium">{c.name} · {label}</th>))}</tr>
+              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Role</th><th className="px-4 py-2 font-medium">All clients</th>{clients.map((c) => <th key={c.id} className="px-4 py-2 font-medium">{c.name}</th>)}</tr>
             </thead>
             <tbody>
-              {users.map((u) => (
-                <tr key={u.id} className="border-t border-border">
-                  <td className="px-4 py-2">{u.name}<div className="text-xs text-muted-foreground">{u.email}</div></td>
-                  <td className="px-4 py-2"><Badge tone={u.role === 'firm_admin' ? 'info' : 'neutral'}>{u.role === 'firm_admin' ? 'Firm admin' : 'Member'}</Badge></td>
-                  {clients.flatMap((c) => MODS.map(([mod]) => {
-                    const have = u.grants.filter((g: any) => g.client_id === c.id).map((g: any) => `${g.module}:${g.action}`)
-                    return (
-                      <td key={`${c.id}-${mod}`} className="px-4 py-2">
-                        {u.role === 'firm_admin' ? <span className="text-xs text-muted-foreground">all</span> : (
-                          <div className="flex flex-wrap gap-2">
-                            {ACTIONS.map((a) => {
-                              const p = `${mod}:${a}`
-                              return (
-                                <label key={a} className="flex items-center gap-1 text-xs capitalize">
-                                  <input type="checkbox" checked={have.includes(p)} onChange={(e) => setGrants.mutate({ uid: u.id, cid: c.id, perms: e.target.checked ? [...have, p] : have.filter((x: string) => x !== p) })} />
-                                  {a}
-                                </label>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </td>
-                    )
-                  }))}
-                </tr>
-              ))}
+              {users.map((u) => {
+                const levelOf = (cid: number) => accessLevel(u.grants.filter((g: any) => g.client_id === cid).map((g: any) => `${g.module}:${g.action}`))
+                const set = (cid: number, lv: Level) => setGrants.mutate({ uid: u.id, cid, perms: permsFor(lv) })
+                const levels = clients.map((c) => levelOf(c.id))
+                const allSame = levels.length > 0 && levels.every((l) => l === levels[0]) ? levels[0] : ''
+                return (
+                  <tr key={u.id} className="border-t border-border">
+                    <td className="px-4 py-2">{u.name}<div className="text-xs text-muted-foreground">{u.email}</div></td>
+                    <td className="px-4 py-2"><Badge tone={u.role === 'firm_admin' ? 'info' : 'neutral'}>{u.role === 'firm_admin' ? 'Firm admin' : 'Staff'}</Badge></td>
+                    {u.role === 'firm_admin' ? <td colSpan={clients.length + 1} className="px-4 py-2 text-xs text-muted-foreground">Every client and module, plus Connect and Admin</td> : (
+                      <>
+                        <td className="px-4 py-2">
+                          <Select className="h-8 w-48 text-xs" value={allSame} aria-label={`Access to all clients for ${u.name}`} onChange={(e) => { const lv = e.target.value as Level; if (lv) clients.forEach((c) => { if (levelOf(c.id) !== lv) set(c.id, lv) }) }}>
+                            <option value="">{allSame ? '' : 'Mixed'}</option>
+                            {LEVELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                          </Select>
+                        </td>
+                        {clients.map((c) => {
+                          const lv = levelOf(c.id)
+                          return (
+                            <td key={c.id} className="px-4 py-2">
+                              <Select className="h-8 w-48 text-xs" value={lv} aria-label={`${u.name} on ${c.name}`} onChange={(e) => set(c.id, e.target.value as Level)}>
+                                {lv === 'custom' && <option value="custom">Custom (older ticks)</option>}
+                                {LEVELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                              </Select>
+                            </td>
+                          )
+                        })}
+                      </>
+                    )}
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>
@@ -97,7 +113,7 @@ export function AdminPage() {
           <div><Label>Name</Label><Input value={nu.name} onChange={(e) => setNu({ ...nu, name: e.target.value })} /></div>
           <div><Label>Email</Label><Input value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} /></div>
           <div><Label>Temporary password</Label><Input type="password" value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} /></div>
-          <div><Label>Role</Label><Select value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })}><option value="member">Member</option><option value="firm_admin">Firm admin</option></Select></div>
+          <div><Label>Role</Label><Select value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })}><option value="member">Staff</option><option value="firm_admin">Firm admin</option></Select></div>
           <div className="flex items-end"><Button className="w-full" onClick={() => addUser.mutate()} disabled={!nu.email || !nu.password}>Add user</Button></div>
         </CardContent>
       </Card>

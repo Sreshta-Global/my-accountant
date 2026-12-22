@@ -1,10 +1,11 @@
-import { BarChart3, Boxes, Building2, ClipboardCheck, FileText, Landmark, LogOut, Plug, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
+import { BarChart3, Boxes, Building2, Users, ClipboardCheck, FileText, Landmark, LogOut, Plug, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 import { Select } from './ui/input'
 
 const NAV: { to: string; label: string; icon: typeof BarChart3; soon?: boolean }[] = [
+  { to: '/clients', label: 'Clients', icon: Users },
   { to: '/reco', label: 'Reconciliation', icon: ClipboardCheck },
   { to: '/banking', label: 'Banking', icon: Landmark },
   { to: '/bills', label: 'Bills', icon: Receipt },

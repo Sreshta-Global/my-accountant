@@ -1626,3 +1626,14 @@ def test_zoho_bank_direction():
     assert is_deposit({"debit_or_credit": "debit"}) and not is_deposit({"debit_or_credit": "credit"})
     assert is_deposit({"transaction_type": "deposit", "debit_or_credit": "credit"})  # the type wins when Zoho gives one
     assert not is_deposit({"transaction_type": "withdrawal", "debit_or_credit": "debit"})
+
+
+def test_staff_cannot_link_unlink_or_change_books(c, staff, org):
+    # Linking, unlinking and moving books are firm-admin only (Connect); staff sync from the Clients page.
+    o = org["org"]
+    assert c.post("/api/admin/zoho/links", headers=staff, json={"zoho_org_id": "1", "org_id": o}).status_code == 403
+    assert c.delete(f"/api/admin/zoho/links/{o}", headers=staff).status_code == 403
+    assert c.put(f"/api/admin/orgs/{o}/books", headers=staff, json={"provider": "tally"}).status_code == 403
+    assert c.get("/api/admin/clients", headers=staff).status_code == 403
+    assert c.get("/api/admin/users", headers=staff).status_code == 403
+    assert c.get(f"/api/orgs/{o}/zoho", headers=staff).status_code == 200

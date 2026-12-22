@@ -2,6 +2,8 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { getToken } from './lib/api'
 import { AdminPage } from './pages/Admin'
+import { ClientsPage } from '@/pages/Clients'
+import { useAuth } from '@/lib/auth'
 import { ConnectPage } from './pages/Connect'
 import { AuditPage } from './pages/Audit'
 import { AuditChecksPage, AuditRunPage } from './pages/AuditChecks'
@@ -56,10 +58,18 @@ export default function App() {
         <Route path="/statements/:id" element={<StatementSetPage />} />
         <Route path="/fixed-assets" element={<FixedAssetsPage />} />
         <Route path="/audit-log" element={<AuditPage />} />
-        <Route path="/admin" element={<AdminPage />} />
-        <Route path="/connect" element={<ConnectPage />} />
+        <Route path="/admin" element={<AdminOnly><AdminPage /></AdminOnly>} />
+        <Route path="/connect" element={<AdminOnly><ConnectPage /></AdminOnly>} />
+        <Route path="/clients" element={<ClientsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )
+}
+
+// Connect and Admin are for firm admins only (the API refuses staff too).
+function AdminOnly({ children }: { children: React.ReactNode }) {
+  const { me } = useAuth()
+  if (me && me.user.role === 'member') return <div className="p-8 text-sm text-muted-foreground">Only firm admins can open this page.</div>
+  return <>{children}</>
 }
