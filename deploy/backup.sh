@@ -3,6 +3,7 @@
 # into ./backups on the server, keeping BACKUP_KEEP_DAYS days. Run once now with:
 #   docker compose -f docker-compose.prod.yml exec backup bash /backup.sh now
 set -uo pipefail
+umask 077  # backups hold client data: readable by the owner only
 
 backup_once() {
   local ts; ts=$(date +%Y%m%d-%H%M)
@@ -14,6 +15,7 @@ backup_once() {
   fi
   tar -czf "/backups/uploads-$ts.tgz.part" -C /data uploads && mv "/backups/uploads-$ts.tgz.part" "/backups/uploads-$ts.tgz" \
     && echo "$(date) files backup uploads-$ts.tgz"
+  chmod 600 /backups/*.dump /backups/*.tgz 2>/dev/null
   find /backups -maxdepth 1 \( -name 'my_accountant-*.dump' -o -name 'uploads-*.tgz' \) -mtime +"$BACKUP_KEEP_DAYS" -delete
 }
 

@@ -6,3 +6,6 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
+# Run as an ordinary user, not root.
+RUN useradd --uid 10001 --no-create-home --home-dir /app app && mkdir -p /data/uploads && chown app:app /data/uploads
+USER app
