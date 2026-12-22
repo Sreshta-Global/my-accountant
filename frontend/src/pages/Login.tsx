@@ -6,6 +6,7 @@ import { api, setToken } from '@/lib/api'
 
 // The firm's own logo when it has set one in Admin, otherwise Sreshta's (the product's maker).
 const DEFAULT_LOGO = '/brand/sreshta-logo.svg'
+const MARK = '/brand/my-accountant-mark.svg'
 
 const FEATURES = [
   { icon: ClipboardCheck, title: 'Reconciliation', text: 'Billing, UPI, card and marketplace payouts matched to invoices.' },
@@ -56,8 +57,12 @@ export function LoginPage() {
         <div aria-hidden className="pointer-events-none absolute -bottom-32 right-[-6rem] h-[28rem] w-[28rem] rounded-full bg-[#a57efd]/25 blur-3xl" />
         <div aria-hidden className="pointer-events-none absolute inset-0 opacity-[0.07]" style={{ backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)', backgroundSize: '44px 44px' }} />
 
-        <div className="relative">
-          <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-medium tracking-wide ring-1 ring-white/20 backdrop-blur">My Accountant</span>
+        <div className="relative flex items-center gap-4">
+          <img src={MARK} alt="" className="h-14 w-14 rounded-2xl shadow-lg shadow-black/20 ring-1 ring-white/25 xl:h-16 xl:w-16" />
+          <div>
+            <div className="text-3xl font-bold tracking-tight xl:text-4xl">My Accountant</div>
+            <div className="text-sm text-white/70">by Sreshta Tax &amp; Accounting Services</div>
+          </div>
         </div>
 
         <div className="relative max-w-lg space-y-8">
@@ -82,6 +87,10 @@ export function LoginPage() {
       <main className="relative flex flex-1 items-center justify-center px-5 py-10 sm:px-8">
         <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-56 bg-gradient-to-b from-[#ece4ff] to-transparent lg:hidden" />
         <div className="relative w-full max-w-[400px]">
+          <div className="mb-6 flex items-center justify-center gap-3 lg:hidden">
+            <img src={MARK} alt="" className="h-12 w-12 rounded-xl shadow-md shadow-[#472596]/25" />
+            <span className="text-[1.7rem] font-bold tracking-tight text-[#2b1463]">My Accountant</span>
+          </div>
           <div className="rounded-2xl bg-white p-7 shadow-[0_20px_60px_-20px_rgba(71,37,150,0.35)] ring-1 ring-[#ebe5f7] sm:p-9">
             <div className="mb-7 flex flex-col items-center gap-4 text-center">
               <img src={logo} alt={name} className="h-14 w-auto max-w-[220px] object-contain sm:h-16" />

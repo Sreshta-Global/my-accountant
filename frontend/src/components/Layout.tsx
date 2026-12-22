@@ -27,9 +27,7 @@ export function Layout() {
           {me.firm.logo_url ? (
             <img src={me.firm.logo_url} alt="" className="h-7 w-7 rounded object-contain" />
           ) : (
-            <div className="grid h-7 w-7 place-items-center rounded bg-primary text-xs font-bold text-primary-foreground">
-              {me.firm.name.slice(0, 1)}
-            </div>
+            <img src="/brand/my-accountant-mark.svg" alt="" className="h-7 w-7 rounded-md" />
           )}
           <span className="truncate text-sm font-semibold" title={me.firm.name}>{me.firm.name}</span>
         </div>
