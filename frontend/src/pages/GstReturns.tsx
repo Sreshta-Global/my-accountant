@@ -460,7 +460,7 @@ function ItcLedgerMap({ orgId, gstin, used, open, setOpen, canEdit, onRerun }: {
         {open && (q.isLoading ? <p className="text-xs text-muted-foreground">Loading…</p> : (
           <div className="space-y-2">
             <p className="text-xs text-muted-foreground">Pick the head each ledger counts under; several ledgers may go to one head and are added together.
-              Mark output tax, GST payable and electronic cash/credit ledgers as set-off ledgers: a journal that touches one uses ITC to pay tax and is left out.
+              Mark output tax and GST payable ledgers as set-off ledgers: a journal that debits one while crediting ITC uses ITC to pay tax, and those credits are left out.
               {q.data?.mapped ? ' This GSTIN has a saved mapping: only the ledgers picked here count.' : ' Nothing is saved yet: ledgers count by their names (Input CGST, Input SGST, …).'}
               {' '}The list comes from the synced chart of accounts, the uploaded ITC ledger files and the last run's Zoho chart of accounts.</p>
             {(q.data?.ledgers.length ?? 0) === 0 ? <p className="text-xs">No GST ledgers known yet: sync the chart of accounts, upload the ITC ledger file, or run once from Zoho.</p> : (
@@ -473,7 +473,7 @@ function ItcLedgerMap({ orgId, gstin, used, open, setOpen, canEdit, onRerun }: {
                         onChange={(e) => { setPick({ ...cur, [l.name]: e.target.value }); setSaved(false) }}>
                         <option value="">Not an ITC ledger</option>
                         {HEADS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
-                        <option value="setoff">Output / set-off ledger (its journals are set-offs)</option>
+                        <option value="setoff">Output / GST payable (set-off) ledger</option>
                       </Select></td>
                     </tr>
                   ))}

@@ -18,11 +18,11 @@ from app.audit.registers import itc_head
 from app.models import Org
 
 HEADS = ("cgst", "sgst", "igst", "cess")
-SETOFF = "setoff"  # output tax, GST payable and electronic cash/credit ledgers: a journal touching one is a set-off
+SETOFF = "setoff"  # output tax and GST payable ledgers: a journal debiting one while crediting ITC is a set-off
 KEY = "itc_ledgers"
-SETOFF_RE = re.compile(r"output|gst\s*payable|electronic\s*(cash|credit)|cash\s*ledger|credit\s*ledger|gst\s*cash|set[\s-]*off", re.I)
+SETOFF_RE = re.compile(r"output|gst\s*payable|set[\s-]*off", re.I)  # debited when ITC (and cash) pays output tax
 TAXISH = re.compile(r"gst|cess|\bitc\b|input|tax credit|receivable.*tax|tax.*receivable|electronic\s*(cash|credit)", re.I)
-NOT_ITC = re.compile(r"output|payable|tds|tcs|liabilit|not due", re.I)
+NOT_ITC = re.compile(r"output|payable|tds|tcs|liabilit|not due|electronic|cash\s*ledger|credit\s*ledger|deferred", re.I)
 
 
 def taxish(name: str) -> bool:
@@ -70,19 +70,21 @@ def setoff_fn(mapping: dict[str, list[str]] | None) -> Callable[[str], bool]:
 
 
 def split_setoff(entries: list[dict], is_setoff: Callable[[str], bool]) -> tuple[list[dict], list[dict]]:
-    """The ITC ledgers' entries (those with a head) less the lines of set-off journals: a journal (any entry that isn't a bill,
-    expense or vendor credit) that also touches a set-off ledger uses ITC to pay output tax; it is no reversal. Entries are
-    grouped by their transaction ("txn"). Returns (kept, set-off lines)."""
+    """The ITC ledgers' entries (those with a head) less the lines of set-off journals. A set-off uses ITC to pay output tax:
+    a journal (any entry that isn't a bill, expense or vendor credit) that CREDITS an ITC ledger while the same transaction
+    DEBITS a set-off ledger (output tax, GST payable). Only those credit lines are left out: a debit to an ITC ledger (a
+    re-claim, e.g. Dr Input / Cr Deferred) always counts. Entries are grouped by their transaction ("txn").
+    Returns (kept, set-off lines)."""
     from app.audit.recon import DOC_TXN
 
-    hits = {e["txn"] for e in entries if e.get("txn") and is_setoff(e["ledger"])}
-    hits |= {e["txn"] for e in entries if e.get("txn") and e.get("head") and is_setoff(e.get("against") or "")}
+    hits = {e["txn"] for e in entries if e.get("txn") and not e.get("head") and e["amount"] > 0 and is_setoff(e["ledger"])}
     kept, setoff = [], []
     for e in entries:
         if not e.get("head"):
             continue
         doc = str(e.get("type") or "").lower().strip() in DOC_TXN
-        (setoff if (not doc and e.get("txn") in hits) else kept).append(e)
+        used = e["amount"] < 0 and e.get("txn") and (e["txn"] in hits or is_setoff(e.get("against") or ""))
+        (setoff if (not doc and used) else kept).append(e)
     return kept, setoff
 
 

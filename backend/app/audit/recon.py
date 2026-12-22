@@ -501,8 +501,8 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                         "rows": ledger["entries"]})
         if ledger["setoff"]:
             details.append({"code": "itc_setoff", "title": "ITC used to pay tax (set-off), left out",
-                            "about": "Lines on the ITC ledgers from journals that also touch an output tax, GST payable or electronic "
-                                     "cash/credit ledger: the ITC used to pay output tax in GSTR-3B. They are not reversals, so the books' "
+                            "about": "Credits to the ITC ledgers in journals that debit an output tax or GST payable ledger: the ITC "
+                                     "used to pay output tax in GSTR-3B. They are not reversals, so the books' "
                                      "net ITC leaves them out. Set-off ledgers are known by name, or by the ITC ledger mapping.",
                             "columns": [{"key": k, "label": lb, "type": t} for k, lb, t in [
                                 ("date", "Date", "date"), ("type", "Type", "text"), ("number", "Number", "text"), ("ledger", "Ledger", "text"),
