@@ -341,31 +341,33 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
         elif lgs:
             progress(91, "Reading the ITC ledgers from Zoho")
             try:
-                rows, why = rd.ledger_entries({lg["id"] for lg in lgs}, start, end)
+                rows, why = rd.ledger_entries(None, start, end)  # every ledger: a set-off journal is known by its other lines
             except Exception as e:  # noqa: BLE001 - a ledger read never fails the run: the books side falls back to the documents
                 log.exception("ITC ledger read failed")
                 rows, why = None, f"{type(e).__name__}: {e}"
-            if rows == []:
+            ids = {lg["id"] for lg in lgs}
+            if rows is not None and not any(str(x.get("account_id")) in ids for x in rows):
                 rows, why = None, "Zoho's Account Transactions report gave no entries on them for the year"
-            txns = None
-            if rows is not None:
-                txns = defaultdict(list)
-                for x in rows:
-                    txns[str(x["account_id"])].append(x)
-            if txns is None:
+            if rows is None:
                 warnings.append(f"ITC: GSTR-3B vs Books: the ITC ledgers couldn't be read ({why}), {fallback}. Run again to read them.")
             else:
-                move, other, entries = ledger_by_month(zoho_entries(lgs, txns), start, end)
-                ledger = {"ledgers": [lg["name"] for lg in lgs], "move": move, "other": other, "entries": entries}
+                by_id = {lg["id"]: lg["head"] for lg in lgs}
+                ent = zoho_entries(rows, lambda n: None)
+                for e, x in zip(ent, rows):
+                    e["head"] = by_id.get(str(x.get("account_id")))
+                kept, setoff = il.split_setoff(ent, il.setoff_fn(lmap))
+                move, other, entries = ledger_by_month(kept, start, end)
+                ledger = {"ledgers": [lg["name"] for lg in lgs], "move": move, "other": other, "entries": entries,
+                          "setoff": [e for e in setoff if start.isoformat() <= e["date"] <= end.isoformat()]}
     else:
         got = reg.ledger_entries(bfiles)
         if got is not None:
             seen = sorted({e["ledger"] for e in got})
-            mine = [{**e, "head": head(e["ledger"])} for e in got]
-            mine = [e for e in mine if e["head"]]
-            if mine:
+            mine, setoff = il.split_setoff([{**e, "head": head(e["ledger"])} for e in got], il.setoff_fn(lmap))
+            if mine or setoff:
                 move, other, entries = ledger_by_month(mine, start, end)
-                ledger = {"ledgers": sorted({e["ledger"] for e in mine}), "move": move, "other": other, "entries": entries}
+                ledger = {"ledgers": sorted({e["ledger"] for e in mine + setoff}), "move": move, "other": other, "entries": entries,
+                          "setoff": [e for e in setoff if start.isoformat() <= e["date"] <= end.isoformat()]}
                 warnings += reg.coverage_notes(bfiles, {reg.LEDGER: (start, end)})
             else:
                 warnings.append(f"ITC: GSTR-3B vs Books: none of the ledgers in the uploaded ITC ledger files counts as an ITC ledger, "
@@ -456,16 +458,19 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
               head_m, months, [lambda p: net_itc(files.get(("GSTR3B", p))), lambda p: books_net(p)], miss("GSTR3B")),
         table("itc_net_parts", "Net ITC: how each side is made up", "Total ITC, all heads. GSTR-3B: 4A less 4B is 4C. Books: the ITC "
               "ledgers' movement, split into entries from bills, expenses and vendor credits and other entries (journals and the like, "
-              "listed under ITC ledger entries). 'ITC on documents (app)' is the ITC the app reads on the month's documents: a gap between "
+              "listed under ITC ledger entries). Set-off journals (ITC used to pay output tax) are left out and shown on their own. "
+              "'ITC on documents (app)' is the ITC the app reads on the month's documents: a gap between "
               "it and the ledger's document entries is a document dated in one month and posted in another, or a credit the app reads "
               "differently.", ["Amount"],
               [("b3_4a", "3B 4A"), ("b3_4b", "3B 4B(1)+(2)"), ("b3_4c", "3B net"), ("bk_docs", "Ledger: documents"),
-               ("bk_other", "Ledger: journals & other"), ("bk_net", "Books net"), ("bk_app", "ITC on documents (app)")], months,
+               ("bk_other", "Ledger: journals & other"), ("bk_net", "Books net"), ("bk_setoff", "Set-off (left out)"),
+               ("bk_app", "ITC on documents (app)")], months,
               [lambda p: {**({} if ("GSTR3B", p) not in files else {
                   "b3_4a": tax_of(b3(p, "4A1", "4A2", "4A3", "4A4", "4A5")), "b3_4b": tax_of(b3(p, "4B1", "4B2")),
                   "b3_4c": tax_of(net_itc(files.get(("GSTR3B", p))))}),
                   **({"bk_docs": r2(tax_of(ledger["move"].get(p)) - tax_of(ledger["other"].get(p))),
-                      "bk_other": tax_of(ledger["other"].get(p))} if ledger else {}),
+                      "bk_other": tax_of(ledger["other"].get(p)),
+                      "bk_setoff": r2(sum(e["amount"] for e in ledger["setoff"] if e["date"][:7] == p))} if ledger else {}),
                   "bk_net": tax_of(books_net(p)), "bk_app": tax_of(books_gross(p))}], miss("GSTR3B")),
         table("itc_rows", "ITC by GSTR-3B row vs Books", "Total ITC (all heads) row by row of Table 4A.", ["GSTR-3B", "Books"],
               [("4A1", "(1) Import of goods"), ("4A2", "(2) Import of services"), ("4A3", "(3) Reverse charge"), ("4A5", "(5) All other ITC")],
@@ -494,6 +499,15 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                             ("date", "Date", "date"), ("type", "Type", "text"), ("number", "Number", "text"), ("ledger", "Ledger", "text"),
                             ("against", "Against", "text"), ("description", "Description", "text"), ("amount", "Amount", "money")]],
                         "rows": ledger["entries"]})
+        if ledger["setoff"]:
+            details.append({"code": "itc_setoff", "title": "ITC used to pay tax (set-off), left out",
+                            "about": "Credits to the ITC ledgers in journals that debit an output tax or GST payable ledger: the ITC "
+                                     "used to pay output tax in GSTR-3B. They are not reversals, so the books' "
+                                     "net ITC leaves them out. Set-off ledgers are known by name, or by the ITC ledger mapping.",
+                            "columns": [{"key": k, "label": lb, "type": t} for k, lb, t in [
+                                ("date", "Date", "date"), ("type", "Type", "text"), ("number", "Number", "text"), ("ledger", "Ledger", "text"),
+                                ("description", "Description", "text"), ("amount", "Amount", "money")]],
+                            "rows": sorted(ledger["setoff"], key=lambda r: (r["date"], r["ledger"]))})
     annual = annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end)
     from app.audit import itc_review
 
@@ -674,17 +688,20 @@ def _amt(v) -> float:
         return 0.0
 
 
-def zoho_entries(ledgers: list[dict], txns: dict[str, list[dict]]) -> list[dict]:
-    """Zoho's account transactions on the ITC ledgers, as the entries an uploaded account transactions file gives."""
+def zoho_entries(rows: list[dict], head) -> list[dict]:
+    """Zoho's account transactions (every ledger), as the entries an uploaded account transactions file gives; head is the
+    ITC head of a ledger name, or None."""
     out = []
-    for lg in ledgers:
-        for x in txns.get(lg["id"]) or []:
-            amt = r2(_amt(x.get("debit_amount") or x.get("debit")) - _amt(x.get("credit_amount") or x.get("credit")))
-            out.append({"date": str(x.get("transaction_date") or x.get("date") or "")[:10], "ledger": lg["name"], "head": lg["head"],
-                        "type": str(x.get("transaction_type") or "").replace("_", " "),
-                        "number": x.get("entry_number") or x.get("transaction_number") or x.get("reference_number") or "",
-                        "against": x.get("offset_account_name") or "",
-                        "description": str(x.get("description") or x.get("transaction_details") or "")[:200], "amount": amt})
+    for x in rows:
+        name = str(x.get("account_name") or "")
+        when = str(x.get("transaction_date") or x.get("date") or "")[:10]
+        kind = str(x.get("transaction_type") or "").replace("_", " ")
+        number = x.get("entry_number") or x.get("transaction_number") or x.get("reference_number") or ""
+        out.append({"date": when, "ledger": name, "head": head(name), "type": kind, "number": number,
+                    "txn": str(x.get("transaction_id") or "") or (f"{kind.lower()}|{number}|{when}" if number else ""),
+                    "against": x.get("offset_account_name") or "",
+                    "description": str(x.get("description") or x.get("transaction_details") or "")[:200],
+                    "amount": r2(_amt(x.get("debit_amount") or x.get("debit")) - _amt(x.get("credit_amount") or x.get("credit")))})
     return out
 
 

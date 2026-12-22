@@ -136,7 +136,7 @@ class FakeZoho:
         if p == "/reports/accounttransaction":  # every account, whatever account_id says; two pages
             assert q.get("filter_by") == "TransactionDate.CustomDate" and q.get("from_date") and q.get("to_date")
             rows = [{"date": x["transaction_date"], "account_id": i, "account_name": name, "transaction_type": x["transaction_type"],
-                     "entity_number": x.get("entry_number", ""), "description": x.get("description", ""),
+                     "entity_number": x.get("entry_number", ""), "transaction_id": x.get("transaction_id", ""), "description": x.get("description", ""),
                      "debit": x.get("debit_amount", 0), "credit": x.get("credit_amount", 0)}
                     for (i, name), xs in self.itc_ledgers.items() for x in xs]
             rows.append({"date": "2025-10-01", "account_id": "A6", "account_name": "Rent Expense", "transaction_type": "bill", "debit": 50000})
@@ -1224,7 +1224,12 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
                                 {"transaction_date": "2025-10-01", "transaction_type": "bill", "debit_amount": 112000},
                                 {"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "JV-7",
                                  "credit_amount": 112000, "description": "Motor car: blocked under 17(5)"},
-                                {"transaction_date": "2024-12-01", "transaction_type": "journal", "credit_amount": 5}],  # outside the year
+                                {"transaction_date": "2024-12-01", "transaction_type": "journal", "credit_amount": 5},  # outside the year
+                                # the month's set-off: ITC used to pay output tax, no reversal
+                                {"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "SO-10",
+                                 "transaction_id": "T-SO", "credit_amount": 100000, "description": "Set-off Entry - Oct'25"}],
+        ("L-O", "Output CGST"): [{"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "SO-10",
+                                  "transaction_id": "T-SO", "debit_amount": 100000}],
         ("L-S", "Input SGST"): [{"transaction_date": "2025-09-10", "transaction_type": "bill", "debit_amount": 90},
                                 {"transaction_date": "2025-10-01", "transaction_type": "bill", "debit_amount": 112000},
                                 {"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "JV-7",
@@ -1279,6 +1284,9 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     assert (oc["bk_docs"], oc["bk_other"], oc["bk_net"], oc["bk_app"]) == (224000, -224000, 0, 224000)
     jv = next(d for d in res["result"]["details"] if d["code"] == "itc_ledger")["rows"]
     assert [(r["number"], r["ledger"], r["amount"]) for r in jv] == [("JV-7", "Input CGST", -112000), ("JV-7", "Input SGST", -112000)]
+    so = next(d for d in res["result"]["details"] if d["code"] == "itc_setoff")["rows"]
+    assert [(r["number"], r["ledger"], r["amount"]) for r in so] == [("SO-10", "Input CGST", -100000)]
+    assert oc["bk_setoff"] == -100000
     assert octo("itc_3b_only")["cells"][1] == [224000]  # 4B(1)
     # 3B vs 2A/2B: Sep from 2A, Oct from 2B (less its credit note)
     assert sep("itc_2a")["cells"][1] == [90, 90, 0] and "from GSTR-2A" in sep("itc_2a")["note"]

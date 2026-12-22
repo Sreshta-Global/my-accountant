@@ -296,7 +296,9 @@ def read_ledger(rows: list[list[Any]], name: str) -> dict:
         amt = round(_n(get(r, "debit")) - _n(get(r, "credit")), 2)
         if not amt:
             continue
+        num = _s(get(r, "number")) or _s(get(r, "ref"))
         entries.append({"date": d.isoformat(), "ledger": ledger, "head": head, "type": _s(get(r, "type")),
+                        "txn": f"{_s(get(r, 'type')).lower()}|{num}|{d.isoformat()}" if num else "",
                         "number": _s(get(r, "number")) or _s(get(r, "ref")), "against": _s(get(r, "against")),
                         "description": _s(get(r, "details"))[:200], "amount": amt})
     if not entries:

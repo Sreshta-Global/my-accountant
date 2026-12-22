@@ -44,7 +44,7 @@ def report_rows(get: Callable[..., dict], start: date, end: date, accounts: set[
             aid = str(x.get("account_id") or "")
             if not when or kind.lower() in SKIP or (accounts is not None and aid not in accounts):
                 continue
-            out.append({"date": when, "account_id": aid, "account_name": x.get("account_name") or "", "type": kind,
+            out.append({"date": when, "account_id": aid, "transaction_id": str(x.get("transaction_id") or x.get("entity_id") or ""), "account_name": x.get("account_name") or "", "type": kind,
                         "number": x.get("entity_number") or x.get("transaction_number") or x.get("entry_number") or "",
                         "reference": x.get("reference_number") or "", "party": x.get("contact_name") or x.get("payee") or "",
                         "description": x.get("description") or x.get("transaction_details") or "",
