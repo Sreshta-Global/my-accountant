@@ -53,7 +53,7 @@ def _conn_out(db, org: Org) -> dict:
     return {"status": status, "zoho_org_id": conn.zoho_org_id, "zoho_org_name": conn.zoho_org_name, "last_sync": conn.last_sync,
             "login_label": _label(login) if login else None, "zoho_calls": usage.status(org),
             "last_error": None if status == "connected" else (login.last_error if login else
-                                                              "Sign in to the Zoho account that has this organization (Admin › Zoho Books)")}
+                                                              "Sign in to the Zoho account that has this organization (Connect › Zoho)")}
 
 
 # ---- firm API client ---------------------------------------------------------------
@@ -153,7 +153,7 @@ def _overview(ctx: Ctx) -> dict:
     def norm(t: str | None) -> str:
         return re.sub(r"[^a-z0-9]", "", (t or "").lower().replace("zoho books", ""))
 
-    free = [o for o in orgs if o.id not in linked_org]
+    free = [o for o in orgs if o.id not in linked_org and o.provider != "tally"]
     zoho, seen = [], set()
     # every organization any sign-in sees, once (a connected sign-in first)
     for login in sorted(logins, key=lambda lg: lg.status != "connected"):
@@ -179,7 +179,11 @@ def _overview(ctx: Ctx) -> dict:
     return {"logins": [_login_out(lg) for lg in logins],
             "login": _login_out(logins[0]) if logins else None,  # older screens
             "organizations": zoho,
-            "app_orgs": [{**app_org(o), "zoho_org_id": linked_org.get(o.id)} for o in orgs],
+            # companies that can be linked: Zoho orgs (Tally companies are listed under Connect › Tally instead)
+            "app_orgs": [{**app_org(o), "zoho_org_id": linked_org.get(o.id)} for o in orgs if o.provider != "tally"],
+            # companies with no books org at all yet; linking one adds its Zoho org
+            "app_clients_without_org": [{"client_id": c.id, "client_name": c.name} for c in sorted(clients.values(), key=lambda c: c.name.lower())
+                                        if not any(o.client_id == c.id for o in orgs)],
             "data_centers": [{"code": k, "name": DC_NAMES.get(k, k)} for k in zc.DCS]}
 
 
@@ -216,7 +220,7 @@ def connect(body: ConnectIn | None = None, ctx: Ctx = Depends(require_firm_admin
 
 
 def _back(**q) -> RedirectResponse:
-    return RedirectResponse(f"{get_settings().frontend_url.rstrip('/')}/admin?{urlencode({'tab': 'zoho', **q})}", status_code=303)
+    return RedirectResponse(f"{get_settings().frontend_url.rstrip('/')}/connect?{urlencode({'tab': 'zoho', **q})}", status_code=303)
 
 
 @router.get("/zoho/callback")
@@ -339,6 +343,7 @@ def rename_login(login_id: int, body: LoginIn, ctx: Ctx = Depends(require_firm_a
 class LinkIn(BaseModel):
     zoho_org_id: str
     org_id: int | None = None  # a company already in the app
+    client_id: int | None = None  # a client in the app with no books org yet: its Zoho org is added
     new_client: bool = False  # or: the admin chose to add this Zoho company as a new client (only ever on their click)
 
 
@@ -362,10 +367,21 @@ def link(body: LinkIn, ctx: Ctx = Depends(require_firm_admin)):
         ctx.db.add(o)
         ctx.db.flush()
         audit(ctx.db, ctx.user, "client.create", "client", c.id, client_id=c.id, after={"name": c.name, "gstin": c.gstin, "from_zoho": z["organization_id"]})
+    elif body.client_id and not body.org_id:
+        c = ctx.db.get(Client, body.client_id)
+        if not c or c.firm_id != fid:
+            raise HTTPException(400, "Pick the company in the app")
+        if c.orgs:
+            raise HTTPException(409, f"{c.name} already has a books company; pick that one instead")
+        o = Org(firm_id=fid, client_id=c.id, name=f"{c.name} (Zoho Books)", provider="zoho", external_org_id=z["organization_id"], fy_start_month=4)
+        ctx.db.add(o)
+        ctx.db.flush()
     else:
         o = ctx.db.get(Org, body.org_id) if body.org_id else None
         if not o or o.firm_id != fid:
             raise HTTPException(400, "Pick the company in the app")
+        if o.provider == "tally":
+            raise HTTPException(409, f"{o.name} is set as a Tally company; change it to Zoho in Connect › Tally first")
         if conn_for(ctx.db, o.id):
             raise HTTPException(409, f"{o.name} is already linked to a Zoho organization; unlink it first")
         o.external_org_id = z["organization_id"]
@@ -661,7 +677,7 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
     login = login_of(ctx.db, conn) if conn else None
     if login and "create vendors and customers" in missing_scopes(login):
         raise HTTPException(409, "Your Zoho sign-in doesn't allow creating vendors yet. A firm admin needs to sign in again once: "
-                                 "Admin › Zoho Books › Sign in again, then Accept. The org links stay as they are.")
+                                 "Connect › Zoho › Sign in again, then Accept. The org links stay as they are.")
     try:
         z = client_for(ctx.db, b.org_id)
         results = zv.create(ctx.db, z, b, [v.model_dump() for v in body.vendors], user=ctx.user, platform=ctx.is_platform_admin)

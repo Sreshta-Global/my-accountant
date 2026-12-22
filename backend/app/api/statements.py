@@ -362,7 +362,7 @@ def tb_from_zoho(sid: int, which: str, ctx: Ctx = Depends(current_ctx)):
     _which(which)
     org = ctx.db.get(Org, s.org_id)
     if not conn_for(ctx.db, org.id):
-        raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books), or upload Zoho's Trial Balance export")
+        raise HTTPException(400, "Link this org to Zoho first (Connect › Zoho), or upload Zoho's Trial Balance export")
     f, t = (s.period_from, s.period_to) if which == "cur" else (s.prior_from, s.prior_to)
     try:
         rows, warnings, raw = service.pull_zoho(ctx.db, org, f, t)
@@ -617,7 +617,7 @@ def ledger_detail(sid: int, key: str, which: str = "cur", ctx: Ctx = Depends(cur
     out = {"ledger": _ledger_out(lg), "adjustments": adj, "transactions": None, "zoho_error": None}
     org = ctx.db.get(Org, s.org_id)
     if not lg.get("zoho_id"):
-        out["zoho_error"] = "The app doesn't know this ledger's Zoho id yet. Sync the Chart of Accounts from Zoho (Admin › Zoho Books)."
+        out["zoho_error"] = "The app doesn't know this ledger's Zoho id yet. Sync the Chart of Accounts from Zoho (Connect › Zoho)."
         return out
     if not conn_for(ctx.db, org.id):
         out["zoho_error"] = "This org is not linked to Zoho, so its transactions can't be read."

@@ -375,6 +375,39 @@ def test_app_settings_and_connect(c, admin, staff, org, zoho):
     assert {"zoho.connect", "zoho.link", "zoho.unlink", "client.create"} <= acts
 
 
+def test_connect_zoho_and_tally_companies(c, admin, staff, org, zoho):
+    """Connect: a company is on Zoho (linked) or on Tally; one with no books company can be linked straight to Zoho."""
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Tally Traders"}).json()["id"]
+    ov = c.get("/api/admin/zoho", headers=admin).json()
+    assert cid in {x["client_id"] for x in ov["app_clients_without_org"]}
+    # set as Tally: it leaves the Zoho dropdowns
+    tid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "TALLY TRADERS FY", "provider": "tally"}).json()["id"]
+    ov = c.get("/api/admin/zoho", headers=admin).json()
+    assert tid not in {x["org_id"] for x in ov["app_orgs"]} and cid not in {x["client_id"] for x in ov["app_clients_without_org"]}
+    assert c.put(f"/api/admin/orgs/{tid}/books", headers=staff, json={"name": "x"}).status_code == 403
+    assert c.put(f"/api/admin/orgs/{tid}/books", headers=admin, json={"provider": "sap"}).status_code == 400
+    assert c.put(f"/api/admin/orgs/{tid}/books", headers=admin, json={"name": "Tally Traders 2025-26"}).status_code == 200
+    cl = next(x for x in c.get("/api/admin/clients", headers=admin).json() if x["id"] == cid)
+    assert (cl["orgs"][0]["name"], cl["orgs"][0]["provider"], cl["orgs"][0]["zoho_linked"]) == ("Tally Traders 2025-26", "tally", False)
+    # a Tally company can't be linked to Zoho until it is moved back
+    c.delete(f"/api/admin/zoho/links/{next(x['org_id'] for x in ov['app_orgs'] if x['zoho_org_id'] == '900002')}", headers=admin)
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "900002", "org_id": tid}).status_code == 409
+    # a linked company can't be set as Tally
+    assert c.put(f"/api/admin/orgs/{org['org']}/books", headers=admin, json={"provider": "tally"}).status_code == 409
+    # a client with no books company is linked straight to a Zoho organization
+    nid = c.post("/api/admin/clients", headers=admin, json={"name": "Fresh Co"}).json()["id"]
+    r = c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "900002", "client_id": nid})
+    assert r.status_code == 200, r.text
+    linked = {z["organization_id"]: z for z in r.json()["organizations"]}["900002"]["linked"]
+    assert linked["client_id"] == nid
+    fresh = next(x for x in c.get("/api/admin/clients", headers=admin).json() if x["id"] == nid)
+    assert (fresh["orgs"][0]["provider"], fresh["orgs"][0]["external_org_id"], fresh["orgs"][0]["zoho_linked"]) == ("zoho", "900002", True)
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "900002", "client_id": cid}).status_code == 409
+    # back to Zoho
+    assert c.put(f"/api/admin/orgs/{tid}/books", headers=admin, json={"provider": "zoho"}).status_code == 200
+    assert "org.books" in {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
+
+
 def test_sync_masters(c, admin, staff, org, zoho):
     o = org["org"]
     r = c.post(f"/api/orgs/{o}/zoho/sync", headers=staff)

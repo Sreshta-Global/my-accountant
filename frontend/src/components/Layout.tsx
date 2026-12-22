@@ -1,4 +1,4 @@
-import { BarChart3, Boxes, Building2, ClipboardCheck, FileText, Landmark, LogOut, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
+import { BarChart3, Boxes, Building2, ClipboardCheck, FileText, Landmark, LogOut, Plug, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
@@ -50,6 +50,11 @@ export function Layout() {
           <NavLink to="/audit-log" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
             <ScrollText className="h-4 w-4" /> Audit log
           </NavLink>
+          {isAdmin && (
+            <NavLink to="/connect" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
+              <Plug className="h-4 w-4" /> Connect
+            </NavLink>
+          )}
           {isAdmin && (
             <NavLink to="/admin" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
               <Settings2 className="h-4 w-4" /> Admin

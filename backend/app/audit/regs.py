@@ -1,7 +1,7 @@
 """A company's GST registrations (one GSTIN per state) for the GST audit, and which registration each document belongs to.
 
 The audit runs for one GSTIN at a time: returns are kept per GSTIN (each return file states its own), and the books are
-split by the Zoho Location a document is booked under (Admin › Zoho Books › Sync reads the locations and their GSTINs;
+split by the Zoho Location a document is booked under (Connect › Zoho › Sync reads the locations and their GSTINs;
 Sales › Marketplaces › GST registrations ties a GSTIN to a location by hand). A document with no location, or one under a
 location that has no GSTIN of its own, belongs to the company's main GSTIN (the head office).
 
@@ -110,7 +110,7 @@ def split(db: Session, org: Org, books: dict[str, list[dict]], gstin: str) -> tu
     out, notes = {}, []
     if len(regs) > 1 and not locs:
         notes.append("This company has more than one GSTIN but the app knows no Zoho Location for them, so every document counts "
-                     "under the main GSTIN. Run Sync from Zoho (Admin › Zoho Books), or tie each GSTIN to its location in "
+                     "under the main GSTIN. Run Sync from Zoho (Connect › Zoho), or tie each GSTIN to its location in "
                      "Sales › Marketplaces › GST registrations.")
     unknown = 0
     for k, docs in books.items():

@@ -195,7 +195,7 @@ function MapTab({ sid, lines, data, run, busy, onMsg, bucket }: { sid: string; l
       </div>
       <p className="text-xs text-muted-foreground">{INTRO[bucket]}</p>
       {bucket === 'salary' && <SalaryAccounts orgId={data.session.org_id} accounts={data.accounts} chosen={data.salary_account_ids ?? []} />}
-      {data.accounts.length === 0 && <p className="text-xs text-warning">This org has no chart of accounts yet. A firm admin can upload Zoho's Chart of Accounts export in Admin › Deposit To accounts.</p>}
+      {data.accounts.length === 0 && <p className="text-xs text-warning">This org has no chart of accounts yet. A firm admin can upload Zoho's Chart of Accounts export in Connect › Zoho › Deposit To accounts.</p>}
       <Card className="divide-y divide-border">
         {shown.length === 0 && <p className="p-6 text-sm text-muted-foreground">Nothing to map here.</p>}
         {shown.map((l) => <LineRow key={`${l.id}-${l.category}-${l.account_id}-${l.contact}-${l.suggestion?.score}`} l={l} data={data} sid={sid} run={run} busy={busy} />)}

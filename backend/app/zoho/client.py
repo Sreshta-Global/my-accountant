@@ -130,7 +130,7 @@ class ZohoClient:
                 "client_secret": decrypt(self.app.client_secret_enc), "grant_type": "refresh_token"})
         d = _json(r)
         if "access_token" not in d:
-            c.status, c.last_error = "error", f"Zoho refused the saved sign-in ({d.get('error', r.status_code)}); sign in again in Admin › Zoho Books"
+            c.status, c.last_error = "error", f"Zoho refused the saved sign-in ({d.get('error', r.status_code)}); sign in again in Connect › Zoho"
             raise ZohoError(c.last_error, r.status_code)
         c.access_token_enc = encrypt(d["access_token"])
         c.access_expires_at = now + timedelta(seconds=int(d.get("expires_in", 3600)))
@@ -142,7 +142,7 @@ class ZohoClient:
         p = dict(params or {})
         if org:
             if not self.zoho_org_id:
-                raise ZohoError("Link this org to a Zoho organization first (Admin › Zoho Books)")
+                raise ZohoError("Link this org to a Zoho organization first (Connect › Zoho)")
             p["organization_id"] = self.zoho_org_id
         url = f"{self.conn.api_domain}/books/v3{path}"
         refreshed = False

@@ -81,7 +81,7 @@ export function NewBillsPage() {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
             {vendors.length === 0 && <div>No vendor list yet, so bills can't be matched to vendors. <Link to="/bills" className="underline">Upload it on the Bills page</Link>.</div>}
-            {ledgers.length === 0 && <div>No chart of accounts yet, so accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Upload it in Admin</Link> : 'Ask a firm admin.'}</div>}
+            {ledgers.length === 0 && <div>No chart of accounts yet, so accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Upload it in Connect</Link> : 'Ask a firm admin.'}</div>}
           </div>
         </div>
       )}

@@ -94,7 +94,7 @@ export function NewBankingPage() {
             <p className="mt-1.5 text-xs text-muted-foreground">Used as Deposit To and Paid Through on every sheet. A wrong choice posts to the wrong ledger.</p>
             {banks.length === 0 && (
               <p className="mt-1.5 flex items-center gap-1 text-xs text-danger"><AlertTriangle className="h-3.5 w-3.5" /> No accounts for this org yet.
-                {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Add them in Admin</Link> : ' Ask a firm admin.'}</p>
+                {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Add them in Connect</Link> : ' Ask a firm admin.'}</p>
             )}
           </div>
           <div>
@@ -103,7 +103,7 @@ export function NewBankingPage() {
             {ledgers.length === 0 && (
               <p className="mt-1.5 flex items-center gap-1 text-xs text-warning"><AlertTriangle className="h-3.5 w-3.5" />
                 No chart of accounts yet, so lines can be matched but not mapped to ledgers.
-                {me?.user.role !== 'member' && <Link to="/admin" className="underline">Upload it in Admin</Link>}</p>
+                {me?.user.role !== 'member' && <Link to="/connect" className="underline">Upload it in Connect</Link>}</p>
             )}
           </div>
         </CardContent>
@@ -183,7 +183,7 @@ function FromZoho({ clientId, orgId, title, onFiles }: { clientId: number; orgId
           ))}
           {banks.some((x) => !x.bank_account_id) && (
             <p className="flex items-center gap-1 text-xs text-warning"><AlertTriangle className="h-3.5 w-3.5" /> Some accounts are new in Zoho.
-              {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Run Sync from Zoho in Admin</Link> : ' Ask a firm admin to run Sync from Zoho.'}</p>
+              {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Run Sync from Zoho in Connect</Link> : ' Ask a firm admin to run Sync from Zoho.'}</p>
           )}
           <div className="max-w-sm pt-2"><Label>Name</Label><Input value={name} placeholder={all ? 'All bank accounts · from Zoho' : b ? `${b.name} · from Zoho` : ''} onChange={(e) => setName(e.target.value)} /></div>
         </CardContent>

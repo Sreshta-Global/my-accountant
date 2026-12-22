@@ -515,7 +515,7 @@ def _scope_check(ctx: Ctx, org_id: int, label: str, what: str) -> None:
     login = login_of(ctx.db, conn) if conn else None
     if login and label in missing_scopes(login):
         raise HTTPException(409, f"Your Zoho sign-in doesn't allow {what} yet. A firm admin needs to sign in again once: "
-                                 "Admin › Zoho Books › Sign in again, then Accept. The org links stay as they are.")
+                                 "Connect › Zoho › Sign in again, then Accept. The org links stay as they are.")
 
 
 @router.get("/sales-batches/{bid}/zoho-preview")

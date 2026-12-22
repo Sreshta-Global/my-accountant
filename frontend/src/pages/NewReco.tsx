@@ -354,7 +354,7 @@ export function NewRecoPage() {
           {active.length === 0 && (
             <p className="flex items-center gap-1 text-xs text-danger">
               <AlertTriangle className="h-3.5 w-3.5" /> No Deposit To accounts for this org yet.
-              {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Sync from Zoho or upload the Chart of Accounts in Admin</Link> : ' Ask a firm admin to add them.'}
+              {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Sync from Zoho or upload the Chart of Accounts in Connect</Link> : ' Ask a firm admin to add them.'}
             </p>
           )}
           {type === 'A' && statements.length > 0 && (

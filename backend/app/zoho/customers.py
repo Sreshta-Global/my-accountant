@@ -124,6 +124,6 @@ def create(db: Session, z: ZohoClient, b: SalesBatch, asks: list[dict], *, user:
             msg = r.get("message") or ""
             if "not authorized" in msg.lower():
                 msg = ("Zoho didn't allow creating customers with the current sign-in. A firm admin needs to sign in again: "
-                       "Admin › Zoho Books › Sign in again")
+                       "Connect › Zoho › Sign in again")
             results.append({**res, "result": r["result"], "message": msg})
     return results

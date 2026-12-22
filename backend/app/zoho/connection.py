@@ -42,15 +42,15 @@ def client_for(db: Session, org_id: int) -> ZohoClient:
     org = db.get(Org, org_id)
     conn = conn_for(db, org_id)
     if not org or not conn:
-        raise ZohoError("This org is not linked to a Zoho organization yet (Admin › Zoho Books)")
+        raise ZohoError("This org is not linked to a Zoho organization yet (Connect › Zoho)")
     app = app_for(db, org.firm_id)
     if not app:
-        raise ZohoError("The firm's Zoho API client is not set up (Admin › Zoho Books)")
+        raise ZohoError("The firm's Zoho API client is not set up (Connect › Zoho)")
     login = login_of(db, conn)
     if not login:
-        raise ZohoError(f"No Zoho sign-in reaches {conn.zoho_org_name or 'this organization'}; sign in to that Zoho account in Admin › Zoho Books")
+        raise ZohoError(f"No Zoho sign-in reaches {conn.zoho_org_name or 'this organization'}; sign in to that Zoho account in Connect › Zoho")
     if login.status != "connected":
-        raise ZohoError(login.last_error or "Sign in to Zoho again (Admin › Zoho Books)")
+        raise ZohoError(login.last_error or "Sign in to Zoho again (Connect › Zoho)")
     if conn.login_id != login.id:
         conn.login_id = login.id
     z = ZohoClient(login, app, conn.zoho_org_id)

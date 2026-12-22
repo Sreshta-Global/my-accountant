@@ -1,20 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { ZohoAdmin } from '@/components/Zoho'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { bookOf } from '@/pages/Connect'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import type { CoaPreviewT, DepositAccountT, ProfileT } from '@/lib/types'
+import type { ProfileT } from '@/lib/types'
 
 const ACTIONS = ['view', 'prepare', 'approve', 'post']
 const MODS = [['reco', 'Reco'], ['banking', 'Banking'], ['bills', 'Bills'], ['sales', 'Sales'], ['compliance', 'Audit'], ['statements', 'Financial statements'], ['fixed_assets', 'Fixed assets']] as const
-const ZOHO_BACK: Record<string, string> = {
-  connected: 'Signed in to Zoho. Link each Zoho organization below to a company in the app; nothing is linked until you click Link.',
-}
 
 export function AdminPage() {
   const { me } = useAuth()
@@ -24,27 +21,14 @@ export function AdminPage() {
   const { data: clients = [] } = useQuery<any[]>({ queryKey: ['clients'], queryFn: () => api('/api/admin/clients') })
   const done = (m: string) => () => { setMsg(m); qc.invalidateQueries(); }
   const fail = (e: Error) => setMsg(e.message)
-  const [params, setParams] = useSearchParams()
-  useEffect(() => {
-    const z = params.get('zoho')
-    if (!z) return
-    setMsg(z === 'error' ? `Zoho: ${params.get('msg') ?? 'sign-in failed'}`
-      : z === 'same' ? `Zoho signed in the account already connected here (${params.get('account') ?? ''}), not a new one: your browser was still signed in to it. To add another Zoho ID, sign out at accounts.zoho.com (or use a private window), then Add another Zoho account again.`
-      : ZOHO_BACK[z] ?? '')
-    setParams({}, { replace: true })
-  }, [params, setParams])
-
   const [firm, setFirm] = useState({ name: me?.firm.name ?? '', logo_url: me?.firm.logo_url ?? '', primary_color: me?.firm.primary_color ?? '#1F4E79' })
   const saveFirm = useMutation({ mutationFn: () => api('/api/admin/firm', { method: 'PATCH', body: firm }), onSuccess: done('Firm branding saved.'), onError: fail })
   const [nu, setNu] = useState({ name: '', email: '', password: '', role: 'member' })
   const addUser = useMutation({ mutationFn: () => api('/api/admin/users', { body: nu }), onSuccess: done('User added.'), onError: fail })
-  const [nc, setNc] = useState({ name: '', gstin: '', pan: '', state: '', org_name: '', org_id: '' })
+  const [nc, setNc] = useState({ name: '', gstin: '', pan: '', state: '' })
   const addClient = useMutation({
-    mutationFn: async () => {
-      const c = await api('/api/admin/clients', { body: { name: nc.name, gstin: nc.gstin || null, pan: nc.pan || null, state: nc.state || null } })
-      if (nc.org_name) await api(`/api/admin/clients/${c.id}/orgs`, { body: { name: nc.org_name, external_org_id: nc.org_id || null } })
-    },
-    onSuccess: done('Client added.'),
+    mutationFn: () => api('/api/admin/clients', { body: { name: nc.name, gstin: nc.gstin || null, pan: nc.pan || null, state: nc.state || null } }),
+    onSuccess: () => { setNc({ name: '', gstin: '', pan: '', state: '' }); done('Client added. Connect it to Zoho or Tally under Connect.')() },
     onError: fail,
   })
   const setGrants = useMutation({
@@ -71,7 +55,6 @@ export function AdminPage() {
         </CardContent>
       </Card>
 
-      <ZohoAdmin onMsg={setMsg} />
 
       <Card>
         <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Firm admins have every permission. For members, tick what they may do per client.</span></CardHeader>
@@ -120,32 +103,21 @@ export function AdminPage() {
       </Card>
 
       <Card>
-        <CardHeader><CardTitle>Clients and Zoho orgs</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Clients</CardTitle><span className="text-xs text-muted-foreground">Zoho and Tally connections, sync and Deposit To accounts are under <Link to="/connect" className="text-primary underline">Connect</Link>.</span></CardHeader>
         <CardContent className="space-y-3">
           {clients.map((c) => (
             <div key={c.id} className="text-sm">
-              <span className="font-medium">{c.name}</span>
+              <span className="font-medium">{c.name}</span>{' '}
+              <Link to={`/connect?tab=${bookOf(c)}`}>{bookOf(c) === 'zoho' ? <Badge tone="high">Zoho</Badge> : bookOf(c) === 'tally' ? <Badge tone="info">Tally</Badge> : <Badge tone="medium">Not connected</Badge>}</Link>
               <ClientGstin client={c} onMsg={setMsg} />
-              <div className="text-xs text-muted-foreground">{c.orgs.map((o: any) => `${o.name} (${o.provider} ${o.external_org_id ?? ''})`).join(', ')}</div>
               <DeleteClient client={c} onMsg={setMsg} />
             </div>
           ))}
           <div className="grid gap-3 border-t border-border pt-3 md:grid-cols-6">
-            <div className="md:col-span-2"><Label>Client name</Label><Input value={nc.name} onChange={(e) => setNc({ ...nc, name: e.target.value })} /></div>
-            <div><Label>GSTIN</Label><Input value={nc.gstin} onChange={(e) => setNc({ ...nc, gstin: e.target.value })} /></div>
-            <div><Label>Zoho org name</Label><Input value={nc.org_name} onChange={(e) => setNc({ ...nc, org_name: e.target.value })} /></div>
-            <div><Label>Zoho org ID</Label><Input value={nc.org_id} onChange={(e) => setNc({ ...nc, org_id: e.target.value })} /></div>
+            <div className="md:col-span-3"><Label>Client name</Label><Input value={nc.name} onChange={(e) => setNc({ ...nc, name: e.target.value })} /></div>
+            <div className="md:col-span-2"><Label>GSTIN</Label><Input value={nc.gstin} onChange={(e) => setNc({ ...nc, gstin: e.target.value })} /></div>
             <div className="flex items-end"><Button className="w-full" onClick={() => addClient.mutate()} disabled={!nc.name}>Add client</Button></div>
           </div>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Deposit To accounts</CardTitle>
-          <span className="text-xs text-muted-foreground">Upload the org's Chart of Accounts from Zoho (Accountant › Chart of Accounts › Export) so names match Zoho exactly. Every reconciliation must pick one of these.</span>
-        </CardHeader>
-        <CardContent className="space-y-5">
-          {clients.flatMap((c) => c.orgs.map((o: any) => <OrgDeposits key={o.id} clientId={c.id} clientName={c.name} org={o} onMsg={setMsg} />))}
         </CardContent>
       </Card>
       <Card>
@@ -157,104 +129,6 @@ export function AdminPage() {
           {clients.map((c) => <ClientLayouts key={c.id} client={c} onMsg={setMsg} />)}
         </CardContent>
       </Card>
-    </div>
-  )
-}
-
-function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: number; clientName: string; org: any; onMsg: (m: string) => void }) {
-  const qc = useQueryClient()
-  const { data: accounts = [] } = useQuery<DepositAccountT[]>({ queryKey: ['deposit', org.id], queryFn: () => api(`/api/admin/orgs/${org.id}/deposit-accounts`) })
-  const { data: profiles = [] } = useQuery<ProfileT[]>({ queryKey: ['profiles', clientId], queryFn: () => api(`/api/profiles?client_id=${clientId}`) })
-  const statements = profiles.filter((p) => p.kind === 'statement' || p.kind === 'bank')
-  const [name, setName] = useState('')
-  const [def, setDef] = useState('')
-  const refresh = (m: string) => () => { onMsg(m); qc.invalidateQueries({ queryKey: ['deposit', org.id] }) }
-  const add = useMutation({
-    mutationFn: () => api(`/api/admin/orgs/${org.id}/deposit-accounts`, { body: { name, default_profile_id: def ? Number(def) : null } }),
-    onSuccess: () => { setName(''); setDef(''); refresh('Deposit account added.')() },
-    onError: (e: Error) => onMsg(e.message),
-  })
-  const patch = useMutation({
-    mutationFn: ({ id, body }: { id: number; body: any }) => api(`/api/admin/deposit-accounts/${id}`, { method: 'PATCH', body }),
-    onSuccess: refresh('Deposit account updated.'),
-    onError: (e: Error) => onMsg(e.message),
-  })
-  const pname = (id: number | null) => statements.find((p) => p.id === id)?.name
-  const [coa, setCoa] = useState<CoaPreviewT | null>(null)
-  const [picked, setPicked] = useState<string[]>([])
-  const fileRef = useRef<HTMLInputElement>(null)
-  const preview = useMutation({
-    mutationFn: (f: File) => { const form = new FormData(); form.append('file', f); return api<CoaPreviewT>(`/api/admin/orgs/${org.id}/deposit-accounts/chart-of-accounts`, { form }) },
-    onSuccess: (p) => { setCoa(p); setPicked(p.accounts.filter((a) => a.suggested).map((a) => a.name)); onMsg('') },
-    onError: (e: Error) => onMsg(e.message),
-  })
-  const importCoa = useMutation({
-    mutationFn: () => api<{ added: string[]; updated: string[] }>(`/api/admin/orgs/${org.id}/deposit-accounts/import`, { body: { upload_id: coa!.upload_id, names: picked } }),
-    onSuccess: (r) => { setCoa(null); setPicked([]); refresh(`${r.added.length} account${r.added.length === 1 ? '' : 's'} added from the Chart of Accounts${r.updated.length ? `, ${r.updated.length} already listed linked to Zoho` : ''}.`)() },
-    onError: (e: Error) => onMsg(e.message),
-  })
-  return (
-    <div className="space-y-2">
-      <div className="text-sm font-medium">{clientName} <span className="font-normal text-muted-foreground">· {org.name}</span></div>
-      {accounts.length === 0 && <p className="text-xs text-danger">None yet. Reconciliations for this org cannot start until one is added.</p>}
-      {accounts.map((a) => (
-        <div key={a.id} className="flex flex-wrap items-center gap-3 text-sm">
-          <span className="w-60 truncate"><Badge tone={a.is_active ? 'info' : 'neutral'}>{a.name}</Badge></span>
-          <span className="w-32 text-xs text-muted-foreground">{a.account_type ?? 'typed by hand'}{a.external_account_id ? ' · in Zoho' : ''}</span>
-          <Select className="h-8 w-72 text-xs" value={a.default_profile_id ?? ''} onChange={(e) => patch.mutate({ id: a.id, body: { default_profile_id: e.target.value ? Number(e.target.value) : null } })}>
-            <option value="">No default statement</option>
-            {statements.map((p) => <option key={p.id} value={p.id}>Default for: {p.name}</option>)}
-          </Select>
-          <Input className="h-8 w-48 text-xs" defaultValue={a.invoice_ref_regex ?? ''} placeholder="Invoice series (optional)" aria-label="Invoice series pattern"
-            title="Only invoices whose number fits this pattern are matched to payments into this account, e.g. ^INV-D for one outlet's series. Leave empty to allow every invoice."
-            onBlur={(e) => { const v = e.target.value.trim(); if (v !== (a.invoice_ref_regex ?? '')) patch.mutate({ id: a.id, body: { invoice_ref_regex: v } }) }} />
-          <button className="text-xs text-muted-foreground hover:text-foreground cursor-pointer" onClick={() => patch.mutate({ id: a.id, body: { is_active: !a.is_active } })}>
-            {a.is_active ? 'Deactivate' : 'Reactivate'}
-          </button>
-          {a.default_profile_id && <span className="sr-only">{pname(a.default_profile_id)}</span>}
-        </div>
-      ))}
-      {coa && (
-        <div className="rounded-lg border border-border">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 text-xs">
-            <span>From <span className="font-medium">{coa.filename}</span>. Tick the accounts payments can be deposited to. Bank, cash and payment clearing accounts are ticked for you; check the rest. Only bank, cash, payment clearing, credit card and other current asset accounts are shown.</span>
-            <span className="flex gap-2">
-              <Button size="sm" variant="outline" onClick={() => setCoa(null)}>Cancel</Button>
-              <Button size="sm" disabled={(picked.length === 0 && !coa.accounts.some((a) => a.already_listed)) || importCoa.isPending} onClick={() => importCoa.mutate()}>{picked.length ? `Add ${picked.length} account${picked.length === 1 ? '' : 's'}` : 'Link listed accounts'}</Button>
-            </span>
-          </div>
-          <table className="w-full text-sm">
-            <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
-              <tr><th className="w-8 px-3 py-1.5"></th><th className="px-3 py-1.5 font-medium">Account</th><th className="px-3 py-1.5 font-medium">Type in Zoho</th><th className="px-3 py-1.5 font-medium">Status</th></tr>
-            </thead>
-            <tbody>
-              {coa.accounts.map((a) => (
-                <tr key={a.name} className="border-t border-border">
-                  <td className="px-3 py-1.5">
-                    <input type="checkbox" aria-label={a.name} disabled={a.already_listed} checked={a.already_listed || picked.includes(a.name)} onChange={(e) => setPicked(e.target.checked ? [...picked, a.name] : picked.filter((n) => n !== a.name))} />
-                  </td>
-                  <td className="px-3 py-1.5">{a.name}{a.parent && <span className="ml-1 text-xs text-muted-foreground">under {a.parent}</span>}</td>
-                  <td className="px-3 py-1.5 text-xs">{a.account_type}</td>
-                  <td className="px-3 py-1.5 text-xs">
-                    {a.already_listed ? <Badge tone="info">Already listed, will be linked to Zoho</Badge> : !a.active_in_zoho ? <Badge tone="medium">Inactive in Zoho</Badge> : null}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <input ref={fileRef} type="file" accept=".csv,.xlsx" className="hidden" aria-label="Chart of Accounts file" onChange={(e) => { const f = e.target.files?.[0]; if (f) preview.mutate(f); e.target.value = '' }} />
-        <Button size="sm" variant="outline" disabled={preview.isPending} onClick={() => fileRef.current?.click()}>{preview.isPending ? 'Reading…' : 'Fill from Zoho Chart of Accounts'}</Button>
-        <span className="self-center text-xs text-muted-foreground">or add one by hand:</span>
-        <Input className="h-8 w-56" placeholder="e.g. Paytm - TBDS" value={name} onChange={(e) => setName(e.target.value)} />
-        <Select className="h-8 w-72 text-xs" value={def} onChange={(e) => setDef(e.target.value)}>
-          <option value="">No default statement</option>
-          {statements.map((p) => <option key={p.id} value={p.id}>Default for: {p.name}</option>)}
-        </Select>
-        <Button size="sm" disabled={!name.trim()} onClick={() => add.mutate()}>Add account</Button>
-      </div>
     </div>
   )
 }

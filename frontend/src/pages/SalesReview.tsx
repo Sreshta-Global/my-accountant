@@ -295,7 +295,7 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
         <span className="flex-1">{rows.length ? `${rows.length} customer${rows.length === 1 ? ' is' : 's are'} not in your Zoho customer list.` : 'Customers created.'}</span>
         {rows.length > 0 && can('sales:post') && data?.linked && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Create in Zoho…'}</Button>}
-        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">Link this org to Zoho (Admin › Zoho Books) to create them.</span>}
+        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">Link this org to Zoho (Connect › Zoho) to create them.</span>}
       </div>
       {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={r.result === 'created' || r.result === 'found' ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
       {open && rows.length > 0 && (

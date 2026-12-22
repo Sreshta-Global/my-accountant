@@ -167,10 +167,14 @@ class ClientIn(BaseModel):
 
 @router.get("/clients")
 def list_clients(ctx: Ctx = Depends(require_firm_admin)):
+    from app.models import ZohoConnection
+
     cs = ctx.db.scalars(select(Client).where(Client.firm_id == _firm_id(ctx)).order_by(Client.name))
+    linked = {c.org_id: c.zoho_org_name for c in ctx.db.scalars(select(ZohoConnection).where(ZohoConnection.firm_id == _firm_id(ctx)))}
     return [
         {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state, "entity_type": c.entity_type,
-         "orgs": [{"id": o.id, "name": o.name, "provider": o.provider, "external_org_id": o.external_org_id, "fy_start_month": o.fy_start_month} for o in c.orgs]}
+         "orgs": [{"id": o.id, "name": o.name, "provider": o.provider, "external_org_id": o.external_org_id, "fy_start_month": o.fy_start_month,
+                   "zoho_linked": o.id in linked, "zoho_org_name": linked.get(o.id)} for o in c.orgs]}
         for c in cs
     ]
 
@@ -201,6 +205,35 @@ def create_org(client_id: int, body: OrgIn, ctx: Ctx = Depends(require_firm_admi
     ctx.db.flush()
     audit(ctx.db, ctx.user, "org.create", "org", o.id, client_id=c.id, org_id=o.id, after=body.model_dump())
     return {"id": o.id}
+
+
+class OrgBooksIn(BaseModel):
+    provider: str | None = None  # zoho | tally
+    name: str | None = None  # e.g. the company's name in Tally
+
+
+@router.put("/orgs/{org_id}/books")
+def set_org_books(org_id: int, body: OrgBooksIn, ctx: Ctx = Depends(require_firm_admin)):
+    """Which books system a company keeps its accounts in (Connect › Zoho / Tally), and its name there."""
+    from app.models import ZohoConnection
+
+    o = ctx.db.get(Org, org_id)
+    if not o or o.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "Company not found")
+    before = {"provider": o.provider, "name": o.name}
+    if body.provider is not None:
+        if body.provider not in ("zoho", "tally"):
+            raise HTTPException(400, "Books system must be zoho or tally")
+        if body.provider == "tally" and ctx.db.scalar(select(ZohoConnection.id).where(ZohoConnection.org_id == o.id)):
+            raise HTTPException(409, "It is linked to a Zoho organization. Unlink it in Connect › Zoho first.")
+        o.provider = body.provider
+    if body.name is not None:
+        if not body.name.strip():
+            raise HTTPException(400, "Name is required")
+        o.name = body.name.strip()[:200]
+    audit(ctx.db, ctx.user, "org.books", "org", o.id, client_id=o.client_id, org_id=o.id, before=before,
+          after={"provider": o.provider, "name": o.name})
+    return {"ok": True}
 
 
 # ---- deleting a client (app data only; nothing in Zoho changes) ----------------
@@ -241,7 +274,7 @@ def _delete_blockers(ctx: Ctx, cid: int, org_ids: list[int]) -> list[str]:
 
     out = []
     if org_ids and ctx.db.scalar(select(ZohoConnection.id).where(ZohoConnection.org_id.in_(org_ids)).limit(1)):
-        out.append("It is linked to a Zoho organization. Unlink it in Admin › Zoho Books first.")
+        out.append("It is linked to a Zoho organization. Unlink it in Connect › Zoho first.")
     posted = ctx.db.scalar(select(func.count()).select_from(ZohoPost).where(ZohoPost.client_id == cid, ZohoPost.status.in_(("posting", "posted"))))
     if posted:
         out.append(f"{posted} entr{'ies were' if posted != 1 else 'y was'} posted to Zoho from it; the record of those posts must stay.")

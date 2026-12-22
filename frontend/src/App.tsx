@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { getToken } from './lib/api'
 import { AdminPage } from './pages/Admin'
+import { ConnectPage } from './pages/Connect'
 import { AuditPage } from './pages/Audit'
 import { AuditChecksPage, AuditRunPage } from './pages/AuditChecks'
 import { GstRecoPage } from './pages/GstReturns'
@@ -56,6 +57,7 @@ export default function App() {
         <Route path="/fixed-assets" element={<FixedAssetsPage />} />
         <Route path="/audit-log" element={<AuditPage />} />
         <Route path="/admin" element={<AdminPage />} />
+        <Route path="/connect" element={<ConnectPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

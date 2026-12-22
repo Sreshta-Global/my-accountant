@@ -163,6 +163,7 @@ export type ZohoLoginT = {
 export type ZohoOverviewT = {
   login: ZohoLoginT | null; logins: ZohoLoginT[]; data_centers: { code: string; name: string }[]
   organizations: ZohoOrgT[]; app_orgs: ZohoAppOrgT[]
+  app_clients_without_org?: { client_id: number; client_name: string }[]
 }
 export type ZohoAppT = { data_center: string; client_id: string; has_secret: boolean; redirect_uri: string; data_centers: string[]; homepage: string }
 export type ZohoBankT = { zoho_account_id: string; name: string; account_type: string; uncategorized: number | null; balance: number | null; bank_account_id: number | null }

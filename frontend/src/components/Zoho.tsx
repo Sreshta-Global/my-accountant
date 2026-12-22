@@ -8,12 +8,13 @@ import { Input, Label, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import type { ZohoAppT, ZohoCallsT, ZohoItemT, ZohoLoginT, ZohoOrgT, ZohoOverviewT, ZohoPreviewT, ZohoResultT } from '@/lib/types'
 import { fmtDateTime, money } from '@/lib/utils'
+import { OrgDeposits } from '@/components/OrgDeposits'
 
 const DC_LABEL: Record<string, string> = {
   in: 'India (zoho.in)', com: 'US (zoho.com)', eu: 'Europe (zoho.eu)', au: 'Australia', jp: 'Japan', ca: 'Canada', sa: 'Saudi Arabia', uk: 'United Kingdom',
 }
 
-// ---- Admin › Zoho Books ----------------------------------------------------------------
+// ---- Connect › Zoho ----------------------------------------------------------------
 export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
   const qc = useQueryClient()
   const { data: app } = useQuery<ZohoAppT>({ queryKey: ['zoho-app'], queryFn: () => api('/api/admin/zoho-app') })
@@ -42,7 +43,7 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
   return (
     <Card id="zoho">
       <CardHeader>
-        <CardTitle>Zoho Books</CardTitle>
+        <CardTitle>Zoho connect</CardTitle>
         <span className="text-xs text-muted-foreground">Sign in with each Zoho ID you use (they can be on different data centers). Every Zoho Books organization they can open is listed; you link each to a company in the app. Nothing is linked until you click Link.</span>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -91,11 +92,20 @@ export function ZohoAdmin({ onMsg }: { onMsg: (m: string) => void }) {
           {logins.map((lg) => <ZohoLoginRow key={lg.id} lg={lg} ov={ov!} canSignIn={canSignIn} onConnect={(b) => connect.mutate(b)} onOv={setOv} onMsg={onMsg} />)}
         </div>
 
-        {ov && ov.organizations.length > 0 && (
+        {ov && ov.organizations.some((z) => z.linked) && (
           <div className="space-y-2">
-            <div className="text-sm font-medium">3. Link each Zoho organization to a company in the app</div>
+            <div className="text-sm font-medium">3. Companies on Zoho <span className="font-normal text-muted-foreground">({ov.organizations.filter((z) => z.linked).length})</span></div>
             <div className="divide-y divide-border rounded-lg border border-border">
-              {ov.organizations.map((z) => <ZohoOrgRow key={z.organization_id} z={z} ov={ov} onOv={setOv} onMsg={onMsg} />)}
+              {ov.organizations.filter((z) => z.linked).sort((a, b) => (a.linked!.client_name ?? '').localeCompare(b.linked!.client_name ?? ''))
+                .map((z) => <ZohoOrgRow key={z.organization_id} z={z} ov={ov} onOv={setOv} onMsg={onMsg} />)}
+            </div>
+          </div>
+        )}
+        {ov && ov.organizations.some((z) => !z.linked) && (
+          <div className="space-y-2">
+            <div className="text-sm font-medium">4. Zoho organizations not linked yet <span className="font-normal text-muted-foreground">: link each to a company in the app, or leave it</span></div>
+            <div className="divide-y divide-border rounded-lg border border-border">
+              {ov.organizations.filter((z) => !z.linked).map((z) => <ZohoOrgRow key={z.organization_id} z={z} ov={ov} onOv={setOv} onMsg={onMsg} />)}
             </div>
           </div>
         )}
@@ -150,6 +160,7 @@ function ZohoOrgRow({ z, ov, onOv, onMsg }: { z: ZohoOrgT; ov: ZohoOverviewT; on
   const [confirmNew, setConfirmNew] = useState(false)
   const [sync, setSync] = useState<any>(null)
   const [showLog, setShowLog] = useState(false)
+  const [showDeposits, setShowDeposits] = useState(false)
   const link = useMutation({
     mutationFn: (body: any) => api<ZohoOverviewT>('/api/admin/zoho/links', { body: { zoho_org_id: z.organization_id, ...body } }),
     onSuccess: (o, body) => { setConfirmNew(false); onOv(o); onMsg(body.new_client ? `${z.name} added as a new client and linked. Run Sync from Zoho next.` : `${z.name} linked. Run Sync from Zoho next.`) },
@@ -191,8 +202,9 @@ function ZohoOrgRow({ z, ov, onOv, onMsg }: { z: ZohoOrgT; ov: ZohoOverviewT; on
               <Select className="h-8 w-72 text-xs" value={pick} onChange={(e) => setPick(e.target.value)} aria-label={`App company for ${z.name}`}>
                 <option value="">Which company in the app is this?</option>
                 {free.map((o) => <option key={o.org_id} value={o.org_id}>{o.client_name}{o.org_name !== o.client_name ? ` · ${o.org_name}` : ''}{o.org_id === z.suggested_org_id ? ' (looks like a match)' : ''}</option>)}
+                {(ov.app_clients_without_org ?? []).map((c) => <option key={`c${c.client_id}`} value={`c:${c.client_id}`}>{c.client_name} (not connected yet)</option>)}
               </Select>
-              <Button size="sm" disabled={!pick || link.isPending} onClick={() => link.mutate({ org_id: Number(pick) })}>Link</Button>
+              <Button size="sm" disabled={!pick || link.isPending} onClick={() => link.mutate(pick.startsWith('c:') ? { client_id: Number(pick.slice(2)) } : { org_id: Number(pick) })}>Link</Button>
               <span className="text-xs text-muted-foreground">or</span>
               <Button size="sm" variant="outline" onClick={() => setConfirmNew(true)}><Plus className="h-3.5 w-3.5" /> Add as new client</Button>
             </>
@@ -208,7 +220,18 @@ function ZohoOrgRow({ z, ov, onOv, onMsg }: { z: ZohoOrgT; ov: ZohoOverviewT; on
       )}
       {!sync && last?.at && <p className="text-xs text-muted-foreground">Last synced {fmtDateTime(last.at)}: {last.accounts?.accounts} accounts, {last.bank_accounts?.bank_accounts} bank accounts, {last.vendors?.vendors} vendors.</p>}
       {z.linked && <ZohoCalls orgId={z.linked.org_id} calls={z.linked.zoho_calls} onOv={onOv} onMsg={onMsg} />}
-      {z.linked && <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setShowLog(!showLog)}>{showLog ? 'Hide' : 'Show'} what was sent to Zoho</button>}
+      {z.linked && (
+        <div className="flex gap-4">
+          <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setShowDeposits(!showDeposits)}>{showDeposits ? 'Hide' : 'Show'} Deposit To accounts</button>
+          <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setShowLog(!showLog)}>{showLog ? 'Hide' : 'Show'} what was sent to Zoho</button>
+        </div>
+      )}
+      {showDeposits && z.linked && (
+        <div className="rounded-md border border-border p-3">
+          <p className="mb-2 text-xs text-muted-foreground">Accounts payments can be deposited to, for reconciliation and banking. Sync from Zoho fills them from the Chart of Accounts, or upload Zoho's Chart of Accounts export.</p>
+          <OrgDeposits clientId={z.linked.client_id} clientName="" org={{ id: z.linked.org_id, name: z.linked.org_name }} onMsg={onMsg} />
+        </div>
+      )}
       {showLog && z.linked && <PostLog orgId={z.linked.org_id} />}
     </div>
   )
@@ -306,7 +329,7 @@ export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPo
               <span><Badge tone="info">{ACTION_LABEL[i.action] ?? ACTION_LABEL[i.action.split(':')[0]] ?? i.action}</Badge></span>
               <span className="truncate">{i.label}{i.attach && <span className="ml-1 text-xs text-muted-foreground">+ file</span>}</span>
               <span className="text-right tabular-nums">{money(i.amount)}</span>
-              <span className="text-xs">{i.posted ? <Badge tone={['posted', 'in_zoho'].includes(i.posted.status) ? 'high' : 'medium'}>{i.posted.status === 'in_zoho' ? 'Already in Zoho' : i.posted.status === 'posted' ? `In Zoho${i.posted.zoho_id ? ` · ${i.posted.zoho_id}` : ''}` : 'No answer from Zoho: check Admin › Zoho'}</Badge>
+              <span className="text-xs">{i.posted ? <Badge tone={['posted', 'in_zoho'].includes(i.posted.status) ? 'high' : 'medium'}>{i.posted.status === 'in_zoho' ? 'Already in Zoho' : i.posted.status === 'posted' ? `In Zoho${i.posted.zoho_id ? ` · ${i.posted.zoho_id}` : ''}` : 'No answer from Zoho: check Connect › Zoho'}</Badge>
                 : i.problem ? <span className="text-danger">{i.problem}</span>
                 : i.last_error ? <span className="text-danger">Zoho refused it last time: {i.last_error}</span> : <span className="text-muted-foreground">Ready</span>}</span>
               <span>{reopen && !i.posted && (i.problem || i.last_error) && (

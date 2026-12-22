@@ -109,7 +109,7 @@ def _source(ctx: Ctx, org: Org, asked: str | None) -> str:
         raise HTTPException(400, "Read the books from zoho or upload")
     if src == "zoho" and not linked:
         raise HTTPException(400, "This org isn't linked to Zoho. Upload its books files (Audit › GST › Books files), or link it in "
-                            "Admin › Zoho Books")
+                            "Connect › Zoho")
     if src == "upload" and not has_files:
         raise HTTPException(400, "No books files are uploaded for this org yet. Upload Zoho's exports under Audit › GST › Books files")
     return src

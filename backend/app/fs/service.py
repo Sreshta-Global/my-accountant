@@ -192,7 +192,7 @@ def tb_issues(db: Session, s: FsSet, which: str, rows: list[dict], totals: dict,
         if unknown:
             issues.append({"kind": "not_in_coa", "text": f"{len(unknown)} ledger{'s are' if len(unknown) != 1 else ' is'} not in the "
                            f"Chart of Accounts the app has for this org: {', '.join(unknown[:8])}{'…' if len(unknown) > 8 else ''}. "
-                           "Sync from Zoho (Admin › Zoho Books) or upload the Chart of Accounts again if the names changed."})
+                           "Sync from Zoho (Connect › Zoho) or upload the Chart of Accounts again if the names changed."})
     old = active_tb(db, s, which)
     if old:
         issues.append({"kind": "replace", "text": f"This replaces the {'current' if which == 'cur' else 'previous'} year's trial "
@@ -221,7 +221,7 @@ def pull_zoho(db: Session, org: Org, f: date, t: date) -> tuple[list[dict], list
                          to_date=b.isoformat(), cash_based="false")
         except ZohoError as e:
             if e.status in (401, 403) or e.code in (57, 14):
-                raise ZohoError("Zoho did not let this sign-in read the Trial Balance report. In Admin › Zoho Books click "
+                raise ZohoError("Zoho did not let this sign-in read the Trial Balance report. In Connect › Zoho click "
                                 "Sign in again for this Zoho account and Accept, so the app may read reports; or upload Zoho's "
                                 "Trial Balance export instead (Reports › Trial Balance › Export as XLSX).", e.status, e.code) from None
             if e.status == 404:
