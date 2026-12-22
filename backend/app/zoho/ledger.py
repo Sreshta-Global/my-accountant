@@ -1,8 +1,8 @@
 """A ledger's entries from Zoho Books.
 
 GET /chartofaccounts/transactions answers some organizations with an empty body (seen on Neuron, Dec-2026), so the entries
-come from the Account Transactions report instead: GET /reports/accounttransactions for a date range. The report ignores an
-account_id parameter and lists every account, so the rows are filtered here by account."""
+come from the Account Transactions report instead: GET /reports/accounttransaction (singular; the plural answers 404) for a
+date range. The report ignores account_id and lists every account, so the rows are filtered here by account."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def report_rows(get: Callable[..., dict], start: date, end: date, accounts: set[
     {date, account_id, account_name, type, number, reference, party, description, debit, credit}."""
     out = []
     for page in range(1, max_pages + 1):
-        d = get("/reports/accounttransactions", filter_by="TransactionDate.CustomDate", from_date=start.isoformat(),
+        d = get("/reports/accounttransaction", filter_by="TransactionDate.CustomDate", from_date=start.isoformat(),
                 to_date=end.isoformat(), response_option=1, usestate="false", page=page, per_page=200) or {}
         for x in _rows(d):
             when = str(x.get("date") or x.get("transaction_date") or "")[:10]

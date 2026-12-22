@@ -124,9 +124,9 @@ class FakeZoho:
             return ok(chartofaccounts=rows[:4] if page == 1 else rows[4:], page_context={"has_more_page": page == 1})
         if p == "/chartofaccounts/transactions":  # some organizations get an empty body here (Neuron, Dec-2026)
             return httpx.Response(200, content=b"", headers={"content-type": "application/json"})
-        if p == "/reports/accounttransactions" and self.report_down:
+        if p == "/reports/accounttransaction" and self.report_down:
             return httpx.Response(200, content=b"", headers={"content-type": "application/json"})
-        if p == "/reports/accounttransactions":  # every account, whatever account_id says; two pages
+        if p == "/reports/accounttransaction":  # every account, whatever account_id says; two pages
             assert q.get("filter_by") == "TransactionDate.CustomDate" and q.get("from_date") and q.get("to_date")
             rows = [{"date": x["transaction_date"], "account_id": i, "account_name": name, "transaction_type": x["transaction_type"],
                      "entity_number": x.get("entry_number", ""), "description": x.get("description", ""),
