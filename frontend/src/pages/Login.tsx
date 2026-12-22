@@ -62,7 +62,7 @@ export function LoginPage() {
   const input = 'h-11 w-full rounded-lg border border-[#e4ddf5] bg-white px-3.5 text-sm text-[#1f1235] outline-none transition placeholder:text-[#a59cba] focus:border-[#7c55e8] focus:ring-4 focus:ring-[#a57efd]/20'
 
   return (
-    <div className="flex min-h-screen bg-[#f7f4fd]">
+    <div className="flex min-h-screen overflow-x-hidden bg-[#f7f4fd]">
       {/* Brand side: large screens only */}
       <aside className="relative hidden w-[46%] overflow-hidden bg-gradient-to-br from-[#2b1463] via-[#472596] to-[#6d43d6] text-white lg:flex lg:flex-col lg:justify-between lg:gap-8 lg:p-10 xl:p-14">
         <div aria-hidden className="ma-blob pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-[#a57efd]/30 blur-3xl" />
@@ -92,9 +92,9 @@ export function LoginPage() {
       </aside>
 
       {/* Sign-in side */}
-      <main className="relative flex flex-1 items-center justify-center px-5 py-10 sm:px-8">
+      <main className="relative flex min-w-0 flex-1 items-center justify-center px-5 py-10 sm:px-8">
         <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-56 bg-gradient-to-b from-[#ece4ff] to-transparent lg:hidden" />
-        <div className="relative w-full max-w-[400px]">
+        <div className="relative w-full min-w-0 max-w-[400px]">
           <div className="mb-6 flex items-center justify-center gap-3 lg:hidden">
             <MarkArt className="h-12 w-12 rounded-xl shadow-md shadow-[#472596]/25" />
             <span className="text-[1.7rem] font-bold tracking-tight text-[#2b1463]">My Accountant</span>
