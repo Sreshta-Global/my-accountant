@@ -1,19 +1,31 @@
 import { useQuery } from '@tanstack/react-query'
-import { BarChart3, ClipboardCheck, Eye, EyeOff, Landmark, ShieldCheck } from 'lucide-react'
+import { Eye, EyeOff } from 'lucide-react'
+import { BankArt, ConnectArt, FsArt, GstArt, MarkArt, MarketArt, RecoArt } from '@/components/LoginArt'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, setToken } from '@/lib/api'
 
 // The firm's own logo when it has set one in Admin, otherwise Sreshta's (the product's maker).
 const DEFAULT_LOGO = '/brand/sreshta-logo.svg'
-const MARK = '/brand/my-accountant-mark.svg'
 
 const FEATURES = [
-  { icon: ClipboardCheck, title: 'Reconciliation', text: 'Billing, UPI, card and marketplace payouts matched to invoices.' },
-  { icon: Landmark, title: 'Banking and bills', text: 'Entries suggested from your books and posted to Zoho or Tally.' },
-  { icon: ShieldCheck, title: 'GST audit', text: 'Returns against books, ITC review, GSTR-9 and 9C.' },
-  { icon: BarChart3, title: 'Financial statements', text: 'Schedule III statements, notes and the fixed asset register.' },
+  { art: RecoArt, tint: 'from-[#8b5cf6]/35', title: 'Reconciliation', text: 'Billing, UPI, card and payouts matched to invoices.' },
+  { art: BankArt, tint: 'from-[#6366f1]/35', title: 'Banking and bills', text: 'Entries suggested from your books, posted in one go.' },
+  { art: GstArt, tint: 'from-[#c084fc]/35', title: 'GST audit', text: 'Returns against books, ITC review, GSTR-9 and 9C.' },
+  { art: FsArt, tint: 'from-[#a78bfa]/35', title: 'Financial statements', text: 'Schedule III statements, notes and fixed assets.' },
+  { art: MarketArt, tint: 'from-[#e879f9]/30', title: 'Marketplace sales', text: 'Amazon, Flipkart, Myntra and Shopify, invoice to payout.' },
+  { art: ConnectArt, tint: 'from-[#818cf8]/35', title: 'Zoho and Tally', text: 'Read and post straight to the books you already keep.' },
 ]
+
+function Tile({ f, i, light = false }: { f: (typeof FEATURES)[number]; i: number; light?: boolean }) {
+  return (
+    <div className={`ma-in group rounded-2xl p-3 transition duration-300 hover:-translate-y-1 ${light ? 'bg-gradient-to-br from-[#6d43d6] to-[#3a1d86] text-white shadow-lg shadow-[#472596]/25' : `bg-gradient-to-br ${f.tint} to-white/5 ring-1 ring-white/15 hover:ring-white/35 hover:shadow-xl hover:shadow-black/20`}`} style={{ animationDelay: `${0.15 + i * 0.12}s` }}>
+      <div className={light ? 'h-20' : 'h-14 xl:h-24'}><f.art /></div>
+      <div className="mt-2 text-sm font-semibold">{f.title}</div>
+      <div className={`text-xs leading-snug text-white/70 ${light ? '' : 'hidden xl:block'}`}>{f.text}</div>
+    </div>
+  )
+}
 
 export function LoginPage() {
   const [params] = useSearchParams()
@@ -52,32 +64,28 @@ export function LoginPage() {
   return (
     <div className="flex min-h-screen bg-[#f7f4fd]">
       {/* Brand side: large screens only */}
-      <aside className="relative hidden w-[46%] overflow-hidden bg-gradient-to-br from-[#2b1463] via-[#472596] to-[#6d43d6] text-white lg:flex lg:flex-col lg:justify-between lg:p-12 xl:p-16">
-        <div aria-hidden className="pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-[#a57efd]/30 blur-3xl" />
-        <div aria-hidden className="pointer-events-none absolute -bottom-32 right-[-6rem] h-[28rem] w-[28rem] rounded-full bg-[#a57efd]/25 blur-3xl" />
+      <aside className="relative hidden w-[46%] overflow-hidden bg-gradient-to-br from-[#2b1463] via-[#472596] to-[#6d43d6] text-white lg:flex lg:flex-col lg:justify-between lg:gap-8 lg:p-10 xl:p-14">
+        <div aria-hidden className="ma-blob pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-[#a57efd]/30 blur-3xl" />
+        <div aria-hidden className="ma-blob pointer-events-none absolute -bottom-32 right-[-6rem] h-[28rem] w-[28rem] rounded-full bg-[#c084fc]/25 blur-3xl" style={{ animationDelay: '-9s' }} />
+        <div aria-hidden className="ma-blob pointer-events-none absolute left-1/3 top-1/2 h-72 w-72 rounded-full bg-[#6366f1]/20 blur-3xl" style={{ animationDelay: '-4s' }} />
         <div aria-hidden className="pointer-events-none absolute inset-0 opacity-[0.07]" style={{ backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)', backgroundSize: '44px 44px' }} />
 
         <div className="relative flex items-center gap-4">
-          <img src={MARK} alt="" className="h-14 w-14 rounded-2xl shadow-lg shadow-black/20 ring-1 ring-white/25 xl:h-16 xl:w-16" />
+          <MarkArt className="h-14 w-14 rounded-2xl shadow-lg shadow-black/25 ring-1 ring-white/25 xl:h-16 xl:w-16" />
           <div>
             <div className="text-3xl font-bold tracking-tight xl:text-4xl">My Accountant</div>
             <div className="text-sm text-white/70">by Sreshta Tax &amp; Accounting Services</div>
           </div>
         </div>
 
-        <div className="relative max-w-lg space-y-8">
-          <div className="space-y-3">
-            <h2 className="text-4xl font-semibold leading-tight xl:text-[2.75rem]">Books, reconciled.<br /><span className="text-[#d9c8ff]">Compliance, on time.</span></h2>
-            <p className="text-base text-white/75">One workspace for your team to prepare, review and post every client's accounts.</p>
+        <div className="relative space-y-7">
+          <div className="max-w-lg space-y-3">
+            <h2 className="ma-in text-4xl font-semibold leading-tight xl:text-[2.75rem]">Books, reconciled.<br /><span className="text-[#d9c8ff]">Compliance, on time.</span></h2>
+            <p className="ma-in text-base text-white/75" style={{ animationDelay: '.08s' }}>One workspace for your team to prepare, review and post every client's accounts.</p>
           </div>
-          <ul className="space-y-4">
-            {FEATURES.map((f) => (
-              <li key={f.title} className="flex gap-3">
-                <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white/10 ring-1 ring-white/20"><f.icon className="h-4.5 w-4.5" /></span>
-                <span><span className="block text-sm font-semibold">{f.title}</span><span className="block text-sm text-white/70">{f.text}</span></span>
-              </li>
-            ))}
-          </ul>
+          <div className="grid grid-cols-3 gap-3">
+            {FEATURES.map((f, i) => <Tile key={f.title} f={f} i={i} />)}
+          </div>
         </div>
 
         <p className="relative text-xs text-white/55">© {new Date().getFullYear()} Sreshta Business Finance Advisory LLP</p>
@@ -88,7 +96,7 @@ export function LoginPage() {
         <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-56 bg-gradient-to-b from-[#ece4ff] to-transparent lg:hidden" />
         <div className="relative w-full max-w-[400px]">
           <div className="mb-6 flex items-center justify-center gap-3 lg:hidden">
-            <img src={MARK} alt="" className="h-12 w-12 rounded-xl shadow-md shadow-[#472596]/25" />
+            <MarkArt className="h-12 w-12 rounded-xl shadow-md shadow-[#472596]/25" />
             <span className="text-[1.7rem] font-bold tracking-tight text-[#2b1463]">My Accountant</span>
           </div>
           <div className="rounded-2xl bg-white p-7 shadow-[0_20px_60px_-20px_rgba(71,37,150,0.35)] ring-1 ring-[#ebe5f7] sm:p-9">
@@ -126,7 +134,10 @@ export function LoginPage() {
             </form>
           </div>
           <p className="mt-6 text-center text-xs text-[#8a81a0]">Trouble signing in? Ask your firm admin to reset your password.</p>
-          <p className="mt-1 text-center text-xs text-[#a59cba] lg:hidden">© {new Date().getFullYear()} Sreshta Business Finance Advisory LLP</p>
+          <div className="ma-strip -mx-5 mt-8 flex snap-x snap-mandatory gap-3 overflow-x-auto px-5 pb-2 sm:-mx-8 sm:px-8 lg:hidden" aria-label="What My Accountant does">
+            {FEATURES.map((f, i) => <div key={f.title} className="w-44 shrink-0 snap-start"><Tile f={f} i={i} light /></div>)}
+          </div>
+          <p className="mt-4 text-center text-xs text-[#a59cba] lg:hidden">© {new Date().getFullYear()} Sreshta Business Finance Advisory LLP</p>
         </div>
       </main>
     </div>
