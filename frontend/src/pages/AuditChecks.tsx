@@ -26,8 +26,13 @@ type RunT = {
 type Col = { key: string; label: string; type: 'text' | 'date' | 'money' | 'int' }
 type CheckT = { code: string; title: string; about: string; columns: Col[]; count: number }
 type FindingT = { id: number; check: string; level: string | null; doc_kind: string; zoho_id: string | null; doc_no: string | null
-  amount: string; tax: string; data: Record<string, any>; reviewed: boolean; remark: string | null; reviewed_by: string | null }
-type RunDetailT = RunT & { client_name: string | null; checks: CheckT[]; findings: FindingT[] }
+  amount: string; tax: string; data: Record<string, any>; reviewed: boolean; remark: string | null; reviewed_by: string | null
+  treat?: TreatT | null; treat_rule?: CheckRuleT | null; effective?: number | null }
+type TreatT = { status: string; reason?: string; amount?: number; month?: string; by?: string; at?: string; bulk?: string }
+type CheckRuleT = TreatT & { id: string; check: string; match: 'account' | 'vendor' | 'hsn'; value: string }
+type RunDetailT = RunT & { client_name: string | null; checks: CheckT[]; findings: FindingT[]; treat_statuses?: Record<string, Record<string, string>> }
+const TREATED = new Set(['rule37', 'blocked'])
+const MATCH_LABEL = { account: 'Ledger', vendor: 'Vendor', hsn: 'HSN/SAC' } as const
 type Lut = { fy: string; lut: string; filed_on: string | null }
 type RuleT = { code: string; match: 'hsn' | 'account'; pattern: string; category: string; level: 'blocked' | 'restricted'; section: string
   note: string; builtin: boolean; is_active: boolean; id: number | null }
@@ -443,6 +448,7 @@ export function AuditRunPage() {
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" checked={hideReviewed} onChange={(e) => setHideReviewed(e.target.checked)} /> Hide reviewed</label>
               </div>
               <p className="text-xs font-normal text-muted-foreground">{check.about}</p>
+              {TREATED.has(tab) && r.treat_statuses && <BulkTreat r={r} check={tab} edit={can('compliance:prepare')} onErr={setErr} />}
               {tab === 'nil_exempt' && st.rule42 && st.rule42.exempt_turnover > 0 && (
                 <p className="text-xs font-normal">Nil-rated, exempt and non-GST sales are <b>{st.rule42.exempt_share}%</b> of sales in the period ({money(st.rule42.exempt_turnover)} of {money(st.rule42.turnover)}). Common credit needs reversing in that share under Rules 42 and 43.</p>
               )}
@@ -452,13 +458,14 @@ export function AuditRunPage() {
                 <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
                   <tr>
                     {check.columns.map((c) => <th key={c.key} className={cn('whitespace-nowrap px-3 py-2 font-medium', (c.type === 'money' || c.type === 'int') && 'text-right')}>{c.label}</th>)}
+                    {TREATED.has(tab) && <th className="px-3 py-2 font-medium">Treatment</th>}
                     <th className="px-3 py-2 font-medium">Reviewed</th>
                     <th className="px-3 py-2 font-medium">Remark</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {findings.length === 0 && <tr><td colSpan={check.columns.length + 2} className="px-3 py-6 text-muted-foreground">{hideReviewed && check.count ? 'All reviewed.' : 'No exceptions found.'}</td></tr>}
-                  {findings.map((f) => <FindingRow key={f.id} f={f} cols={check.columns} zohoUrl={st.zoho_url ?? null} runId={r.id} edit={can('compliance:prepare')} />)}
+                  {findings.length === 0 && <tr><td colSpan={check.columns.length + 3} className="px-3 py-6 text-muted-foreground">{hideReviewed && check.count ? 'All reviewed.' : 'No exceptions found.'}</td></tr>}
+                  {findings.map((f) => <FindingRow key={f.id} f={f} cols={check.columns} zohoUrl={st.zoho_url ?? null} runId={r.id} edit={can('compliance:prepare')} statuses={TREATED.has(tab) ? r.treat_statuses?.[tab] : undefined} />)}
                 </tbody>
               </table>
             </div>
@@ -474,7 +481,107 @@ export function AuditRunPage() {
   )
 }
 
-function FindingRow({ f, cols, zohoUrl, runId, edit }: { f: FindingT; cols: Col[]; zohoUrl: string | null; runId: number; edit: boolean }) {
+function BulkTreat({ r, check, edit, onErr }: { r: RunDetailT; check: string; edit: boolean; onErr: (m: string) => void }) {
+  const qc = useQueryClient()
+  const statuses = r.treat_statuses![check]
+  const [match, setMatch] = useState<'account' | 'vendor' | 'hsn'>(check === 'blocked' ? 'account' : 'vendor')
+  const [value, setValue] = useState('')
+  const [status, setStatus] = useState(Object.keys(statuses)[1])
+  const [reason, setReason] = useState('')
+  const [month, setMonth] = useState('')
+  const [remember, setRemember] = useState(true)
+  const rules = useQuery<{ rules: CheckRuleT[] }>({ queryKey: ['check-rules', r.org_id], queryFn: () => api(`/api/orgs/${r.org_id}/check-rules`) })
+  const values = useMemo(() => {
+    const out = new Map<string, number>()
+    for (const f of r.findings) {
+      if (f.check !== check) continue
+      const v = match === 'account' ? f.data.account : match === 'vendor' ? (f.data.gstin || f.data.party) : f.data.hsn
+      if (v) out.set(String(v), (out.get(String(v)) ?? 0) + 1)
+    }
+    return [...out.entries()].sort((a, b) => b[1] - a[1])
+  }, [r.findings, check, match])
+  const name = (v: string) => match === 'vendor' ? (r.findings.find((f) => f.data.gstin === v)?.data.party ?? v) : v
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['audit-run', String(r.id)] }); qc.invalidateQueries({ queryKey: ['check-rules', r.org_id] }); qc.invalidateQueries({ queryKey: ['gst-reco'] }); qc.invalidateQueries({ queryKey: ['gstr9'] }) }
+  const apply = useMutation({
+    mutationFn: () => api(`/api/audit-runs/${r.id}/treat`, { body: { check, match, value, status, reason, month: month || null, remember } }),
+    onSuccess: () => { refresh(); setValue(''); setReason(''); onErr('') }, onError: (e: Error) => onErr(e.message),
+  })
+  const drop = useMutation({ mutationFn: (id: string) => api(`/api/orgs/${r.org_id}/check-rules/${id}`, { method: 'DELETE' }), onSuccess: refresh, onError: (e: Error) => onErr(e.message) })
+  const mine = (rules.data?.rules ?? []).filter((x) => x.check === check)
+  return (
+    <div className="w-full space-y-2 rounded-md border border-border bg-muted/30 p-2 text-xs font-normal">
+      <div className="font-medium">Treat in bulk</div>
+      {edit && (
+        <div className="flex flex-wrap items-end gap-2">
+          <select className="h-8 rounded-md border border-border bg-card px-2" value={match} onChange={(e) => { setMatch(e.target.value as any); setValue('') }} aria-label="Match on">
+            {(['account', 'vendor', 'hsn'] as const).map((m) => <option key={m} value={m}>{MATCH_LABEL[m]}</option>)}
+          </select>
+          <select className="h-8 max-w-72 rounded-md border border-border bg-card px-2" value={value} onChange={(e) => setValue(e.target.value)} aria-label="Value">
+            <option value="">Pick a {MATCH_LABEL[match].toLowerCase()}…</option>
+            {values.map(([v, n]) => <option key={v} value={v}>{name(v)} ({n})</option>)}
+          </select>
+          <select className="h-8 rounded-md border border-border bg-card px-2" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Treatment">
+            {Object.entries(statuses).filter(([k]) => k !== 'partly').map(([k, lb]) => <option key={k} value={k}>{lb}</option>)}
+          </select>
+          {status === 'reversed_already' && <Input className="h-8 w-28 text-xs" placeholder="YYYY-MM" value={month} onChange={(e) => setMonth(e.target.value)} aria-label="Month reversed" />}
+          <Input className="h-8 min-w-56 flex-1 text-xs" placeholder="Reason, e.g. software subscriptions, not club membership" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Reason" />
+          <label className="flex items-center gap-1"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember for later runs</label>
+          <Button size="sm" disabled={!value || apply.isPending} onClick={() => apply.mutate()}>Apply</Button>
+        </div>
+      )}
+      {mine.length > 0 && (
+        <div className="space-y-0.5">
+          <div className="text-muted-foreground">Company rules (applied to lines with no choice of their own):</div>
+          {mine.map((x) => (
+            <div key={x.id} className="flex flex-wrap items-center gap-2">
+              <span>{MATCH_LABEL[x.match]} “{x.value}” → <b>{statuses[x.status] ?? x.status}</b>{x.reason ? `: ${x.reason}` : ''} <span className="text-muted-foreground">({x.by}, {x.at ? fmtDateTime(x.at) : ''})</span></span>
+              {edit && <button className="cursor-pointer text-muted-foreground hover:text-danger" onClick={() => drop.mutate(x.id)}>Remove</button>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TreatCell({ f, runId, edit, statuses }: { f: FindingT; runId: number; edit: boolean; statuses: Record<string, string> }) {
+  const qc = useQueryClient()
+  const def = Object.keys(statuses)[0]
+  const cur = f.treat?.status ?? def
+  const [st, setSt] = useState(cur)
+  const [reason, setReason] = useState(f.treat?.reason ?? '')
+  const [amount, setAmount] = useState(f.treat?.amount != null ? String(f.treat.amount) : '')
+  const [month, setMonth] = useState(f.treat?.month ?? '')
+  const [err, setErr] = useState('')
+  const save = useMutation({
+    mutationFn: (body: Record<string, any>) => api<FindingT>(`/api/audit-findings/${f.id}/treat`, { method: 'PUT', body }),
+    onSuccess: (n) => { setErr(''); qc.setQueryData<RunDetailT>(['audit-run', String(runId)], (d) => d && { ...d, findings: d.findings.map((x) => (x.id === n.id ? n : x)) }); qc.invalidateQueries({ queryKey: ['gst-reco'] }); qc.invalidateQueries({ queryKey: ['gstr9'] }) },
+    onError: (e: Error) => setErr(e.message),
+  })
+  const needs = st !== def && (st !== (f.treat?.status ?? def) || reason !== (f.treat?.reason ?? '') || amount !== (f.treat?.amount != null ? String(f.treat.amount) : '') || month !== (f.treat?.month ?? ''))
+  return (
+    <div className="min-w-56 space-y-1 text-xs">
+      <select className="h-8 w-full rounded-md border border-border bg-card px-2" disabled={!edit || save.isPending} value={st} aria-label={`Treatment ${f.doc_no ?? ''}`}
+        onChange={(e) => { setSt(e.target.value); if (e.target.value === def) save.mutate({ status: null }) }}>
+        {Object.entries(statuses).map(([k, lb]) => <option key={k} value={k}>{lb}</option>)}
+      </select>
+      {st !== def && (
+        <>
+          {st === 'partly' && <Input className="h-8 text-xs" type="number" step="0.01" placeholder="ITC to disallow / reverse" value={amount} disabled={!edit} onChange={(e) => setAmount(e.target.value)} />}
+          {st === 'reversed_already' && <Input className="h-8 text-xs" placeholder="3B month, YYYY-MM" value={month} disabled={!edit} onChange={(e) => setMonth(e.target.value)} />}
+          <Input className="h-8 text-xs" placeholder="Reason" value={reason} disabled={!edit} onChange={(e) => setReason(e.target.value)} />
+          {edit && needs && <Button size="sm" disabled={save.isPending} onClick={() => save.mutate({ status: st, reason, amount: amount === '' ? null : Number(amount), month: month || null })}>Save</Button>}
+        </>
+      )}
+      {f.treat_rule && !f.treat && <div className="text-muted-foreground">By company rule: {MATCH_LABEL[f.treat_rule.match]} “{f.treat_rule.value}”</div>}
+      {f.treat?.by && <div className="text-muted-foreground">{f.treat.by}{f.treat.bulk ? ` (bulk, ${f.treat.bulk})` : ''}</div>}
+      {f.effective != null && <div className="tabular-nums">Counts: {money(f.effective)}</div>}
+      {err && <div className="text-danger">{err}</div>}
+    </div>
+  )
+}
+
+function FindingRow({ f, cols, zohoUrl, runId, edit, statuses }: { f: FindingT; cols: Col[]; zohoUrl: string | null; runId: number; edit: boolean; statuses?: Record<string, string> }) {
   const qc = useQueryClient()
   const [remark, setRemark] = useState(f.remark ?? '')
   const save = useMutation({
@@ -493,6 +600,7 @@ function FindingRow({ f, cols, zohoUrl, runId, edit }: { f: FindingT; cols: Col[
           {c.key === 'doc_no' && i !== 0 && link && <a href={link} target="_blank" rel="noreferrer" className="ml-1 inline-block align-middle text-muted-foreground hover:text-foreground" aria-label="Open in Zoho"><ExternalLink className="h-3 w-3" /></a>}
         </td>
       ))}
+      {statuses && <td className="px-3 py-2"><TreatCell key={`${f.id}:${f.treat?.status ?? ''}:${f.treat?.at ?? ''}`} f={f} runId={runId} edit={edit} statuses={statuses} /></td>}
       <td className="px-3 py-2"><input type="checkbox" checked={f.reviewed} disabled={!edit || save.isPending} onChange={(e) => save.mutate({ reviewed: e.target.checked })} aria-label={`Reviewed ${f.doc_no ?? ''}`} />
         {f.reviewed_by && <div className="mt-0.5 whitespace-nowrap text-[10px]">{f.reviewed_by}</div>}</td>
       <td className="min-w-48 px-3 py-2">

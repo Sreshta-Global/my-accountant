@@ -145,6 +145,30 @@ def _r1_json(data: dict) -> dict:
         add(t, "nil", f(r.get("nil_amt")))
         add(t, "exempt", f(r.get("expt_amt")))
         add(t, "nongst", f(r.get("ngsup_amt")))
+    # amendments (tables 9A and 9C): the revised document in full, with the original's number; app.audit.amend works out the change
+    for party in data.get("b2ba") or []:
+        ctin = clean_gstin(party.get("ctin"))
+        for inv in party.get("inv") or []:
+            v = _sum_items(inv.get("itms"))
+            sez = str(inv.get("inv_typ") or "R").upper() in ("SEWP", "SEWOP")
+            sec = "sez" if sez else ("b2b_rcm" if str(inv.get("rchrg") or "N").upper() == "Y" else "b2b")
+            docs.append(_doc(sec + " amend", ctin, None, inv.get("inum"), parse_date(inv.get("idt")), *v, orig_no=str(inv.get("oinum") or ""),
+                             orig_date=_iso(parse_date(inv.get("oidt"))), orig_section=sec))
+    for key, sec in (("b2cla", "b2cl"), ("expa", "exp")):
+        for grp in data.get(key) or []:
+            for inv in grp.get("inv") or []:
+                v = _sum_items(inv.get("itms"))
+                docs.append(_doc(sec + " amend", None, None, inv.get("inum"), parse_date(inv.get("idt")), *v,
+                                 orig_no=str(inv.get("oinum") or ""), orig_date=_iso(parse_date(inv.get("oidt"))), orig_section=sec))
+    for key in ("cdnra", "cdnura"):
+        for party in data.get(key) or []:
+            for nt in party.get("nt") or ([party] if key == "cdnura" else []):
+                v = _sum_items(nt.get("itms"))
+                debit = str(nt.get("ntty") or "C").upper().startswith("D")
+                odebit = str(nt.get("ont_ty") or nt.get("ntty") or "C").upper().startswith("D")
+                docs.append(_doc(("debit note" if debit else "credit note") + " amend", clean_gstin(party.get("ctin")), None, nt.get("nt_num"),
+                                 parse_date(nt.get("nt_dt")), *v, orig_no=str(nt.get("ont_num") or ""),
+                                 orig_date=_iso(parse_date(nt.get("ont_dt"))), orig_section="debit note" if odebit else "credit note"))
     for key in ("b2ba", "b2cla", "b2csa", "cdnra", "cdnura", "expa"):
         if data.get(key):
             t.setdefault("amendments_listed", zero())
@@ -173,6 +197,22 @@ def _3b_json(data: dict) -> dict:
         row = {"RUL": "4D1", "OTH": "4D2"}.get(str(r.get("ty")).upper())
         if row:
             add(t, row, 0, *_itm(r)[1:])
+    pm = data.get("tx_pmt") or {}
+    cash = pm.get("pdcash") or []
+    for r in cash if isinstance(cash, list) else [cash]:
+        for h, k, ki, kf in (("igst", "ipd", "i_intrpd", "i_lfeepd"), ("cgst", "cpd", "c_intrpd", "c_lfeepd"), ("sgst", "spd", "s_intrpd", "s_lfeepd"),
+                             ("cess", "cspd", "cs_intrpd", "cs_lfeepd")):
+            for key, fld in (("6.1_cash", k), ("6.1_interest", ki), ("6.1_fee", kf)):
+                if r.get(fld):
+                    row = t.setdefault(key, zero())
+                    row[h] = round(row[h] + f(r.get(fld)), 2)
+    used = pm.get("pditc") or []
+    for r in used if isinstance(used, list) else [used]:
+        for h, flds in (("igst", ("i_pdi", "i_pdc", "i_pds")), ("cgst", ("c_pdi", "c_pdc")), ("sgst", ("s_pdi", "s_pds")), ("cess", ("cs_pdcs",))):
+            v = sum(f(r.get(x)) for x in flds)
+            if v:
+                row = t.setdefault("6.1_itc", zero())
+                row[h] = round(row[h] + v, 2)
     return _out("GSTR3B", gstin, period, "json", t)
 
 
@@ -431,6 +471,33 @@ def _merge_docs(docs: list[dict]) -> list[dict]:
     return list(out.values())
 
 
+def _impg(ws, t: dict) -> None:
+    """GSTR-2B IMPG / IMPGSEZ sheet: IGST and cess paid on imports, bill of entry by bill of entry."""
+    rows = [list(r) for r in ws.iter_rows(values_only=True)]
+    i = next((k for k, r in enumerate(rows[:15])
+              if any("bill of entry" in _hnorm(c) for c in r) and sum(1 for c in r if c not in (None, "")) >= 3), None)
+    if i is None:
+        return
+    nxt = rows[i + 1] if i + 1 < len(rows) else []
+    width = max(len(rows[i]), len(nxt))
+    names = [(_hnorm(nxt[j]) if j < len(nxt) else "") or (_hnorm(rows[i][j]) if j < len(rows[i]) else "") for j in range(width)]
+
+    def col(*starts):
+        return next((j for j, n in enumerate(names) if any(n.startswith(s) for s in starts)), None)
+
+    c_no, c_tx, c_ig, c_cs = col("bill of entry number", "number"), col("taxable value"), col("integrated tax"), col("cess")
+    if c_ig is None:
+        return
+    start = i + 2 if nxt and not any(isinstance(x, (int, float)) for x in nxt) else i + 1
+    for r in rows[start:]:
+        no = r[c_no] if c_no is not None and c_no < len(r) else "x"
+        if no in (None, "") or str(no).strip().lower().startswith("total"):
+            continue
+        g = lambda j: f(r[j]) if j is not None and j < len(r) else 0.0  # noqa: E731
+        if g(c_ig) or g(c_tx):
+            add(t, "impg", g(c_tx), g(c_ig), 0, 0, g(c_cs))
+
+
 def _2ab_excel(wb, name: str) -> dict:
     sheets = {ws.title.strip().lower(): ws for ws in wb.worksheets}
     first = [list(r) for r in wb.worksheets[0].iter_rows(max_row=15, values_only=True)]
@@ -453,6 +520,9 @@ def _2ab_excel(wb, name: str) -> dict:
             sec = "b2ba"
         elif base in ("b2b-cdnra", "cdnra", "cdna"):
             sec = "cdna"
+        elif base in ("impg", "impgsez"):
+            _impg(sheets[key], t)
+            continue
         else:
             continue
         amend = sec in ("b2ba", "cdna")
@@ -554,6 +624,15 @@ THREEB_4 = [("1", r"^\(?1\)?\s*import of goods"), ("2", r"^\(?2\)?\s*import of s
             ("4", r"^\(?4\)?\s*inward supplies from isd"), ("5", r"^\(?5\)?\s*all other itc")]
 
 
+def _pay(t: dict, head: str, a: list[float]) -> None:
+    """A row of Table 6.1 (payment of tax): the last seven columns are paid through ITC (integrated, central, state/UT, cess),
+    tax paid in cash, interest and late fee paid in cash. Kept by the head the row is for."""
+    itc, cash, intr, fee = sum(a[:4]), a[4], a[5], a[6]
+    for key, v in (("6.1_itc", itc), ("6.1_cash", cash), ("6.1_interest", intr), ("6.1_fee", fee)):
+        row = t.setdefault(key, zero())
+        row[head] = round(row[head] + v, 2)
+
+
 def _3b_pdf(text: str) -> dict:
     lines = [re.sub(r"^\(\s*([A-Za-z0-9])\s*\)", r"(\1)", re.sub(r"\s+", " ", ln).strip()) for ln in text.splitlines() if ln.strip()]
     low = [ln.lower() for ln in lines]
@@ -571,8 +650,18 @@ def _3b_pdf(text: str) -> dict:
             block = None
         elif re.match(r"^\(?d\)?\.?\s*(other details|ineligible itc)", ln):
             block = "4D"
-        elif ln.startswith("5 ") or ln.startswith("5.") or "values of exempt, nil" in ln:
+        elif re.match(r"^6\.1\b", ln) or ln.startswith("payment of tax"):
+            block = "6.1"
+        elif ln.startswith("5 ") or ln.startswith("5.") or "values of exempt, nil" in ln or re.match(r"^(7|breakup of tax|verification)\b", ln):
             block = None
+        if block == "6.1":
+            m6 = re.match(r"^(integrated tax|central tax|state/ut tax|state tax|cess)\b", ln)
+            if m6:
+                a = _amounts_3b(lines[i])  # on the row itself: the column headings carry the same words
+                if len(a) >= 7 and AMT.search(lines[i]):
+                    _pay(t, {"integrated tax": "igst", "central tax": "cgst", "state/ut tax": "sgst", "state tax": "sgst",
+                             "cess": "cess"}[m6.group(1)], a[-7:])
+            continue
         for key, rx in THREEB_31:
             if re.match(rx, ln):
                 a = _find(lines, i, 5)

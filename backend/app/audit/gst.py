@@ -452,14 +452,15 @@ def run_gst(db: Session, run: AuditRun, progress) -> dict:
     carry = {}
     if prev:
         for f in db.scalars(select(AuditFinding).where(AuditFinding.run_id == prev.id)):
-            if f.reviewed or f.remark:
+            if f.reviewed or f.remark or (f.data or {}).get("treat"):
                 carry[(f.check, f.key)] = f
     for f in found:
         old = carry.get((f["check"], f["key"]))
         db.add(AuditFinding(firm_id=run.firm_id, client_id=run.client_id, run_id=run.id, check=f["check"], key=f["key"][:160],
                             level=f["level"], doc_kind=f["doc_kind"], zoho_id=f["zoho_id"], doc_no=(f["doc_no"] or "")[:80] or None,
                             doc_date=date.fromisoformat(f["doc_date"]) if f["doc_date"] else None, party=f["party"] or None,
-                            amount=f["amount"], tax=f["tax"], data=f["data"],
+                            amount=f["amount"], tax=f["tax"],
+                            data={**f["data"], **({"treat": old.data["treat"]} if old and (old.data or {}).get("treat") else {})},
                             reviewed=bool(old and old.reviewed), remark=old.remark if old else None,
                             reviewed_by=old.reviewed_by if old else None, reviewed_at=old.reviewed_at if old else None))
     checks = {c: {"count": 0, "amount": 0.0, "tax": 0.0} for c in CHECK_CODES}

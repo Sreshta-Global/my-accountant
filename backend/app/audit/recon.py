@@ -225,6 +225,8 @@ def itc_books(purchases: list[dict], vendors: dict, own: str | None) -> dict:
             acc(out[m][row], _row(ln["taxable"], heads), sign)
             if ln["rcm"]:  # 3.1(d): inward supplies on reverse charge, tax payable
                 acc(out[m]["rcm_inward"], _row(ln["taxable"], heads), sign)
+                if not overseas and not d.get("gstin"):  # GSTR-9 6C: reverse charge on supplies from unregistered persons
+                    acc(out[m]["rcm_unreg"], _row(ln["taxable"], heads), sign)
     return out
 
 
@@ -538,7 +540,11 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
     stats = {"read": rd.read, "cached": rd.cached, "pending": rd.pending, "stopped": rd.stopped, "zoho_calls": rd.z.calls,
              "docs": {k: len(v) for k, v in books.items()}, "files": len(files), "source": "upload" if upload else "zoho",
              "itc_review": review, "gstin": sel}
+    rcm_unreg = zero()
+    for p in months:
+        acc(rcm_unreg, itc[p].get("rcm_unreg") or zero())
     return {"months": [{"period": p, "label": label(p)} for p in months], "tables": tables, "details": details, "annual": annual,
+            "gstr9_books": {"6C": rcm_unreg},
             "coverage": coverage, "warnings": warnings, "stats": stats,
             "itc_ledgers": {"seen": seen, "used": ledger["ledgers"] if ledger else [], "mapped": lmap is not None}}
 
@@ -623,6 +629,9 @@ def invoice_diffs(files, months, invoices, notes, customers) -> dict:
             continue
         for d in (f.data or {}).get("docs") or []:
             note = "note" in d["section"]
+            if d["section"].endswith(" amend"):  # an amended document takes the original's place
+                r1.pop(("N" if "note" in (d.get("orig_section") or "") else "I", norm_no(d.get("orig_no"))), None)
+                d = {**d, "section": d["section"][:-6]}
             r1[("N" if note else "I", norm_no(d["no"]))] = {**d, "period": p}
     covered = {p for p in months if ("GSTR1", p) in files and files[("GSTR1", p)].source != "pdf"}
     bk = {}
@@ -807,7 +816,7 @@ def _bill_heads(d: dict, amount: float, own: str | None) -> dict:
     return out
 
 
-def rule37_year(bills: list[dict], start: date, as_of: date, own: str | None) -> dict:
+def rule37_year(bills: list[dict], start: date, as_of: date, own: str | None, items: list | None = None) -> dict:
     """Line 9: the year's Rule 37 reversals, by head. They are the bills whose 180 days ran out in the year, so bills of the
     6 months before it count too; a bill whose 180 days ran out in an earlier year belongs to that year's statement even if
     it is still unpaid (the Checks sheet still lists it, under that year)."""
@@ -817,7 +826,11 @@ def rule37_year(bills: list[dict], start: date, as_of: date, own: str | None) ->
         d = by_key.get(fnd["key"])
         if not d or fnd["data"]["day180"] < start.isoformat():
             continue
-        acc(r37, _bill_heads(d, fnd["tax"], own))
+        hd = _bill_heads(d, fnd["tax"], own)
+        acc(r37, hd)
+        if items is not None:
+            items.append({"key": fnd["key"], "tax": r2(fnd["tax"]), "gstin": d.get("gstin") or "", "party": d.get("party") or "",
+                          "account": "", "hsn": "", **{h: r2(hd.get(h) or 0) for h in H3}})
     return r37
 
 
@@ -868,6 +881,7 @@ def annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, star
     purchases = books["bill"] + books["expense"]
     by_key = {f"{d['kind']}:{d['id']}": d for d in purchases}
     bl = zero()
+    items: dict[str, list] = {"8": [], "9": []}
     for fnd in gst.blocked(purchases, vendors, rules_for(db, rec.firm_id), start, end):
         if fnd["level"] != "blocked":
             continue
@@ -875,10 +889,13 @@ def annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, star
         d = by_key.get(kind_id)
         if d and idx.isdigit():
             ln = d["lines"][int(idx)]
-            acc(bl, _split(d, ln, fnd["tax"], own))
+            hd = _split(d, ln, fnd["tax"], own)
+            acc(bl, hd)
+            items["8"].append({"key": fnd["key"], "tax": r2(fnd["tax"]), "gstin": d.get("gstin") or "", "party": d.get("party") or "",
+                               "account": ln.get("account") or "", "hsn": ln.get("hsn") or "", **{h: r2(hd.get(h) or 0) for h in H3}})
     comp["8"], src["8"] = _h(bl), "Books: lines under a blocked rule (Audit › credit rules) with ITC taken"
     as_of = min(end, date.today())
-    r37 = rule37_year(books["bill"] + books.get("bill_r37", []), start, as_of, own)
+    r37 = rule37_year(books["bill"] + books.get("bill_r37", []), start, as_of, own, items["9"])
     comp["9"], src["9"] = _h(r37), (f"Books: bills not paid in full within 180 days, where the 180 days ran out between {start:%d-%b-%Y} and "
                                 f"{as_of:%d-%b-%Y} (bills of the 6 months before the year included)")
     _, turnover = gst.nil_exempt(books["invoice"], customers, start, end)
@@ -888,7 +905,7 @@ def annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, star
     comp["10"] = {k: r2(max(0, pre[k]) * share) for k in H3}
     src["10"] = (f"Estimate: exempt, nil-rated and non-GST sales are {share * 100:.2f}% of sales, applied to the ITC after lines 6 to 9. "
                  "Change it to the Rule 42/43 working")
-    return {"fy": rec.fy, "source": use, "computed": comp, "sources": src, "share": round(share * 100, 2)}
+    return {"fy": rec.fy, "source": use, "computed": comp, "sources": src, "share": round(share * 100, 2), "items": items}
 
 
 def annual_rows(annual: dict, overrides: dict | None) -> list[dict]:

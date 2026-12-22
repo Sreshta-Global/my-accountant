@@ -27,25 +27,25 @@ def label(p: str) -> str:
     return _l(p)
 
 
-def pool(db: Session, org_id: int, gstin: str | None, upto: str) -> dict:
-    """Every month's 2A/2B of the company up to the given month, for the registration a run is for."""
+def pool(db: Session, org_id: int, gstin: str | None, upto: str, kinds=KINDS) -> dict:
+    """Every month's 2A/2B (or GSTR-1) of the company up to the given month, for the registration a run is for."""
     from app.audit.recon import files_by_month
 
-    q = select(ReturnFile.period).where(ReturnFile.org_id == org_id, ReturnFile.kind.in_(KINDS)).distinct()
+    q = select(ReturnFile.period).where(ReturnFile.org_id == org_id, ReturnFile.kind.in_(kinds)).distinct()
     periods = sorted(p for p in db.scalars(q) if p and p <= upto)
     if not periods:
         return {}
-    return {k: f for k, f in files_by_month(db, org_id, periods, gstin).items() if k[0] in KINDS}
+    return {k: f for k, f in files_by_month(db, org_id, periods, gstin).items() if k[0] in kinds}
 
 
-def _index(files: dict) -> dict:
+def _index(files: dict, sign=SIGN, need_gstin=True) -> dict:
     idx: dict = defaultdict(list)
     for (kind, p), f in files.items():
         for d in (f.data or {}).get("docs") or []:
             sec = d.get("section") or ""
             base = sec[:-6] if sec.endswith(" amend") else sec
-            if base in SIGN and d.get("gstin"):
-                idx[(kind, base, d["gstin"], norm_no(d.get("no")))].append((p, d))
+            if base in sign and (d.get("gstin") or not need_gstin):
+                idx[(kind, base, d.get("gstin") or "", norm_no(d.get("no")))].append((p, d))
     for v in idx.values():
         v.sort(key=lambda x: x[0])
     return idx
@@ -148,3 +148,37 @@ def detail(amend: dict) -> dict | None:
                 ("orig_itc", "Original ITC", "money"), ("rev_itc", "Revised ITC", "money"), ("change", "Change", "money"),
                 ("note", "Note", "text")]],
             "rows": rows}
+
+
+# ---- GSTR-1: amendments of outward supplies (tables 9A and 9C), for GSTR-9 tables 4K/4L, 5J/5K, 10 and 11 -----------------
+R1_SIGN = {"b2b": 1, "b2b_rcm": 1, "sez": 1, "b2cl": 1, "exp": 1, "debit note": 1, "credit note": -1}
+
+
+def r1_changes(db: Session, org_id: int, gstin: str | None, files: dict, upto: str) -> list[dict]:
+    """Each amendment in the given GSTR-1 files: revised less original (signed: a larger credit note is a reduction), the original found
+    by recipient GSTIN and original number in any GSTR-1 of the company."""
+    mine = {k: f for k, f in files.items() if k[0] == "GSTR1"}
+    if not any(str(d.get("section") or "").endswith(" amend") for f in mine.values() for d in (f.data or {}).get("docs") or []):
+        return []
+    allf = pool(db, org_id, gstin, upto, ("GSTR1",))
+    for k, f in mine.items():
+        allf.setdefault(k, f)
+    idx = _index(allf, R1_SIGN, need_gstin=False)
+    out = []
+    for (_, p), f in sorted(mine.items(), key=lambda x: x[0][1]):
+        for d in (f.data or {}).get("docs") or []:
+            sec = str(d.get("section") or "")
+            if not sec.endswith(" amend"):
+                continue
+            new, o_sec = sec[:-6], d.get("orig_section") or sec[:-6]
+            if new not in R1_SIGN or o_sec not in R1_SIGN:
+                continue
+            hits = [(op, od) for op, od in idx.get(("GSTR1", o_sec, d.get("gstin") or "", norm_no(d.get("orig_no"))), []) if op < p]
+            orig = hits[-1][1] if hits else None
+            ch = {h: round(R1_SIGN[new] * float(d.get(h) or 0) - (R1_SIGN[o_sec] * float(orig.get(h) or 0) if orig else 0), 2)
+                  for h in HEADS}
+            taxed = any(float(x.get(h) or 0) for x in (d, orig or {}) for h in TAX)
+            out.append({"period": p, "section": new, "no": d.get("no"), "orig_no": d.get("orig_no"),
+                        "orig_date": (orig or {}).get("date") or d.get("orig_date"), "found": orig is not None,
+                        "taxed": taxed and new != "b2b_rcm", **ch})
+    return out

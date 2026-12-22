@@ -47,11 +47,40 @@ def _run_out(ctx: Ctx, r: AuditRun) -> dict:
             "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None}
 
 
-def _finding_out(f: AuditFinding, users: dict[int, str]) -> dict:
-    return {"id": f.id, "check": f.check, "level": f.level, "doc_kind": f.doc_kind, "zoho_id": f.zoho_id, "doc_no": f.doc_no,
+def _finding_out(f: AuditFinding, users: dict[int, str], rules: list | None = None) -> dict:
+    from app.audit import treat
+
+    extra = {}
+    if f.check in treat.CHECKS:
+        t, rule = treat.treat_of(f.data or {}, f.check, rules or [])
+        fy = _finding_fy(f)
+        extra = {"treat": t, "treat_rule": rule, "effective": treat.effective(f.check, float(f.tax or 0), t, fy) if fy else None}
+    return {**extra, "id": f.id, "check": f.check, "level": f.level, "doc_kind": f.doc_kind, "zoho_id": f.zoho_id, "doc_no": f.doc_no,
             "doc_date": _d(f.doc_date), "party": f.party, "amount": str(f.amount or 0), "tax": str(f.tax or 0), "data": f.data,
             "reviewed": f.reviewed, "remark": f.remark, "reviewed_by": users.get(f.reviewed_by) if f.reviewed_by else None,
             "reviewed_at": f.reviewed_at.isoformat() if f.reviewed_at else None}
+
+
+def _finding_fy(f: AuditFinding) -> str:
+    from app.audit.gst import fy_of
+
+    if f.check == "rule37":
+        return (f.data or {}).get("falls_in") or (fy_of((f.data or {}).get("day180")) if (f.data or {}).get("day180") else "")
+    return fy_of(f.doc_date.isoformat()) if f.doc_date else ""
+
+
+def _treat_locked(ctx: Ctx, run: AuditRun, fys: set[str]) -> None:
+    from app.audit import annual_lock, regs
+    from app.audit.gst import run_reg
+
+    org = ctx.db.get(Org, run.org_id)
+    g = run_reg(ctx.db, run)
+    if g == regs.ALL or not org:
+        return
+    reg = regs.key(ctx.db, org, g)
+    for fy in sorted(x for x in fys if x):
+        if annual_lock.locked(ctx.db, org.id, fy, reg):
+            raise HTTPException(409, f"The annual working for FY {fy} is locked: a firm admin must unlock it first")
 
 
 def _users(ctx: Ctx, findings) -> dict[int, str]:
@@ -134,15 +163,114 @@ def get_run(rid: int, ctx: Ctx = Depends(current_ctx)):
     fs = list(ctx.db.scalars(select(AuditFinding).where(AuditFinding.run_id == r.id).order_by(AuditFinding.id)))
     users = _users(ctx, fs)
     client = ctx.db.get(Client, r.client_id)
+    from app.audit import treat
+
+    rules = treat.rules(ctx.db.get(Org, r.org_id))
     return {**_run_out(ctx, r), "client_name": client.name if client else None,
             "checks": [{"code": c, "title": t, "about": a, "columns": [{"key": k, "label": lb, "type": ty} for k, lb, ty in cols],
                         "count": sum(1 for f in fs if f.check == c)} for c, t, a, cols in CHECKS],
-            "findings": [_finding_out(f, users) for f in fs]}
+            "findings": [_finding_out(f, users, rules) for f in fs], "treat_statuses": treat.STATUSES}
 
 
 class FindingIn(BaseModel):
     reviewed: bool | None = None
     remark: str | None = None
+
+
+class TreatIn(BaseModel):
+    status: str | None = None  # None: back to the default (disallow / reverse)
+    amount: float | None = None
+    reason: str = ""
+    month: str | None = None
+
+
+@router.put("/audit-findings/{fid}/treat")
+def treat_finding(fid: int, body: TreatIn, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import treat
+
+    f = ctx.db.get(AuditFinding, fid)
+    if not f or f.check not in treat.CHECKS:
+        raise HTTPException(404, "Exception not found")
+    r = _run(ctx, f.run_id, "prepare")
+    _treat_locked(ctx, r, {_finding_fy(f)})
+    data = dict(f.data or {})
+    before = data.get("treat")
+    if body.status is None:
+        data.pop("treat", None)
+    else:
+        try:
+            data["treat"] = {**treat.check_treat(f.check, body.status, body.amount, body.reason, body.month, float(f.tax or 0)),
+                             **treat.stamp(ctx.user.name)}
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+    f.data = data
+    audit(ctx.db, ctx.user, "audit.finding_treat", "audit_run", r.id, client_id=r.client_id, org_id=r.org_id,
+          before={"finding": f.id, "treat": before}, after={"finding": f.id, "treat": data.get("treat")})
+    ctx.db.flush()
+    return _finding_out(f, _users(ctx, [f]), treat.rules(ctx.db.get(Org, r.org_id)))
+
+
+class TreatBulkIn(TreatIn):
+    check: str
+    match: str  # account | vendor | hsn
+    value: str
+    remember: bool = False  # keep as a company rule for later runs
+
+
+@router.post("/audit-runs/{rid}/treat")
+def treat_bulk(rid: int, body: TreatBulkIn, ctx: Ctx = Depends(current_ctx)):
+    """Treat every line of a check with the same ledger, vendor or HSN/SAC; optionally remember it for the company's later runs."""
+    from app.audit import treat
+
+    r = _run(ctx, rid, "prepare")
+    if body.check not in treat.CHECKS or body.match not in treat.MATCH or not body.value.strip():
+        raise HTTPException(400, "Pick a check, what to match (ledger, vendor or HSN/SAC) and its value")
+    fs = [f for f in ctx.db.scalars(select(AuditFinding).where(AuditFinding.run_id == r.id, AuditFinding.check == body.check))
+          if treat.matches(f.data or {}, body.match, body.value.strip())]
+    _treat_locked(ctx, r, {_finding_fy(f) for f in fs})
+    if body.status == "partly":
+        raise HTTPException(400, "A part amount is set line by line")
+    try:
+        t = None if body.status is None else treat.check_treat(body.check, body.status, None, body.reason, body.month)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    org = ctx.db.get(Org, r.org_id)
+    for f in fs:
+        data = dict(f.data or {})
+        if t is None:
+            data.pop("treat", None)
+        else:
+            data["treat"] = {**t, **treat.stamp(ctx.user.name), "bulk": f"{body.match}: {body.value.strip()}"}
+        f.data = data
+    rule = None
+    if body.remember and t is not None:
+        rule = treat.add_rule(ctx.db, org, {"check": body.check, "match": body.match, "value": body.value.strip(), **t,
+                                            **treat.stamp(ctx.user.name)})
+    audit(ctx.db, ctx.user, "audit.finding_treat_bulk", "audit_run", r.id, client_id=r.client_id, org_id=r.org_id,
+          after={"check": body.check, "match": body.match, "value": body.value, "treat": t, "lines": len(fs), "rule": rule})
+    ctx.db.flush()
+    return {"lines": len(fs), "rule": rule}
+
+
+@router.get("/orgs/{org_id}/check-rules")
+def get_check_rules(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import treat
+
+    org = _org(ctx, org_id, "view")
+    return {"rules": treat.rules(org), "statuses": treat.STATUSES}
+
+
+@router.delete("/orgs/{org_id}/check-rules/{rule_id}")
+def drop_check_rule(org_id: int, rule_id: str, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import treat
+
+    org = _org(ctx, org_id, "prepare")
+    gone = treat.drop_rule(ctx.db, org, rule_id)
+    if gone is None:
+        raise HTTPException(404, "Rule not found")
+    audit(ctx.db, ctx.user, "audit.check_rule_drop", "org", org.id, client_id=org.client_id, org_id=org.id, before=gone)
+    ctx.db.flush()
+    return {"rules": treat.rules(org), "statuses": treat.STATUSES}
 
 
 @router.put("/audit-findings/{fid}")
@@ -157,7 +285,9 @@ def review_finding(fid: int, body: FindingIn, ctx: Ctx = Depends(current_ctx)):
         f.remark = body.remark.strip()[:2000] or None
     f.reviewed_by, f.reviewed_at = ctx.user.id, datetime.now(timezone.utc)
     ctx.db.flush()
-    return _finding_out(f, {ctx.user.id: ctx.user.name})
+    from app.audit import treat
+
+    return _finding_out(f, {ctx.user.id: ctx.user.name}, treat.rules(ctx.db.get(Org, r.org_id)))
 
 
 @router.get("/audit-runs/{rid}/excel")
@@ -758,10 +888,28 @@ def _reco_out(ctx: Ctx, r, full: bool = False) -> dict:
     if full and r.result:
         from app.audit import itc_review
 
-        patch = None if gst == regs.ALL else itc_review.annual_patch(ctx.db, r.org_id, r.fy, regs.key(ctx.db, org, gst))
-        annual = itc_review.with_patch(r.result.get("annual") or {}, patch)
+        annual = itc_review.annual_view(ctx.db, org, r.fy, gst, r.result.get("annual") or {}) if org else r.result.get("annual") or {}
         out["result"] = {**r.result, "annual_rows": annual_rows(annual, r.overrides)}
+        if gst != regs.ALL and org:
+            from app.audit import annual_lock
+
+            lk = annual_lock.locked(ctx.db, r.org_id, r.fy, regs.key(ctx.db, org, gst))
+            if lk is not None:
+                snap = (lk.totals or {}).get("annual") or {}
+                out["result"]["annual_rows"] = snap.get("rows") or out["result"]["annual_rows"]
+                out["annual_locked"] = annual_lock.info(ctx.db, lk)
     return out
+
+
+def _not_locked(ctx: Ctx, r) -> None:
+    """Refuse a change to a run's annual ITC statement once its year is locked."""
+    from app.audit import annual_lock, regs
+    from app.audit.recon import reg_of
+
+    org = ctx.db.get(Org, r.org_id)
+    gst = reg_of(r) or (regs.main_gstin(ctx.db, org) if org else "")
+    if gst != regs.ALL and org and annual_lock.locked(ctx.db, r.org_id, r.fy, regs.key(ctx.db, org, gst)):
+        raise HTTPException(409, f"The annual working for FY {r.fy} is locked: a firm admin must unlock it first")
 
 
 @router.get("/clients/{client_id}/gst-recos")
@@ -833,6 +981,7 @@ def put_annual(rid: int, body: OverridesIn, ctx: Ctx = Depends(current_ctx)):
     from app.audit.recon import LINES
 
     r = _reco(ctx, rid, "prepare")
+    _not_locked(ctx, r)
     editable = {no for no, _, op in LINES if op != "="}
     ov = dict(r.overrides or {})
     for no, v in body.lines.items():
@@ -862,7 +1011,11 @@ def reco_excel(rid: int, ctx: Ctx = Depends(current_ctx)):
     client, org = ctx.db.get(Client, r.client_id), ctx.db.get(Org, r.org_id)
     from app.audit import itc_review
 
-    annual = itc_review.with_patch((r.result or {}).get("annual") or {}, itc_review.annual_patch(ctx.db, r.org_id, r.fy))
+    from app.audit import regs
+    from app.audit.recon import reg_of
+
+    gst = reg_of(r) or (regs.main_gstin(ctx.db, org) if org else "")
+    annual = itc_review.annual_view(ctx.db, org, r.fy, gst, (r.result or {}).get("annual") or {}) if org else (r.result or {}).get("annual")
     data = recon_excel.workbook(r, client.name if client else "", org.name if org else "", client.gstin if client else "", annual=annual)
     safe = re.sub(r"[^A-Za-z0-9]+", "_", f"GST_returns_vs_books_{client.name if client else ''}_FY{r.fy}").strip("_")
     audit(ctx.db, ctx.user, "audit.returns_excel", "return_reco", r.id, client_id=r.client_id, org_id=r.org_id)
@@ -998,6 +1151,8 @@ def unlock_review(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(curr
     a = ir.approval(ctx.db, org.id, fy, reg=reg)
     if not a:
         raise HTTPException(404, f"FY {fy} is not approved")
+    if ir.approval(ctx.db, org.id, fy, "annual", reg):
+        raise HTTPException(409, f"The annual working for FY {fy} is locked: unlock it first")
     audit(ctx.db, ctx.user, "audit.itc_review_unlock", "org", org.id, client_id=org.client_id, org_id=org.id,
           before={"fy": fy, "gstin": g, "totals": a.totals})
     ctx.db.delete(a)
@@ -1057,6 +1212,8 @@ def unlock_gstr1(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(curre
     a = ir.approval(ctx.db, org.id, fy, "gstr1", reg)
     if not a:
         raise HTTPException(404, f"GSTR-1 for FY {fy} is not approved")
+    if ir.approval(ctx.db, org.id, fy, "annual", reg):
+        raise HTTPException(409, f"The annual working for FY {fy} is locked: unlock it first")
     audit(ctx.db, ctx.user, "audit.gstr1_unlock", "org", org.id, client_id=org.client_id, org_id=org.id,
           before={"fy": fy, "gstin": g, "totals": a.totals})
     ctx.db.delete(a)
@@ -1086,8 +1243,22 @@ def _gstr9_out(ctx: Ctx, org: Org, fy: str, gstin: str = "") -> dict:
         if a:
             u = ctx.db.get(User, a.approved_by)
             appr[area] = {"by": u.name if u else "", "at": a.approved_at.isoformat()}
+    from app.audit import annual_lock
+    from app.audit.recon import recos_for
+
     missing = gstr9.gate(ctx.db, org.id, fy, reg)
     out = {"org_id": org.id, "fy": fy, "gstin": g, "approvals": appr, "missing": missing, "can_unlock": ctx.is_firm_admin}
+    lk = annual_lock.locked(ctx.db, org.id, fy, reg)
+    if lk is not None:
+        snap = lk.totals or {}
+        out["locked"] = annual_lock.info(ctx.db, lk)
+        out.update(snap.get("forms") or {})
+        out["approvals"] = snap.get("approvals") or appr
+        out["missing"] = []
+        last = next(iter(recos_for(ctx.db, org.id, fy, g, ("ready", "partial"))), None)
+        if last and last.id != out["locked"]["reco_id"]:
+            out["newer_run"] = last.id
+        return out
     if not missing:
         a = _annual_rec(ctx, org, fy, reg=reg)
         out.update(gstr9.prepare(ctx.db, org.id, fy, a.overrides if a else None, g))
@@ -1123,6 +1294,10 @@ def put_gstr9(org_id: int, body: Gstr9In, ctx: Ctx = Depends(current_ctx)):
     g, reg = _reg(ctx, org, body.gstin)
     if gstr9.gate(ctx.db, org.id, fy, reg):
         raise HTTPException(409, "Approve GSTR-1 vs books and the ITC review first")
+    from app.audit import annual_lock
+
+    if annual_lock.locked(ctx.db, org.id, fy, reg):
+        raise HTTPException(409, f"The annual working for FY {fy} is locked: a firm admin must unlock it first")
     spec = {"gstr9": gstr9.GSTR9, "gstr9c": gstr9.GSTR9C}.get(body.form)
     if spec is None:
         raise HTTPException(400, "Unknown form")
@@ -1161,5 +1336,69 @@ def gstr9_excel(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(curren
     data = gx.workbook(out, client.name if client else "", out["gstin"])
     safe = re.sub(r"[^A-Za-z0-9]+", "_", f"GSTR-9_9C_{client.name if client else ''}_{out['gstin']}_FY{fy}").strip("_")
     audit(ctx.db, ctx.user, "audit.gstr9_excel", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy})
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})
+
+
+# ---- the whole annual working: lock and one Excel ------------------------------------------------------------------
+@router.post("/orgs/{org_id}/annual-working/lock")
+def lock_annual(org_id: int, body: FyIn, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import annual_lock
+
+    org, fy = _org(ctx, org_id, "approve"), _fy_ok(body.fy)
+    g, reg = _reg(ctx, org, body.gstin)
+    if annual_lock.locked(ctx.db, org.id, fy, reg):
+        raise HTTPException(409, f"The annual working for FY {fy} is already locked")
+    try:
+        a = annual_lock.lock(ctx.db, org, fy, g, ctx.user.id)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    audit(ctx.db, ctx.user, "audit.annual_lock", "org", org.id, client_id=org.client_id, org_id=org.id,
+          after={"fy": fy, "gstin": g, "reco_id": (a.totals.get("reco") or {}).get("id")})
+    ctx.db.flush()
+    return _gstr9_out(ctx, org, fy, g)
+
+
+class UnlockIn(BaseModel):
+    fy: str
+    gstin: str = ""
+    reason: str
+
+
+@router.post("/orgs/{org_id}/annual-working/unlock")
+def unlock_annual(org_id: int, body: UnlockIn, ctx: Ctx = Depends(current_ctx)):
+    from app.audit import annual_lock
+
+    org, fy = _org(ctx, org_id, "view"), _fy_ok(body.fy)
+    g, reg = _reg(ctx, org, body.gstin)
+    if not ctx.is_firm_admin:
+        raise HTTPException(403, "Only a firm admin can unlock a locked year")
+    if not body.reason.strip():
+        raise HTTPException(400, "Say why the working is unlocked")
+    a = annual_lock.locked(ctx.db, org.id, fy, reg)
+    if not a:
+        raise HTTPException(404, f"The annual working for FY {fy} is not locked")
+    audit(ctx.db, ctx.user, "audit.annual_unlock", "org", org.id, client_id=org.client_id, org_id=org.id,
+          before={"fy": fy, "gstin": g, "locked": annual_lock.info(ctx.db, a)}, after={"reason": body.reason.strip()[:500]})
+    ctx.db.delete(a)
+    ctx.db.flush()
+    return _gstr9_out(ctx, org, fy, g)
+
+
+@router.get("/orgs/{org_id}/annual-working/excel")
+def annual_excel(org_id: int, fy: str, gstin: str = "", ctx: Ctx = Depends(current_ctx)):
+    from app.audit import annual_excel as ax
+    from app.audit import annual_lock
+
+    org, fy = _org(ctx, org_id, "view"), _fy_ok(fy)
+    g, _ = _reg(ctx, org, gstin)
+    w, lk = annual_lock.working(ctx.db, org, fy, g)
+    if not w.get("reco"):
+        raise HTTPException(409, f"Run GST returns vs books for FY {fy} first")
+    client = ctx.db.get(Client, org.client_id)
+    data = ax.workbook(w, lk, client.name if client else "")
+    tag = "FINAL" if lk else "DRAFT"
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"Annual_GST_working_{client.name if client else ''}_{w['gstin']}_FY{fy}_{tag}").strip("_")
+    audit(ctx.db, ctx.user, "audit.annual_excel", "org", org.id, client_id=org.client_id, org_id=org.id, after={"fy": fy, "final": bool(lk)})
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})
