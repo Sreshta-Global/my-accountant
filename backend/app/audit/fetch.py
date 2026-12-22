@@ -212,24 +212,23 @@ class Reader:
             self.pending += 1
             return None
 
-    def account_txns(self, account_id: str, start: date, end: date) -> list[dict] | None:
-        """A ledger's entries from start to end (Zoho may send more; callers filter by date); None if they couldn't all be read."""
-        out: list[dict] = []
-        for page in range(1, 51):
-            if self.stopped:
-                self.pending += 1
-                return None
-            try:
-                d = self._call(self.z.get, "/chartofaccounts/transactions", account_id=account_id,
-                               **{"date.start": start.isoformat(), "date.end": end.isoformat()}, page=page, per_page=200) or {}
-            except OutOfCalls as e:
-                self.stopped = str(e)
-                self.pending += 1
-                return None
-            out.extend(d.get("transactions") or [])
-            if not (d.get("page_context") or {}).get("has_more_page"):
-                return out
-        return out
+    def ledger_entries(self, account_ids: set[str], start: date, end: date) -> tuple[list[dict] | None, str]:
+        """The given ledgers' entries from start to end, from Zoho's Account Transactions report (in the shape
+        /chartofaccounts/transactions gives); (None, why) if they couldn't all be read."""
+        from app.zoho import ledger
+
+        if self.stopped:
+            self.pending += 1
+            return None, "Zoho calls ran out"
+        try:
+            rows = ledger.report_rows(lambda path, **kw: self._call(self.z.get, path, **kw), start, end, account_ids)
+        except OutOfCalls as e:
+            self.stopped = str(e)
+            self.pending += 1
+            return None, "Zoho calls ran out"
+        except ZohoError as e:
+            return None, f"Zoho's Account Transactions report couldn't be read ({e})"
+        return [ledger.as_txn(r) for r in rows], ""
 
     def doc(self, kind: str, row: dict) -> dict | None:
         """The full document for a list row: kept copy if Zoho hasn't changed it, else read from Zoho. None once out of calls."""
