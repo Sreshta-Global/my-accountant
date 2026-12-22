@@ -281,6 +281,9 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
     nxt = fy_months(f"{int(rec.fy[:4]) + 1}-{str(int(rec.fy[:4]) + 2)[2:]}")[:8]  # April to November of the next year
     files = files_by_month(db, org.id, months + nxt, sel or own_gstin)
     warnings: list[str] = []
+    from app.audit import amend as am
+
+    amend = am.work(db, org.id, sel or own_gstin, files, months + nxt, rec.fy)
 
     # books
     upload = (rec.stats or {}).get("source") == "upload"
@@ -485,12 +488,20 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
         table("itc_2a", "ITC: GSTR-3B vs GSTR-2A/2B", "All other ITC claimed in GSTR-3B 4A(5) against ITC in GSTR-2B (or 2A where no 2B "
               "was uploaded) for the same month: B2B invoices and debit notes less credit notes, without reverse charge and ITC shown as not "
               "available. A positive difference is ITC claimed beyond 2A/2B.", ["GSTR-3B 4A(5)", "GSTR-2A/2B"], head_m, months,
-              [lambda p: b3(p, "4A5"), lambda p: _inward_itc(files, p)],
+              [lambda p: b3(p, "4A5"), lambda p: _inward_itc(files, p, amend)],
               lambda p: ", ".join(x for x in [miss("GSTR3B")(p), "" if inward(files, p)[0] else "GSTR-2A/2B not uploaded",
-                                               f"from {inward(files, p)[1].replace('GSTR', 'GSTR-')}" if inward(files, p)[0] else ""] if x)),
+                                               f"from {inward(files, p)[1].replace('GSTR', 'GSTR-')}" if inward(files, p)[0] else "",
+                                               _amend_note(amend, inward(files, p)[0])] if x)),
+        table("itc_2a_parts", "GSTR-2A/2B ITC by part", "The 2A/2B ITC of each month (all heads, without reverse charge and ITC not "
+              "available): invoices, debit notes, credit notes and the change from amendments (B2BA, CDNRA: revised less original).",
+              ["GSTR-2A/2B"], [("b2b", "B2B invoices"), ("dn", "Debit notes"), ("cn", "Less: credit notes"), ("am", "Amendments (change)"),
+                               ("net", "Net ITC")], months, [lambda p: _inward_parts(files, p, amend)],
+              lambda p: "" if inward(files, p)[0] else "GSTR-2A/2B not uploaded"),
     ]
     details = [invoice_diffs(files, months, books["invoice"], books["creditnote"], customers),
-               supplier_diffs(files, months, books["bill"] + books["expense"] + books["vendorcredit"], vendors)]
+               supplier_diffs(files, months, books["bill"] + books["expense"] + books["vendorcredit"], vendors, amend)]
+    if am.detail(amend):
+        details.append(am.detail(amend))
     if ledger:
         details.append({"code": "itc_ledger", "title": "ITC ledger entries other than documents",
                         "about": "Entries on the ITC ledgers that don't come from a bill, expense or vendor credit: journals (reversals under "
@@ -508,10 +519,10 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                                 ("date", "Date", "date"), ("type", "Type", "text"), ("number", "Number", "text"), ("ledger", "Ledger", "text"),
                                 ("description", "Description", "text"), ("amount", "Amount", "money")]],
                             "rows": sorted(ledger["setoff"], key=lambda r: (r["date"], r["ledger"]))})
-    annual = annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end)
+    annual = annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end, amend)
     from app.audit import itc_review
 
-    two = itc_review.two_docs(files, months, nxt, start, end, inward)
+    two = itc_review.two_docs(files, months, nxt, start, end, inward, amend)
     bk = itc_review.books_docs(books["bill"] + books["expense"] + books["vendorcredit"], vendors, own, start, end, _split)
     if sel == regs.ALL:
         review = {"skipped": "The ITC review is kept GSTIN by GSTIN: run returns vs books for one GSTIN to update it"}
@@ -529,12 +540,38 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
             "itc_ledgers": {"seen": seen, "used": ledger["ledgers"] if ledger else [], "mapped": lmap is not None}}
 
 
-def _inward_itc(files, p) -> dict | None:
+def _inward_itc(files, p, amend=None) -> dict | None:
     f, _ = inward(files, p)
     if not f:
         return None
     t = (f.data or {}).get("tables") or {}
-    return plus(t.get("b2b"), t.get("cdn_debit"), {k: -float((t.get("cdn_credit") or {}).get(k) or 0) for k in ALL})
+    from app.audit import amend as am
+
+    return plus(t.get("b2b"), t.get("cdn_debit"), {k: -float((t.get("cdn_credit") or {}).get(k) or 0) for k in ALL},
+                am.itc(amend or {}, f))
+
+
+def _inward_parts(files, p, amend) -> dict | None:
+    f, _ = inward(files, p)
+    if not f:
+        return None
+    from app.audit import amend as am
+
+    t = (f.data or {}).get("tables") or {}
+    out = {"b2b": tax_of(t.get("b2b")), "dn": tax_of(t.get("cdn_debit")), "cn": -tax_of(t.get("cdn_credit")),
+           "am": tax_of(am.itc(amend, f))}
+    out["net"] = r2(sum(out.values()))
+    return out
+
+
+def _amend_note(amend, f) -> str:
+    from app.audit import amend as am
+
+    ch = am.itc(amend, f)
+    if not ch:
+        return ""
+    n = len((amend.get((f.kind, f.period)) or {}).get("rows") or [])
+    return f"includes {n} amendment{'s' if n != 1 else ''}: {tax_of(ch):+,.2f}"
 
 
 # ---- detail -------------------------------------------------------------------------------------
@@ -600,12 +637,14 @@ def invoice_diffs(files, months, invoices, notes, customers) -> dict:
             "rows": rows}
 
 
-def supplier_diffs(files, months, purchases, vendors) -> dict:
+def supplier_diffs(files, months, purchases, vendors, amend=None) -> dict:
     """For the year: ITC in GSTR-2B/2A against ITC in the books, supplier by supplier."""
+    from app.audit import amend as am
+
     two = defaultdict(lambda: {"name": "", "taxable": 0.0, "tax": 0.0})
     for p in months:
         f, _ = inward(files, p)
-        for d in ((f.data or {}).get("docs") or []) if f else []:
+        for d in am.docs_of(amend or {}, f):
             if d.get("rcm") or d.get("itc") is False or not d.get("gstin"):
                 continue
             s = -1 if d["section"] == "credit note" else 1
@@ -747,7 +786,9 @@ def rule37_year(bills: list[dict], start: date, as_of: date, own: str | None) ->
     return r37
 
 
-def annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end) -> dict:
+def annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end, amend=None) -> dict:
+    from app.audit import amend as am
+
     fy_start, fy_end = start.isoformat(), end.isoformat()
     use = "GSTR2B" if any(("GSTR2B", p) in files for p in months) else "GSTR2A"
     comp: dict[str, dict] = {}
@@ -755,7 +796,7 @@ def annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, star
     l1, l2, l6, l7 = zero(), zero(), zero(), zero()
     for p in months + nxt:
         f = files.get((use, p))
-        for d in ((f.data or {}).get("docs") or []) if f else []:
+        for d in am.docs_of(amend or {}, f):
             if d.get("rcm") or d.get("itc") is False:
                 continue
             dt = d.get("date") or ""
