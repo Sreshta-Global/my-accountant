@@ -212,8 +212,8 @@ class Reader:
             self.pending += 1
             return None
 
-    def ledger_entries(self, account_ids: set[str], start: date, end: date) -> tuple[list[dict] | None, str]:
-        """The given ledgers' entries from start to end, from Zoho's Account Transactions report (in the shape
+    def ledger_entries(self, account_ids: set[str] | None, start: date, end: date) -> tuple[list[dict] | None, str]:
+        """The given ledgers' entries (every ledger's for None) from start to end, from Zoho's Account Transactions report (in the shape
         /chartofaccounts/transactions gives); (None, why) if they couldn't all be read."""
         from app.zoho import ledger
 

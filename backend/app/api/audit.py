@@ -247,6 +247,7 @@ class ItcLedgersIn(BaseModel):
     sgst: list[str] = []
     igst: list[str] = []
     cess: list[str] = []
+    setoff: list[str] = []
 
 
 @router.get("/orgs/{org_id}/itc-ledgers")
@@ -268,8 +269,11 @@ def get_itc_ledgers(org_id: int, gstin: str = "", ctx: Ctx = Depends(current_ctx
     m = il.get_map(o, key)
     for h in il.HEADS:
         names |= set((m or {}).get(h) or [])
-    fn = il.head_fn(m)
-    rows = [{"name": n, "head": fn(n), "auto": reg.itc_head(n), "looks_itc": il.looks_itc(n)} for n in sorted(names, key=str.lower)]
+    for n in (m or {}).get(il.SETOFF) or []:
+        names.add(n)
+    fn, so, so_auto = il.head_fn(m), il.setoff_fn(m), il.setoff_fn(None)
+    rows = [{"name": n, "head": fn(n) or (il.SETOFF if so(n) else None), "auto": reg.itc_head(n) or (il.SETOFF if so_auto(n) else None),
+             "looks_itc": il.looks_itc(n) and not so_auto(n)} for n in sorted(names, key=str.lower)]
     return {"gstin": key, "mapped": m is not None, "ledgers": rows}
 
 
@@ -281,8 +285,9 @@ def put_itc_ledgers(org_id: int, body: ItcLedgersIn, ctx: Ctx = Depends(current_
 
     o = _org(ctx, org_id, "prepare")
     key = regs.key(ctx.db, o, body.gstin)
-    new = {h: getattr(body, h) for h in il.HEADS}
-    dup = {n for h in il.HEADS for n in new[h] if sum(n in new[x] for x in il.HEADS) > 1}
+    hs = il.HEADS + (il.SETOFF,)
+    new = {h: getattr(body, h) for h in hs}
+    dup = {n for h in hs for n in new[h] if sum(n in new[x] for x in hs) > 1}
     if dup:
         raise HTTPException(400, f"A ledger can count under one head only: {', '.join(sorted(dup))}")
     before = il.get_map(o, key)
