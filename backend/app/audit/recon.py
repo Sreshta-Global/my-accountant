@@ -485,18 +485,21 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
                ("4D1", "4D(1) Reclaimed"), ("4D2", "4D(2) Ineligible")], months,
               [lambda p: None if ("GSTR3B", p) not in files else {k: tax_of(b3(p, k)) for k in ("4A4", "4B1", "4B2", "4C", "4D1", "4D2")}],
               miss("GSTR3B")),
-        table("itc_2a", "ITC: GSTR-3B vs GSTR-2A/2B", "All other ITC claimed in GSTR-3B 4A(5) against ITC in GSTR-2B (or 2A where no 2B "
-              "was uploaded) for the same month: B2B invoices and debit notes less credit notes, without reverse charge and ITC shown as not "
-              "available. A positive difference is ITC claimed beyond 2A/2B.", ["GSTR-3B 4A(5)", "GSTR-2A/2B"], head_m, months,
-              [lambda p: b3(p, "4A5"), lambda p: _inward_itc(files, p, amend)],
+        table("itc_2a", "ITC: GSTR-3B vs GSTR-2A/2B", "All other ITC claimed in GSTR-3B 4A(5), less ITC reclaimed in 4D(1) (shown "
+              "within 4A(5) but belonging to earlier months' 2A/2B), against ITC in GSTR-2B (or 2A where no 2B was uploaded) for the same "
+              "month: B2B invoices and debit notes less credit notes and the change from amendments, without reverse charge and ITC shown "
+              "as not available. A positive difference is ITC claimed beyond 2A/2B.", ["GSTR-3B 4A(5) less 4D(1)", "GSTR-2A/2B"], head_m,
+              months, [lambda p: _b3_new(files, p), lambda p: _inward_itc(files, p, amend)],
               lambda p: ", ".join(x for x in [miss("GSTR3B")(p), "" if inward(files, p)[0] else "GSTR-2A/2B not uploaded",
                                                f"from {inward(files, p)[1].replace('GSTR', 'GSTR-')}" if inward(files, p)[0] else "",
                                                _amend_note(amend, inward(files, p)[0])] if x)),
-        table("itc_2a_parts", "GSTR-2A/2B ITC by part", "The 2A/2B ITC of each month (all heads, without reverse charge and ITC not "
-              "available): invoices, debit notes, credit notes and the change from amendments (B2BA, CDNRA: revised less original).",
-              ["GSTR-2A/2B"], [("b2b", "B2B invoices"), ("dn", "Debit notes"), ("cn", "Less: credit notes"), ("am", "Amendments (change)"),
-                               ("net", "Net ITC")], months, [lambda p: _inward_parts(files, p, amend)],
-              lambda p: "" if inward(files, p)[0] else "GSTR-2A/2B not uploaded"),
+        table("itc_2a_parts", "GSTR-3B vs GSTR-2A/2B by part", "All heads. GSTR-3B: 4A(5) less 4D(1), ITC reclaimed that was "
+              "reversed earlier. GSTR-2A/2B (without reverse charge and ITC not available): invoices, debit notes, credit notes and the "
+              "change from amendments (B2BA, CDNRA: revised less original).", ["Amount"],
+              [("b3_4a5", "GSTR-3B 4A(5)"), ("b3_4d1", "Less: 4D(1) reclaimed"), ("b3_net", "GSTR-3B for 2A/2B"), ("b2b", "2A/2B: B2B invoices"),
+               ("dn", "2A/2B: debit notes"), ("cn", "2A/2B: less credit notes"), ("am", "2A/2B: amendments (change)"), ("net", "2A/2B: net ITC"),
+               ("diff", "Difference")], months, [lambda p: _parts_2a(files, p, amend)],
+              lambda p: ", ".join(x for x in [miss("GSTR3B")(p), "" if inward(files, p)[0] else "GSTR-2A/2B not uploaded"] if x)),
     ]
     details = [invoice_diffs(files, months, books["invoice"], books["creditnote"], customers),
                supplier_diffs(files, months, books["bill"] + books["expense"] + books["vendorcredit"], vendors, amend)]
@@ -561,6 +564,38 @@ def _inward_parts(files, p, amend) -> dict | None:
     out = {"b2b": tax_of(t.get("b2b")), "dn": tax_of(t.get("cdn_debit")), "cn": -tax_of(t.get("cdn_credit")),
            "am": tax_of(am.itc(amend, f))}
     out["net"] = r2(sum(out.values()))
+    return out
+
+
+RECLAIM_FROM = "2022-07"  # GSTR-3B 4D(1) is "ITC reclaimed" from July 2022; before that it was ITC blocked under 17(5), not part of 4A
+
+
+def _b3_new(files, p) -> dict | None:
+    """GSTR-3B 4A(5) less 4D(1): the ITC of the month's own 2A/2B, without reclaims of ITC reversed in earlier months."""
+    f = files.get(("GSTR3B", p))
+    if f is None:
+        return None
+    r = _t(f, "4A5")
+    if p >= RECLAIM_FROM:
+        d = _t(f, "4D1") or {}
+        r = {k: r2(float(r.get(k) or 0) - float(d.get(k) or 0)) for k in r}
+    return r
+
+
+def _parts_2a(files, p, amend) -> dict | None:
+    f3 = files.get(("GSTR3B", p))
+    two = _inward_parts(files, p, amend)
+    if f3 is None and two is None:
+        return None
+    out = {}
+    if f3 is not None:
+        out["b3_4a5"] = tax_of(_t(f3, "4A5"))
+        out["b3_net"] = tax_of(_b3_new(files, p))
+        out["b3_4d1"] = r2(out["b3_net"] - out["b3_4a5"])
+    if two:
+        out.update(two)
+    if f3 is not None and two:
+        out["diff"] = r2(out["b3_net"] - two["net"])
     return out
 
 
