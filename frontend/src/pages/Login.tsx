@@ -1,10 +1,18 @@
 import { useQuery } from '@tanstack/react-query'
+import { BarChart3, ClipboardCheck, Eye, EyeOff, Landmark, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import { Input, Label } from '@/components/ui/input'
 import { api, setToken } from '@/lib/api'
+
+// The firm's own logo when it has set one in Admin, otherwise Sreshta's (the product's maker).
+const DEFAULT_LOGO = '/brand/sreshta-logo.svg'
+
+const FEATURES = [
+  { icon: ClipboardCheck, title: 'Reconciliation', text: 'Billing, UPI, card and marketplace payouts matched to invoices.' },
+  { icon: Landmark, title: 'Banking and bills', text: 'Entries suggested from your books and posted to Zoho or Tally.' },
+  { icon: ShieldCheck, title: 'GST audit', text: 'Returns against books, ITC review, GSTR-9 and 9C.' },
+  { icon: BarChart3, title: 'Financial statements', text: 'Schedule III statements, notes and the fixed asset register.' },
+]
 
 export function LoginPage() {
   const [params] = useSearchParams()
@@ -16,6 +24,7 @@ export function LoginPage() {
   const [needMfa, setNeedMfa] = useState(false)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [show, setShow] = useState(false)
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -35,39 +44,82 @@ export function LoginPage() {
     }
   }
 
+  const logo = brand?.logo_url || DEFAULT_LOGO
+  const name = brand?.name ?? 'My Accountant'
+  const input = 'h-11 w-full rounded-lg border border-[#e4ddf5] bg-white px-3.5 text-sm text-[#1f1235] outline-none transition placeholder:text-[#a59cba] focus:border-[#7c55e8] focus:ring-4 focus:ring-[#a57efd]/20'
+
   return (
-    <div className="grid min-h-screen place-items-center px-4" style={brand?.primary_color ? ({ '--brand': brand.primary_color } as React.CSSProperties) : undefined}>
-      <Card className="w-full max-w-sm">
-        <CardContent className="space-y-5 p-6">
-          <div className="flex flex-col items-center gap-2 text-center">
-            {brand?.logo_url ? (
-              <img src={brand.logo_url} alt="" className="h-12 object-contain" />
-            ) : (
-              <div className="grid h-11 w-11 place-items-center rounded-lg bg-primary text-lg font-bold text-primary-foreground">{(brand?.name ?? 'M').slice(0, 1)}</div>
-            )}
-            <h1 className="text-lg font-semibold">{brand?.name ?? 'My Accountant'}</h1>
-            <p className="text-xs text-muted-foreground">Sign in to continue</p>
+    <div className="flex min-h-screen bg-[#f7f4fd]">
+      {/* Brand side: large screens only */}
+      <aside className="relative hidden w-[46%] overflow-hidden bg-gradient-to-br from-[#2b1463] via-[#472596] to-[#6d43d6] text-white lg:flex lg:flex-col lg:justify-between lg:p-12 xl:p-16">
+        <div aria-hidden className="pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-[#a57efd]/30 blur-3xl" />
+        <div aria-hidden className="pointer-events-none absolute -bottom-32 right-[-6rem] h-[28rem] w-[28rem] rounded-full bg-[#a57efd]/25 blur-3xl" />
+        <div aria-hidden className="pointer-events-none absolute inset-0 opacity-[0.07]" style={{ backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)', backgroundSize: '44px 44px' }} />
+
+        <div className="relative">
+          <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-medium tracking-wide ring-1 ring-white/20 backdrop-blur">My Accountant</span>
+        </div>
+
+        <div className="relative max-w-lg space-y-8">
+          <div className="space-y-3">
+            <h2 className="text-4xl font-semibold leading-tight xl:text-[2.75rem]">Books, reconciled.<br /><span className="text-[#d9c8ff]">Compliance, on time.</span></h2>
+            <p className="text-base text-white/75">One workspace for your team to prepare, review and post every client's accounts.</p>
           </div>
-          <form onSubmit={submit} className="space-y-3">
-            <div>
-              <Label>Email</Label>
-              <Input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
-            </div>
-            <div>
-              <Label>Password</Label>
-              <Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-            </div>
-            {needMfa && (
+          <ul className="space-y-4">
+            {FEATURES.map((f) => (
+              <li key={f.title} className="flex gap-3">
+                <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white/10 ring-1 ring-white/20"><f.icon className="h-4.5 w-4.5" /></span>
+                <span><span className="block text-sm font-semibold">{f.title}</span><span className="block text-sm text-white/70">{f.text}</span></span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <p className="relative text-xs text-white/55">© {new Date().getFullYear()} Sreshta Business Finance Advisory LLP</p>
+      </aside>
+
+      {/* Sign-in side */}
+      <main className="relative flex flex-1 items-center justify-center px-5 py-10 sm:px-8">
+        <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-56 bg-gradient-to-b from-[#ece4ff] to-transparent lg:hidden" />
+        <div className="relative w-full max-w-[400px]">
+          <div className="rounded-2xl bg-white p-7 shadow-[0_20px_60px_-20px_rgba(71,37,150,0.35)] ring-1 ring-[#ebe5f7] sm:p-9">
+            <div className="mb-7 flex flex-col items-center gap-4 text-center">
+              <img src={logo} alt={name} className="h-14 w-auto max-w-[220px] object-contain sm:h-16" />
               <div>
-                <Label>6-digit code from your authenticator app</Label>
-                <Input inputMode="numeric" value={totp} onChange={(e) => setTotp(e.target.value)} autoFocus />
+                <h1 className="text-xl font-semibold text-[#1f1235]">Welcome back</h1>
+                <p className="mt-1 text-sm text-[#6b6283]">Sign in to {name}</p>
               </div>
-            )}
-            {err && <p className="text-sm text-danger">{err}</p>}
-            <Button className="w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
-          </form>
-        </CardContent>
-      </Card>
+            </div>
+            <form onSubmit={submit} className="space-y-4">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-[#4a4160]">Email</span>
+                <input className={input} type="email" autoComplete="username" placeholder="you@firm.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
+              </label>
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-[#4a4160]">Password</span>
+                <span className="relative block">
+                  <input className={`${input} pr-11`} type={show ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+                  <button type="button" onClick={() => setShow(!show)} aria-label={show ? 'Hide password' : 'Show password'} className="absolute inset-y-0 right-0 grid w-11 cursor-pointer place-items-center rounded-r-lg text-[#8a81a0] hover:text-[#472596] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#a57efd]">
+                    {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </span>
+              </label>
+              {needMfa && (
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-[#4a4160]">6-digit code from your authenticator app</span>
+                  <input className={`${input} tracking-[0.4em]`} inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={totp} onChange={(e) => setTotp(e.target.value)} autoFocus />
+                </label>
+              )}
+              {err && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 ring-1 ring-red-100">{err}</p>}
+              <button disabled={busy} className="h-11 w-full cursor-pointer rounded-lg bg-gradient-to-r from-[#6d43d6] to-[#472596] text-sm font-semibold text-white shadow-md shadow-[#472596]/25 transition hover:brightness-110 focus:outline-none focus:ring-4 focus:ring-[#a57efd]/40 disabled:cursor-wait disabled:opacity-70">
+                {busy ? 'Signing in…' : 'Sign in'}
+              </button>
+            </form>
+          </div>
+          <p className="mt-6 text-center text-xs text-[#8a81a0]">Trouble signing in? Ask your firm admin to reset your password.</p>
+          <p className="mt-1 text-center text-xs text-[#a59cba] lg:hidden">© {new Date().getFullYear()} Sreshta Business Finance Advisory LLP</p>
+        </div>
+      </main>
     </div>
   )
 }
