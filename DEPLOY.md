@@ -40,6 +40,7 @@ cd ~/my-accountant
 docker compose -f docker-compose.prod.yml exec backup bash /backup.sh now   # backup first
 git pull
 docker compose -f docker-compose.prod.yml up -d --build                     # migrations run on start
+docker compose -f docker-compose.prod.yml up -d --force-recreate backup           # the backup job reads deploy/backup.sh from a bind mount; recreate it so a changed script is used
 ```
 
 ## 3. Move the data from another machine (e.g. the Mac)
