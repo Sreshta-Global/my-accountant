@@ -36,6 +36,10 @@ def _sum(*vals: dict | None, sign: list[int] | None = None) -> dict:
     return out
 
 
+def _nz(v: dict | None) -> bool:
+    return any(abs(float((v or {}).get(k) or 0)) > 0.005 for k in ("taxable", "igst", "cgst", "sgst", "cess"))
+
+
 def _docs(files: dict, kind: str, months: list[str]) -> list[dict]:
     out = []
     for p in months:
@@ -66,6 +70,14 @@ class Sources:
 
     def b3(self, *keys) -> dict:
         return _sum(*(_t(self.files.get(("GSTR3B", p)), *keys) for p in self.months))
+
+    def two(self, *keys) -> dict:
+        """From each month's GSTR-2B (or 2A where no 2B was uploaded)."""
+        return _sum(*(_t(self.files.get(("GSTR2B", p)) or self.files.get(("GSTR2A", p)), *keys) for p in self.months))
+
+    def books9(self, code: str) -> dict | None:
+        v = (((self.reco.result or {}).get("gstr9_books") or {}).get(code)) if self.reco else None
+        return {**ZERO, **{k: float(v.get(k) or 0) for k in H}} if v else None
 
     def r1_docs(self, section: str) -> list[dict]:
         return [d for d in _docs(self.files, "GSTR1", self.months) if d.get("section") == section]
@@ -277,6 +289,46 @@ def _add(vals, *codes, minus=()):
     return _sum(*(vals.get(c) for c in codes + tuple(minus)), sign=[1] * len(codes) + [-1] * len(minus))
 
 
+def _r1_amends(s: Sources) -> dict[str, tuple[dict, str]]:
+    """4K/4L and 5J/5K: amendments (GSTR-1 tables 9A, 9C) in this year's GSTR-1 of documents dated in the year; 10/11: amendments of
+    this year's documents in next year's April to November GSTR-1. Read from GSTR-1 JSON files (PDF and Excel summaries don't list them)."""
+    from app.audit import amend
+
+    fy0, fy1 = s.months[0] + "-01", f"{int(s.fy[:4]) + 1}-03-31"
+    nxt = fy_months(f"{int(s.fy[:4]) + 1}-{str(int(s.fy[:4]) + 2)[2:]}")[:8]
+    later = files_by_month(s.db, s.org_id, nxt, s.gstin)
+    this = amend.r1_changes(s.db, s.org_id, s.gstin, {k: f for k, f in s.files.items() if k[0] == "GSTR1"}, s.months[-1])
+    then = amend.r1_changes(s.db, s.org_id, s.gstin, {k: f for k, f in later.items() if k[0] == "GSTR1"}, nxt[-1])
+    if not this and not then:
+        return {}
+    acc: dict[str, dict] = {c: dict(ZERO) for c in ("4K", "4L", "5J", "5K", "10", "11")}
+    n: dict[str, int] = {c: 0 for c in acc}
+    for rows, nextyear in ((this, False), (then, True)):
+        for c in rows:
+            dated = c.get("orig_date") or ""
+            if dated and not (fy0 <= dated <= fy1):
+                continue  # an earlier year's document: that year's tables 10 and 11 had it
+            size = sum(c[h] for h in TAXH) if c["taxed"] else c["taxable"]
+            if abs(size) < 0.005 and abs(c["taxable"]) < 0.005:
+                continue
+            up = (size if abs(size) >= 0.005 else c["taxable"]) > 0
+            code = ("10" if up else "11") if nextyear else (("4K" if up else "4L") if c["taxed"] else ("5J" if up else "5K"))
+            for h in H:
+                acc[code][h] = r2(acc[code][h] + (c.get(h) or 0) * (1 if up else -1))  # the form takes reductions as positive figures
+            n[code] += 1
+    lab = {"4K": "amendments that raised taxable supplies", "4L": "amendments that reduced taxable supplies",
+           "5J": "amendments that raised supplies without tax", "5K": "amendments that reduced supplies without tax",
+           "10": "amendments in next year's April to November GSTR-1 that raised this year's supplies",
+           "11": "amendments in next year's April to November GSTR-1 that reduced this year's supplies"}
+    out = {}
+    for code, v in acc.items():
+        if code in ("5J", "5K"):
+            v = {**v, **_z(*TAXH)}
+        out[code] = (v, f"GSTR-1 JSON, tables 9A and 9C: {n[code]} {lab[code]} (revised less original)" if n[code] else
+                     "GSTR-1 JSON: no such amendment (type it in if a PDF or Excel GSTR-1 had one)")
+    return out
+
+
 def gstr9(src: Sources, overrides: dict | None) -> list[dict]:
     s = src
     w: dict[str, tuple[dict, str]] = {}
@@ -292,6 +344,8 @@ def gstr9(src: Sources, overrides: dict | None) -> list[dict]:
     notes = _docs(s.files, "GSTR1", s.months)
     w["4I"] = (_sum(*[d for d in notes if d.get("section") == "credit note"]), f"{g1}: credit notes (CDNR and CDNUR)")
     w["4J"] = (_sum(*[d for d in notes if d.get("section") == "debit note"]), f"{g1}: debit notes (CDNR and CDNUR)")
+    for code, (v, src) in _r1_amends(s).items():
+        w[code] = (v, src)
     w["5A"] = ({**_sum(*[d for d in exp if not paid(d)]), **_z(*TAXH)}, f"{g1}: export invoices without IGST (under LUT)")
     w["5B"] = ({**_sum(*[d for d in sez if not paid(d)]), **_z(*TAXH)}, f"{g1}: SEZ invoices without IGST")
     w["5C"] = ({**s.r1("b2b_rcm"), **_z(*TAXH)}, f"{g1}: B2B supplies where the recipient pays tax")
@@ -300,7 +354,12 @@ def gstr9(src: Sources, overrides: dict | None) -> list[dict]:
     w["5F"] = (s.r1("nongst"), f"{g1}: Table 8, non-GST")
     w["6A"] = (s.b3("4A1", "4A2", "4A3", "4A4", "4A5"), f"{g3}: Table 4A, all rows")
     w["6B"] = (s.b3("4A5"), f"{g3}: Table 4A(5). Split it between inputs, capital goods and input services in the portal")
-    w["6D"] = (s.b3("4A3"), f"{g3}: Table 4A(3). Move to 6C what was paid on supplies from unregistered persons")
+    unreg = s.books9("6C")
+    if unreg is not None and _nz(unreg):
+        w["6C"] = (unreg, "Books: reverse charge on bills and expenses from suppliers without a GSTIN (as in Returns vs books)")
+        w["6D"] = (_sum(s.b3("4A3"), unreg, sign=[1, -1]), f"{g3}: Table 4A(3) less 6C (reverse charge from unregistered persons)")
+    else:
+        w["6D"] = (s.b3("4A3"), f"{g3}: Table 4A(3). Move to 6C what was paid on supplies from unregistered persons")
     w["6E"] = (s.b3("4A1"), f"{g3}: Table 4A(1)")
     w["6F"] = (s.b3("4A2"), f"{g3}: Table 4A(2)")
     w["6G"] = (s.b3("4A4"), f"{g3}: Table 4A(4)")
@@ -314,10 +373,19 @@ def gstr9(src: Sources, overrides: dict | None) -> list[dict]:
     rest = _sum(rev3b, w["7A"][0], w["7C"][0], w["7E"][0], sign=[1, -1, -1, -1])
     w["7H"] = ({k: max(0.0, v) for k, v in rest.items()}, f"{g3}: Table 4B reversals, less 7A, 7C and 7E")
     w["8A"] = (_sum(ann("1"), ann("7"), sign=[1, -1]), "Annual ITC statement: line 1 (GSTR-2B) less line 7 (credit notes)")
+    impg = s.two("impg")
+    if _nz(impg):
+        w["8G"] = (impg, "GSTR-2B: IMPG and IMPGSEZ, bills of entry of the year")
     w["8C"] = (s.review(lambda ln: ln.status == "claimed_next"), "ITC review: lines marked Claimed in next FY")
     w["8E"] = (s.review(lambda ln: ln.status in ("lapsed", "carried_forward") and ln.group != "bf"),
                "ITC review: lines of this year marked Lapsed or Carried forward")
     w["8F"] = (s.b3("4D2"), f"{g3}: Table 4D(2), ineligible ITC")
+    cash, used, fee = s.b3("6.1_cash"), s.b3("6.1_itc"), s.b3("6.1_fee")
+    if _nz(cash) or _nz(used):
+        w["9C"] = ({**cash, "taxable": 0.0}, f"{g3}: Table 6.1, tax paid in cash")
+        w["9I"] = ({**used, "taxable": 0.0}, f"{g3}: Table 6.1, tax paid through ITC, by the tax it paid")
+    if _nz(fee):
+        w["19"] = ({**fee, "taxable": 0.0}, f"{g3}: Table 6.1, late fee paid in cash")
     w["13"] = (s.review(lambda ln: ln.status == "claimed_next"), "ITC review: lines marked Claimed in next FY (as 8C)")
 
     def totals(code, v):

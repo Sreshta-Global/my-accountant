@@ -149,3 +149,74 @@ def test_review_matches_revised_to_books_by_original_number():
               "sgst": 52220.70, "cess": 0.0}]
     (row,) = ir.match(two, books)
     assert row["two"] and row["books"]  # paired, so the review shows "Amount differs", not two unmatched lines
+
+
+def test_3b_payment_table_and_2b_imports(tmp_path):
+    from app.audit import returns as rt
+
+    text = "\n".join([
+        "4. Eligible ITC", "(A) ITC Available (whether in full or part)", "(5) All other ITC 100.00 200.00 200.00 0.00",
+        "6.1 Payment of tax",
+        "Description Total tax payable Adjustment of negative liability Net Tax Payable Tax paid through ITC Tax paid in cash Interest paid in cash Late fee paid in cash",
+        "Integrated tax Central tax State/UT tax Cess",
+        "(A) Other than reverse charge",
+        "Integrated tax 1,000.00 0.00 1,000.00 600.00 100.00 100.00 0.00 200.00 0.00 -",
+        "Central tax 500.00 0.00 500.00 50.00 300.00 - - 150.00 10.00 25.00",
+        "State/UT tax 500.00 0.00 500.00 50.00 - 300.00 - 150.00 10.00 25.00",
+        "Cess 0.00 0.00 0.00 - - - 0.00 0.00 0.00 -",
+        "(B) Reverse charge",
+        "Central tax 90.00 0.00 90.00 - - - - 90.00 - -",
+    ])
+    t = rt._3b_pdf(text)
+    assert t["4A5"]["cgst"] == 200
+    assert t["6.1_itc"]["igst"] == 800 and t["6.1_itc"]["cgst"] == 350 and t["6.1_cash"]["cgst"] == 240
+    assert t["6.1_fee"]["cgst"] == 25 and t["6.1_interest"]["sgst"] == 10
+    j = rt._3b_json({"gstin": OWN, "ret_period": "022026", "tx_pmt": {
+        "pdcash": [{"ipd": 200, "cpd": 150, "spd": 150, "c_lfeepd": 25, "s_lfeepd": 25}],
+        "pditc": {"i_pdi": 600, "i_pdc": 100, "i_pds": 100, "c_pdi": 50, "c_pdc": 300, "s_pdi": 50, "s_pds": 300}}})
+    assert j["tables"]["6.1_itc"] == {"taxable": 0, "igst": 800, "cgst": 350, "sgst": 350, "cess": 0}
+    assert j["tables"]["6.1_fee"]["sgst"] == 25 and j["tables"]["6.1_cash"]["igst"] == 200
+
+    p = _book(tmp_path / "022026_29AAACN1234N1Z5_GSTR2B.xlsx", "February 2026", [_inv("F-1", "05/02/2026", 1000, 90)])
+    wb = openpyxl.load_workbook(p)
+    ws = wb.create_sheet("IMPG")
+    ws.append(["Import of goods from overseas on bill of entry"])
+    ws.append(["Icegate Reference Date", "Port Code", "Bill of Entry Details", "", "", "Amount of tax (₹)", "", "Amended (Yes)"])
+    ws.append(["", "", "Number", "Date", "Taxable Value", "Integrated Tax(₹)", "Cess(₹)", ""])
+    ws.append(["01/02/2026", "INBLR4", "1234567", "30/01/2026", 10000, 1800, 0, ""])
+    wb.save(p)
+    got = read_return(p)
+    assert "impg" in got["tables"], (got["tables"].keys(), openpyxl.load_workbook(p).sheetnames)
+    assert got["tables"]["impg"]["igst"] == 1800
+
+
+def test_gstr1_amendments_reach_gstr9_tables():
+    from app.audit import gstr9
+    from app.audit.returns import _r1_json
+
+    engine()
+    db = session_factory()()
+    set_tenant(db, None, True)
+    org = db.scalar(select(Org).where(Org.name.like("Horizon%")))
+    db.execute(delete(ReturnFile).where(ReturnFile.org_id == org.id))
+    uid = db.scalar(select(User.id).where(User.email == "admin@sreshta.local"))
+    item = lambda tx, c: [{"num": 1, "itm_det": {"txval": tx, "camt": c, "samt": c}}]  # noqa: E731
+    jun = _r1_json({"gstin": OWN, "fp": "062024", "b2b": [{"ctin": SUP, "inv": [{"inum": "S-1", "idt": "05-06-2024", "itms": item(1000, 90)},
+                                                                                  {"inum": "S-2", "idt": "06-06-2024", "itms": item(500, 45)}]}]})
+    aug = _r1_json({"gstin": OWN, "fp": "082024", "b2ba": [{"ctin": SUP, "inv": [
+        {"oinum": "S-1", "oidt": "05-06-2024", "inum": "S-1A", "idt": "05-06-2024", "itms": item(1200, 108)}]}]})
+    may = _r1_json({"gstin": OWN, "fp": "052025", "b2ba": [{"ctin": SUP, "inv": [
+        {"oinum": "S-2", "oidt": "06-06-2024", "inum": "S-2A", "idt": "06-06-2024", "itms": item(400, 36)}]}]})
+
+    def rf(r):
+        return ReturnFile(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, kind="GSTR1", period=r["period"], fy="",
+                          source="json", filename=r["period"] + ".json", data={"tables": r["tables"], "docs": r["docs"]}, uploaded_by=uid)
+
+    db.add_all([rf(jun), rf(aug), rf(may)])
+    db.flush()
+    s = gstr9.Sources(db, org.id, "2024-25")
+    got = {k: v for k, (v, _) in gstr9._r1_amends(s).items()}
+    assert got["4K"]["taxable"] == 200 and got["4K"]["cgst"] == 18 and got["4L"]["taxable"] == 0
+    assert got["11"]["taxable"] == 100 and got["11"]["cgst"] == 9  # next May's amendment reduced a June-24 invoice
+    db.rollback()
+    db.close()

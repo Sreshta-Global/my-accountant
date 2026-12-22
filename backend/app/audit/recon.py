@@ -225,6 +225,8 @@ def itc_books(purchases: list[dict], vendors: dict, own: str | None) -> dict:
             acc(out[m][row], _row(ln["taxable"], heads), sign)
             if ln["rcm"]:  # 3.1(d): inward supplies on reverse charge, tax payable
                 acc(out[m]["rcm_inward"], _row(ln["taxable"], heads), sign)
+                if not overseas and not d.get("gstin"):  # GSTR-9 6C: reverse charge on supplies from unregistered persons
+                    acc(out[m]["rcm_unreg"], _row(ln["taxable"], heads), sign)
     return out
 
 
@@ -538,7 +540,11 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
     stats = {"read": rd.read, "cached": rd.cached, "pending": rd.pending, "stopped": rd.stopped, "zoho_calls": rd.z.calls,
              "docs": {k: len(v) for k, v in books.items()}, "files": len(files), "source": "upload" if upload else "zoho",
              "itc_review": review, "gstin": sel}
+    rcm_unreg = zero()
+    for p in months:
+        acc(rcm_unreg, itc[p].get("rcm_unreg") or zero())
     return {"months": [{"period": p, "label": label(p)} for p in months], "tables": tables, "details": details, "annual": annual,
+            "gstr9_books": {"6C": rcm_unreg},
             "coverage": coverage, "warnings": warnings, "stats": stats,
             "itc_ledgers": {"seen": seen, "used": ledger["ledgers"] if ledger else [], "mapped": lmap is not None}}
 
@@ -623,6 +629,9 @@ def invoice_diffs(files, months, invoices, notes, customers) -> dict:
             continue
         for d in (f.data or {}).get("docs") or []:
             note = "note" in d["section"]
+            if d["section"].endswith(" amend"):  # an amended document takes the original's place
+                r1.pop(("N" if "note" in (d.get("orig_section") or "") else "I", norm_no(d.get("orig_no"))), None)
+                d = {**d, "section": d["section"][:-6]}
             r1[("N" if note else "I", norm_no(d["no"]))] = {**d, "period": p}
     covered = {p for p in months if ("GSTR1", p) in files and files[("GSTR1", p)].source != "pdf"}
     bk = {}
