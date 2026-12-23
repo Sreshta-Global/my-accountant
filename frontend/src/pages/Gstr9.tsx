@@ -12,8 +12,10 @@ import { cn, fmtDateTime, money } from '@/lib/utils'
 type V = { taxable: number; cgst: number; sgst: number; igst: number; cess: number }
 type Row = { code: string; text: string; kind: 'head' | 'worked' | 'entry' | 'total'; amount?: boolean; value: V; computed: V; changed: boolean
   note: string; by?: string; source: string }
+type HsnRow = { hsn: string; desc: string; uqc: string; qty: number; rate: number; taxable: number; cgst: number; sgst: number; igst: number; cess: number }
+type HsnT = { rows: HsnRow[]; source: string; books: HsnRow[] }
 type Out = { fy: string; approvals: Record<string, { by: string; at: string }>; missing: string[]; can_unlock: boolean
-  gstr9?: Row[]; gstr9c?: Row[]; warnings?: string[]; have?: Record<string, number>
+  gstr9?: Row[]; gstr9c?: Row[]; hsn?: { '17': HsnT; '18': HsnT }; warnings?: string[]; have?: Record<string, number>
   locked?: { by: string; at: string; reco_id: number | null }; newer_run?: number }
 
 /** Finalise and lock the year's whole annual working (annual ITC, GSTR-9, 9C), unlock it (firm admin, with a reason), and download
@@ -69,7 +71,7 @@ export function Gstr9({ orgId, fy, gstin = '', onReview }: { orgId: number; fy: 
   const key = ['gstr9', orgId, fy, gstin]
   const g = `&gstin=${encodeURIComponent(gstin)}`
   const q = useQuery<Out>({ queryKey: key, queryFn: () => api(`/api/orgs/${orgId}/gstr9?fy=${fy}${g}`) })
-  const [form, setForm] = useState<'gstr9' | 'gstr9c'>('gstr9')
+  const [form, setForm] = useState<'gstr9' | 'gstr9c' | 'hsn'>('gstr9')
   const [err, setErr] = useState('')
   const done = (o: Out) => { qc.setQueryData(key, o); setErr('') }
   const approve = useMutation({ mutationFn: () => api<Out>(`/api/orgs/${orgId}/gstr1-approval`, { body: { fy, gstin } }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
@@ -103,9 +105,48 @@ export function Gstr9({ orgId, fy, gstin = '', onReview }: { orgId: number; fy: 
       </Card>
       {o.gstr9 && o.gstr9c && (
         <>
-          <Tabs value={form} onChange={setForm} items={[{ value: 'gstr9', label: 'GSTR-9' }, { value: 'gstr9c', label: 'GSTR-9C' }]} />
-          <Form orgId={orgId} fy={fy} gstin={gstin} form={form} rows={form === 'gstr9' ? o.gstr9 : o.gstr9c} onDone={done} locked={!!o.locked} />
+          <Tabs value={form} onChange={setForm} items={[{ value: 'gstr9', label: 'GSTR-9' }, { value: 'gstr9c', label: 'GSTR-9C' },
+            ...(o.hsn ? [{ value: 'hsn' as const, label: 'HSN summary (17, 18)' }] : [])]} />
+          {form === 'hsn' && o.hsn ? (
+            <Card><CardContent className="space-y-5 pt-4">
+              <HsnTable title="Table 17: HSN-wise summary of outward supplies" t={o.hsn['17']} rows={o.hsn['17'].rows} />
+              {o.hsn['17'].books.length > 0 && <HsnTable title="For comparison: outward supplies in the books by HSN/SAC" t={null} rows={o.hsn['17'].books} />}
+              <HsnTable title="Table 18: HSN-wise summary of inward supplies" t={o.hsn['18']} rows={o.hsn['18'].rows} />
+            </CardContent></Card>
+          ) : <Form orgId={orgId} fy={fy} gstin={gstin} form={form === 'hsn' ? 'gstr9' : form} rows={form === 'gstr9c' ? o.gstr9c : o.gstr9} onDone={done} locked={!!o.locked} />}
         </>
+      )}
+    </div>
+  )
+}
+
+function HsnTable({ title, t, rows }: { title: string; t: HsnT | null; rows: HsnRow[] }) {
+  const sum = (k: keyof HsnRow) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0)
+  const H = ['taxable', 'cgst', 'sgst', 'igst', 'cess'] as const
+  return (
+    <div className="space-y-1">
+      <div className="text-sm font-semibold">{title}</div>
+      {t?.source && <div className="text-xs text-muted-foreground">{t.source}</div>}
+      {!rows.length ? <div className="text-sm text-muted-foreground">Nothing to show.</div> : (
+        <div className="max-h-[60vh] overflow-auto">
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 bg-muted text-xs text-muted-foreground"><tr>
+              <th className="px-2 py-1 text-left font-medium">HSN/SAC</th><th className="px-2 py-1 text-left font-medium">Description</th><th className="px-2 py-1 text-left font-medium">UQC</th>
+              <th className="px-2 py-1 text-right font-medium">Quantity</th><th className="px-2 py-1 text-right font-medium">Rate</th><th className="px-2 py-1 text-right font-medium">Taxable value</th>
+              <th className="px-2 py-1 text-right font-medium">Central tax</th><th className="px-2 py-1 text-right font-medium">State/UT tax</th><th className="px-2 py-1 text-right font-medium">Integrated tax</th><th className="px-2 py-1 text-right font-medium">Cess</th>
+            </tr></thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={i} className="border-t border-border">
+                  <td className="px-2 py-1 font-mono text-xs">{r.hsn || <span className="text-danger">no HSN/SAC</span>}</td><td className="px-2 py-1 text-xs">{r.desc}</td><td className="px-2 py-1 text-xs">{r.uqc}</td>
+                  <td className="px-2 py-1 text-right tabular-nums">{r.qty ? r.qty.toLocaleString('en-IN') : ''}</td><td className="px-2 py-1 text-right tabular-nums">{r.rate}%</td>
+                  {H.map((k) => <td key={k} className="px-2 py-1 text-right tabular-nums">{money(r[k])}</td>)}
+                </tr>
+              ))}
+              <tr className="border-t border-border bg-muted/50 font-semibold"><td className="px-2 py-1" colSpan={5}>Total</td>{H.map((k) => <td key={k} className="px-2 py-1 text-right tabular-nums">{money(sum(k))}</td>)}</tr>
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   )

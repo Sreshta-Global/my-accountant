@@ -132,6 +132,9 @@ def workbook(w: dict, lock: dict | None, client_name: str) -> bytes:
         used |= {"GSTR-9", "GSTR-9C"}
         note("GSTR-9")
         note("GSTR-9C")
+        if gx.hsn_sheet(wb, {**forms, "fy": w["fy"]}, client_name, w["gstin"]):
+            used.add("GSTR-9 HSN 17-18")
+            note("GSTR-9 HSN 17-18")
     rev = w.get("review")
     if rev and rev.get("lines"):
         name = re_x._name("ITC review lines", used)
