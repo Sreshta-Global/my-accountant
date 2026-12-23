@@ -82,15 +82,19 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
     """Read the connector's answer for one job and apply it."""
     j.finished_at = now()
     org = db.get(Org, j.org_id) if j.org_id else None
+    text = ""
     try:
         if not ok:
             raise xmlio.TallyError(error or "The connector could not reach Tally.")
-        root = xmlio.parse(xmlio.decode(body_b64 or ""))
+        text = xmlio.decode(body_b64 or "")
+        root = xmlio.parse(text)
         xmlio.check(root)
         if j.kind == "companies":
             c = db.get(TallyConnector, j.connector_id)
             c.companies, c.companies_at = xmlio.read_companies(root), now()
             j.summary = {"companies": len(c.companies)}
+            if not c.companies:  # keep the start of Tally's answer, to tell "no company open" from an answer we didn't read
+                j.summary["raw"], j.summary["raw_chars"] = text[:4000], len(text)
         elif j.kind == "groups":
             j.summary = {"groups": xmlio.read_groups(root)}
         elif j.kind == "ledgers":
@@ -104,6 +108,8 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
         j.status = "done"
     except (xmlio.TallyError, ValueError, SyntaxError) as e:  # ParseError is a SyntaxError
         j.status, j.error = "failed", str(e)[:2000]
+        if text:
+            j.summary = {**(j.summary or {}), "raw": text[:4000], "raw_chars": len(text)}
         if org is not None and j.kind in ("groups", "ledgers"):
             org.tally_sync = {**(org.tally_sync or {}), "error": j.error, "error_at": now().isoformat()}
     db.flush()
