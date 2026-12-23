@@ -4,7 +4,9 @@ My Accountant - Tally connector
 What it does
   Lets My Accountant read from Tally (Tally.ERP 9 or any TallyPrime release) on your office PC or server.
   It only calls out to __SERVER_URL__ over HTTPS. Nothing on your network is opened to the internet,
-  and Tally never goes online. It reads only: nothing is written into Tally.
+  and Tally never goes online. It reads only: the connector itself refuses any request that
+  would write into Tally (it passes on only Tally "Export" requests). It runs in the background
+  under Windows' low-privilege LOCAL SERVICE account.
 
 Before you start (in Tally)
   1. Open Tally and load the companies you want to connect.

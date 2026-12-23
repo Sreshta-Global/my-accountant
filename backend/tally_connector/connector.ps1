@@ -5,12 +5,14 @@
 # Settings: config.json next to this file (written by install.ps1).
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.0.0'
+$Version = '1.1.0'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Cfg = Get-Content -Raw -Path (Join-Path $Here 'config.json') | ConvertFrom-Json
 $Server = $Cfg.server.TrimEnd('/')
 $TallyUrl = if ($Cfg.tally_url) { $Cfg.tally_url } else { 'http://localhost:9000' }
 $LogFile = Join-Path $Here 'connector.log'
+# Read only unless writing was switched on at install (-AllowWrites): only Tally "Export" requests are passed on.
+$AllowWrites = [bool]$Cfg.allow_writes
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
@@ -38,6 +40,14 @@ function Test-Tally {
     }
 }
 
+function Test-Allowed([string]$Xml) {
+    if ($AllowWrites) { return $true }
+    $req = [regex]::Match($Xml, '<TALLYREQUEST>\s*([^<]*?)\s*</TALLYREQUEST>', 'IgnoreCase')
+    if (-not $req.Success -or $req.Groups[1].Value -ne 'Export') { return $false }
+    if ($Xml -match '(?i)IMPORTDATA|<TALLYREQUEST>\s*(Import|Execute)') { return $false }
+    return $true
+}
+
 function Send-ToTally([string]$Xml) {
     $bytes = [Text.Encoding]::UTF8.GetBytes($Xml)
     $r = Invoke-WebRequest -Uri $TallyUrl -Method Post -Body $bytes -ContentType 'text/xml; charset=utf-8' -UseBasicParsing -TimeoutSec 900
@@ -47,7 +57,7 @@ function Send-ToTally([string]$Xml) {
     return $ms.ToArray()
 }
 
-Write-Log "Connector $Version started. Server $Server, Tally $TallyUrl"
+Write-Log ("Connector $Version started. Server $Server, Tally $TallyUrl, " + $(if ($AllowWrites) { 'reading and writing' } else { 'read only' }))
 $lastState = ''
 while ($true) {
     $wait = 15
@@ -62,6 +72,11 @@ while ($true) {
                 $n = Invoke-App '/api/tally-agent/next' @{}
                 if (-not $n.job) { break }
                 $job = $n.job
+                if (-not (Test-Allowed $job.xml)) {
+                    Write-Log ("Job {0} ({1}) refused: only reading from Tally is allowed on this PC." -f $job.id, $job.kind)
+                    try { Invoke-App ("/api/tally-agent/jobs/" + $job.id) @{ ok = $false; error = 'Refused by the connector: it is set to read from Tally only.' } | Out-Null } catch {}
+                    continue
+                }
                 try {
                     $answer = Send-ToTally $job.xml
                     $res = Invoke-App ("/api/tally-agent/jobs/" + $job.id) @{ ok = $true; body_b64 = [Convert]::ToBase64String($answer) }

@@ -6,7 +6,9 @@
 param(
     [Parameter(Mandatory = $true)][string]$Key,
     [string]$TallyUrl = 'http://localhost:9000',
-    [string]$Server = '__SERVER_URL__'
+    [string]$Server = '__SERVER_URL__',
+    # Off by default: the connector only passes on requests that read from Tally. Posting into Tally is a later, separate choice.
+    [switch]$AllowWrites
 )
 $ErrorActionPreference = 'Stop'
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -17,9 +19,9 @@ $Dest = Join-Path $env:ProgramData 'MyAccountantTally'
 $TaskName = 'My Accountant Tally Connector'
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 Copy-Item -Force -Path (Join-Path $PSScriptRoot 'connector.ps1') -Destination $Dest
-@{ server = $Server; key = $Key; tally_url = $TallyUrl } | ConvertTo-Json | Set-Content -Encoding UTF8 -Path (Join-Path $Dest 'config.json')
-# The key stays readable by administrators and the system only
-icacls $Dest /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+@{ server = $Server; key = $Key; tally_url = $TallyUrl; allow_writes = [bool]$AllowWrites } | ConvertTo-Json | Set-Content -Encoding UTF8 -Path (Join-Path $Dest 'config.json')
+# The key stays readable by administrators, the system and the low-privilege LOCAL SERVICE account the task runs as
+icacls $Dest /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' | Out-Null
 
 try { Invoke-WebRequest -Uri $TallyUrl -UseBasicParsing -TimeoutSec 8 | Out-Null; Write-Host "Tally answered at $TallyUrl." -ForegroundColor Green }
 catch { Write-Host "Tally did not answer at $TallyUrl. Open Tally, then F1 Help > Settings > Connectivity: 'acts as' Both (or Server), port 9000." -ForegroundColor Yellow }
@@ -28,7 +30,8 @@ $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfi
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
-$taskPrincipal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+# LOCAL SERVICE: a built-in account with few rights; it only needs to reach Tally and the internet
+$taskPrincipal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\LOCALSERVICE' -LogonType ServiceAccount
 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $taskPrincipal | Out-Null
 Start-ScheduledTask -TaskName $TaskName
