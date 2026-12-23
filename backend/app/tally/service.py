@@ -103,8 +103,10 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
                           .order_by(TallyJob.id.desc()).limit(1))
             if g and g.summary:
                 groups = g.summary.get("groups") or {}
-            j.summary = apply_ledgers(db, org, xmlio.read_ledgers(root), groups)
-            org.tally_sync = {"at": now().isoformat(), **j.summary}
+            rows = xmlio.read_ledgers(root)
+            j.summary = apply_ledgers(db, org, rows, groups)
+            j.summary["raw"], j.summary["raw_chars"] = text[:4000], len(text)  # a sample of Tally's answer, for diagnosis
+            org.tally_sync = {"at": now().isoformat(), **{k: v for k, v in j.summary.items() if not k.startswith("raw")}}
         j.status = "done"
     except (xmlio.TallyError, ValueError, SyntaxError) as e:  # ParseError is a SyntaxError
         j.status, j.error = "failed", str(e)[:2000]
@@ -137,8 +139,14 @@ def apply_ledgers(db: Session, org: Org, ledgers: list[dict], groups: dict[str, 
                 vendors[v.name] = v
                 ven_added += 1
             v.external_contact_id = (r["guid"] or "")[:60] or v.external_contact_id
-            if r["gstin"] and len(r["gstin"]) == 15:
+            if r["gstin"]:
                 v.gstin, v.pan = r["gstin"], r["gstin"][2:12]
+            elif r.get("pan") and len(r["pan"]) == 10:
+                v.pan = r["pan"]
+            if r.get("gst_type"):
+                v.gst_treatment = r["gst_type"][:60]
+            if r.get("state"):
+                v.place = r["state"][:60]
             continue
         if t == "Accounts Receivable":  # customers stay out of the chart (they can be many thousands)
             continue

@@ -131,3 +131,23 @@ def test_utf16_answer_and_odd_characters():
     raw = ('<ENVELOPE><COMPANY NAME="Sri Lakshmi &#4; Stores"><GUID>x</GUID></COMPANY></ENVELOPE>').encode("utf-16")
     root = xmlio.parse(xmlio.decode(base64.b64encode(raw).decode()))
     assert xmlio.read_companies(root)[0]["name"] == "Sri Lakshmi  Stores"
+
+
+def test_ledger_gst_details_old_and_tallyprime3_layouts():
+    """Tally.ERP 9 / TallyPrime < 3 keep PARTYGSTIN on the ledger; TallyPrime 3+ keeps dated LEDGSTREGDETAILS.LIST."""
+    xml = """<ENVELOPE><BODY><DATA><COLLECTION>
+      <LEDGER NAME="Old Style Traders"><PARENT>Sundry Creditors</PARENT><PARTYGSTIN>29aabcu9603r1zm</PARTYGSTIN>
+        <GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE><LEDSTATENAME>Karnataka</LEDSTATENAME></LEDGER>
+      <LEDGER NAME="New Style LLP"><PARENT>Sundry Creditors</PARENT><INCOMETAXNUMBER>AAKFN1234C</INCOMETAXNUMBER>
+        <LEDGSTREGDETAILS.LIST><APPLICABLEFROM>20170701</APPLICABLEFROM><GSTREGISTRATIONTYPE>Composition</GSTREGISTRATIONTYPE><GSTIN>27AAKFN1234C1Z1</GSTIN></LEDGSTREGDETAILS.LIST>
+        <LEDGSTREGDETAILS.LIST><APPLICABLEFROM>20230401</APPLICABLEFROM><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE><GSTIN>29AAKFN1234C1Z5</GSTIN><STATE>Karnataka</STATE></LEDGSTREGDETAILS.LIST>
+        <LEDMAILINGDETAILS.LIST><APPLICABLEFROM>20170701</APPLICABLEFROM><STATE>Maharashtra</STATE></LEDMAILINGDETAILS.LIST>
+      </LEDGER>
+      <LEDGER NAME="Unregistered Supplier"><PARENT>Sundry Creditors</PARENT><PARTYGSTIN>NA</PARTYGSTIN></LEDGER>
+    </COLLECTION></DATA></BODY></ENVELOPE>"""
+    rows = {r["name"]: r for r in xmlio.read_ledgers(xmlio.parse(xml))}
+    assert rows["Old Style Traders"]["gstin"] == "29AABCU9603R1ZM" and rows["Old Style Traders"]["state"] == "Karnataka"
+    assert rows["New Style LLP"]["gstin"] == "29AAKFN1234C1Z5" and rows["New Style LLP"]["gst_type"] == "Regular"
+    assert rows["New Style LLP"]["state"] == "Karnataka" and rows["New Style LLP"]["pan"] == "AAKFN1234C"
+    assert rows["Unregistered Supplier"]["gstin"] is None
+    assert "<NATIVEMETHOD>LedGSTRegDetails</NATIVEMETHOD>" in xmlio.ledgers_request("X")

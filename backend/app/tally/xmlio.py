@@ -36,7 +36,13 @@ def groups_request(company: str) -> str:
 
 
 def ledgers_request(company: str) -> str:
-    return _collection("MA Ledgers", "Ledger", ["Name", "GUID", "Parent", "OpeningBalance", "ClosingBalance", "PartyGSTIN", "IsDeleted"],
+    """Party GST details sit on the ledger itself in Tally.ERP 9 and TallyPrime before 3.0 (PartyGSTIN,
+    GSTRegistrationType, LedStateName), and in dated sub-lists from TallyPrime 3.0 (LedGSTRegDetails,
+    LedMailingDetails). Both are asked for; a release that doesn't know a field just leaves it out."""
+    return _collection("MA Ledgers", "Ledger",
+                       ["Name", "GUID", "Parent", "OpeningBalance", "ClosingBalance", "IsDeleted",
+                        "PartyGSTIN", "GSTRegistrationType", "LedStateName", "IncomeTaxNumber",
+                        "LedGSTRegDetails", "LedMailingDetails"],
                        company, {"MAPrimary": "$_PrimaryGroup"})
 
 
@@ -141,13 +147,36 @@ def read_groups(root) -> dict[str, str]:
     return out
 
 
+_GSTIN = re.compile(r"^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$")
+
+
+def _latest(el, list_tag: str) -> dict:
+    """The entry of a dated sub-list (LEDGSTREGDETAILS.LIST, LEDMAILINGDETAILS.LIST) in force last."""
+    best, best_from = {}, ""
+    for item in el.iter(list_tag):
+        row = {c.tag.lower(): (c.text or "").strip() for c in item if len(c) == 0}
+        f = row.get("applicablefrom", "")
+        if not best or f >= best_from:
+            best, best_from = row, f
+    return best
+
+
 def read_ledgers(root) -> list[dict]:
     out = []
-    for r in _objects(root, "LEDGER"):
+    for el in root.iter("LEDGER"):
+        name = (el.get("NAME") or _text(el, "NAME")).strip()
+        if not name:
+            continue
+        r = {c.tag.lower(): (c.text or "").strip() for c in el if len(c) == 0}
         if r.get("isdeleted", "").lower() == "yes":
             continue
-        out.append({"name": r["name"], "guid": r.get("guid") or None, "parent": r.get("parent") or None,
-                    "primary": r.get("maprimary") or None, "gstin": (r.get("partygstin") or "").upper() or None,
+        reg, mail = _latest(el, "LEDGSTREGDETAILS.LIST"), _latest(el, "LEDMAILINGDETAILS.LIST")
+        gstin = (reg.get("gstin") or r.get("partygstin") or "").replace(" ", "").upper()
+        out.append({"name": name, "guid": r.get("guid") or None, "parent": r.get("parent") or None,
+                    "primary": r.get("maprimary") or None, "gstin": gstin if _GSTIN.match(gstin) else None,
+                    "gst_type": reg.get("gstregistrationtype") or r.get("gstregistrationtype") or None,
+                    "state": reg.get("state") or reg.get("placeofsupply") or mail.get("state") or r.get("ledstatename") or None,
+                    "pan": (r.get("incometaxnumber") or "").upper() or None,
                     "opening": _amount(r.get("openingbalance", "")), "closing": _amount(r.get("closingbalance", ""))})
     return out
 
