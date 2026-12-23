@@ -79,6 +79,22 @@ class Sources:
         v = (((self.reco.result or {}).get("gstr9_books") or {}).get(code)) if self.reco else None
         return {**ZERO, **{k: float(v.get(k) or 0) for k in H}} if v else None
 
+    def r1_hsn(self) -> tuple[list[dict], int]:
+        """GSTR-1 Table 12 (HSN summary) of the year's months, added up, and how many months had one."""
+        from app.audit.returns import hsn_merge
+
+        rows, n = [], 0
+        for p in self.months:
+            f = self.files.get(("GSTR1", p))
+            got = ((f.data or {}).get("hsn") or []) if f else []
+            n += 1 if got else 0
+            rows += got
+        return hsn_merge(rows), n
+
+    def books_hsn(self, side: str) -> list[dict] | None:
+        v = ((self.reco.result or {}).get("hsn_books") or {}) if self.reco else {}
+        return v.get(side) if side in v else None
+
     def r1_docs(self, section: str) -> list[dict]:
         return [d for d in _docs(self.files, "GSTR1", self.months) if d.get("section") == section]
 
@@ -454,6 +470,23 @@ def gstr9c(src: Sources, nine: list[dict], overrides: dict | None, fs: tuple[flo
     return _form_rows(GSTR9C, w, totals, overrides or {}, AMOUNT_ROWS)
 
 
+def hsn_tables(s: Sources) -> dict:
+    """GSTR-9 Table 17 (outward, from GSTR-1 Table 12; the books where no GSTR-1 HSN summary is on file) and
+    Table 18 (inward, from the books' bills and expenses), with the books' outward summary beside 17 to compare."""
+    r1, n = s.r1_hsn()
+    out_books, in_books = s.books_hsn("outward"), s.books_hsn("inward")
+    if r1:
+        t17 = {"rows": r1, "source": f"GSTR-1 Table 12, HSN summary ({n} of 12 months)", "books": out_books or []}
+    else:
+        t17 = {"rows": out_books or [], "books": [],
+               "source": "Books: sales invoices less credit notes by HSN/SAC (no GSTR-1 HSN summary on file: upload the GSTR-1 JSON or Excel"
+                         " and press Read GST returns again)" if out_books is not None else "Nothing on file: run Returns vs books again"}
+    t18 = {"rows": in_books or [], "books": [],
+           "source": "Books: bills and expenses with tax, less vendor credits, by HSN/SAC" if in_books is not None
+           else "Nothing on file: run Returns vs books again"}
+    return {"17": t17, "18": t18, "months_with_hsn": n}
+
+
 def gate(db: Session, org_id: int, fy: str, reg: str = "") -> list[str]:
     """What is still missing before GSTR-9 can be prepared."""
     out = []
@@ -484,5 +517,9 @@ def prepare(db: Session, org_id: int, fy: str, overrides: dict | None, gstin: st
     for r in nine:
         if r["code"] in ("6J", "8D") and any(abs(r["value"][k]) > 1 for k in TAXH):
             warnings.append(f"GSTR-9 {r['code']} is not nil: {r['source']}")
-    return {"fy": fy, "gstr9": nine, "gstr9c": c, "have": src.have, "warnings": warnings,
+    hsn = hsn_tables(src)
+    if 0 < hsn["months_with_hsn"] < src.have["GSTR1"]:
+        warnings.append(f"GSTR-1 HSN summary is on file for {hsn['months_with_hsn']} of {src.have['GSTR1']} GSTR-1 months: Table 17 is short "
+                        "(PDFs carry no HSN; upload the JSON or Excel for those months)")
+    return {"fy": fy, "gstr9": nine, "gstr9c": c, "hsn": hsn, "have": src.have, "warnings": warnings,
             "reco_id": src.reco.id if src.reco else None, "gstin": src.gstin}

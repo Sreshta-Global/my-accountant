@@ -84,6 +84,75 @@ def _out(kind, gstin, period, source, tables, docs=None, warnings=None) -> dict:
             "warnings": warnings or []}
 
 
+def _hsn_row(code, desc, uqc, qty, rate, taxable, igst, cgst, sgst, cess, kind="") -> dict:
+    return {"hsn": re.sub(r"\s", "", str(code or "")),
+            "desc": str(desc or "").strip()[:120], "uqc": str(uqc or "").strip().upper().split("-")[0], "qty": round(f(qty), 3),
+            "rate": round(f(rate), 2), "taxable": round(f(taxable), 2), "igst": round(f(igst), 2), "cgst": round(f(cgst), 2),
+            "sgst": round(f(sgst), 2), "cess": round(f(cess), 2), **({"kind": kind} if kind else {})}
+
+
+def hsn_merge(rows: list[dict]) -> list[dict]:
+    """One row per HSN, UQC and rate (B2B and B2C rows, and months, added together)."""
+    out: dict = {}
+    for r in rows:
+        if not r.get("hsn") and not (r.get("taxable") or 0):
+            continue
+        k = (r["hsn"], r.get("uqc") or "", float(r.get("rate") or 0))
+        o = out.setdefault(k, {"hsn": r["hsn"], "desc": r.get("desc") or "", "uqc": r.get("uqc") or "", "rate": float(r.get("rate") or 0),
+                               "qty": 0.0, "taxable": 0.0, "igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0})
+        o["desc"] = o["desc"] or r.get("desc") or ""
+        for h in ("qty", "taxable", "igst", "cgst", "sgst", "cess"):
+            o[h] = round(o[h] + float(r.get(h) or 0), 3 if h == "qty" else 2)
+    return sorted(out.values(), key=lambda r: (r["hsn"], r["rate"], r["uqc"]))
+
+
+def _hsn_json(data: dict) -> list[dict]:
+    h = data.get("hsn") or {}
+    rows = []
+    for kind, lst in (("", h.get("data")), ("b2b", h.get("hsn_b2b")), ("b2c", h.get("hsn_b2c"))) if isinstance(h, dict) else (("", h),):
+        for it in lst or []:
+            rows.append(_hsn_row(it.get("hsn_sc"), it.get("desc") or it.get("user_desc"), it.get("uqc"), it.get("qty"), it.get("rt"),
+                                 it.get("txval"), it.get("iamt"), it.get("camt"), it.get("samt"), it.get("csamt"), kind))
+    return rows
+
+
+HSN_FIELDS = {"hsn": ("hsn",), "desc": ("description",), "uqc": ("uqc",), "qty": ("total quantity", "quantity"), "rate": ("rate",),
+              "taxable": ("taxable value",), "igst": ("integrated tax", "igst"), "cgst": ("central tax", "cgst"),
+              "sgst": ("state/ut tax", "state tax", "sgst"), "cess": ("cess",)}
+
+
+def _hsn_excel(sheets: dict) -> list[dict]:
+    """The offline tool's / portal's hsn sheet(s): hsn, or hsn(b2b) and hsn(b2c)."""
+    rows = []
+    for name, ws in sheets.items():
+        if not re.match(r"hsn(\b|\s|\(|_|$)", name):
+            continue
+        kind = "b2b" if "b2b" in name else "b2c" if "b2c" in name else ""
+        data = [list(r) for r in ws.iter_rows(values_only=True)]
+        for i, r in enumerate(data[:15]):
+            cells = [_hnorm(c) for c in r]
+            if not any(c.startswith("hsn") for c in cells) or not any("taxable value" in c for c in cells):
+                continue
+            c = {}
+            for fld, aliases in HSN_FIELDS.items():
+                j = next((j for j, n in enumerate(cells) if any(n == a or n.startswith(a) for a in aliases)
+                          and not (fld == "rate" and "taxable" in n)), None)
+                if j is not None:
+                    c[fld] = j
+            for r2_ in data[i + 1:]:
+                def g(k):
+                    j = c.get(k)
+                    return r2_[j] if j is not None and j < len(r2_) else None
+                code = g("hsn")
+                if code in (None, "") or "total" in str(code).lower():
+                    continue
+                if isinstance(code, float) and code.is_integer():
+                    code = int(code)
+                rows.append(_hsn_row(code, g("desc"), g("uqc"), g("qty"), g("rate"), g("taxable"), g("igst"), g("cgst"), g("sgst"), g("cess"), kind))
+            break
+    return rows
+
+
 def _iso(d) -> str | None:
     return d.isoformat() if d else None
 
@@ -172,7 +241,7 @@ def _r1_json(data: dict) -> dict:
     for key in ("b2ba", "b2cla", "b2csa", "cdnra", "cdnura", "expa"):
         if data.get(key):
             t.setdefault("amendments_listed", zero())
-    return _out("GSTR1", gstin, period, "json", t, docs)
+    return {**_out("GSTR1", gstin, period, "json", t, docs), "hsn": _hsn_json(data)}
 
 
 def _3b_json(data: dict) -> dict:
@@ -455,7 +524,7 @@ def _r1_excel(wb, name: str) -> dict:
                 docs.append(_doc(label, clean_gstin(g(r, "gstin")), None, no, parse_date(g(r, "date")), taxable, igst, cgst, sgst, cess))
     if not t:
         raise ProfileError("No GSTR-1 sheets (b2b, b2cl, b2cs, cdnr, exp...) found in this Excel")
-    return _out("GSTR1", gstin, period or period_from_name(name), "excel", t, _merge_docs(docs))
+    return {**_out("GSTR1", gstin, period or period_from_name(name), "excel", t, _merge_docs(docs)), "hsn": _hsn_excel(sheets)}
 
 
 def _merge_docs(docs: list[dict]) -> list[dict]:

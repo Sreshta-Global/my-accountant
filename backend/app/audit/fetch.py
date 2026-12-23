@@ -71,6 +71,7 @@ def _line(li: dict, inclusive: bool, fx: float) -> dict:
             "taxable": r2(taxable * fx), "tax": r2(tax * fx), "tax_pct": pct, "tax_name": li.get("tax_name") or "",
             "tax_id": str(li.get("tax_id") or ""), "itc": li.get("itc_eligibility") or None, "exemption": exemption,
             "type": str(li.get("product_type") or li.get("item_type") or "").lower(), "rcm": rcm,
+            "qty": num(li.get("quantity")), "unit": str(li.get("unit") or "").strip(),
             "rcm_tax": r2((num(li.get("reverse_charge_tax_amount")) or taxable * rc_pct / 100) * fx) if rcm else 0.0}
 
 
