@@ -570,7 +570,8 @@ def gst_registrations(org_id: int, ctx: Ctx = Depends(current_ctx)):
 
 
 def _return_data(r: dict) -> dict:
-    return {"tables": r["tables"], "docs": r["docs"], **({"with_1a": True} if r.get("with_1a") else {})}
+    return {"tables": r["tables"], "docs": r["docs"], **({"with_1a": True} if r.get("with_1a") else {}),
+            **({"hsn": r["hsn"]} if r.get("hsn") else {})}
 
 
 def _new_return(ctx: Ctx, client_id: int, org: Org, u, r: dict, warn: list[str]):

@@ -6,6 +6,7 @@ Returns are matched by return period; the books (read from Zoho, see app.audit.f
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict
 from datetime import date, timedelta
 
@@ -198,6 +199,28 @@ def outward_books(invoices: list[dict], notes: list[dict], customers: dict, own:
     return out
 
 
+def hsn_books(docs: list[dict], months: list[str], own: str | None, inward: bool) -> list[dict]:
+    """GSTR-9 Tables 17 (outward) and 18 (inward): the books' lines by HSN/SAC and rate, notes and vendor credits less.
+    Inward counts only lines that carry tax (or reverse charge)."""
+    from app.audit.returns import hsn_merge
+
+    rows = []
+    want = set(months)
+    for d in docs:
+        if not d["date"] or d["date"][:7] not in want:
+            continue
+        sign = -1 if d["kind"] in ("creditnote", "vendorcredit") else 1
+        for ln in d["lines"]:
+            tax = (ln.get("rcm_tax") or 0) if ln.get("rcm") else (ln.get("tax") or 0)
+            if not ln.get("taxable") or (inward and abs(tax) < 0.005):
+                continue
+            heads = _split(d, ln, tax, own)
+            rows.append({"hsn": ln.get("hsn") or "", "desc": (ln.get("name") or "")[:60], "uqc": (ln.get("unit") or "").upper()[:8],
+                         "rate": float(ln.get("tax_pct") or 0), "qty": sign * float(ln.get("qty") or 0), "taxable": sign * ln["taxable"],
+                         **{k: sign * heads.get(k, 0.0) for k in TAX}})
+    return hsn_merge(rows)
+
+
 def net_itc(ret) -> dict | None:
     """GSTR-3B net ITC by head: 4A (all rows) less 4B(1) and 4B(2), which is how the portal works out 4C."""
     if ret is None:
@@ -207,8 +230,27 @@ def net_itc(ret) -> dict | None:
     return out
 
 
-def itc_books(purchases: list[dict], vendors: dict, own: str | None) -> dict:
-    """month -> 3B row (4A1 imports of goods, 4A2 imports of services, 4A3 reverse charge, 4A5 all other) -> eligible ITC."""
+CUSTOMS = re.compile(r"custom", re.I)
+
+
+def customs_doc(d: dict) -> bool:
+    """A bill or expense for duty paid at customs on imported goods (e.g. from "Indian Customs EDI System")."""
+    return bool(CUSTOMS.search(d.get("party") or "")) or (
+        (d.get("treatment") or "") in ("", "business_none") and not d.get("gstin")
+        and any(CUSTOMS.search(ln.get("account") or "") for ln in d["lines"]))
+
+
+def ledger_itc(ln: dict, head) -> str | None:
+    """The head of a line booked straight to an input tax ledger with no tax on it (IGST paid at customs, posted to Input IGST):
+    its amount is ITC of that head, not an expense."""
+    if abs(ln.get("tax") or 0) > 0.005 or ln.get("rcm") or not head:
+        return None
+    return head(ln.get("account") or "")
+
+
+def itc_books(purchases: list[dict], vendors: dict, own: str | None, head=None) -> dict:
+    """month -> 3B row (4A1 imports of goods, 4A2 imports of services, 4A3 reverse charge, 4A5 all other) -> eligible ITC.
+    head (ledger name -> tax head) finds lines booked straight to an ITC ledger: on a customs bill they are 4A1."""
     out: dict = defaultdict(lambda: defaultdict(zero))
     for d in purchases:
         if not d["date"]:
@@ -216,7 +258,13 @@ def itc_books(purchases: list[dict], vendors: dict, own: str | None) -> dict:
         sign = -1 if d["kind"] == "vendorcredit" else 1
         m = d["date"][:7]
         overseas = gst._overseas(d, vendors)
+        customs = customs_doc(d)
         for ln in d["lines"]:
+            h = ledger_itc(ln, head)
+            if h:
+                amt = ln.get("taxable") or 0
+                acc(out[m]["4A1" if customs or overseas else "4A5"], _row(0.0, {**{k: 0.0 for k in TAX}, h: r2(amt)}), sign)
+                continue
             itc = gst._itc_line(ln)
             if itc <= 0.005:
                 continue
@@ -391,7 +439,7 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
             d["gstin"] = d["gstin"] or c.get("gstin", "")
     progress(92, "Working out the reconciliation")
     out = outward_books(books["invoice"], books["creditnote"], customers, own)
-    itc = itc_books(books["bill"] + books["expense"] + books["vendorcredit"], vendors, own)
+    itc = itc_books(books["bill"] + books["expense"] + books["vendorcredit"], vendors, own, head)
 
     def ob(p, *keys, notes=True):
         rows = [out[p].get(k) for k in keys] + ([out[p].get("notes_" + k) for k in keys] if notes else [])
@@ -545,6 +593,8 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
         acc(rcm_unreg, itc[p].get("rcm_unreg") or zero())
     return {"months": [{"period": p, "label": label(p)} for p in months], "tables": tables, "details": details, "annual": annual,
             "gstr9_books": {"6C": rcm_unreg},
+            "hsn_books": {"outward": hsn_books(books["invoice"] + books["creditnote"], months, own, False),
+                          "inward": hsn_books(books["bill"] + books["expense"] + books["vendorcredit"], months, own, True)},
             "coverage": coverage, "warnings": warnings, "stats": stats,
             "itc_ledgers": {"seen": seen, "used": ledger["ledgers"] if ledger else [], "mapped": lmap is not None}}
 

@@ -49,7 +49,8 @@ def test_gstr9_flow(c):
     r1 = {"b2b": h(1000, cgst=90, sgst=90), "b2cs": h(500, cgst=45, sgst=45), "b2b_rcm": h(200), "exempt": h(50), "nil": h(30),
           "exp": h(400, igst=36)}
     db.add(ReturnFile(kind="GSTR1", period="2023-06", filename="r1.json", **base, data={"tables": r1, "docs": [
-        doc("exp", "E1", 300, igst=36), doc("exp", "E2", 100), doc("credit note", "C1", 100, cgst=9, sgst=9)]}))
+        doc("exp", "E1", 300, igst=36), doc("exp", "E2", 100), doc("credit note", "C1", 100, cgst=9, sgst=9)],
+        "hsn": [{"hsn": "998314", "desc": "IT", "uqc": "NA", "qty": 0, "rate": 18, "taxable": 1500, "igst": 0, "cgst": 135, "sgst": 135, "cess": 0}]}))
     db.add(ReturnFile(kind="GSTR3B", period="2023-06", filename="3b.json", **base, data={"tables": {
         "3.1d": h(100, cgst=9, sgst=9), "4A3": h(0, cgst=9, sgst=9), "4A5": h(0, cgst=60, sgst=60), "4B2": h(0, cgst=5, sgst=5),
         "4D2": h(0, igst=7), "6.1_cash": h(0, cgst=40, sgst=40), "6.1_itc": h(0, igst=12, cgst=20, sgst=20),
@@ -60,7 +61,9 @@ def test_gstr9_flow(c):
     itc_books = {"code": "itc_books", "measures": [{"key": k} for k in ("igst", "cgst", "sgst", "cess")],
                  "total": [[0, 0, 0], [65, 66, -1], [65, 66, -1], [0, 0, 0]]}
     rec = ReturnReco(firm_id=org.firm_id, client_id=org.client_id, org_id=oid, fy=FY, status="ready", created_by=uid,
-                     result={"tables": [itc_books], "details": [], "annual": annual, "gstr9_books": {"6C": h(0, cgst=2, sgst=2)}})
+                     result={"tables": [itc_books], "details": [], "annual": annual, "gstr9_books": {"6C": h(0, cgst=2, sgst=2)},
+                             "hsn_books": {"outward": [], "inward": [{"hsn": "8471", "desc": "Laptop", "uqc": "NOS", "qty": 2, "rate": 18,
+                                                                       "taxable": 100, "igst": 18, "cgst": 0, "sgst": 0, "cess": 0}]}})
     db.add(rec)
     db.add(ItcLine(firm_id=org.firm_id, client_id=org.client_id, org_id=oid, fy=FY, key="X|I|1", group="matched", doc_type="invoice",
                    two={"cgst": 4, "sgst": 4}, books={"cgst": 4, "sgst": 4}, status="claimed_next"))
@@ -85,6 +88,8 @@ def test_gstr9_flow(c):
     assert g["13"]["cgst"] == 4
     assert g["6C"]["cgst"] == 2 and g["6D"]["cgst"] == 7 and g["8G"]["igst"] == 180
     assert g["9C"]["cgst"] == 40 and g["9I"]["igst"] == 12 and g["19"]["sgst"] == 25
+    assert r["hsn"]["17"]["rows"][0]["hsn"] == "998314" and r["hsn"]["17"]["rows"][0]["cgst"] == 135
+    assert "GSTR-1 Table 12" in r["hsn"]["17"]["source"] and r["hsn"]["18"]["rows"][0]["igst"] == 18
     nc = {x["code"]: x["value"] for x in r["gstr9c"] if x["kind"] != "head"}
     assert nc["5Q"]["taxable"] == 2080 and nc["7F"]["taxable"] == 1700 and nc["12A"]["cgst"] == 66 and nc["12C"]["cgst"] == 4
     assert nc["12E"]["cgst"] == 64 and nc["12F"]["cgst"] == 64 - 62

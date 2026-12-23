@@ -28,6 +28,8 @@ export function ItcReview({ orgId, fy, gstin = '', onRerun }: { orgId: number; f
   const g = `&gstin=${encodeURIComponent(gstin)}`
   const q = useQuery<Review>({ queryKey: key, queryFn: () => api(`/api/orgs/${orgId}/itc-review?fy=${fy}${g}`) })
   const [group, setGroup] = useState('all')
+  const [vendor, setVendor] = useState('')
+  const [find, setFind] = useState('')
   const [pick, setPick] = useState<Set<number>>(new Set())
   const [bulk, setBulk] = useState({ status: '', note: '' })
   const [err, setErr] = useState('')
@@ -39,7 +41,18 @@ export function ItcReview({ orgId, fy, gstin = '', onRerun }: { orgId: number; f
   const approve = useMutation({ mutationFn: () => api<Review>(`/api/orgs/${orgId}/itc-review/approve`, { body: { fy, gstin } }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
   const unlock = useMutation({ mutationFn: () => api<Review>(`/api/orgs/${orgId}/itc-review/approve?fy=${fy}${g}`, { method: 'DELETE' }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
   const r = q.data
-  const lines = useMemo(() => (r?.lines ?? []).filter((l) => group === 'all' || (group === 'open' ? !l.effective : group === 'gone' ? !l.seen : l.group === group && l.seen)), [r, group])
+  const inGroup = useMemo(() => (r?.lines ?? []).filter((l) => group === 'all' || (group === 'open' ? !l.effective : group === 'gone' ? !l.seen : l.group === group && l.seen)), [r, group])
+  // suppliers in the group, most lines first: the same supplier usually gets the same treatment
+  const vendors = useMemo(() => {
+    const m = new Map<string, { name: string; n: number }>()
+    for (const l of inGroup) { const k = l.gstin || l.party || ''; const v = m.get(k) ?? { name: l.party || l.gstin || '(no name)', n: 0 }; v.n++; m.set(k, v) }
+    return [...m.entries()].sort((a, b) => b[1].n - a[1].n || a[1].name.localeCompare(b[1].name))
+  }, [inGroup])
+  const lines = useMemo(() => {
+    const f = find.trim().toLowerCase()
+    return inGroup.filter((l) => (!vendor || (l.gstin || l.party || '') === vendor)
+      && (!f || `${l.party ?? ''} ${l.gstin ?? ''} ${l.no ?? ''}`.toLowerCase().includes(f)))
+  }, [inGroup, vendor, find])
   if (q.error) return <p className="text-sm text-danger">{(q.error as Error).message}</p>
   if (!r) return <p className="text-sm text-muted-foreground">Loading…</p>
   const locked = !!r.approval
@@ -102,9 +115,18 @@ export function ItcReview({ orgId, fy, gstin = '', onRerun }: { orgId: number; f
           <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
             {[['all', 'All', live.length], ...Object.entries(r.groups).map(([g, l]) => [g, l, count(g)]), ['open', 'No status', open], ['gone', 'No longer found', r.lines.length - live.length]]
               .filter(([g, , n]) => g === 'all' || (n as number) > 0).map(([g, l, n]) => (
-                <button key={g as string} onClick={() => { setGroup(g as string); setPick(new Set()) }}
+                <button key={g as string} onClick={() => { setGroup(g as string); setVendor(''); setPick(new Set()) }}
                   className={cn('cursor-pointer rounded-full border px-2.5 py-0.5 text-xs', group === g ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground')}>{l} · {n}</button>
               ))}
+            <div className="flex w-full flex-wrap items-center gap-2">
+              <Select className="h-8 w-72" value={vendor} aria-label="Supplier" onChange={(e) => { setVendor(e.target.value); setPick(new Set()) }}>
+                <option value="">All suppliers ({vendors.length})</option>
+                {vendors.map(([k, v]) => <option key={k} value={k}>{v.name}{k && k !== v.name ? ` · ${k}` : ''} · {v.n}</option>)}
+              </Select>
+              <Input className="h-8 w-56" placeholder="Find supplier, GSTIN or number" value={find} onChange={(e) => { setFind(e.target.value); setPick(new Set()) }} />
+              {(vendor || find) && <span className="text-xs text-muted-foreground">{lines.length} line{lines.length === 1 ? '' : 's'} shown</span>}
+              {edit && lines.length > 0 && !all && <Button variant="outline" size="sm" onClick={() => setPick(new Set(lines.map((l) => l.id)))}>Pick all {lines.length} shown</Button>}
+            </div>
             {edit && pick.size > 0 && (
               <div className="ml-auto flex items-center gap-2">
                 <span className="text-xs text-muted-foreground">{pick.size} picked</span>
