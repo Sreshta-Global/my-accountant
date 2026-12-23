@@ -237,6 +237,8 @@ def read_vouchers(root) -> list[dict]:
     out = []
     for v in root.iter("VOUCHER"):
         h = _leaves(v)
+        if not h.get("date") and not h.get("guid"):
+            continue  # an empty or summary element, not a voucher
         entries, items = [], []
         for tag in ("ALLLEDGERENTRIES.LIST", "LEDGERENTRIES.LIST"):
             for e in v.findall(tag):

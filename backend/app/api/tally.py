@@ -161,7 +161,8 @@ def _vouchers_out(db: Session, org_id: int) -> list[dict]:
                                               TallyJob.created_at >= last.created_at - timedelta(seconds=30)).order_by(TallyJob.id))
     return [{"id": j.id, "from": (j.summary or {}).get("from"), "to": (j.summary or {}).get("to"), "status": j.status, "error": j.error,
              "vouchers": (j.summary or {}).get("vouchers"), "kept": (j.summary or {}).get("kept"),
-             "unclassified": (j.summary or {}).get("unclassified"), "at": j.finished_at} for j in batch]
+             "unclassified": (j.summary or {}).get("unclassified"), "by_type": (j.summary or {}).get("by_type"),
+             "not_taken": (j.summary or {}).get("not_taken"), "at": j.finished_at} for j in batch]
 
 
 class VouchersIn(BaseModel):

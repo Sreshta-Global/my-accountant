@@ -850,7 +850,7 @@ class ZohoDoc(Base):
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
     kind: Mapped[str] = mapped_column(String(12))  # bill | invoice | expense
-    zoho_id: Mapped[str] = mapped_column(String(40))
+    zoho_id: Mapped[str] = mapped_column(String(120))
     number: Mapped[str | None] = mapped_column(String(80))
     date: Mapped[dt.date | None] = mapped_column(Date)
     modified: Mapped[str | None] = mapped_column(String(40))  # Zoho's last_modified_time when read
@@ -889,7 +889,7 @@ class AuditFinding(Base):
     key: Mapped[str] = mapped_column(String(160))  # the same document/line in a later run carries the review over
     level: Mapped[str | None] = mapped_column(String(20))  # blocked | restricted (credit check)
     doc_kind: Mapped[str] = mapped_column(String(12))
-    zoho_id: Mapped[str | None] = mapped_column(String(40))
+    zoho_id: Mapped[str | None] = mapped_column(String(120))
     doc_no: Mapped[str | None] = mapped_column(String(80))
     doc_date: Mapped[dt.date | None] = mapped_column(Date)
     party: Mapped[str | None] = mapped_column(String(200))

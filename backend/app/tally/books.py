@@ -193,7 +193,9 @@ def describe(vouchers: list[dict], primary: dict[str, str]) -> dict:
     for v in vouchers:
         by_type[v["type"]] += 1
         by_base[_base(v)] += 1
-        if not kind_of(v, primary) and len(odd) < 6:
+        settles = any(primary.get(e["ledger"], "") in PARTY_GROUPS and any(b["type"].lower() == "agst ref" for b in e["bills"])
+                      for e in v["entries"])
+        if not kind_of(v, primary) and not settles and len(odd) < 6:
             odd.append({"type": v["type"], "base": v["base"], "number": v["number"], "date": v["date"], "party": v["party"],
                         "entries": [{"ledger": e["ledger"], "group": primary.get(e["ledger"], "?"), "amount": e["amount"]}
                                     for e in v["entries"][:8]], "items": len(v["items"])})

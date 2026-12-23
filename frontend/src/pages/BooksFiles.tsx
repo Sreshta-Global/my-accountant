@@ -248,7 +248,8 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
 function confirm_(text: string) { return window.confirm(text) }
 
 type TallyMonthT = { id: number; from: string; to: string; status: string; error: string | null; vouchers: number | null
-  kept: Record<string, number> | null; unclassified: number | null }
+  kept: Record<string, number> | null; unclassified: number | null; by_type: Record<string, number> | null
+  not_taken: { type: string; number: string; date: string; party: string; entries: { ledger: string; group: string; amount: number }[] }[] | null }
 type TallyStT = { connector: string | null; connector_online: boolean; tally_ok: boolean; company_open: boolean; tally_company: string | null
   pending: boolean; vouchers: TallyMonthT[] }
 
@@ -298,10 +299,19 @@ function TallyRead({ edit }: { edit: boolean }) {
             {months.map((m) => (
               <div key={m.id} className="flex flex-wrap gap-2 px-3 py-1.5">
                 <span className="w-24 font-medium">{fmtDate(m.from).slice(3)}</span>
+                {m.status === 'done' && m.by_type && <span className="basis-full pl-[6.5rem] text-muted-foreground">By voucher type: {Object.entries(m.by_type).map(([k, n]) => `${k || '(none)'} ${n}`).join(', ')}</span>}
                 <span className={cn(m.status === 'failed' && 'text-destructive')}>
                   {m.status === 'done' ? `${m.vouchers ?? 0} vouchers: ` + Object.entries(m.kept ?? {}).filter(([, n]) => n).map(([k, n]) => `${n} ${KEPT_LABEL[k] ?? k}`).join(', ')
                     : m.status === 'failed' ? `Failed: ${m.error}` : m.status === 'running' ? 'Reading from Tally…' : 'Waiting'}
                 </span>
+                {m.status === 'done' && (m.not_taken?.length ?? 0) > 0 && (
+                  <details className="basis-full pl-[6.5rem] text-muted-foreground">
+                    <summary className="cursor-pointer">Examples of vouchers not used for GST (journals such as salary, depreciation or provisions are expected here)</summary>
+                    {m.not_taken!.map((x, i) => (
+                      <div key={i} className="mt-1">{x.type} {x.number} · {x.date ? fmtDate(x.date) : ''}{x.party ? ` · ${x.party}` : ''}: {x.entries.map((e) => `${e.ledger} (${e.group}) ${e.amount < 0 ? 'Dr' : 'Cr'} ${Math.abs(e.amount).toLocaleString('en-IN')}`).join('; ')}</div>
+                    ))}
+                  </details>
+                )}
               </div>
             ))}
           </div>

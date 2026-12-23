@@ -144,6 +144,20 @@ def test_tally_connector_end_to_end(c):
     assert bill["total"] == 1180.0 and bill["heads"] == {"igst": 0.0, "cgst": 90.0, "sgst": 90.0, "cess": 0.0}
     assert bill["lines"][0]["taxable"] == 1000.0 and bill["lines"][0]["tax_pct"] == 18.0
     assert bill["payments"] == [{"date": "2025-04-20", "amount": 600.0}] and bill["balance"] == 580.0
+    c.put(f"/api/admin/clients/{cid}", headers=admin, json={"name": "Acme Traders", "gstin": "29AABCA1234A1Z5"})
+    r = c.post(f"/api/clients/{cid}/audit-runs", headers=admin, json={"org_id": oid, "period_from": "2025-04-01", "period_to": "2025-04-30", "source": "upload"})
+    assert r.status_code == 200, r.text
+    import time
+    for _ in range(300):
+        run = c.get(f"/api/audit-runs/{r.json()['id']}", headers=admin).json()
+        if run["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert run["status"] == "ready", (run.get("error"), run.get("stats"))
+    from sqlalchemy import text
+    with session_factory()() as db:  # Tally voucher GUIDs run to 45+ characters
+        assert db.execute(text("select character_maximum_length from information_schema.columns where table_name='audit_findings' "
+                               "and column_name='zoho_id'")).scalar() >= 100
 
     # withdrawing the key locks the connector out
     assert c.delete(f"/api/admin/tally/connectors/{made['id']}", headers=admin).status_code == 200
