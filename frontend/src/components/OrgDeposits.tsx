@@ -9,6 +9,8 @@ import type { CoaPreviewT, DepositAccountT, ProfileT } from '@/lib/types'
 // Deposit To accounts of one org (Connect › Zoho, under each linked company).
 export function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: number; clientName: string; org: any; onMsg: (m: string) => void }) {
   const qc = useQueryClient()
+  const tally = org?.provider === 'tally'
+  const books = tally ? 'Tally' : 'Zoho'
   const { data: accounts = [] } = useQuery<DepositAccountT[]>({ queryKey: ['deposit', org.id], queryFn: () => api(`/api/admin/orgs/${org.id}/deposit-accounts`) })
   const { data: profiles = [] } = useQuery<ProfileT[]>({ queryKey: ['profiles', clientId], queryFn: () => api(`/api/profiles?client_id=${clientId}`) })
   const statements = profiles.filter((p) => p.kind === 'statement' || p.kind === 'bank')
@@ -46,7 +48,7 @@ export function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: nu
       {accounts.map((a) => (
         <div key={a.id} className="flex flex-wrap items-center gap-3 text-sm">
           <span className="w-60 truncate"><Badge tone={a.is_active ? 'info' : 'neutral'}>{a.name}</Badge></span>
-          <span className="w-32 text-xs text-muted-foreground">{a.account_type ?? 'typed by hand'}{a.external_account_id ? ' · in Zoho' : ''}</span>
+          <span className="w-32 text-xs text-muted-foreground">{a.account_type ?? 'typed by hand'}{a.external_account_id ? ` · in ${books}` : ''}</span>
           <Select className="h-8 w-72 text-xs" value={a.default_profile_id ?? ''} onChange={(e) => patch.mutate({ id: a.id, body: { default_profile_id: e.target.value ? Number(e.target.value) : null } })}>
             <option value="">No default statement</option>
             {statements.map((p) => <option key={p.id} value={p.id}>Default for: {p.name}</option>)}
@@ -92,9 +94,10 @@ export function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: nu
       )}
       <div className="flex flex-wrap gap-2">
         <input ref={fileRef} type="file" accept=".csv,.xlsx" className="hidden" aria-label="Chart of Accounts file" onChange={(e) => { const f = e.target.files?.[0]; if (f) preview.mutate(f); e.target.value = '' }} />
+        {tally ? <span className="self-center text-xs text-muted-foreground">Bank and cash ledgers come in with Sync from Tally. Or add one by hand:</span> : <>
         <Button size="sm" variant="outline" disabled={preview.isPending} onClick={() => fileRef.current?.click()}>{preview.isPending ? 'Reading…' : 'Fill from Zoho Chart of Accounts'}</Button>
-        <span className="self-center text-xs text-muted-foreground">or add one by hand:</span>
-        <Input className="h-8 w-56" placeholder="e.g. Paytm - TBDS" value={name} onChange={(e) => setName(e.target.value)} />
+        <span className="self-center text-xs text-muted-foreground">or add one by hand:</span></>}
+        <Input className="h-8 w-56" placeholder={tally ? "e.g. HDFC Bank" : "e.g. Paytm - TBDS"} value={name} onChange={(e) => setName(e.target.value)} />
         <Select className="h-8 w-72 text-xs" value={def} onChange={(e) => setDef(e.target.value)}>
           <option value="">No default statement</option>
           {statements.map((p) => <option key={p.id} value={p.id}>Default for: {p.name}</option>)}
