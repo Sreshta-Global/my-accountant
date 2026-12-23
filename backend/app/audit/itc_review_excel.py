@@ -35,7 +35,14 @@ def workbook(rev: dict, client_name: str, gstin: str) -> bytes:
     for col in "BCDEFG":
         ws.column_dimensions[col].width = 16
 
-    ws = wb.create_sheet("Lines")
+    lines_sheet(wb.create_sheet("Lines"), rev)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def lines_sheet(ws, rev: dict) -> None:
+    st, groups = rev["statuses"], rev["groups"]
     cols = ["Group", "Type", "Supplier GSTIN", "Supplier", "Number", "Date", "Return", "Return period", "2A/2B taxable", "2A/2B ITC",
             "Books taxable", "Books ITC", "Difference ITC", "Suggested", "Why", "Status", "Note", "Set by", "From FY"]
     ws.append(cols)
@@ -54,6 +61,3 @@ def workbook(rev: dict, client_name: str, gstin: str) -> bytes:
         ws.column_dimensions[col].width = w
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()

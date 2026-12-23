@@ -56,9 +56,10 @@ def _typ(doc_type: str) -> str:
 
 
 # ---- the two sides ------------------------------------------------------------------------------
-def two_docs(files: dict, months: list[str], nxt: list[str], start: date, end: date, inward) -> list[dict]:
+def two_docs(files: dict, months: list[str], nxt: list[str], start: date, end: date, inward, amend: dict | None = None) -> list[dict]:
     """The year's 2A/2B documents with ITC (no reverse charge, no 'ITC not available'), merged by supplier and number. Documents dated
-    in the year that suppliers reported only in next year's April to November returns are kept with late=True."""
+    in the year that suppliers reported only in next year's April to November returns are kept with late=True. An amended document
+    (B2BA, CDNRA) takes the original's place, keeping the original number to match the books by."""
     out: dict[str, dict] = {}
     fs, fe = start.isoformat(), end.isoformat()
     for late, periods in ((False, months), (True, nxt)):
@@ -81,6 +82,34 @@ def two_docs(files: dict, months: list[str], nxt: list[str], start: date, end: d
                     continue  # already in this year's own return
                 for k in ("taxable",) + HEADS:
                     r[k] = r2(r[k] + float(d.get(k) or 0))
+    for late, periods in ((False, months), (True, nxt)):
+        for p in periods:
+            f, _ = inward(files, p)
+            if f is None or not (amend or {}).get((f.kind, p)):
+                continue
+            found = {(r["gstin"], r["orig_no"]): r["orig_in"] != "Not on file" for r in amend[(f.kind, p)]["rows"]}
+            for d in (f.data or {}).get("docs") or []:
+                sec = str(d.get("section") or "")
+                if not sec.endswith(" amend") or not d.get("gstin"):
+                    continue
+                base, o_sec = sec[:-6], d.get("orig_section") or sec[:-6]
+                ot = "credit note" if o_sec == "credit note" else "debit note" if o_sec == "debit note" else "invoice"
+                okey = f"{d['gstin']}|{_typ(ot)}|{norm_no(d.get('orig_no'))}"
+                if late and not (fs <= (d.get("date") or "") <= fe):
+                    continue
+                orig = out.pop(okey, None)
+                if orig is None and found.get((d["gstin"], d.get("orig_no") or "")):
+                    continue  # the original is in another year's 2A/2B: that year's review has it
+                if d.get("rcm") or d.get("itc") is False:
+                    continue
+                dt = "credit note" if base == "credit note" else "debit note" if base == "debit note" else "invoice"
+                n = norm_no(d.get("no"))
+                key = f"{d['gstin']}|{_typ(dt)}|{n}"
+                out[key] = {"key": key, "gstin": d["gstin"], "party": d.get("party") or (orig or {}).get("party") or "",
+                            "no": str(d.get("no") or ""), "norm": n, "date": d.get("date"), "doc_type": dt, "kind": f.kind, "period": p,
+                            "late": (orig or {}).get("late", late), "taxable": r2(float(d.get("taxable") or 0)),
+                            **{h: r2(float(d.get(h) or 0)) for h in HEADS},
+                            "amends": d.get("orig_no") or "", "alt_norm": norm_no(d.get("orig_no"))}
     return list(out.values())
 
 
@@ -117,6 +146,8 @@ def match(two: list[dict], books: list[dict]) -> list[dict]:
     rows = []
     for t in sorted(two, key=lambda x: x["key"]):
         b = left.pop(t["key"], None) if t["norm"] else None
+        if b is None and t.get("alt_norm"):  # an amended document: the books may still carry the original number
+            b = left.pop(f"{t['gstin']}|{_typ(t['doc_type'])}|{t['alt_norm']}", None)
         if b is None:
             for c in by_gstin[t["gstin"]]:
                 if c["key"] not in left or _typ(c["doc_type"]) != _typ(t["doc_type"]) or abs(_tax(c) - _tax(t)) > TOL:
@@ -200,6 +231,8 @@ def refresh(db: Session, rec, rows: list[dict], today: date | None = None) -> di
         else:
             group = "two_only" if t else "books_only"
         s, why = _suggest(group, t, b, fy, today)
+        if t and t.get("amends"):
+            why = f"{why}. The supplier amended {t['amends']} to {t['no']} in the {t['period']} return"
         want[r["key"]] = {"group": group, "two": _amounts(t, "kind", "period", "late"), "books": _amounts(b, "kind", "id", "no", "date"),
                           "suggested": s, "why": why, "bf_from_id": None, "origin_fy": None, "src": t or b}
     for key, p in carry.items():  # carried forward and still not in this year's books
@@ -324,3 +357,13 @@ def with_patch(annual: dict, patch: dict | None) -> dict:
     for no, (v, s) in patch.items():
         comp[no], src[no] = v, s
     return {**annual, "computed": comp, "sources": src}
+
+
+def annual_view(db: Session, org, fy: str, gstin: str, annual: dict) -> dict:
+    """The annual ITC statement as shown: lines 2 and 6 from the approved review, lines 8 and 9 after the treatments under Checks."""
+    from app.audit import regs, treat
+
+    if not annual or gstin == regs.ALL:
+        return annual
+    out = with_patch(annual, annual_patch(db, org.id, fy, regs.key(db, org, gstin)))
+    return with_patch(out, treat.patch(db, org, fy, gstin, out))

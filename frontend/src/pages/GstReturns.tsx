@@ -13,7 +13,7 @@ import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
 import { GstinSelect, regLabel, useGstin } from '@/components/GstinPicker'
-import { Gstr9 } from './Gstr9'
+import { AnnualLockBar, Gstr9 } from './Gstr9'
 import { ItcReview } from './ItcReview'
 
 type FileT = { id: number; kind: string; period: string | null; fy: string | null; gstin: string | null; source: string; filename: string
@@ -25,8 +25,9 @@ type TableT = { code: string; title: string; about: string; sides: string[]; mea
 type DetailT = { code: string; title: string; about: string; columns: { key: string; label: string; type: string }[]; rows: Record<string, any>[] }
 type Heads = { cgst: number; sgst: number; igst: number }
 type LineT = { no: string; key: string; text: string; total: boolean; value: Heads; computed?: Heads; changed?: boolean; note?: string; source?: string }
-type RecoDetailT = RecoT & { result?: { months: { period: string; label: string }[]; tables: TableT[]; details: DetailT[]; annual_rows: LineT[]
-  coverage: Record<string, Record<string, string | null>>; warnings: string[]; annual: { source: string; share: number } } }
+type RecoDetailT = RecoT & { annual_locked?: { by: string; at: string; reco_id: number | null }; result?: { months: { period: string; label: string }[]; tables: TableT[]; details: DetailT[]; annual_rows: LineT[]
+  coverage: Record<string, Record<string, string | null>>; warnings: string[]; annual: { source: string; share: number }
+  itc_ledgers?: { seen: string[]; used: string[]; mapped: boolean } } }
 
 type IssueT = { level: 'warn' | 'info'; text: string }
 type CheckT = { upload_id: number; filename: string; kind: string; period: string | null; source: string; label: string; take: boolean; issues: IssueT[] }
@@ -353,6 +354,7 @@ export function GstRecoPage() {
   const nav = useNavigate()
   const qc = useQueryClient()
   const [tab, setTab] = useState('annual')
+  const [mapOpen, setMapOpen] = useState(false)
   const [err, setErr] = useState('')
   const q = useQuery<RecoDetailT>({ queryKey: ['gst-reco', id], queryFn: () => api(`/api/gst-recos/${id}`),
     refetchInterval: (s) => (s.state.data?.status === 'running' ? 1500 : false) })
@@ -398,7 +400,9 @@ export function GstRecoPage() {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="space-y-0.5">
             {r.status === 'partial' && <div>Not every document could be read from Zoho ({r.stats.pending} still to read: {r.stats.stopped}). Run again later; what was read is kept.</div>}
-            {res?.warnings.map((w) => <div key={w}>{w}</div>)}
+            {res?.warnings.map((w) => <div key={w}>{w}
+              {w.startsWith('ITC: GSTR-3B vs Books') && <button className="ml-2 cursor-pointer font-medium text-primary underline"
+                onClick={() => { setTab('itc_books'); setMapOpen(true) }}>Map ITC ledgers</button>}</div>)}
           </div>
         </div>
       )}
@@ -409,6 +413,9 @@ export function GstRecoPage() {
           {(tab === 'itc' || tab === 'gstr9') && r.gstin === '*' && <Card><CardContent className="p-4 text-sm text-muted-foreground">The ITC review and GSTR-9 / 9C are prepared GSTIN by GSTIN. Pick one GSTIN under Returns on file and reconcile it.</CardContent></Card>}
           {tab === 'itc' && r.gstin !== '*' && <ItcReview orgId={r.org_id} fy={r.fy} gstin={r.gstin ?? ''} onRerun={r.status === 'running' ? undefined : () => rerun.mutate()} />}
           {tab === 'gstr9' && r.gstin !== '*' && <Gstr9 orgId={r.org_id} fy={r.fy} gstin={r.gstin ?? ''} onReview={() => setTab('itc')} />}
+          {(tab === 'itc_books' || tab === 'itc_net_parts') && r.gstin !== '*' &&
+            <ItcLedgerMap orgId={r.org_id} gstin={r.gstin ?? ''} used={res.itc_ledgers?.used ?? []} open={mapOpen} setOpen={setMapOpen}
+              canEdit={can('compliance:prepare')} onRerun={r.status === 'running' ? undefined : () => rerun.mutate()} />}
           {table && <MonthTable t={table} />}
           {detail && <Detail d={detail} />}
         </>
@@ -417,6 +424,72 @@ export function GstRecoPage() {
         <div className="flex justify-end"><button className="cursor-pointer text-xs text-muted-foreground hover:text-danger" onClick={() => del.mutate()}>Delete this reconciliation</button></div>
       )}
     </div>
+  )
+}
+
+type ItcLedgerT = { name: string; head: string | null; auto: string | null; looks_itc: boolean }
+const HEADS: [string, string][] = [['cgst', 'CGST'], ['sgst', 'SGST / UTGST'], ['igst', 'IGST'], ['cess', 'Cess']]
+
+/** Which ledgers are the books' ITC ledgers, head by head, for this GSTIN. Without a saved mapping they count by their names. */
+function ItcLedgerMap({ orgId, gstin, used, open, setOpen, canEdit, onRerun }: { orgId: number; gstin: string; used: string[]; open: boolean
+  setOpen: (v: boolean) => void; canEdit: boolean; onRerun?: () => void }) {
+  const qc = useQueryClient()
+  const key = ['itc-ledgers', orgId, gstin]
+  const q = useQuery<{ gstin: string; mapped: boolean; ledgers: ItcLedgerT[] }>({ queryKey: key, enabled: open,
+    queryFn: () => api(`/api/orgs/${orgId}/itc-ledgers?gstin=${encodeURIComponent(gstin)}`) })
+  const [pick, setPick] = useState<Record<string, string> | null>(null)
+  const [saved, setSaved] = useState(false)
+  const [err, setErr] = useState('')
+  const cur = pick ?? Object.fromEntries((q.data?.ledgers ?? []).map((l) => [l.name, l.head ?? '']))
+  const save = useMutation({
+    mutationFn: (reset: boolean) => {
+      const body: Record<string, string | string[]> = { gstin, cgst: [], sgst: [], igst: [], cess: [], setoff: [] }
+      if (!reset) for (const [n, h] of Object.entries(cur)) if (h) (body[h] as string[]).push(n)
+      return api(`/api/orgs/${orgId}/itc-ledgers`, { method: 'PUT', body })
+    },
+    onSuccess: (d) => { qc.setQueryData(key, d); setPick(null); setSaved(true); setErr('') }, onError: (e: Error) => setErr(e.message),
+  })
+  return (
+    <Card>
+      <CardContent className="space-y-2 p-3 text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div><span className="font-medium">ITC ledgers: </span>
+            <span className="text-muted-foreground">{used.length ? used.join(', ') : 'none used in this run (the books side is the ITC on documents)'}</span></div>
+          <Button variant="outline" size="sm" onClick={() => setOpen(!open)}>{open ? 'Close' : 'Map ITC ledgers'}</Button>
+        </div>
+        {open && (q.isLoading ? <p className="text-xs text-muted-foreground">Loading…</p> : (
+          <div className="space-y-2">
+            <p className="text-xs text-muted-foreground">Pick the head each ledger counts under; several ledgers may go to one head and are added together.
+              Mark output tax and GST payable ledgers as set-off ledgers: a journal that debits one while crediting ITC uses ITC to pay tax, and those credits are left out.
+              {q.data?.mapped ? ' This GSTIN has a saved mapping: only the ledgers picked here count.' : ' Nothing is saved yet: ledgers count by their names (Input CGST, Input SGST, …).'}
+              {' '}The list comes from the synced chart of accounts, the uploaded ITC ledger files and the last run's Zoho chart of accounts.</p>
+            {(q.data?.ledgers.length ?? 0) === 0 ? <p className="text-xs">No GST ledgers known yet: sync the chart of accounts, upload the ITC ledger file, or run once from Zoho.</p> : (
+              <table className="text-sm">
+                <tbody>
+                  {q.data!.ledgers.map((l) => (
+                    <tr key={l.name} className="border-t border-border">
+                      <td className="py-1 pr-3">{l.name}{l.looks_itc && !cur[l.name] && <span className="ml-2 text-xs text-[oklch(0.45_0.12_60)]">looks like ITC, not counted</span>}</td>
+                      <td className="py-1"><Select aria-label={`Head for ${l.name}`} value={cur[l.name] ?? ''} disabled={!canEdit}
+                        onChange={(e) => { setPick({ ...cur, [l.name]: e.target.value }); setSaved(false) }}>
+                        <option value="">Not an ITC ledger</option>
+                        {HEADS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+                        <option value="setoff">Output / GST payable (set-off) ledger</option>
+                      </Select></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {err && <p className="text-xs text-danger">{err}</p>}
+            {canEdit && <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" disabled={save.isPending || !pick} onClick={() => save.mutate(false)}>Save mapping</Button>
+              {q.data?.mapped && <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => save.mutate(true)}>Go back to matching by name</Button>}
+              {saved && <span className="text-xs text-muted-foreground">Saved. {onRerun && <button className="cursor-pointer font-medium text-primary underline" onClick={onRerun}>Run again</button>} to use it.</span>}
+            </div>}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
   )
 }
 
@@ -492,8 +565,11 @@ function Annual({ r }: { r: RecoDetailT }) {
     onError: (e: Error) => setErr(e.message),
   })
   const rows = r.result!.annual_rows
+  const locked = !!r.annual_locked
   const open = (l: LineT) => { setEdit(l.key); setErr(''); setForm({ cgst: String(l.value.cgst), sgst: String(l.value.sgst), igst: String(l.value.igst), note: l.note ?? '' }) }
   return (
+    <div className="space-y-3">
+    {r.gstin !== '*' && <AnnualLockBar orgId={r.org_id} fy={r.fy} gstin={r.gstin ?? ''} />}
     <Card>
       <CardHeader className="flex-col items-start gap-1">
         <CardTitle>GST – ITC Reconciliation for FY {r.fy}</CardTitle>
@@ -529,13 +605,14 @@ function Annual({ r }: { r: RecoDetailT }) {
                   )}
                 </td>
                 {(['cgst', 'sgst', 'igst'] as const).map((h) => <td key={h} className={cn('whitespace-nowrap px-3 py-2 text-right tabular-nums', l.key === 'C' && l.value[h] !== 0 && (l.value[h] > 0 ? 'text-danger' : 'text-[oklch(0.45_0.1_70)]'))}>{money(l.value[h])}</td>)}
-                <td className="px-2 py-2">{!l.total && can('compliance:prepare') && edit !== l.key && <button className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label={`Change line ${l.no}`} onClick={() => open(l)}><Pencil className="h-3.5 w-3.5" /></button>}</td>
+                <td className="px-2 py-2">{!l.total && !locked && can('compliance:prepare') && edit !== l.key && <button className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label={`Change line ${l.no}`} onClick={() => open(l)}><Pencil className="h-3.5 w-3.5" /></button>}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
     </Card>
+    </div>
   )
 }
 

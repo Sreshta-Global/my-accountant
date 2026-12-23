@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.audit import itc_review as ir
 from app.audit.fetch import r2
 from app.audit.recon import _t, annual_rows, files_by_month, fy_months, plus
-from app.models import ReturnReco
+from app.models import Org, ReturnReco
 
 H = ("taxable", "cgst", "sgst", "igst", "cess")  # GSTR-9's column order
 TAXH = H[1:]
@@ -34,6 +34,10 @@ def _sum(*vals: dict | None, sign: list[int] | None = None) -> dict:
         for k in H:
             out[k] = r2(out[k] + s * float((v or {}).get(k) or 0))
     return out
+
+
+def _nz(v: dict | None) -> bool:
+    return any(abs(float((v or {}).get(k) or 0)) > 0.005 for k in ("taxable", "igst", "cgst", "sgst", "cess"))
 
 
 def _docs(files: dict, kind: str, months: list[str]) -> list[dict]:
@@ -67,6 +71,30 @@ class Sources:
     def b3(self, *keys) -> dict:
         return _sum(*(_t(self.files.get(("GSTR3B", p)), *keys) for p in self.months))
 
+    def two(self, *keys) -> dict:
+        """From each month's GSTR-2B (or 2A where no 2B was uploaded)."""
+        return _sum(*(_t(self.files.get(("GSTR2B", p)) or self.files.get(("GSTR2A", p)), *keys) for p in self.months))
+
+    def books9(self, code: str) -> dict | None:
+        v = (((self.reco.result or {}).get("gstr9_books") or {}).get(code)) if self.reco else None
+        return {**ZERO, **{k: float(v.get(k) or 0) for k in H}} if v else None
+
+    def r1_hsn(self) -> tuple[list[dict], int]:
+        """GSTR-1 Table 12 (HSN summary) of the year's months, added up, and how many months had one."""
+        from app.audit.returns import hsn_merge
+
+        rows, n = [], 0
+        for p in self.months:
+            f = self.files.get(("GSTR1", p))
+            got = ((f.data or {}).get("hsn") or []) if f else []
+            n += 1 if got else 0
+            rows += got
+        return hsn_merge(rows), n
+
+    def books_hsn(self, side: str) -> list[dict] | None:
+        v = ((self.reco.result or {}).get("hsn_books") or {}) if self.reco else {}
+        return v.get(side) if side in v else None
+
     def r1_docs(self, section: str) -> list[dict]:
         return [d for d in _docs(self.files, "GSTR1", self.months) if d.get("section") == section]
 
@@ -74,7 +102,7 @@ class Sources:
         """The annual ITC statement's lines as shown (hand changes and the approved review applied)."""
         if not self.reco or not self.reco.result:
             return {}
-        a = ir.with_patch(self.reco.result.get("annual") or {}, ir.annual_patch(self.db, self.org_id, self.fy, self.reg))
+        a = ir.annual_view(self.db, self.db.get(Org, self.org_id), self.fy, self.gstin, self.reco.result.get("annual") or {})
         return {r["key"]: r["value"] for r in annual_rows(a, self.reco.overrides)}
 
     def books_itc(self) -> dict | None:
@@ -277,6 +305,46 @@ def _add(vals, *codes, minus=()):
     return _sum(*(vals.get(c) for c in codes + tuple(minus)), sign=[1] * len(codes) + [-1] * len(minus))
 
 
+def _r1_amends(s: Sources) -> dict[str, tuple[dict, str]]:
+    """4K/4L and 5J/5K: amendments (GSTR-1 tables 9A, 9C) in this year's GSTR-1 of documents dated in the year; 10/11: amendments of
+    this year's documents in next year's April to November GSTR-1. Read from GSTR-1 JSON files (PDF and Excel summaries don't list them)."""
+    from app.audit import amend
+
+    fy0, fy1 = s.months[0] + "-01", f"{int(s.fy[:4]) + 1}-03-31"
+    nxt = fy_months(f"{int(s.fy[:4]) + 1}-{str(int(s.fy[:4]) + 2)[2:]}")[:8]
+    later = files_by_month(s.db, s.org_id, nxt, s.gstin)
+    this = amend.r1_changes(s.db, s.org_id, s.gstin, {k: f for k, f in s.files.items() if k[0] == "GSTR1"}, s.months[-1])
+    then = amend.r1_changes(s.db, s.org_id, s.gstin, {k: f for k, f in later.items() if k[0] == "GSTR1"}, nxt[-1])
+    if not this and not then:
+        return {}
+    acc: dict[str, dict] = {c: dict(ZERO) for c in ("4K", "4L", "5J", "5K", "10", "11")}
+    n: dict[str, int] = {c: 0 for c in acc}
+    for rows, nextyear in ((this, False), (then, True)):
+        for c in rows:
+            dated = c.get("orig_date") or ""
+            if dated and not (fy0 <= dated <= fy1):
+                continue  # an earlier year's document: that year's tables 10 and 11 had it
+            size = sum(c[h] for h in TAXH) if c["taxed"] else c["taxable"]
+            if abs(size) < 0.005 and abs(c["taxable"]) < 0.005:
+                continue
+            up = (size if abs(size) >= 0.005 else c["taxable"]) > 0
+            code = ("10" if up else "11") if nextyear else (("4K" if up else "4L") if c["taxed"] else ("5J" if up else "5K"))
+            for h in H:
+                acc[code][h] = r2(acc[code][h] + (c.get(h) or 0) * (1 if up else -1))  # the form takes reductions as positive figures
+            n[code] += 1
+    lab = {"4K": "amendments that raised taxable supplies", "4L": "amendments that reduced taxable supplies",
+           "5J": "amendments that raised supplies without tax", "5K": "amendments that reduced supplies without tax",
+           "10": "amendments in next year's April to November GSTR-1 that raised this year's supplies",
+           "11": "amendments in next year's April to November GSTR-1 that reduced this year's supplies"}
+    out = {}
+    for code, v in acc.items():
+        if code in ("5J", "5K"):
+            v = {**v, **_z(*TAXH)}
+        out[code] = (v, f"GSTR-1 JSON, tables 9A and 9C: {n[code]} {lab[code]} (revised less original)" if n[code] else
+                     "GSTR-1 JSON: no such amendment (type it in if a PDF or Excel GSTR-1 had one)")
+    return out
+
+
 def gstr9(src: Sources, overrides: dict | None) -> list[dict]:
     s = src
     w: dict[str, tuple[dict, str]] = {}
@@ -292,6 +360,8 @@ def gstr9(src: Sources, overrides: dict | None) -> list[dict]:
     notes = _docs(s.files, "GSTR1", s.months)
     w["4I"] = (_sum(*[d for d in notes if d.get("section") == "credit note"]), f"{g1}: credit notes (CDNR and CDNUR)")
     w["4J"] = (_sum(*[d for d in notes if d.get("section") == "debit note"]), f"{g1}: debit notes (CDNR and CDNUR)")
+    for code, (v, src) in _r1_amends(s).items():
+        w[code] = (v, src)
     w["5A"] = ({**_sum(*[d for d in exp if not paid(d)]), **_z(*TAXH)}, f"{g1}: export invoices without IGST (under LUT)")
     w["5B"] = ({**_sum(*[d for d in sez if not paid(d)]), **_z(*TAXH)}, f"{g1}: SEZ invoices without IGST")
     w["5C"] = ({**s.r1("b2b_rcm"), **_z(*TAXH)}, f"{g1}: B2B supplies where the recipient pays tax")
@@ -300,7 +370,12 @@ def gstr9(src: Sources, overrides: dict | None) -> list[dict]:
     w["5F"] = (s.r1("nongst"), f"{g1}: Table 8, non-GST")
     w["6A"] = (s.b3("4A1", "4A2", "4A3", "4A4", "4A5"), f"{g3}: Table 4A, all rows")
     w["6B"] = (s.b3("4A5"), f"{g3}: Table 4A(5). Split it between inputs, capital goods and input services in the portal")
-    w["6D"] = (s.b3("4A3"), f"{g3}: Table 4A(3). Move to 6C what was paid on supplies from unregistered persons")
+    unreg = s.books9("6C")
+    if unreg is not None and _nz(unreg):
+        w["6C"] = (unreg, "Books: reverse charge on bills and expenses from suppliers without a GSTIN (as in Returns vs books)")
+        w["6D"] = (_sum(s.b3("4A3"), unreg, sign=[1, -1]), f"{g3}: Table 4A(3) less 6C (reverse charge from unregistered persons)")
+    else:
+        w["6D"] = (s.b3("4A3"), f"{g3}: Table 4A(3). Move to 6C what was paid on supplies from unregistered persons")
     w["6E"] = (s.b3("4A1"), f"{g3}: Table 4A(1)")
     w["6F"] = (s.b3("4A2"), f"{g3}: Table 4A(2)")
     w["6G"] = (s.b3("4A4"), f"{g3}: Table 4A(4)")
@@ -314,10 +389,19 @@ def gstr9(src: Sources, overrides: dict | None) -> list[dict]:
     rest = _sum(rev3b, w["7A"][0], w["7C"][0], w["7E"][0], sign=[1, -1, -1, -1])
     w["7H"] = ({k: max(0.0, v) for k, v in rest.items()}, f"{g3}: Table 4B reversals, less 7A, 7C and 7E")
     w["8A"] = (_sum(ann("1"), ann("7"), sign=[1, -1]), "Annual ITC statement: line 1 (GSTR-2B) less line 7 (credit notes)")
+    impg = s.two("impg")
+    if _nz(impg):
+        w["8G"] = (impg, "GSTR-2B: IMPG and IMPGSEZ, bills of entry of the year")
     w["8C"] = (s.review(lambda ln: ln.status == "claimed_next"), "ITC review: lines marked Claimed in next FY")
     w["8E"] = (s.review(lambda ln: ln.status in ("lapsed", "carried_forward") and ln.group != "bf"),
                "ITC review: lines of this year marked Lapsed or Carried forward")
     w["8F"] = (s.b3("4D2"), f"{g3}: Table 4D(2), ineligible ITC")
+    cash, used, fee = s.b3("6.1_cash"), s.b3("6.1_itc"), s.b3("6.1_fee")
+    if _nz(cash) or _nz(used):
+        w["9C"] = ({**cash, "taxable": 0.0}, f"{g3}: Table 6.1, tax paid in cash")
+        w["9I"] = ({**used, "taxable": 0.0}, f"{g3}: Table 6.1, tax paid through ITC, by the tax it paid")
+    if _nz(fee):
+        w["19"] = ({**fee, "taxable": 0.0}, f"{g3}: Table 6.1, late fee paid in cash")
     w["13"] = (s.review(lambda ln: ln.status == "claimed_next"), "ITC review: lines marked Claimed in next FY (as 8C)")
 
     def totals(code, v):
@@ -386,6 +470,23 @@ def gstr9c(src: Sources, nine: list[dict], overrides: dict | None, fs: tuple[flo
     return _form_rows(GSTR9C, w, totals, overrides or {}, AMOUNT_ROWS)
 
 
+def hsn_tables(s: Sources) -> dict:
+    """GSTR-9 Table 17 (outward, from GSTR-1 Table 12; the books where no GSTR-1 HSN summary is on file) and
+    Table 18 (inward, from the books' bills and expenses), with the books' outward summary beside 17 to compare."""
+    r1, n = s.r1_hsn()
+    out_books, in_books = s.books_hsn("outward"), s.books_hsn("inward")
+    if r1:
+        t17 = {"rows": r1, "source": f"GSTR-1 Table 12, HSN summary ({n} of 12 months)", "books": out_books or []}
+    else:
+        t17 = {"rows": out_books or [], "books": [],
+               "source": "Books: sales invoices less credit notes by HSN/SAC (no GSTR-1 HSN summary on file: upload the GSTR-1 JSON or Excel"
+                         " and press Read GST returns again)" if out_books is not None else "Nothing on file: run Returns vs books again"}
+    t18 = {"rows": in_books or [], "books": [],
+           "source": "Books: bills and expenses with tax, less vendor credits, by HSN/SAC" if in_books is not None
+           else "Nothing on file: run Returns vs books again"}
+    return {"17": t17, "18": t18, "months_with_hsn": n}
+
+
 def gate(db: Session, org_id: int, fy: str, reg: str = "") -> list[str]:
     """What is still missing before GSTR-9 can be prepared."""
     out = []
@@ -416,5 +517,9 @@ def prepare(db: Session, org_id: int, fy: str, overrides: dict | None, gstin: st
     for r in nine:
         if r["code"] in ("6J", "8D") and any(abs(r["value"][k]) > 1 for k in TAXH):
             warnings.append(f"GSTR-9 {r['code']} is not nil: {r['source']}")
-    return {"fy": fy, "gstr9": nine, "gstr9c": c, "have": src.have, "warnings": warnings,
+    hsn = hsn_tables(src)
+    if 0 < hsn["months_with_hsn"] < src.have["GSTR1"]:
+        warnings.append(f"GSTR-1 HSN summary is on file for {hsn['months_with_hsn']} of {src.have['GSTR1']} GSTR-1 months: Table 17 is short "
+                        "(PDFs carry no HSN; upload the JSON or Excel for those months)")
+    return {"fy": fy, "gstr9": nine, "gstr9c": c, "hsn": hsn, "have": src.have, "warnings": warnings,
             "reco_id": src.reco.id if src.reco else None, "gstin": src.gstin}

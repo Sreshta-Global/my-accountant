@@ -177,3 +177,66 @@ def test_csv_item_with_inch_mark_and_read_again(tmp_path):
         db.delete(db.get(Org, oid))
         db.delete(db.get(Client, cid))
         db.commit()
+
+
+def test_itc_ledger_account_transactions(tmp_path):
+    from app.audit.recon import ledger_by_month
+
+    # Zoho's Account Transactions report: an Account column, title rows above the headings
+    head = ["Date", "Account", "Transaction Details", "Transaction Type", "Transaction#", "Reference#", "Debit", "Credit", "Amount"]
+    rows = [["Neuron Techno Solutions"], ["Account Transactions"], ["From 01/04/2025 To 31/03/2026"], head,
+            ["Opening Balance", None, None, None, None, None, 500, None, None],
+            ["10/09/2025", "Input CGST", "Cloud Hosting Co", "Bill", "CH-1", "", 900, None, 900],
+            ["31/10/2025", "Input CGST", "Rule 37 reversal", "Journal", "JV-12", "", None, 300, -300],
+            ["31/10/2025", "Input SGST", "Rule 37 reversal", "Journal", "JV-12", "", None, 300, -300],
+            ["31/10/2025", "Rent Expense", "Rent", "Journal", "JV-13", "", 1000, None, 1000],
+            ["Total", None, None, None, None, None, 1900, 600, None]]
+    r = reg.read_register(_xlsx(tmp_path / "Account Transactions.xlsx", rows))
+    assert r["kind"] == reg.LEDGER and (r["date_from"], r["date_to"]) == ("2025-04-01", "2026-03-31")
+    assert [(e["ledger"], e["head"], e["amount"]) for e in r["entries"]] == [("Input CGST", "cgst", 900), ("Input CGST", "cgst", -300),
+                                                                             ("Input SGST", "sgst", -300)]
+    assert "Rent Expense" in r["warnings"][0]
+    move, other, listed = ledger_by_month(reg.ledger_entries([r]), date(2025, 4, 1), date(2026, 3, 31))
+    assert move["2025-09"]["cgst"] == 900 and move["2025-10"]["cgst"] == -300 and other["2025-09"]["cgst"] == 0
+    assert [(x["number"], x["amount"]) for x in listed] == [("JV-12", -300), ("JV-12", -300)]
+    # Tally's ledger vouchers for one ledger: the ledger is named in the title
+    t = [["Neuron Techno Solutions"], ["Input IGST"], ["Ledger Vouchers"], ["Date", "Particulars", "Vch Type", "Vch No.", "Debit", "Credit"],
+         ["05-11-2025", "Metro Traders", "Purchase", "P-7", 1800, None], ["30-11-2025", "Rule 42 reversal", "Journal", "J-2", None, 180]]
+    r2 = reg.read_register(_xlsx(tmp_path / "igst.xlsx", t))
+    assert r2["kind"] == reg.LEDGER and [(e["ledger"], e["head"], e["type"], e["amount"]) for e in r2["entries"]] == [
+        ("Input IGST", "igst", "Purchase", 1800), ("Input IGST", "igst", "Journal", -180)]
+
+
+def test_itc_ledger_named_otherwise_and_mapping(tmp_path):
+    from app.audit import itc_ledgers as il
+
+    t = [["Neuron Techno Solutions"], ["CGST Receivable"], ["Ledger Vouchers"], ["Date", "Particulars", "Vch Type", "Vch No.", "Debit", "Credit"],
+         ["05-11-2025", "Metro Traders", "Purchase", "P-7", 900, None]]
+    r = reg.read_register(_xlsx(tmp_path / "cgst.xlsx", t))
+    assert r["kind"] == reg.LEDGER and r["ledgers"] == ["CGST Receivable"] and r["entries"][0]["head"] is None
+    fn = il.head_fn({"cgst": ["CGST Receivable"], "sgst": [], "igst": [], "cess": []})
+    assert fn("cgst receivable") == "cgst" and fn("Input CGST") is None  # a mapping decides alone
+    assert il.unmapped(["CGST Receivable", "Input IGST", "GST Payable", "Rent", "Deferred CGST", "CGST Cash Ledger"],
+                       il.head_fn(None)) == ["CGST Receivable"]
+
+
+def test_itc_ledger_setoff_journal_left_out(tmp_path):
+    from app.audit import itc_ledgers as il
+
+    head = ["Date", "Account", "Transaction Details", "Transaction Type", "Transaction#", "Debit", "Credit"]
+    rows = [head, ["30/04/2025", "Input CGST", "Set-off Entry - Apr'25", "Journal", "J548", None, 1698282],
+            ["30/04/2025", "Output CGST", "Set-off Entry - Apr'25", "Journal", "J548", 3696688, None],
+            ["30/04/2025", "Input CGST", "Deferred Entry", "Journal", "J641", None, 27804],
+            ["10/04/2025", "Input CGST", "Metro Traders", "Bill", "B-1", 900, None],
+            # a re-claim that also credits an RCM output ledger: Dr Input stays
+            ["30/04/2025", "Input CGST", "Deferred reversal Entry, RCM & Cash TDS", "Journal", "J547", 144652.93, None],
+            ["30/04/2025", "CGST Cash Ledger", "Deferred reversal Entry, RCM & Cash TDS", "Journal", "J547", 404629, None],
+            ["30/04/2025", "Output CGST RCM", "Deferred reversal Entry, RCM & Cash TDS", "Journal", "J547", None, 5000],
+            # a credit to ITC in a journal that only debits the cash ledger is no set-off
+            ["30/04/2025", "Input CGST", "Adjustment", "Journal", "J600", None, 100],
+            ["30/04/2025", "CGST Cash Ledger", "Adjustment", "Journal", "J600", 100, None]]
+    r = reg.read_register(_xlsx(tmp_path / "Account Transactions.xlsx", rows))
+    got = [{**e, "head": il.head_fn(None)(e["ledger"])} for e in reg.ledger_entries([r])]
+    kept, setoff = il.split_setoff(got, il.setoff_fn(None))
+    assert [(e["number"], e["amount"]) for e in setoff] == [("J548", -1698282)]
+    assert sorted((e["number"], e["amount"]) for e in kept) == [("B-1", 900), ("J547", 144652.93), ("J600", -100), ("J641", -27804)]

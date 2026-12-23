@@ -53,6 +53,8 @@ class FakeZoho:
         self.books: dict | None = None  # {"bill": {id: doc}, "invoice": {...}, "expense": {...}}: served for date-range lists
         self.tds: list[dict] = []  # TDS rates set up in Zoho (Settings > Taxes > TDS)
         self.endless_customers = False  # a retail org with more customers than a sync reads
+        self.itc_ledgers: dict[tuple[str, str], list[dict]] = {}  # (account id, name) -> entries: input tax ledgers, when set
+        self.report_down = False  # the Account Transactions report answers with an empty body
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         url = req.url
@@ -117,8 +119,23 @@ class FakeZoho:
             rows = [acc("B1", "HDFC Bank", "bank"), acc("A1", "Bank Fees and Charges", "expense"), acc("A2", "Interest Income", "other_income"),
                     acc("A3", "IT and Internet Expenses", "expense"), acc("A4", "Staff Welfare", "expense"), acc("A5", "Petty Cash", "cash"),
                     acc("A6", "Rent Expense", "expense"), acc("A7", "Sales", "income")]
+            rows += [acc(i, name, "other_current_asset") for i, name in self.itc_ledgers]
             # two pages, to prove paging
             return ok(chartofaccounts=rows[:4] if page == 1 else rows[4:], page_context={"has_more_page": page == 1})
+        if p == "/chartofaccounts/transactions":  # some organizations get an empty body here (Neuron, Dec-2026)
+            return httpx.Response(200, content=b"", headers={"content-type": "application/json"})
+        if p == "/reports/accounttransaction" and self.report_down:
+            return httpx.Response(200, content=b"", headers={"content-type": "application/json"})
+        if p == "/reports/accounttransaction":  # every account, whatever account_id says; two pages
+            assert q.get("filter_by") == "TransactionDate.CustomDate" and q.get("from_date") and q.get("to_date")
+            rows = [{"date": x["transaction_date"], "account_id": i, "account_name": name, "transaction_type": x["transaction_type"],
+                     "entity_number": x.get("entry_number", ""), "transaction_id": x.get("transaction_id", ""), "description": x.get("description", ""),
+                     "debit": x.get("debit_amount", 0), "credit": x.get("credit_amount", 0)}
+                    for (i, name), xs in self.itc_ledgers.items() for x in xs]
+            rows.append({"date": "2025-10-01", "account_id": "A6", "account_name": "Rent Expense", "transaction_type": "bill", "debit": 50000})
+            half = len(rows) // 2
+            return ok(account_transactions=[{"account_transactions": rows[:half] if page == 1 else rows[half:]}],
+                      page_context={"has_more_page": page == 1})
         if p == "/bankaccounts":
             return ok(bankaccounts=[{"account_id": "B1", "account_name": "HDFC Bank", "account_type": "bank", "is_active": True,
                                      "uncategorized_transactions": 3, "balance": 100000}], page_context={"has_more_page": False})
@@ -1176,6 +1193,23 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
 
     o, cid = org["org"], org["client"]
     zoho.books = audit_books()
+    # the ITC ledgers: Oct's car bill posted 1,12,000 to each, and a journal reversed it as blocked credit; Sep's meal bill
+    zoho.itc_ledgers = {
+        ("L-C", "Input CGST"): [{"transaction_date": "2025-09-10", "transaction_type": "bill", "debit_amount": 90},
+                                {"transaction_date": "2025-10-01", "transaction_type": "bill", "debit_amount": 112000},
+                                {"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "JV-7",
+                                 "credit_amount": 112000, "description": "Motor car: blocked under 17(5)"},
+                                {"transaction_date": "2024-12-01", "transaction_type": "journal", "credit_amount": 5},  # outside the year
+                                # the month's set-off: ITC used to pay output tax, no reversal
+                                {"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "SO-10",
+                                 "transaction_id": "T-SO", "credit_amount": 100000, "description": "Set-off Entry - Oct'25"}],
+        ("L-O", "Output CGST"): [{"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "SO-10",
+                                  "transaction_id": "T-SO", "debit_amount": 100000}],
+        ("L-S", "Input SGST"): [{"transaction_date": "2025-09-10", "transaction_type": "bill", "debit_amount": 90},
+                                {"transaction_date": "2025-10-01", "transaction_type": "bill", "debit_amount": 112000},
+                                {"transaction_date": "2025-10-31", "transaction_type": "journal", "entry_number": "JV-7",
+                                 "credit_amount": 112000}],
+        ("L-X", "Reverse Charge Tax Input but not due"): [{"transaction_date": "2025-10-01", "transaction_type": "bill", "debit_amount": 1}]}
     zoho.books["creditnote"] = {"CN1": _bk("invoice", "CN1", "CN-1", "2025-09-15", 1180, 0, [_li(1000, 18, "8471")], party="C1",
                                            tax_total=180, place_of_supply="MH") | {"creditnote_id": "CN1", "creditnote_number": "CN-1"}}
     zip_buf = io.BytesIO()
@@ -1215,8 +1249,19 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     secs = [m["key"] for m in t["r1_sections"]["measures"]]
     assert sep("r1_sections")["cells"][secs.index("nil")] == [2000, 2000, 0]
     # ITC: Sep 3B 90/90 against the meal bill; Oct from the 3B PDF against the car bill
+    # ITC, net: 3B 4C against what the ITC ledgers moved by. Sep: 90 on the meal bill each side
     assert sep("itc_books")["cells"][1] == [90, 90, 0]
-    assert octo("itc_books")["cells"][1] == [112000, 112000, 0] and octo("itc_books")["cells"][0][0] == 500
+    # Oct: 3B 4A 2,24,500 less 4B(1) 2,24,000 on the car; ledger: the car bill 1,12,000 less the JV-7 reversal
+    assert octo("itc_books")["cells"][1] == [0, 0, 0] and octo("itc_books")["cells"][0][0] == 500
+    parts = [m["key"] for m in t["itc_net_parts"]["measures"]]
+    oc = dict(zip(parts, [c[0] for c in octo("itc_net_parts")["cells"]]))
+    assert (oc["b3_4a"], oc["b3_4b"], oc["b3_4c"]) == (224500, 224000, 500)
+    assert (oc["bk_docs"], oc["bk_other"], oc["bk_net"], oc["bk_app"]) == (224000, -224000, 0, 224000)
+    jv = next(d for d in res["result"]["details"] if d["code"] == "itc_ledger")["rows"]
+    assert [(r["number"], r["ledger"], r["amount"]) for r in jv] == [("JV-7", "Input CGST", -112000), ("JV-7", "Input SGST", -112000)]
+    so = next(d for d in res["result"]["details"] if d["code"] == "itc_setoff")["rows"]
+    assert [(r["number"], r["ledger"], r["amount"]) for r in so] == [("SO-10", "Input CGST", -100000)]
+    assert oc["bk_setoff"] == -100000
     assert octo("itc_3b_only")["cells"][1] == [224000]  # 4B(1)
     # 3B vs 2A/2B: Sep from 2A, Oct from 2B (less its credit note)
     assert sep("itc_2a")["cells"][1] == [90, 90, 0] and "from GSTR-2A" in sep("itc_2a")["note"]
@@ -1231,7 +1276,7 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     assert rows["1"]["value"] == {"cgst": 112050, "sgst": 112050, "igst": 0}
     assert rows["2"]["value"]["igst"] == 500 and rows["6"]["value"]["cgst"] == 50 and rows["7"]["value"]["igst"] == 18
     assert rows["8"]["value"]["cgst"] == 112540  # meal 90 + car 1,12,000 + gifts 450
-    assert rows["9"]["value"]["cgst"] == 1800  # CH-1 and CH-3
+    assert rows["9"]["value"]["cgst"] == 2250  # CH-1, CH-3 and OLD-1 (dated Dec-2024, its 180 days ran out in May-2025)
     assert rows["12"]["value"] == {"cgst": 90, "sgst": 90, "igst": 500}
     a = rows["A"]["value"]["cgst"]
     assert a == 112050 and rows["C"]["value"]["cgst"] == r2_(90 - rows["B"]["value"]["cgst"])
@@ -1254,6 +1299,29 @@ def test_gst_returns_vs_books(c, admin, staff, org, zoho):
     # a re-run keeps the hand-changed line
     rec2 = wait(c, admin, f"/api/gst-recos/{c.post(f'/api/clients/{cid}/gst-recos', headers=admin, json={'org_id': o, 'fy': '2025-26'}).json()['id']}")
     assert next(r for r in rec2["result"]["annual_rows"] if r["key"] == "5")["changed"]
+    # ITC ledgers: by name until mapped; a mapping decides alone (here SGST's ledger put under IGST, to see it move)
+    il = c.get(f"/api/orgs/{o}/itc-ledgers", headers=admin).json()
+    by = {x["name"]: x for x in il["ledgers"]}
+    assert not il["mapped"] and by["Input CGST"]["head"] == "cgst" and by["Reverse Charge Tax Input but not due"]["head"] is None
+    assert not by["Reverse Charge Tax Input but not due"]["looks_itc"]
+    assert c.put(f"/api/orgs/{o}/itc-ledgers", headers=staff, json={"cgst": ["Input CGST"]}).status_code == 403
+    assert c.put(f"/api/orgs/{o}/itc-ledgers", headers=admin, json={"cgst": ["Input CGST"], "igst": ["Input CGST"]}).status_code == 400
+    put = c.put(f"/api/orgs/{o}/itc-ledgers", headers=admin, json={"cgst": ["Input CGST"], "igst": ["Input SGST"]}).json()
+    assert put["mapped"] and {x["name"]: x["head"] for x in put["ledgers"]}["Input SGST"] == "igst"
+    rec3 = wait(c, admin, f"/api/gst-recos/{c.post(f'/api/clients/{cid}/gst-recos', headers=admin, json={'org_id': o, 'fy': '2025-26'}).json()['id']}")
+    sep3 = next(r for r in next(x for x in rec3["result"]["tables"] if x["code"] == "itc_books")["rows"] if r["period"] == "2025-09")
+    assert (sep3["cells"][0][1], sep3["cells"][1][1], sep3["cells"][2][1]) == (90, 90, 0)  # IGST, CGST, SGST books
+    assert rec3["result"]["itc_ledgers"]["used"] == ["Input CGST", "Input SGST"] and rec3["result"]["itc_ledgers"]["mapped"]
+    c.put(f"/api/orgs/{o}/itc-ledgers", headers=admin, json={})  # back to the name match
+    # a ledger read that fails never fails the run: the books side is the ITC on documents, with a note
+    zoho.report_down = True
+    rec4 = wait(c, admin, f"/api/gst-recos/{c.post(f'/api/clients/{cid}/gst-recos', headers=admin, json={'org_id': o, 'fy': '2025-26'}).json()['id']}")
+    zoho.report_down = False
+    assert rec4["status"] == "ready", rec4["stats"]
+    assert any("ITC ledgers couldn't be read" in w for w in rec4["result"]["warnings"])
+    oct4 = next(r for r in next(x for x in rec4["result"]["tables"] if x["code"] == "itc_books")["rows"] if r["period"] == "2025-10")
+    assert oct4["cells"][1][1] == 112000  # CGST on the car bill, as the documents carry it
+    assert not c.get(f"/api/orgs/{o}/itc-ledgers", headers=admin).json()["mapped"]
     # check first, then keep what the user ticked
     folder = {n.split("/")[-1]: zipfile.ZipFile(zip_buf).read(n) for n in zipfile.ZipFile(zip_buf).namelist()}
     nov_named_dec = _pdf(["FORM GSTR-1", f"GSTIN {BUYER}", "Tax period November", "Financial year 2025-26", "Tax Period: November 2025",

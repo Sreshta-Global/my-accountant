@@ -53,8 +53,20 @@ def run_budget(org) -> int:
 
 
 def save(org) -> None:
-    """Keep today's count on the org row (survives a restart); the caller commits."""
-    cur = dict(getattr(org, "zoho_calls", None) or {})
+    """Keep today's count on the org row (survives a restart); the caller commits. Other keys kept on the row (a limit or the ITC
+    ledger mapping set while a run was going) are read fresh, so the run doesn't put back what it loaded."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import object_session
+    from sqlalchemy.orm.exc import UnmappedInstanceError
+
+    from app.models import Org
+
+    try:
+        s = object_session(org)
+    except UnmappedInstanceError:  # a stand-in, not an Org row
+        s = None
+    fresh = s.execute(select(Org.zoho_calls).where(Org.id == org.id)).scalar() if s is not None and org.id else None
+    cur = dict(fresh if fresh is not None else (getattr(org, "zoho_calls", None) or {}))
     cur.update({"day": today(), "used": used_today(org)})
     org.zoho_calls = cur
 
