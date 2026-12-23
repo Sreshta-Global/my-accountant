@@ -189,3 +189,33 @@ def test_ledger_gst_details_old_and_tallyprime3_layouts():
     assert rows["New Style LLP"]["state"] == "Karnataka" and rows["New Style LLP"]["pan"] == "AAKFN1234C"
     assert rows["Unregistered Supplier"]["gstin"] is None
     assert "<NATIVEMETHOD>LedGSTRegDetails</NATIVEMETHOD>" in xmlio.ledgers_request("X")
+
+
+def test_vouchers_with_udf_fields_and_journal_purchases():
+    from app.tally import books
+
+    xml = """<ENVELOPE><BODY><DATA><COLLECTION>
+    <VOUCHER><DATE>20250610</DATE><GUID>j-1</GUID><VOUCHERTYPENAME>Journal</VOUCHERTYPENAME><MABASETYPE>Journal</MABASETYPE>
+     <VOUCHERNUMBER>45</VOUCHERNUMBER><NARRATION>Bill 88 of Wood Works</NARRATION>
+     <UDF:VCHREMARKS.LIST DESC="`VchRemarks`" ISLIST="YES" TYPE="String" INDEX="30"><UDF:VCHREMARKS DESC="`VchRemarks`">x</UDF:VCHREMARKS></UDF:VCHREMARKS.LIST>
+     <ALLLEDGERENTRIES.LIST><LEDGERNAME>Wood Works</LEDGERNAME><AMOUNT>11800.00</AMOUNT>
+       <BILLALLOCATIONS.LIST><NAME>88</NAME><BILLTYPE>New Ref</BILLTYPE><AMOUNT>11800.00</AMOUNT></BILLALLOCATIONS.LIST></ALLLEDGERENTRIES.LIST>
+     <ALLLEDGERENTRIES.LIST><LEDGERNAME>Site Expenses</LEDGERNAME><AMOUNT>-10000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+     <ALLLEDGERENTRIES.LIST><LEDGERNAME>Input IGST</LEDGERNAME><AMOUNT>-1800.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+    </VOUCHER>
+    <VOUCHER><DATE>20250612</DATE><GUID>j-2</GUID><VOUCHERTYPENAME>Journal</VOUCHERTYPENAME><MABASETYPE>Journal</MABASETYPE>
+     <VOUCHERNUMBER>46</VOUCHERNUMBER><NARRATION>Electricity Bill April, May, June</NARRATION>
+     <ALLLEDGERENTRIES.LIST><LEDGERNAME>Electricity Charges</LEDGERNAME><AMOUNT>-5000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+     <ALLLEDGERENTRIES.LIST><LEDGERNAME>Outstanding Expenses</LEDGERNAME><AMOUNT>5000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+    </VOUCHER>
+    </COLLECTION></DATA></BODY></ENVELOPE>"""
+    vs = xmlio.read_vouchers(xmlio.parse(xml))
+    primary = {"Wood Works": "sundry creditors", "Site Expenses": "direct expenses", "Input IGST": "duties & taxes",
+               "Electricity Charges": "indirect expenses", "Outstanding Expenses": "current liabilities"}
+    b = books.build(vs, primary, {})
+    assert len(b["bill"]) == 1
+    bill = b["bill"][0]
+    assert bill["party"] == "Wood Works" and bill["id"] == "88" and bill["total"] == 11800.0 and bill["heads"]["igst"] == 1800.0
+    assert b["vendorpayment"] == []  # the bill's own allocation is not a payment
+    d = books.describe(vs, primary)
+    assert d["by_base"] == {"journal": 2} and d["not_taken"][0]["number"] == "46"  # a provision without GST is not a document

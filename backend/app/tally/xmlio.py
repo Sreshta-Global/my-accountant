@@ -71,6 +71,7 @@ def vouchers_request(company: str, frm: str, to: str) -> str:
 
 # ---- reading answers ---------------------------------------------------------------------
 _BAD_REFS = re.compile(r"&#(?:x0*[0-8bcef]|x0*1[0-9a-f]|0*[0-8]|0*1[1-2]|0*1[4-9]|0*2[0-9]|0*3[01]);", re.I)
+_PREFIXED = re.compile(r"<(/?)([A-Za-z_][\w.-]*):([A-Za-z_])")
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
@@ -93,6 +94,8 @@ def parse(text: str):
     """Tally puts characters such as &#4; (its 'Primary' marker) in names, which XML forbids: drop them first."""
     text = _CTRL.sub("", _BAD_REFS.sub("", text))
     text = re.sub(r"^<\?xml[^>]*\?>", "", text.strip())
+    # user-defined fields come out as <UDF:NAME.LIST ...> with no namespace declared, which XML parsers refuse: drop the prefix
+    text = _PREFIXED.sub(r"<\1\2_\3", text)
     return ET.fromstring(text)
 
 

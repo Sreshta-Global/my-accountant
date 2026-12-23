@@ -122,8 +122,10 @@ def keep_vouchers(db: Session, org: Org, j: TallyJob, vouchers: list[dict]) -> d
                          count=len(items), data=data, warnings=[], uploaded_by=j.created_by))
         counts[kind] = len(items)
     db.flush()
+    prim = _primary(db, org.id)
     return {"from": j.summary["from"], "to": j.summary["to"], "vouchers": len(vouchers), "kept": counts,
-            "unclassified": sum(1 for v in vouchers if not books.kind_of(v, _primary(db, org.id)))}
+            "unclassified": sum(1 for v in vouchers if not books.kind_of(v, prim)), "ledgers_known": len(prim),
+            **books.describe(vouchers, prim)}
 
 
 def next_job(db: Session, c: TallyConnector) -> TallyJob | None:
@@ -177,6 +179,11 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
         j.status, j.error = "failed", str(e)[:2000]
         if text:
             j.summary = {**(j.summary or {}), "raw": text[:4000], "raw_chars": len(text)}
+            m = __import__("re").search(r"line (\d+)", str(e))
+            if m:  # the lines around where reading stopped
+                lines = text.splitlines()
+                n = int(m.group(1))
+                j.summary["raw_at_error"] = "\n".join(lines[max(0, n - 6):n + 5])[:4000]
         if org is not None and j.kind in ("groups", "ledgers"):
             org.tally_sync = {**(org.tally_sync or {}), "error": j.error, "error_at": now().isoformat()}
     db.flush()

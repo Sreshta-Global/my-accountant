@@ -58,22 +58,52 @@ def _slab(pct: float) -> float:
     return min(SLABS, key=lambda s: abs(s - pct)) if pct else 0.0
 
 
+PARTY_GROUPS = ("sundry creditors", "sundry debtors")
+MONEY_GROUPS = ("bank accounts", "cash-in-hand", "bank od a/c", "bank occ a/c")
+EXPENSE_GROUPS = ("purchase accounts", "direct expenses", "indirect expenses", "fixed assets", "misc. expenses (asset)")
+INCOME_GROUPS = ("sales accounts", "direct incomes", "indirect incomes")
+
+
+def _base(v: dict) -> str:
+    return (v["base"] or v["type"]).strip().lower()
+
+
 def kind_of(v: dict, primary: dict[str, str]) -> str | None:
-    base = (v["base"] or v["type"]).strip().lower()
+    """What a voucher is for the books. By its base type first (renamed voucher types keep it); a Journal or Payment that
+    books a purchase or sale (as many offices do) by its ledgers: a supplier credited against expense or asset ledgers is a
+    bill, a customer debited against income ledgers an invoice, input GST on expenses with no party an expense."""
+    base = _base(v)
     if base in KIND_OF_BASE:
         return KIND_OF_BASE[base]
-    if base in ("payment", "journal"):
-        prim = [primary.get(e["ledger"], "") for e in v["entries"]]
-        has_tax = any(gst_head(e["ledger"], p) and e["amount"] < 0 for e, p in zip(v["entries"], prim))
-        has_party = any(p in ("sundry creditors", "sundry debtors") for p in prim)
-        if has_tax and not has_party:
-            return "expense"
+    if base not in ("payment", "journal", "receipt"):
+        return None
+    ents = [(e, primary.get(e["ledger"], "")) for e in v["entries"]]
+    in_tax = any(gst_head(e["ledger"], p) and e["amount"] < 0 for e, p in ents)
+    out_tax = any(gst_head(e["ledger"], p) and e["amount"] > 0 for e, p in ents)
+    cred_cr = any(p == "sundry creditors" and e["amount"] > 0 for e, p in ents)   # supplier credited
+    debt_dr = any(p == "sundry debtors" and e["amount"] < 0 for e, p in ents)     # customer debited
+    exp_dr = any(p in EXPENSE_GROUPS and e["amount"] < 0 for e, p in ents)
+    inc_cr = any(p in INCOME_GROUPS and e["amount"] > 0 for e, p in ents)
+    money = any(p in MONEY_GROUPS for e, p in ents)
+    if base == "journal" and cred_cr and exp_dr:
+        return "bill"
+    if base == "journal" and debt_dr and inc_cr:
+        return "invoice"
+    has_party = any(p in PARTY_GROUPS for e, p in ents)
+    if in_tax and exp_dr and not has_party:
+        return "expense"
+    if base == "journal" and exp_dr and not has_party and not money and in_tax:
+        return "expense"
+    if out_tax and inc_cr and not has_party:
+        return "invoice"  # a cash or bank sale booked in a Receipt or Journal without a customer
     return None
 
 
 def to_doc(v: dict, kind: str, primary: dict[str, str], parties: dict[str, dict]) -> dict:
     sign = SIGN[kind]
-    party_name = v["party"] or next((e["ledger"] for e in v["entries"] if e["party"]), "")
+    want = "sundry creditors" if kind in ("bill", "vendorcredit") else "sundry debtors" if kind in ("invoice", "creditnote") else None
+    party_name = v["party"] or next((e["ledger"] for e in v["entries"] if e["party"]), "") or (
+        next((e["ledger"] for e in v["entries"] if want and primary.get(e["ledger"], "") == want), ""))
     heads = {h: 0.0 for h in HEADS}
     lines, party_entry, rcm_tax = [], None, 0.0
     for e in v["entries"]:
@@ -136,7 +166,7 @@ def build(vouchers: list[dict], primary: dict[str, str], parties: dict[str, dict
         kind = kind_of(v, primary)
         if kind:
             docs[kind].append(to_doc(v, kind, primary, parties))
-        base = (v["base"] or v["type"]).strip().lower()
+        base = _base(v)
         for e in v["entries"]:
             p = primary.get(e["ledger"], "")
             if itc_head(e["ledger"]):
@@ -144,7 +174,7 @@ def build(vouchers: list[dict], primary: dict[str, str], parties: dict[str, dict
                                 "txn": f"{v['type'].lower()}|{v['number']}|{v['date']}", "number": v["number"],
                                 "against": v["party"], "description": v["narration"][:200], "amount": r2(-e["amount"])})
             # settlement of a bill or invoice: an "Agst Ref" allocation on the party in any voucher but the bill itself
-            if p in ("sundry creditors", "sundry debtors") and base not in ("purchase", "sales"):
+            if p in PARTY_GROUPS and base not in ("purchase", "sales") and kind not in ("bill", "invoice"):
                 side = "vendorpayment" if p == "sundry creditors" else "customerpayment"
                 for b in e["bills"]:
                     if b["type"].lower() == "agst ref" and b["name"] and b["amount"]:
@@ -153,3 +183,18 @@ def build(vouchers: list[dict], primary: dict[str, str], parties: dict[str, dict
                         pays[side].append({"date": v["date"], "paid_on": v["date"], "amount": r2(abs(b["amount"])),
                                            "doc_id": b["name"], "doc_no": b["name"]})
     return {**docs, **pays, "itcledger": entries}
+
+
+def describe(vouchers: list[dict], primary: dict[str, str]) -> dict:
+    """Counts by voucher type and base type, and the first vouchers not taken as any document, to see why."""
+    from collections import Counter
+
+    by_type, by_base, odd = Counter(), Counter(), []
+    for v in vouchers:
+        by_type[v["type"]] += 1
+        by_base[_base(v)] += 1
+        if not kind_of(v, primary) and len(odd) < 6:
+            odd.append({"type": v["type"], "base": v["base"], "number": v["number"], "date": v["date"], "party": v["party"],
+                        "entries": [{"ledger": e["ledger"], "group": primary.get(e["ledger"], "?"), "amount": e["amount"]}
+                                    for e in v["entries"][:8]], "items": len(v["items"])})
+    return {"by_type": dict(by_type), "by_base": dict(by_base), "not_taken": odd}
