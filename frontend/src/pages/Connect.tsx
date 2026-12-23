@@ -14,7 +14,7 @@ import { fmtDateTime } from '@/lib/utils'
 type Tab = 'zoho' | 'tally' | 'none'
 type OrgRow = { id: number; name: string; provider: string; external_org_id: string | null; zoho_linked?: boolean; zoho_org_name?: string | null }
 type TallyCo = { name: string; guid?: string | null; books_from?: string | null; connector?: string }
-type TallyConnT = { id: number; name: string; key_prefix: string; last_seen_at: string | null; online: boolean; status: any; companies: TallyCo[]; companies_at: string | null }
+type TallyConnT = { id: number; name: string; key_prefix: string; last_seen_at: string | null; online: boolean; status: any; companies: TallyCo[]; companies_at: string | null; companies_job: { status: string; error: string | null; at: string } | null }
 type TallyOrgT = { org_id: number; tally_company: string | null; last_sync: any; pending: boolean }
 type TallyOvT = { connectors: TallyConnT[]; companies: TallyCo[]; orgs: TallyOrgT[]; public_url: string }
 type ClientRow = { id: number; name: string; gstin: string | null; orgs: OrgRow[] }
@@ -146,6 +146,9 @@ function TallyConnectors({ ov, onMsg }: { ov?: TallyOvT; onMsg: (m: string) => v
             {c.status?.host ? ` · on ${c.status.host}` : ''}{c.status?.product ? ` · ${c.status.product}` : ''}
             {` · ${c.companies.length} compan${c.companies.length === 1 ? 'y' : 'ies'} open`} · key {c.key_prefix}…
           </span>
+          {c.companies_job && ['queued', 'running'].includes(c.companies_job.status) && <span className="basis-full text-xs text-muted-foreground">Asking Tally for its open companies…</span>}
+          {c.companies_job?.status === 'failed' && <span className="basis-full text-xs text-destructive">Reading the company list failed: {c.companies_job.error}</span>}
+          {c.online && c.status?.tally_ok && c.companies_job?.status === 'done' && c.companies.length === 0 && <span className="basis-full text-xs text-warning">Tally answered but has no company open. Open (load) the companies in Tally, then press Read Tally companies again.</span>}
           {c.online && !c.status?.tally_ok && c.status?.tally_error && <span className="basis-full text-xs text-warning">Tally didn't answer at {c.status.tally_url}: open Tally with the companies loaded, and check Connectivity is set to Both / port 9000.</span>}
           <Button className="ml-auto" size="sm" variant="ghost" disabled={revoke.isPending} onClick={() => revoke.mutate(c.id)}>Withdraw key</Button>
         </div>

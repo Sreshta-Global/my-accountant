@@ -29,9 +29,15 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def _conn_out(c: TallyConnector) -> dict:
-    return {"id": c.id, "name": c.name, "key_prefix": c.key_prefix, "created_at": c.created_at, "last_seen_at": c.last_seen_at,
-            "online": service.online(c), "status": c.status or {}, "companies": c.companies or [], "companies_at": c.companies_at}
+def _conn_out(c: TallyConnector, db: Session | None = None) -> dict:
+    out = {"id": c.id, "name": c.name, "key_prefix": c.key_prefix, "created_at": c.created_at, "last_seen_at": c.last_seen_at,
+           "online": service.online(c), "status": c.status or {}, "companies": c.companies or [], "companies_at": c.companies_at,
+           "companies_job": None}
+    if db is not None:  # the latest "list companies" request, so a failure doesn't look like "0 companies open"
+        j = db.scalar(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.kind == "companies").order_by(TallyJob.id.desc()).limit(1))
+        if j:
+            out["companies_job"] = {"status": j.status, "error": j.error, "at": j.finished_at or j.created_at}
+    return out
 
 
 def _org_out(db: Session, o: Org) -> dict:
@@ -50,7 +56,7 @@ def overview(ctx: Ctx = Depends(require_firm_admin)):
     for c in cs:
         for x in c.companies or []:
             names.setdefault(x["name"], {**x, "connector": c.name})
-    return {"connectors": [_conn_out(c) for c in cs], "companies": sorted(names.values(), key=lambda x: x["name"].lower()),
+    return {"connectors": [_conn_out(c, ctx.db) for c in cs], "companies": sorted(names.values(), key=lambda x: x["name"].lower()),
             "orgs": [_org_out(ctx.db, o) for o in orgs], "public_url": get_settings().public_api_url}
 
 
