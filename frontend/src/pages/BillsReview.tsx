@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowRightLeft, Check, ChevronLeft, ChevronRight, Download, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
+import { DeleteBatch } from './BillsList'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -21,6 +22,7 @@ export function BillsReviewPage() {
   const { id } = useParams()
   const qc = useQueryClient()
   const { can } = useAuth()
+  const nav = useNavigate()
   const [tab, setTab] = useState<Tab>('review')
   const [sel, setSel] = useState<number | null>(null)
   const [msg, setMsg] = useState('')
@@ -78,6 +80,7 @@ export function BillsReviewPage() {
           <h1 className="text-xl font-semibold">{b.name}</h1>
           <p className="text-xs text-muted-foreground">{b.org_name} · with a vendor a bill goes to Zoho as a Bill; without one, as an Expense</p>
         </div>
+        {can('bills:prepare') && <DeleteBatch b={b as any} onDone={() => nav('/bills')} />}
         {tab === 'review' && can('bills:prepare') && b.source !== 'gstr2b' && <RefreshVendors bid={id!} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
         {tab === 'review' && can('bills:approve') && (
           <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>

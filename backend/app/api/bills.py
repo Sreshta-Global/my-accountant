@@ -692,6 +692,27 @@ def delete_bills(bid: int, body: BulkIn, ctx: Ctx = Depends(current_ctx)):
     return {"deleted": len(bills)}
 
 
+@router.delete("/bill-batches/{bid}")
+def delete_batch(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """The whole batch with its bills and their files, unless a bill in it is already in Zoho (posted): then it is kept."""
+    b = _batch(ctx, bid, "prepare")
+    if b.status == "running":
+        raise HTTPException(409, "The batch is still being read; wait for it to finish")
+    bills = ctx.db.scalars(select(Bill).where(Bill.batch_id == b.id)).all()
+    posted = [x for x in bills if x.status == "posted"]
+    if posted:
+        raise HTTPException(409, f"{len(posted)} bill{'s are' if len(posted) > 1 else ' is'} already posted to Zoho, so this batch is kept. "
+                                 "Delete the other bills one by one if needed.")
+    audit(ctx.db, ctx.user, "bill_batch.delete", "bill_batch", b.id, client_id=b.client_id, org_id=b.org_id,
+          before={"name": b.name, "source": b.source, "bills": len(bills),
+                  "stats": {k: v for k, v in (b.stats or {}).items() if k in ("bills", "approved", "exported", "total")}})
+    for bill in bills:
+        _delete_bill(ctx, b, bill)
+    ctx.db.delete(b)
+    ctx.db.flush()
+    return {"ok": True, "deleted": len(bills)}
+
+
 @router.post("/bill-batches/{bid}/approve-ready")
 def approve_ready(bid: int, body: BulkIn, ctx: Ctx = Depends(current_ctx)):
     """Approve the given drafts (or every draft) that have no problems left."""

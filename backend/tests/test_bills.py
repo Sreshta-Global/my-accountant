@@ -479,3 +479,25 @@ def test_export_sheets_and_files(c, admin, staff, batch):
     ev = c.get("/api/audit", headers=admin, params={"limit": 200}).json()["events"]
     acts = {e["action"] for e in ev}
     assert {"vendors.import", "bills.create", "bills.read", "bill.update", "bill.approve", "bill.skip", "bills.export"} <= acts
+
+
+def test_delete_whole_batch(c, admin, staff, ctx):
+    r = c.post(f"/api/clients/{ctx['client']}/bill-batches", headers=staff, data={"org_id": str(ctx["org"]), "name": "To delete"},
+               files=[("files", ("invoice Amazon.pdf", text_pdf(AMAZON), "application/pdf"))])
+    b = wait_ready(c, staff, r.json()["id"])
+    (x,) = _review(c, admin, b["id"])[0]["bills"]
+    from app.core.db import session_factory, set_tenant
+    from app.models import Bill
+    with session_factory()() as db:  # a bill already in Zoho keeps the batch
+        set_tenant(db, None, True)
+        db.get(Bill, x["id"]).status = "posted"
+        db.commit()
+    r = c.delete(f"/api/bill-batches/{b['id']}", headers=staff)
+    assert r.status_code == 409 and "already posted" in r.json()["detail"]
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        db.get(Bill, x["id"]).status = "approved"
+        db.commit()
+    r = c.delete(f"/api/bill-batches/{b['id']}", headers=staff)
+    assert r.status_code == 200 and r.json()["deleted"] == 1
+    assert c.get(f"/api/bill-batches/{b['id']}", headers=staff).status_code == 404
