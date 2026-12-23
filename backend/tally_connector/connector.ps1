@@ -5,7 +5,7 @@
 # Settings: config.json next to this file (written by install.ps1).
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.1.0'
+$Version = '1.2.0'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Cfg = Get-Content -Raw -Path (Join-Path $Here 'config.json') | ConvertFrom-Json
 $Server = $Cfg.server.TrimEnd('/')
@@ -65,7 +65,7 @@ while ($true) {
         $t = Test-Tally
         $state = if ($t.ok) { 'Tally reachable' } else { "Tally not reachable: $($t.error)" }
         if ($state -ne $lastState) { Write-Log $state; $lastState = $state }
-        $hello = Invoke-App '/api/tally-agent/hello' @{ version = $Version; tally_url = $TallyUrl; tally_ok = $t.ok; tally_error = $t.error; product = $t.product; host = $env:COMPUTERNAME }
+        $hello = Invoke-App '/api/tally-agent/hello' @{ version = $Version; writes = $AllowWrites; tally_url = $TallyUrl; tally_ok = $t.ok; tally_error = $t.error; product = $t.product; host = $env:COMPUTERNAME }
         if ($hello.poll_seconds) { $wait = [int]$hello.poll_seconds }
         if ($t.ok) {
             for ($i = 0; $i -lt 25; $i++) {

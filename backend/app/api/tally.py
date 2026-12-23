@@ -18,8 +18,8 @@ from sqlalchemy.orm import Session
 from app.core.audit import audit
 from app.core.config import get_settings
 from app.core.db import get_db, set_tenant
-from app.core.deps import Ctx, current_ctx, require_any, require_firm_admin
-from app.models import Org, TallyConnector, TallyJob
+from app.core.deps import Ctx, current_ctx, require, require_any, require_firm_admin
+from app.models import Bill, BillBatch, LedgerAccount, Org, TallyConnector, TallyJob, ZohoPost
 from app.tally import service
 
 router = APIRouter(tags=["tally"])
@@ -202,6 +202,166 @@ def tally_sync(org_id: int, ctx: Ctx = Depends(current_ctx)):
     return tally_status(org_id, ctx)
 
 
+# ---- posting bills into Tally ------------------------------------------------------------
+def _bill_batch(ctx: Ctx, bid: int, action: str) -> tuple[BillBatch, Org]:
+    b = ctx.db.get(BillBatch, bid)
+    if not b or b.firm_id != ctx.user.firm_id:
+        raise HTTPException(404, "Bill batch not found")
+    require(ctx, b.client_id, "bills", action)
+    o = ctx.db.get(Org, b.org_id)
+    if not o or o.provider != "tally":
+        raise HTTPException(409, "This company's books are not kept in Tally.")
+    return b, o
+
+
+def _batch_bills(ctx: Ctx, b: BillBatch, ids: list[int] | None = None) -> list[Bill]:
+    q = select(Bill).where(Bill.batch_id == b.id, Bill.status.in_(("approved", "posted")))
+    if ids is not None:
+        q = q.where(Bill.id.in_(ids))
+    return list(ctx.db.scalars(q.order_by(Bill.id)))
+
+
+def _post_jobs(db: Session, org_id: int, bill_ids: list[int]) -> dict[int, dict]:
+    """The latest posting job of each bill that is still waiting for the connector."""
+    out = {}
+    for j in db.scalars(select(TallyJob).where(TallyJob.org_id == org_id, TallyJob.kind == "post_bill",
+                                               TallyJob.status.in_(("queued", "running"))).order_by(TallyJob.id)):
+        bid = (j.summary or {}).get("bill_id")
+        if bid in bill_ids:
+            out[bid] = {"status": j.status, "at": j.created_at}
+    return out
+
+
+@router.get("/api/orgs/{org_id}/tally/settings")
+def tally_settings(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    from app.tally import post as tp
+
+    o = _org(ctx, org_id)
+    require(ctx, o.client_id, "bills", "view")
+    names = [a.name for a in ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == o.id, LedgerAccount.is_active)
+                                            .order_by(LedgerAccount.name))]
+    return {**tp.settings(ctx.db, o), "ledger_names": names, "roles": list(tp.ROLES)}
+
+
+class TallySettingsIn(BaseModel):
+    purchase_type: str | None = None
+    payment_type: str | None = None
+    ledgers: dict[str, str | None] | None = None
+
+
+@router.put("/api/orgs/{org_id}/tally/settings")
+def save_tally_settings(org_id: int, body: TallySettingsIn, ctx: Ctx = Depends(current_ctx)):
+    from app.tally import post as tp
+
+    o = _org(ctx, org_id)
+    require(ctx, o.client_id, "bills", "post")
+    names = set(ctx.db.scalars(select(LedgerAccount.name).where(LedgerAccount.org_id == o.id, LedgerAccount.is_active)))
+    for r, n in (body.ledgers or {}).items():
+        if r not in tp.ROLES or (n and n not in names):
+            raise HTTPException(422, f"Pick the {r} ledger from the chart read from Tally.")
+    before = dict(o.tally_settings or {})
+    tp.save_settings(o, body.model_dump(exclude_none=True))
+    audit(ctx.db, ctx.user, "tally.settings", "org", o.id, client_id=o.client_id, org_id=o.id, before=before, after=o.tally_settings)
+    return tally_settings(org_id, ctx)
+
+
+@router.get("/api/bill-batches/{bid}/tally-preview")
+def tally_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
+    from app.tally import post as tp
+
+    b, o = _bill_batch(ctx, bid, "view")
+    bills = _batch_bills(ctx, b)
+    plans = tp.plan(ctx.db, o, bills)
+    waiting = _post_jobs(ctx.db, o.id, [x.id for x in bills])
+    c = service.connector_for(ctx.db, o)
+    st = (c.status or {}) if c else {}
+    return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
+            "tally_ok": bool(st.get("tally_ok")), "writes": st.get("writes"), "connector_version": st.get("version"),
+            "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or []))),
+            "items": [{**p.out(), "waiting": waiting.get(p.bill_id)} for p in plans],
+            "ready": sum(1 for p in plans if not p.problem and not p.done), "posted": sum(1 for p in plans if p.done),
+            "settings": tp.settings(ctx.db, o)}
+
+
+class TallyPostIn(BaseModel):
+    bill_ids: list[int]
+    company: str  # typed back from the preview: the Tally company the person saw and confirmed
+
+
+@router.post("/api/bill-batches/{bid}/tally-post")
+def tally_post(bid: int, body: TallyPostIn, ctx: Ctx = Depends(current_ctx)):
+    b, o = _bill_batch(ctx, bid, "post")
+    if not body.bill_ids:
+        raise HTTPException(400, "Choose what to post")
+    if body.company != o.tally_company:
+        raise HTTPException(409, "The Tally company has changed since the preview. Open the preview again.")
+    c = service.connector_for(ctx.db, o)
+    if not c:
+        raise HTTPException(409, "No Tally connector is set up yet. A firm admin adds one under Connect › Tally.")
+    if (c.status or {}).get("writes") is False:
+        raise HTTPException(409, service.REFUSED_HELP)
+    results = service.start_bill_posts(ctx.db, o, c, _batch_bills(ctx, b, body.bill_ids), ctx.user.id)
+    audit(ctx.db, ctx.user, "tally.post_bills", "bill_batch", b.id, client_id=b.client_id, org_id=o.id,
+          after={"company": o.tally_company, "results": results})
+    return {"results": results, "queued": sum(1 for r in results if r["result"] == "queued")}
+
+
+class TallyBillsIn(BaseModel):
+    bill_ids: list[int]
+
+
+@router.get("/api/bill-batches/{bid}/tally-xml")
+def tally_xml(bid: int, ids: str = "", ctx: Ctx = Depends(current_ctx)):
+    """The import file for Tally (Gateway › Import › Transactions, or Import Data in Tally.ERP 9) with the chosen bills that are ready."""
+    from app.tally import post as tp
+
+    b, o = _bill_batch(ctx, bid, "prepare")
+    try:
+        bill_ids = [int(x) for x in ids.split(",") if x.strip()]
+    except ValueError as e:
+        raise HTTPException(422, "ids: bill ids separated by commas") from e
+    bills = _batch_bills(ctx, b, bill_ids)
+    plans = {p.bill_id: p for p in tp.plan(ctx.db, o, bills)}
+    vs = [tp.voucher_xml(x, plans[x.id], tp.party_of(ctx.db, x)) for x in bills if not plans[x.id].problem and not plans[x.id].done]
+    if not vs:
+        raise HTTPException(409, "None of the chosen bills is ready for Tally.")
+    audit(ctx.db, ctx.user, "tally.bills_xml", "bill_batch", b.id, client_id=b.client_id, org_id=o.id, after={"bills": len(vs)})
+    name = f"tally-bills-{b.id}.xml"
+    return Response(tp.import_xml(o.tally_company, vs).encode("utf-8"), media_type="application/xml",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.post("/api/bill-batches/{bid}/tally-imported")
+def tally_imported(bid: int, body: TallyBillsIn, ctx: Ctx = Depends(current_ctx)):
+    """After importing the file into Tally by hand: mark those bills as in Tally, so they are never posted again."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.bills import service as bs
+    from app.tally import post as tp
+
+    b, o = _bill_batch(ctx, bid, "post")
+    bills = _batch_bills(ctx, b, body.bill_ids)
+    plans = {p.bill_id: p for p in tp.plan(ctx.db, o, bills)}
+    done = 0
+    for x in bills:
+        p = plans[x.id]
+        if p.problem or p.done:
+            continue
+        try:
+            with ctx.db.begin_nested():
+                ctx.db.add(ZohoPost(firm_id=x.firm_id, client_id=x.client_id, org_id=x.org_id, entity_type="bill", entity_id=x.id,
+                                    action=tp.ACTION, status="posted", posted_by=ctx.user.id, zoho_id=tp.remote_id(x),
+                                    request={"how": "file", "remote_id": tp.remote_id(x), "company": o.tally_company}))
+                ctx.db.flush()
+        except IntegrityError:
+            continue
+        x.status = "posted"
+        done += 1
+    bs.stats(ctx.db, b)
+    audit(ctx.db, ctx.user, "tally.bills_imported", "bill_batch", b.id, client_id=b.client_id, org_id=o.id, after={"bills": done})
+    return {"marked": done}
+
+
 # ---- the connector program ------------------------------------------------------------
 def agent(authorization: str | None = Header(None), db: Session = Depends(get_db)) -> tuple[Session, TallyConnector]:
     key = (authorization or "").removeprefix("Bearer ").strip()
@@ -222,6 +382,7 @@ class HelloIn(BaseModel):
     tally_error: str | None = None
     product: str | None = None
     host: str | None = None
+    writes: bool | None = None  # connector 1.2.0+: posting into Tally switched on at install
 
 
 @router.post("/api/tally-agent/hello")

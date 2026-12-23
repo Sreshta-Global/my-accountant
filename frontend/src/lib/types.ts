@@ -113,7 +113,7 @@ export type BankReviewT = {
 // ---- Bills ----
 export type VendorT = { id: number; name: string; company_name: string | null; gstin: string | null; is_active: boolean }
 export type BillBatchT = {
-  id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr2b'
+  id: number; name: string; client_id: number; org_id: number; org_name: string | null; provider?: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr2b'
   stats: Record<string, any>; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
 }
 export type BillLineT = {

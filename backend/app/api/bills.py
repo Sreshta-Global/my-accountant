@@ -111,7 +111,7 @@ def _batch_out(ctx: Ctx, b: BillBatch) -> dict:
     job = ctx.db.get(Job, b.job_id) if b.job_id else None
     org = ctx.db.get(Org, b.org_id)
     return {"id": b.id, "name": b.name, "client_id": b.client_id, "org_id": b.org_id, "org_name": org.name if org else None,
-            "status": b.status, "source": b.source, "stats": b.stats or {}, "created_at": b.created_at.isoformat(),
+            "provider": org.provider if org else None, "status": b.status, "source": b.source, "stats": b.stats or {}, "created_at": b.created_at.isoformat(),
             "job": {"id": job.id, "status": job.status, "progress": job.progress, "message": job.message} if job else None}
 
 

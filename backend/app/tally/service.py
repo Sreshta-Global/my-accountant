@@ -2,7 +2,8 @@
 
 Sync from Tally reads the company's groups, then its ledgers, and fills the same tables Zoho's sync
 fills: the chart of accounts (ledger_accounts), Deposit To accounts (bank and cash ledgers) and vendors
-(Sundry Creditors with their GSTIN). Read only: nothing is ever written to Tally here.
+(Sundry Creditors with their GSTIN). Writing happens only for "post_bill" jobs (app.tally.post), which a person starts after
+a preview, and which the connector passes on only when writing was switched on at its install.
 """
 
 from datetime import date, datetime, timedelta, timezone
@@ -10,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import BooksFile, DepositAccount, LedgerAccount, Org, TallyConnector, TallyJob, Vendor
+from app.models import Bill, BillBatch, BooksFile, DepositAccount, LedgerAccount, Org, TallyConnector, TallyJob, Vendor, ZohoPost
 from app.tally import books, xmlio
 
 ONLINE = timedelta(minutes=3)     # a connector heard from within this is "online"
@@ -132,6 +133,9 @@ def next_job(db: Session, c: TallyConnector) -> TallyJob | None:
     for j in db.scalars(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "running")):
         if j.started_at and now() - j.started_at > STUCK:
             j.status, j.error, j.finished_at = "failed", "No answer from the connector in time.", now()
+            if j.kind == "post_bill":
+                _post_done(db, j, None, "No answer from the connector in time. Check the voucher in Tally; posting again is safe, "
+                                        "since Tally takes a bill only once.")
     j = db.scalar(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "queued").order_by(TallyJob.id).limit(1))
     if j:
         j.status, j.started_at = "running", now()
@@ -143,6 +147,8 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
     j.finished_at = now()
     org = db.get(Org, j.org_id) if j.org_id else None
     text = ""
+    if j.kind == "post_bill":
+        return _finish_post(db, j, ok, body_b64, error)
     try:
         if not ok:
             raise xmlio.TallyError(error or "The connector could not reach Tally.")
@@ -249,3 +255,84 @@ def apply_ledgers(db: Session, org: Org, ledgers: list[dict], groups: dict[str, 
     return {"accounts": len(seen), "added": added, "updated": updated, "deactivated": gone,
             "deposit_accounts_added": dep_added, "vendors": sum(1 for r in ledgers if _type(r["primary"] or groups.get(r["parent"] or "", r["parent"])) == "Accounts Payable"),
             "vendors_added": ven_added}
+
+
+# ---- posting bills -----------------------------------------------------------------------
+REFUSED_HELP = ("The connector on the Tally PC is set to read only. To let it post, run install.cmd again on that PC and answer "
+                "Yes to \"Allow posting into Tally\" (or: powershell -ExecutionPolicy Bypass -File .\\install.ps1 -AllowWrites).")
+
+
+def start_bill_posts(db: Session, org: Org, c: TallyConnector, bills: list[Bill], user_id: int) -> list[dict]:
+    """Queue one Import job per bill that is ready, each with its row in the posts log (status posting until Tally answers)."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.tally import post as tp
+
+    plans = {p.bill_id: p for p in tp.plan(db, org, bills)}
+    out = []
+    for b in bills:
+        p = plans[b.id]
+        if p.problem or p.done:
+            out.append({"bill_id": b.id, "label": p.label, "result": "skipped", "message": p.problem or "Already posted"})
+            continue
+        xml = tp.import_xml(org.tally_company, [tp.voucher_xml(b, p, tp.party_of(db, b))])
+        try:
+            with db.begin_nested():
+                row = ZohoPost(firm_id=b.firm_id, client_id=b.client_id, org_id=b.org_id, entity_type="bill", entity_id=b.id,
+                               action=tp.ACTION, status="posting", posted_by=user_id,
+                               request={"how": "connector", "remote_id": tp.remote_id(b), "voucher_type": p.vtype,
+                                        "company": org.tally_company, "entries": [{**e, "amount": str(e["amount"])} for e in p.entries]})
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            out.append({"bill_id": b.id, "label": p.label, "result": "skipped", "message": "Already being posted"})
+            continue
+        j = queue(db, c, "post_bill", xml, org.id, user_id)
+        j.summary = {"bill_id": b.id, "post_id": row.id}
+        out.append({"bill_id": b.id, "label": p.label, "result": "queued", "job_id": j.id})
+    db.flush()
+    return out
+
+
+def _post_done(db: Session, j: TallyJob, voucher_id: str | None, error: str | None, response: dict | None = None) -> None:
+    s = j.summary or {}
+    row = db.get(ZohoPost, s.get("post_id")) if s.get("post_id") else None
+    bill = db.get(Bill, s.get("bill_id")) if s.get("bill_id") else None
+    if row is not None and row.status == "posting":
+        row.response = response
+        if error:
+            row.status, row.error = "failed", error[:2000]
+        else:
+            row.status, row.zoho_id = "posted", (voucher_id or (row.request or {}).get("remote_id") or "")[:60]
+    if bill is not None and not error:
+        bill.status = "posted"
+        b = db.get(BillBatch, bill.batch_id)
+        if b is not None:
+            from app.bills import service as bs
+
+            bs.stats(db, b)
+
+
+def _finish_post(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str | None) -> None:
+    from app.tally import post as tp
+
+    text = ""
+    try:
+        if not ok:
+            msg = error or "The connector could not reach Tally."
+            raise xmlio.TallyError(REFUSED_HELP if "Refused by the connector" in msg else msg)
+        text = xmlio.decode(body_b64 or "")
+        r = tp.read_result(xmlio.parse(text))
+        if r["errors"] or r["exceptions"] or not (r["created"] or r["altered"] or r["combined"]):
+            why = "; ".join(r["lines"]) or f"Tally didn't take the voucher (created {r['created']}, errors {r['errors']})."
+            if not r["created"] and not r["errors"] and r["ignored"]:
+                why = "Tally ignored the voucher; it may already be there. " + why
+            raise xmlio.TallyError(why)
+        j.summary = {**(j.summary or {}), "result": r}
+        j.status = "done"
+        _post_done(db, j, r["voucher_id"], None, r)
+    except (xmlio.TallyError, ValueError, SyntaxError) as e:
+        j.status, j.error = "failed", str(e)[:2000]
+        j.summary = {**(j.summary or {}), **({"raw": text[:4000]} if text else {})}
+        _post_done(db, j, None, j.error, {"raw": text[:4000]} if text else None)
+    db.flush()

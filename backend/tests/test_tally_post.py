@@ -1,0 +1,149 @@
+"""Posting approved bills into Tally: the voucher, the settings, the connector round trip and the import file."""
+
+import datetime as dt
+from decimal import Decimal
+
+from app.core.db import session_factory, set_tenant
+from app.models import Bill, BillBatch, Org, TdsTax, User, Vendor
+from app.tally import xmlio
+from tests.test_tally import COMPANIES, GROUPS, b64, c, login  # noqa: F401  (c is the module's client fixture)
+
+LEDGERS = """<ENVELOPE><BODY><DATA><COLLECTION>
+<LEDGER NAME="HDFC Bank 1234"><GUID>p-1</GUID><PARENT>Bank Accounts</PARENT></LEDGER>
+<LEDGER NAME="Stationery"><GUID>p-2</GUID><PARENT>Office Costs</PARENT></LEDGER>
+<LEDGER NAME="Input CGST"><GUID>p-3</GUID><PARENT>Duties &amp; Taxes</PARENT></LEDGER>
+<LEDGER NAME="Input SGST"><GUID>p-4</GUID><PARENT>Duties &amp; Taxes</PARENT></LEDGER>
+<LEDGER NAME="TDS Payable 194C"><GUID>p-5</GUID><PARENT>Duties &amp; Taxes</PARENT></LEDGER>
+<LEDGER NAME="Rounded Off"><GUID>p-6</GUID><PARENT>Office Costs</PARENT></LEDGER>
+<LEDGER NAME="Paper &amp; Co"><GUID>p-7</GUID><PARENT>Sundry Creditors</PARENT><PARTYGSTIN>29AABCP1234Q1Z5</PARTYGSTIN></LEDGER>
+</COLLECTION></DATA></BODY></ENVELOPE>"""
+
+CREATED_ERP9 = "<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><LASTVCHID>4521</LASTVCHID><ERRORS>0</ERRORS></RESPONSE>"
+CREATED_PRIME = ("<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY><DATA><IMPORTRESULT><CREATED>1</CREATED>"
+                 "<ALTERED>0</ALTERED><DELETED>0</DELETED><LASTVCHID>88</LASTVCHID><ERRORS>0</ERRORS></IMPORTRESULT></DATA></BODY></ENVELOPE>")
+NO_LEDGER = ("<RESPONSE><CREATED>0</CREATED><ALTERED>0</ALTERED><LASTVCHID>0</LASTVCHID><ERRORS>1</ERRORS>"
+             "<LINEERROR>Ledger 'Stationery' does not exist!</LINEERROR></RESPONSE>")
+
+
+def _next(c, h):
+    return c.post("/api/tally-agent/next", headers=h).json()["job"]
+
+
+def _answer(c, h, job, text=None, error=None):
+    body = {"ok": True, "body_b64": b64(text)} if text is not None else {"ok": False, "error": error}
+    return c.post(f"/api/tally-agent/jobs/{job['id']}", headers=h, json=body).json()
+
+
+def test_post_bills_to_tally(c):  # noqa: F811
+    admin = login(c, "admin@sreshta.local")
+    key = c.post("/api/admin/tally/connectors", headers=admin, json={"name": "Posting PC"}).json()["key"]
+    h = {"Authorization": f"Bearer {key}"}
+    c.post("/api/tally-agent/hello", headers=h, json={"version": "1.1.0", "tally_ok": True})
+    while (j := _next(c, h)):
+        _answer(c, h, j, COMPANIES)
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Post Co", "gstin": "29AABCA9999A1Z5"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "Post Co", "provider": "tally"}).json()["id"]
+    c.put(f"/api/admin/orgs/{oid}/tally-company", headers=admin, json={"company": "Other & Co"})
+    c.post(f"/api/orgs/{oid}/tally/sync", headers=admin)
+    while (j := _next(c, h)):
+        _answer(c, h, j, {"groups": GROUPS, "ledgers": LEDGERS}[j["kind"]])
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        org = db.get(Org, oid)
+        uid = db.query(User).filter(User.email == "admin@sreshta.local").one().id
+        v = db.query(Vendor).filter(Vendor.org_id == oid).one()
+        from app.models import LedgerAccount
+        acc = db.query(LedgerAccount).filter(LedgerAccount.org_id == oid, LedgerAccount.name == "Stationery").one()
+        tds = TdsTax(firm_id=org.firm_id, org_id=oid, external_id="", name="194C 1%", rate=Decimal(1))
+        db.add(tds)
+        b = BillBatch(firm_id=org.firm_id, client_id=cid, org_id=oid, name="Tally bills", status="ready", created_by=uid)
+        db.add(b)
+        db.flush()
+        mk = lambda **kw: Bill(firm_id=org.firm_id, client_id=cid, org_id=oid, batch_id=b.id, status="approved",  # noqa: E731
+                               bill_date=dt.date(2025, 4, 5), vendor_gstin="29AABCP1234Q1Z5", **kw)
+        b1 = mk(vendor_id=v.id, bill_no="INV-9", lines=[{"taxable": "1000", "rate": "18", "account_id": acc.id}],
+                adjustment=Decimal("0.40"), total=Decimal("1180.40"), tds_tax_id=None)
+        b2 = mk(vendor_id=v.id, bill_no="INV-10", lines=[{"taxable": "500", "rate": "18", "account_id": acc.id}],
+                total=Decimal("590"), tds_tax_id=None)
+        b3 = mk(vendor_id=None, bill_no="R-1", lines=[{"taxable": "100", "rate": "0", "account_id": acc.id}], total=Decimal("100"))
+        db.add_all([b1, b2, b3])
+        db.flush()
+        b2.tds_tax_id = tds.id
+        bid, ids = b.id, [b1.id, b2.id, b3.id]
+        db.commit()
+
+    # settings: ledgers guessed by name from the chart read from Tally
+    s = c.get(f"/api/orgs/{oid}/tally/settings", headers=admin).json()
+    assert s["purchase_type"] == "Purchase" and s["ledgers"]["cgst"] == "Input CGST" and s["ledgers"]["round_off"] == "Rounded Off"
+    assert s["ledgers"]["tds"] == "TDS Payable 194C" and s["ledgers"]["igst"] is None
+    assert c.put(f"/api/orgs/{oid}/tally/settings", headers=admin, json={"ledgers": {"cgst": "Typed Ledger"}}).status_code == 422
+
+    pv = c.get(f"/api/bill-batches/{bid}/tally-preview", headers=admin).json()
+    assert pv["company"] == "Other & Co" and pv["company_open"] and pv["writes"] is None
+    items = {i["bill_id"]: i for i in pv["items"]}
+    one = items[ids[0]]
+    assert not one["problem"], one
+    assert {e["ledger"]: e["amount"] for e in one["entries"]} == {"Stationery": "1000.00", "Input CGST": "90.00", "Input SGST": "90.00",
+                                                                  "Rounded Off": "0.40", "Paper & Co": "-1180.40"}
+    two = {e["ledger"]: e["amount"] for e in items[ids[1]]["entries"]}
+    assert two["TDS Payable 194C"] == "-5.00" and two["Paper & Co"] == "-585.00"  # TDS on the taxable value; supplier gets the rest
+    assert items[ids[2]]["problem"].startswith("Pick a supplier")
+
+    # the import file: a Purchase voucher, debits negative, the bill-wise New Ref, Tally's REMOTEID key
+    r = c.get(f"/api/bill-batches/{bid}/tally-xml?ids={','.join(map(str, ids))}", headers=admin)
+    assert r.status_code == 200
+    x = r.text
+    assert "<TALLYREQUEST>Import Data</TALLYREQUEST>" in x and "<SVCURRENTCOMPANY>Other &amp; Co</SVCURRENTCOMPANY>" in x
+    assert x.count("<VOUCHER ") == 2 and f'REMOTEID="myacc-bill-' in x and 'VCHTYPE="Purchase"' in x
+    assert "<LEDGERNAME>Stationery</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-1000.00</AMOUNT>" in x
+    assert ("<LEDGERNAME>Paper &amp; Co</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>1180.40</AMOUNT>"
+            "<ISPARTYLEDGER>Yes</ISPARTYLEDGER><BILLALLOCATIONS.LIST><NAME>INV-9</NAME><BILLTYPE>New Ref</BILLTYPE>") in x
+    xmlio.parse(x)  # well-formed
+
+    # posting: the company typed back must match; a refusal by a read-only connector tells how to switch writing on
+    assert c.post(f"/api/bill-batches/{bid}/tally-post", headers=admin, json={"bill_ids": ids, "company": "Other"}).status_code == 409
+    r = c.post(f"/api/bill-batches/{bid}/tally-post", headers=admin, json={"bill_ids": [ids[0]], "company": "Other & Co"}).json()
+    assert r["queued"] == 1
+    j = _next(c, h)
+    assert j["kind"] == "post_bill" and "IMPORTDATA" in j["xml"]
+    _answer(c, h, j, error="Refused by the connector: it is set to read from Tally only.")
+    it = next(i for i in c.get(f"/api/bill-batches/{bid}/tally-preview", headers=admin).json()["items"] if i["bill_id"] == ids[0])
+    assert not it["posted"] and "AllowWrites" in it["last_error"]
+
+    # Tally says a ledger is missing -> failed with Tally's words; then created -> posted once, never again
+    c.post(f"/api/bill-batches/{bid}/tally-post", headers=admin, json={"bill_ids": [ids[0]], "company": "Other & Co"})
+    _answer(c, h, _next(c, h), NO_LEDGER)
+    it = next(i for i in c.get(f"/api/bill-batches/{bid}/tally-preview", headers=admin).json()["items"] if i["bill_id"] == ids[0])
+    assert "Ledger 'Stationery' does not exist" in it["last_error"]
+    c.post(f"/api/bill-batches/{bid}/tally-post", headers=admin, json={"bill_ids": [ids[0]], "company": "Other & Co"})
+    assert _answer(c, h, _next(c, h), CREATED_PRIME)["status"] == "done"
+    pv = c.get(f"/api/bill-batches/{bid}/tally-preview", headers=admin).json()
+    it = next(i for i in pv["items"] if i["bill_id"] == ids[0])
+    assert it["posted"]["where"] == "Tally" and it["posted"]["id"] == "88" and it["posted"]["status"] == "posted"
+    r = c.post(f"/api/bill-batches/{bid}/tally-post", headers=admin, json={"bill_ids": [ids[0]], "company": "Other & Co"}).json()
+    assert r["queued"] == 0 and r["results"][0]["result"] == "skipped"
+    # and Zoho posting sees it as done too
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        assert db.get(Bill, ids[0]).status == "posted"
+
+    # a connector 1.2.0 reporting read only: refused before anything is queued
+    c.post("/api/tally-agent/hello", headers=h, json={"version": "1.2.0", "tally_ok": True, "writes": False})
+    r = c.post(f"/api/bill-batches/{bid}/tally-post", headers=admin, json={"bill_ids": [ids[1]], "company": "Other & Co"})
+    assert r.status_code == 409 and "install.cmd" in r.json()["detail"]
+    c.post("/api/tally-agent/hello", headers=h, json={"version": "1.2.0", "tally_ok": True, "writes": True})
+
+    # the file route: after importing by hand, mark it as in Tally
+    r = c.post(f"/api/bill-batches/{bid}/tally-imported", headers=admin, json={"bill_ids": [ids[1]]}).json()
+    assert r["marked"] == 1
+    pv = c.get(f"/api/bill-batches/{bid}/tally-preview", headers=admin).json()
+    assert pv["posted"] == 2 and pv["ready"] == 0
+
+
+def test_read_import_results():
+    from app.tally import post as tp
+    r = tp.read_result(xmlio.parse(CREATED_ERP9))
+    assert r["created"] == 1 and r["voucher_id"] == "4521" and not r["lines"]
+    r = tp.read_result(xmlio.parse(NO_LEDGER))
+    assert r["errors"] == 1 and r["voucher_id"] is None and r["lines"] == ["Ledger 'Stationery' does not exist!"]

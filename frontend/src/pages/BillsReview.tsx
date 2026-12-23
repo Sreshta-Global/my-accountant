@@ -15,8 +15,9 @@ import { cn, fmtDateTime, money } from '@/lib/utils'
 import { Stat } from './Review'
 import { PostToZoho } from '@/components/Zoho'
 import { CompanyGstin } from '@/components/CompanyGstin'
+import { TallyPost } from '@/components/TallyPost'
 
-type Tab = 'review' | 'done' | 'zoho' | 'export'
+type Tab = 'review' | 'done' | 'zoho' | 'export' | 'tally'
 
 export function BillsReviewPage() {
   const { id } = useParams()
@@ -68,6 +69,7 @@ export function BillsReviewPage() {
     return <Card className="mx-auto max-w-xl"><CardContent className="space-y-2 p-6"><div className="font-medium text-danger">Reading the bills failed</div><p className="text-sm">{b.job?.message ?? b.stats?.error}</p></CardContent></Card>
 
   const st = b.stats
+  const tally = b.provider === 'tally'
   const ready = drafts.filter((x) => x.problems.length === 0).length
   const current = list.find((x) => x.id === sel) ?? null
   const idx = current ? list.indexOf(current) : -1
@@ -78,7 +80,9 @@ export function BillsReviewPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">{b.name}</h1>
-          <p className="text-xs text-muted-foreground">{b.org_name} · with a vendor a bill goes to Zoho as a Bill; without one, as an Expense</p>
+          <p className="text-xs text-muted-foreground">{b.org_name} · {tally
+            ? 'books in Tally: with a supplier a bill goes to Tally as a purchase voucher; without one, as a payment from the bank or cash it was paid from'
+            : 'with a vendor a bill goes to Zoho as a Bill; without one, as an Expense'}</p>
         </div>
         {can('bills:prepare') && <DeleteBatch b={b as any} onDone={() => nav('/bills')} />}
         {tab === 'review' && can('bills:prepare') && b.source !== 'gstr2b' && <RefreshVendors bid={id!} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
@@ -99,7 +103,9 @@ export function BillsReviewPage() {
         <Stat label="To review" value={st.draft ?? 0} sub={`${ready} ready to approve`} tone="medium" />
         <Stat label="Approved" value={st.approved ?? 0} />
         <Stat label="Possible duplicates" value={st.duplicates ?? 0} tone={st.duplicates ? 'low' : undefined} />
-        <Stat label="In Zoho" value={(st.posted ?? 0) + (st.exported ?? 0)} sub={`${st.posted ?? 0} posted · ${st.exported ?? 0} on sheets`} />
+        {tally
+          ? <Stat label="In Tally" value={st.posted ?? 0} sub="posted or imported" />
+          : <Stat label="In Zoho" value={(st.posted ?? 0) + (st.exported ?? 0)} sub={`${st.posted ?? 0} posted · ${st.exported ?? 0} on sheets`} />}
       </div>
       <CompanyGstin orgId={b.org_id} />
       {b.source === 'gstr2b' && <TwoBNote stats={st} />}
@@ -109,10 +115,14 @@ export function BillsReviewPage() {
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setErr('') }} items={[
         { value: 'review', label: 'To review', count: drafts.length },
         { value: 'done', label: 'Approved / skipped', count: done.length },
-        { value: 'zoho', label: 'Post to Zoho' },
-        { value: 'export', label: 'Zoho sheets and files' },
+        ...(tally
+          ? [{ value: 'tally' as Tab, label: 'Post to Tally' }]
+          : [{ value: 'zoho' as Tab, label: 'Post to Zoho' }, { value: 'export' as Tab, label: 'Zoho sheets and files' }]),
       ]} />
-      {tab === 'zoho' ? (
+      {tab === 'tally' ? (
+        <TallyPost bid={id!} orgId={b.org_id} canPost={can('bills:post')} canPrepare={can('bills:prepare')}
+          onPosted={() => qc.invalidateQueries({ queryKey: ['bill-review', id] })} />
+      ) : tab === 'zoho' ? (
         <PostToZoho previewUrl={`/api/bill-batches/${id}/zoho-preview`} postUrl={`/api/bill-batches/${id}/zoho-post`} queryKey={['bill-zoho', id]}
           canPost={can('bills:post')} onPosted={() => qc.invalidateQueries({ queryKey: ['bill-review', id] })}
           reopen={can('bills:approve') ? async (it) => { await api(`/api/bills/${it.entity_id}/reopen`, { body: {} }); setMsg(`${it.label}: back to review. Fix it in To review, approve, and post again.`) } : undefined}

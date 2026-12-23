@@ -101,6 +101,7 @@ class Org(Base):
     # Tally: the company's name in Tally as the connector reports it (mapped under Connect > Tally); last Sync from Tally
     tally_company: Mapped[str | None] = mapped_column(String(250))
     tally_sync: Mapped[dict | None] = mapped_column(JSON)
+    tally_settings: Mapped[dict | None] = mapped_column(JSON)  # posting into Tally: voucher types and ledgers (app.tally.post)
 
     client: Mapped[Client] = relationship(back_populates="orgs")
 
