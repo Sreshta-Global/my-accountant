@@ -263,7 +263,7 @@ function NewKey({ k, onDone }: { k: string; onDone: () => void }) {
         <Button size="sm" onClick={() => copy(k, 'key')}>{copied === 'key' ? 'Key copied' : 'Copy key'}</Button>
         <Button size="sm" variant="ghost" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</Button>
       </div>
-      <p>On the PC with Tally: unzip <b>Download connector</b>, open Windows PowerShell as Administrator in that folder, paste the install command (right-click) and press Enter:</p>
+      <p>On the PC with Tally: unzip <b>Download connector</b>, double-click <b>install.cmd</b>, click Yes, paste the key (right-click) and press Enter. Or, in Windows PowerShell opened as Administrator in that folder, paste the install command:</p>
       <div className="flex flex-wrap items-center gap-2">
         <code className="min-w-0 flex-1 break-all rounded bg-card p-2">powershell -ExecutionPolicy Bypass -File .\install.ps1 -Key {show ? k : masked}</code>
         <Button size="sm" variant="outline" onClick={() => copy(cmd, 'cmd')}>{copied === 'cmd' ? 'Command copied' : 'Copy install command'}</Button>

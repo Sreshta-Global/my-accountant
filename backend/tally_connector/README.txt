@@ -17,6 +17,10 @@ Before you start (in Tally)
 
 Install (once, on the PC that runs Tally or any PC on the same network)
   1. Unzip this folder, e.g. to the Desktop.
+  Easiest: double-click install.cmd, click Yes when Windows asks for administrator rights, paste the
+  connector key (right-click), press Enter, and press Enter again if Tally runs on the same PC.
+  The window stays open at the end so you can read the result.
+  Or by hand:
   2. Start "Windows PowerShell" as Administrator (right-click > Run as administrator).
   3. Go to the folder:   cd "$env:USERPROFILE\Desktop\MyAccountantTallyConnector"
   4. Run, pasting the connector key shown in My Accountant (Connect > Tally > Add connector):

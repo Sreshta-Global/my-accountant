@@ -120,7 +120,9 @@ def test_connector_download_has_server_and_bom(c):
     r = c.get("/api/admin/tally/connector.zip", headers=admin)
     z = zipfile.ZipFile(io.BytesIO(r.content))
     names = sorted(n.split("/")[-1] for n in z.namelist())
-    assert names == ["README.txt", "connector.ps1", "install.ps1", "uninstall.ps1"]
+    assert names == ["README.txt", "connector.ps1", "install.cmd", "install.ps1", "uninstall.ps1"]
+    cmd = z.read("MyAccountantTallyConnector/install.cmd")
+    assert b"\r\n" in cmd and not cmd.startswith(b"\xef\xbb\xbf")  # cmd.exe needs CRLF and no BOM
     inst = z.read("MyAccountantTallyConnector/install.ps1")
     assert inst.startswith(b"\xef\xbb\xbf") and b"__SERVER_URL__" not in inst
 
