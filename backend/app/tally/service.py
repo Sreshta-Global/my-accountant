@@ -5,13 +5,13 @@ fills: the chart of accounts (ledger_accounts), Deposit To accounts (bank and ca
 (Sundry Creditors with their GSTIN). Read only: nothing is ever written to Tally here.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import DepositAccount, LedgerAccount, Org, TallyConnector, TallyJob, Vendor
-from app.tally import xmlio
+from app.models import BooksFile, DepositAccount, LedgerAccount, Org, TallyConnector, TallyJob, Vendor
+from app.tally import books, xmlio
 
 ONLINE = timedelta(minutes=3)     # a connector heard from within this is "online"
 COMPANIES_EVERY = timedelta(minutes=10)
@@ -68,6 +68,64 @@ def start_sync(db: Session, org: Org, c: TallyConnector, user_id: int | None) ->
             queue(db, c, "ledgers", xmlio.ledgers_request(org.tally_company), org.id, user_id)]
 
 
+def months(frm: date, to: date) -> list[tuple[date, date]]:
+    out, a = [], frm.replace(day=1)
+    while a <= to:
+        nxt = date(a.year + (a.month == 12), a.month % 12 + 1, 1)
+        out.append((max(a, frm), min(nxt - timedelta(days=1), to)))
+        a = nxt
+    return out
+
+
+def start_vouchers(db: Session, org: Org, c: TallyConnector, frm: date, to: date, user_id: int | None) -> list[TallyJob]:
+    """Read the vouchers of frm..to, a month a job, after a Sync from Tally (which tells party, tax and line ledgers apart)."""
+    if pending(db, c.id, org_id=org.id):
+        return pending(db, c.id, org_id=org.id)
+    jobs = start_sync(db, org, c, user_id)
+    for a, b in months(frm, to):
+        jobs.append(queue(db, c, "vouchers", xmlio.vouchers_request(org.tally_company, a.strftime("%Y%m%d"), b.strftime("%Y%m%d")),
+                          org.id, user_id))
+        jobs[-1].summary = {"from": a.isoformat(), "to": b.isoformat()}
+    return jobs
+
+
+def _primary(db: Session, org_id: int) -> dict[str, str]:
+    j = db.scalar(select(TallyJob).where(TallyJob.org_id == org_id, TallyJob.kind == "ledgers", TallyJob.status == "done")
+                  .order_by(TallyJob.id.desc()).limit(1))
+    return dict((j.summary or {}).get("primary") or {}) if j else {}
+
+
+def _parties(db: Session, org_id: int) -> dict[str, dict]:
+    return {v.name: {"gstin": v.gstin or "", "gst_type": v.gst_treatment, "state": v.place}
+            for v in db.scalars(select(Vendor).where(Vendor.org_id == org_id))}
+
+
+def keep_vouchers(db: Session, org: Org, j: TallyJob, vouchers: list[dict]) -> dict:
+    """A month of vouchers kept as books files (one per kind), replacing what an earlier read of that month kept."""
+    from app.audit.registers import LABEL, READER
+
+    frm, to = date.fromisoformat(j.summary["from"]), date.fromisoformat(j.summary["to"])
+    built = books.build(vouchers, _primary(db, org.id), _parties(db, org.id))
+    for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org.id, BooksFile.date_from == frm, BooksFile.date_to == to)):
+        if (f.data or {}).get("source") == "tally":
+            db.delete(f)
+    counts = {}
+    for kind, items in built.items():
+        key = "entries" if kind == "itcledger" else "payments" if kind.endswith("payment") else "docs"
+        data = {key: items, "gaps": [], "skipped": {}, "reader": READER, "source": "tally", "voucher_job": j.id}
+        if kind == "itcledger":
+            data["ledgers"] = sorted({e["ledger"] for e in items})
+        if not items and kind == "itcledger":
+            continue
+        db.add(BooksFile(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, kind=kind,
+                         filename=f"From Tally: {org.tally_company} {frm:%b-%Y}"[:255], upload_id=None, date_from=frm, date_to=to,
+                         count=len(items), data=data, warnings=[], uploaded_by=j.created_by))
+        counts[kind] = len(items)
+    db.flush()
+    return {"from": j.summary["from"], "to": j.summary["to"], "vouchers": len(vouchers), "kept": counts,
+            "unclassified": sum(1 for v in vouchers if not books.kind_of(v, _primary(db, org.id)))}
+
+
 def next_job(db: Session, c: TallyConnector) -> TallyJob | None:
     for j in db.scalars(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "running")):
         if j.started_at and now() - j.started_at > STUCK:
@@ -105,8 +163,15 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
                 groups = g.summary.get("groups") or {}
             rows = xmlio.read_ledgers(root)
             j.summary = apply_ledgers(db, org, rows, groups)
+            j.summary["primary"] = {r["name"]: (r["primary"] or groups.get(r["parent"] or "", r["parent"] or "")).strip().lower()
+                                    for r in rows}
             j.summary["raw"], j.summary["raw_chars"] = text[:4000], len(text)  # a sample of Tally's answer, for diagnosis
-            org.tally_sync = {"at": now().isoformat(), **{k: v for k, v in j.summary.items() if not k.startswith("raw")}}
+            org.tally_sync = {"at": now().isoformat(), **{k: v for k, v in j.summary.items() if not k.startswith("raw") and k != "primary"}}
+        elif j.kind == "vouchers":
+            vs = xmlio.read_vouchers(root)
+            j.summary = keep_vouchers(db, org, j, vs)
+            if not vs:
+                j.summary["raw"], j.summary["raw_chars"] = text[:4000], len(text)
         j.status = "done"
     except (xmlio.TallyError, ValueError, SyntaxError) as e:  # ParseError is a SyntaxError
         j.status, j.error = "failed", str(e)[:2000]

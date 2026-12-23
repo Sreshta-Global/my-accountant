@@ -46,6 +46,29 @@ def ledgers_request(company: str) -> str:
                        company, {"MAPrimary": "$_PrimaryGroup"})
 
 
+def vouchers_request(company: str, frm: str, to: str) -> str:
+    """The company's vouchers dated frm..to (dates as YYYYMMDD), cancelled and optional ones left out. The voucher type's own
+    base type (Purchase, Sales, Payment, ...) is computed, since companies rename and add voucher types. Both the invoice-mode
+    lists (LedgerEntries, InventoryEntries) and the accounting-mode ones (AllLedgerEntries, AllInventoryEntries) are asked for."""
+    mon = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    d = lambda x: f"{int(x[6:8])}-{mon[int(x[4:6])]}-{x[0:4]}"  # noqa: E731  Tally reads 1-Apr-2025 in every release
+    sv = (f"<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>"
+          f"<SVFROMDATE>{frm}</SVFROMDATE><SVTODATE>{to}</SVTODATE>")
+    methods = ["Date", "GUID", "AlterID", "VoucherTypeName", "VoucherNumber", "Reference", "ReferenceDate", "PartyLedgerName",
+               "PartyGSTIN", "PlaceOfSupply", "StateName", "Narration", "IsInvoice", "IsReverseChargeApplicable",
+               "AllLedgerEntries", "LedgerEntries", "AllInventoryEntries", "InventoryEntries"]
+    body = "".join(f"<NATIVEMETHOD>{m}</NATIVEMETHOD>" for m in methods)
+    body += "<COMPUTE>MABaseType:$Parent:VoucherType:$VoucherTypeName</COMPUTE><FILTERS>MAInRange,MAReal</FILTERS>"
+    return (
+        "<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE>"
+        f"<ID>MA Vouchers</ID></HEADER><BODY><DESC><STATICVARIABLES>{sv}</STATICVARIABLES><TDL><TDLMESSAGE>"
+        f'<COLLECTION NAME="MA Vouchers" ISMODIFY="No"><TYPE>Voucher</TYPE>{body}</COLLECTION>'
+        f'<SYSTEM TYPE="Formulae" NAME="MAInRange">$Date &gt;= $$Date:"{d(frm)}" AND $Date &lt;= $$Date:"{d(to)}"</SYSTEM>'
+        '<SYSTEM TYPE="Formulae" NAME="MAReal">NOT $IsCancelled AND NOT $IsOptional AND NOT $IsDeleted</SYSTEM>'
+        "</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>"
+    )
+
+
 # ---- reading answers ---------------------------------------------------------------------
 _BAD_REFS = re.compile(r"&#(?:x0*[0-8bcef]|x0*1[0-9a-f]|0*[0-8]|0*1[1-2]|0*1[4-9]|0*2[0-9]|0*3[01]);", re.I)
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -194,3 +217,43 @@ PRIMARY_TYPE = {
     "purchase accounts": "Cost Of Goods Sold", "direct expenses": "Cost Of Goods Sold", "indirect expenses": "Expense",
     "sales accounts": "Income", "direct incomes": "Income", "indirect incomes": "Other Income",
 }
+
+
+def _leaves(el) -> dict:
+    return {c.tag.lower(): (c.text or "").strip() for c in el if len(c) == 0}
+
+
+def _bills(el) -> list[dict]:
+    return [{"name": b.get("name", ""), "type": b.get("billtype", ""), "amount": _amount(b.get("amount", "")) or 0.0}
+            for b in (_leaves(x) for x in el.findall("BILLALLOCATIONS.LIST"))]
+
+
+def read_vouchers(root) -> list[dict]:
+    """Each voucher: its header fields, its ledger entries (with bill allocations) and its inventory entries (with the ledger
+    each is booked to). Amounts as Tally gives them: negative = debit."""
+    out = []
+    for v in root.iter("VOUCHER"):
+        h = _leaves(v)
+        entries, items = [], []
+        for tag in ("ALLLEDGERENTRIES.LIST", "LEDGERENTRIES.LIST"):
+            for e in v.findall(tag):
+                f = _leaves(e)
+                if not f.get("ledgername"):
+                    continue
+                entries.append({"ledger": f["ledgername"], "amount": _amount(f.get("amount", "")) or 0.0, "bills": _bills(e),
+                                "party": f.get("ispartyledger", "").lower() == "yes"})
+        for tag in ("ALLINVENTORYENTRIES.LIST", "INVENTORYENTRIES.LIST"):
+            for e in v.findall(tag):
+                f = _leaves(e)
+                acc = next((_leaves(a).get("ledgername", "") for a in e.findall("ACCOUNTINGALLOCATIONS.LIST")), "")
+                hsn = next((f[k] for k in ("gsthsnname", "hsncode", "gstovrdnhsnsaccode", "gsthsnsaccode") if f.get(k)), "")
+                items.append({"item": f.get("stockitemname", ""), "amount": _amount(f.get("amount", "")) or 0.0, "ledger": acc,
+                              "hsn": hsn, "qty": _amount(f.get("billedqty", "") or f.get("actualqty", "")) or 0.0,
+                              "unit": re.sub(r"^[-\d.,\s]+", "", f.get("billedqty", "")).strip()})
+        out.append({"guid": h.get("guid", ""), "date": _date(h.get("date", "")), "type": h.get("vouchertypename", ""),
+                    "base": h.get("mabasetype") or h.get("vouchertypename", ""), "number": h.get("vouchernumber", ""),
+                    "reference": h.get("reference", ""), "party": h.get("partyledgername", ""),
+                    "gstin": h.get("partygstin", "").replace(" ", "").upper(), "pos": h.get("placeofsupply") or h.get("statename", ""),
+                    "narration": h.get("narration", ""), "rcm": h.get("isreversechargeapplicable", "").lower() == "yes",
+                    "entries": entries, "items": items})
+    return out

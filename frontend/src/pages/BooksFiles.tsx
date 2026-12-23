@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ChevronDown, ChevronRight, UploadCloud, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -11,7 +11,7 @@ import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 
 type BooksFileT = { id: number; kind: string; label: string; filename: string; date_from: string | null; date_to: string | null; count: number
   lines: boolean; gaps: string[]; skipped: Record<string, number>; warnings: string[]; created_at: string }
-type BooksListT = { files: BooksFileT[]; covered: Record<string, { from: string; to: string }[]>; zoho_linked: boolean }
+type BooksListT = { files: BooksFileT[]; covered: Record<string, { from: string; to: string }[]>; zoho_linked: boolean; tally?: boolean }
 type IssueT = { level: 'warn' | 'info'; text: string }
 type CheckItemT = { upload_id: number; filename: string; kind: string; label: string; count: number; lines: boolean; date_from: string | null
   date_to: string | null; issues: IssueT[]; take: boolean }
@@ -116,6 +116,7 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
 
   return (
     <div className="space-y-4">
+      {list.data?.tally && <TallyRead edit={edit} />}
       <Card>
         <CardHeader>
           <CardTitle>Books files</CardTitle>
@@ -245,3 +246,67 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
 }
 
 function confirm_(text: string) { return window.confirm(text) }
+
+type TallyMonthT = { id: number; from: string; to: string; status: string; error: string | null; vouchers: number | null
+  kept: Record<string, number> | null; unclassified: number | null }
+type TallyStT = { connector: string | null; connector_online: boolean; tally_ok: boolean; company_open: boolean; tally_company: string | null
+  pending: boolean; vouchers: TallyMonthT[] }
+
+const KEPT_LABEL: Record<string, string> = { bill: 'bills', invoice: 'invoices', creditnote: 'credit notes', vendorcredit: 'debit notes',
+  expense: 'expenses', vendorpayment: 'payments made', customerpayment: 'receipts', itcledger: 'ITC ledger entries' }
+
+function fyDefault(): [string, string] {
+  const t = new Date(); const y = t.getMonth() >= 3 ? t.getFullYear() - 1 : t.getFullYear() - 2
+  return [`${y}-04-01`, `${y + 1}-03-31`]
+}
+
+/** For a company whose books are in Tally: read its vouchers through the Tally connector into books files, a month at a time. */
+function TallyRead({ edit }: { edit: boolean }) {
+  const { org } = useAuth()
+  const qc = useQueryClient()
+  const [[from, to], setRange] = useState<[string, string]>(fyDefault())
+  const [err, setErr] = useState('')
+  const st = useQuery<TallyStT>({ queryKey: ['tally', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/tally`), enabled: !!org,
+    refetchInterval: (q) => ((q.state.data as TallyStT | undefined)?.pending ? 4000 : false) })
+  const go = useMutation({
+    mutationFn: () => api<TallyStT>(`/api/orgs/${org!.id}/tally/vouchers`, { body: { date_from: from, date_to: to } }),
+    onSuccess: () => { setErr(''); qc.invalidateQueries({ queryKey: ['tally', org?.id] }) },
+    onError: (e: Error) => setErr(e.message),
+  })
+  const s = st.data
+  const months = s?.vouchers ?? []
+  const wasPending = months.some((m) => m.status === 'queued' || m.status === 'running')
+  useEffect(() => { if (!wasPending && months.length) qc.invalidateQueries({ queryKey: ['books-files', org?.id] }) }, [wasPending, months.length, org?.id, qc])
+  const ready = s?.connector_online && s?.tally_ok && s?.company_open
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Read from Tally</CardTitle>
+        <span className="text-xs text-muted-foreground">{s?.tally_company ?? org?.name}: purchases, sales, credit and debit notes, payments, receipts and the input tax ledgers, read through the Tally connector a month at a time and kept below as books files. Read only: nothing changes in Tally.</span>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {s && !ready && <p className="text-xs text-warning">{!s.connector_online ? 'The Tally connector is offline: check the office server is on.' : !s.tally_ok ? "The connector can't reach Tally: open TallyPrime on the office server." : `Open ${s.tally_company} in Tally (it must be loaded) before reading.`}</p>}
+        <div className="flex flex-wrap items-end gap-2">
+          <div><Label>From</Label><input type="date" className="h-9 rounded-md border border-border bg-card px-2 text-sm" value={from} onChange={(e) => setRange([e.target.value, to])} /></div>
+          <div><Label>To</Label><input type="date" className="h-9 rounded-md border border-border bg-card px-2 text-sm" value={to} onChange={(e) => setRange([from, e.target.value])} /></div>
+          <Button disabled={!edit || !ready || go.isPending || !!s?.pending} onClick={() => go.mutate()}>{s?.pending ? 'Reading…' : 'Read vouchers from Tally'}</Button>
+        </div>
+        <p className="text-xs text-muted-foreground">For Rule 37, read bills from 18 months before the year starts. Reading a month again replaces what was read for it before.</p>
+        {err && <p className="text-xs text-destructive">{err}</p>}
+        {months.length > 0 && (
+          <div className="divide-y divide-border rounded-md border border-border text-xs">
+            {months.map((m) => (
+              <div key={m.id} className="flex flex-wrap gap-2 px-3 py-1.5">
+                <span className="w-24 font-medium">{fmtDate(m.from).slice(3)}</span>
+                <span className={cn(m.status === 'failed' && 'text-destructive')}>
+                  {m.status === 'done' ? `${m.vouchers ?? 0} vouchers: ` + Object.entries(m.kept ?? {}).filter(([, n]) => n).map(([k, n]) => `${n} ${KEPT_LABEL[k] ?? k}`).join(', ')
+                    : m.status === 'failed' ? `Failed: ${m.error}` : m.status === 'running' ? 'Reading from Tally…' : 'Waiting'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}

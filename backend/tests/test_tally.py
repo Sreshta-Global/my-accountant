@@ -28,8 +28,27 @@ LEDGERS = """<ENVELOPE><BODY><DATA><COLLECTION>
 <LEDGER NAME="HDFC Bank 1234"><GUID>g-1</GUID><PARENT>Bank Accounts</PARENT><MAPRIMARY>Bank Accounts</MAPRIMARY><CLOSINGBALANCE>-1500.00</CLOSINGBALANCE></LEDGER>
 <LEDGER NAME="Stationery"><GUID>g-2</GUID><PARENT>Office Costs</PARENT></LEDGER>
 <LEDGER NAME="Input CGST"><GUID>g-3</GUID><PARENT>Duties &amp; Taxes</PARENT></LEDGER>
+<LEDGER NAME="Input SGST"><GUID>g-6</GUID><PARENT>Duties &amp; Taxes</PARENT></LEDGER>
 <LEDGER NAME="Paper Mills Pvt Ltd"><GUID>g-4</GUID><PARENT>Sundry Creditors</PARENT><MAPRIMARY>Sundry Creditors</MAPRIMARY><PARTYGSTIN>29aabcp1234q1z5</PARTYGSTIN></LEDGER>
 <LEDGER NAME="Old Ledger"><GUID>g-5</GUID><PARENT>Office Costs</PARENT><ISDELETED>Yes</ISDELETED></LEDGER>
+</COLLECTION></DATA></BODY></ENVELOPE>"""
+
+
+VOUCHERS = """<ENVELOPE><BODY><DATA><COLLECTION>
+<VOUCHER VCHTYPE="Purchase"><DATE>20250405</DATE><GUID>v-1</GUID><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME><MABASETYPE>Purchase</MABASETYPE>
+ <VOUCHERNUMBER>12</VOUCHERNUMBER><REFERENCE>INV-77</REFERENCE><PARTYLEDGERNAME>Paper Mills Pvt Ltd</PARTYLEDGERNAME>
+ <ALLLEDGERENTRIES.LIST><LEDGERNAME>Paper Mills Pvt Ltd</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>1180.00</AMOUNT>
+   <BILLALLOCATIONS.LIST><NAME>INV-77</NAME><BILLTYPE>New Ref</BILLTYPE><AMOUNT>1180.00</AMOUNT></BILLALLOCATIONS.LIST></ALLLEDGERENTRIES.LIST>
+ <ALLLEDGERENTRIES.LIST><LEDGERNAME>Stationery</LEDGERNAME><AMOUNT>-1000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+ <ALLLEDGERENTRIES.LIST><LEDGERNAME>Input CGST</LEDGERNAME><AMOUNT>-90.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+ <ALLLEDGERENTRIES.LIST><LEDGERNAME>Input SGST</LEDGERNAME><AMOUNT>-90.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+</VOUCHER>
+<VOUCHER VCHTYPE="Payment"><DATE>20250420</DATE><GUID>v-2</GUID><VOUCHERTYPENAME>Bank Payment</VOUCHERTYPENAME><MABASETYPE>Payment</MABASETYPE>
+ <VOUCHERNUMBER>3</VOUCHERNUMBER>
+ <ALLLEDGERENTRIES.LIST><LEDGERNAME>Paper Mills Pvt Ltd</LEDGERNAME><AMOUNT>-600.00</AMOUNT>
+   <BILLALLOCATIONS.LIST><NAME>INV-77</NAME><BILLTYPE>Agst Ref</BILLTYPE><AMOUNT>-600.00</AMOUNT></BILLALLOCATIONS.LIST></ALLLEDGERENTRIES.LIST>
+ <ALLLEDGERENTRIES.LIST><LEDGERNAME>HDFC Bank 1234</LEDGERNAME><AMOUNT>600.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+</VOUCHER>
 </COLLECTION></DATA></BODY></ENVELOPE>"""
 
 
@@ -92,10 +111,10 @@ def test_tally_connector_end_to_end(c):
     assert st["pending"] and st["company_open"]
     assert run_jobs(c, key, {"groups": GROUPS, "ledgers": LEDGERS}) == [("groups", "done"), ("ledgers", "done")]
     st = c.get(f"/api/orgs/{oid}/tally", headers=staff).json()
-    assert not st["pending"] and st["last_sync"]["accounts"] == 3 and st["last_sync"]["vendors_added"] == 1
+    assert not st["pending"] and st["last_sync"]["accounts"] == 4 and st["last_sync"]["vendors_added"] == 1
 
     accounts = {a["name"]: a for a in c.get(f"/api/admin/orgs/{oid}/ledger-accounts", headers=admin).json()}
-    assert set(accounts) == {"HDFC Bank 1234", "Stationery", "Input CGST"}
+    assert set(accounts) == {"HDFC Bank 1234", "Stationery", "Input CGST", "Input SGST"}
     assert accounts["Stationery"]["account_type"] == "Expense"  # Office Costs > Indirect Expenses
     assert accounts["HDFC Bank 1234"]["account_type"] == "Bank"
     deps = [d["name"] for d in c.get(f"/api/admin/orgs/{oid}/deposit-accounts", headers=admin).json()]
@@ -106,6 +125,25 @@ def test_tally_connector_end_to_end(c):
     err = "<ENVELOPE><BODY><DATA><LINEERROR>Could not find Company 'Acme Traders 2025-26'</LINEERROR></DATA></BODY></ENVELOPE>"
     run_jobs(c, key, {"groups": err, "ledgers": err})
     assert "Could not find Company" in c.get(f"/api/orgs/{oid}/tally", headers=staff).json()["last_sync"]["error"]
+
+    # Read vouchers: a purchase bill and its part payment become books files the GST audit reads
+    st = c.post(f"/api/orgs/{oid}/tally/vouchers", headers=admin, json={"date_from": "2025-04-01", "date_to": "2025-04-30"}).json()
+    assert [v["from"] for v in st["vouchers"]] == ["2025-04-01"]
+    assert run_jobs(c, key, {"groups": GROUPS, "ledgers": LEDGERS, "vouchers": VOUCHERS}) == [("groups", "done"), ("ledgers", "done"), ("vouchers", "done")]
+    st = c.get(f"/api/orgs/{oid}/tally", headers=admin).json()
+    assert st["vouchers"][0]["kept"]["bill"] == 1 and st["vouchers"][0]["kept"]["vendorpayment"] == 1
+    files = c.get(f"/api/orgs/{oid}/books-files", headers=admin).json()["files"]
+    assert {f["kind"] for f in files} >= {"bill", "vendorpayment", "itcledger"}
+    from app.audit import registers as reg
+    from app.core.db import session_factory, set_tenant
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        b = reg.assemble(reg.stored(db, oid))
+    bill = b["bill"][0]
+    assert bill["number"] == "INV-77" and bill["party"] == "Paper Mills Pvt Ltd" and bill["gstin"] == "29AABCP1234Q1Z5"
+    assert bill["total"] == 1180.0 and bill["heads"] == {"igst": 0.0, "cgst": 90.0, "sgst": 90.0, "cess": 0.0}
+    assert bill["lines"][0]["taxable"] == 1000.0 and bill["lines"][0]["tax_pct"] == 18.0
+    assert bill["payments"] == [{"date": "2025-04-20", "amount": 600.0}] and bill["balance"] == 580.0
 
     # withdrawing the key locks the connector out
     assert c.delete(f"/api/admin/tally/connectors/{made['id']}", headers=admin).status_code == 200

@@ -533,7 +533,7 @@ def assemble(files: list[dict]) -> dict:
             if d:
                 d["payments"].append({"date": p["date"], "amount": p["amount"]})
         for c in docs[credit_kind].values():
-            d = by_no.get(norm_no(c["applied_to"])) if c.get("applied_to") else None
+            d = (by_no.get(norm_no(c["applied_to"])) or by_id.get(c["applied_to"])) if c.get("applied_to") else None
             if d:
                 d["credits"].append({"date": c["date"], "amount": c["total"]})
         for d in by_id.values():
@@ -542,6 +542,10 @@ def assemble(files: list[dict]) -> dict:
             # payment dates are known when the payments and credits found account for what was paid (total less balance);
             # when some are missing (a payments file not uploaded for that period), the balance is used as for a register
             found = sum(p["amount"] for p in d["payments"]) + sum(c["amount"] for c in d["credits"])
+            if d.get("source") == "tally":  # read from Tally: every settlement in the months read is known, so is the balance
+                d["balance"] = r2(max(0.0, d["total"] - found))
+                d["status"] = "paid" if d["balance"] < 1 else ("partially_paid" if found else "open")
+                continue
             if pays[side] and found >= d["total"] - d["balance"] - 1:
                 d["gaps"] = [g for g in d["gaps"] if g != "payments"]
     out = {k: sorted(v.values(), key=lambda d: (d["date"], d["number"])) for k, v in docs.items()}
@@ -611,6 +615,8 @@ def reread(db, f) -> str | None:
     from app.ingest.parser import ProfileError
     from app.models import Upload
 
+    if (f.data or {}).get("source") == "tally":
+        return None  # read from Tally, not from a file: read it from Tally again instead
     u = db.get(Upload, f.upload_id) if f.upload_id else None
     if not u:
         return "The uploaded file isn't kept: upload it again"

@@ -6,6 +6,7 @@ import hmac
 import io
 import secrets
 import zipfile
+from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -147,7 +148,43 @@ def tally_status(org_id: int, ctx: Ctx = Depends(current_ctx)):
     c = service.connector_for(ctx.db, o)
     return {**_org_out(ctx.db, o), "connector": c.name if c else None, "connector_online": bool(c and service.online(c)),
             "tally_ok": bool(c and (c.status or {}).get("tally_ok")),
-            "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or [])))}
+            "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or []))),
+            "vouchers": _vouchers_out(ctx.db, o.id)}
+
+
+def _vouchers_out(db: Session, org_id: int) -> list[dict]:
+    """The latest "Read vouchers" request of the org: one row a month."""
+    last = db.scalar(select(TallyJob).where(TallyJob.org_id == org_id, TallyJob.kind == "vouchers").order_by(TallyJob.id.desc()).limit(1))
+    if not last:
+        return []
+    batch = db.scalars(select(TallyJob).where(TallyJob.org_id == org_id, TallyJob.kind == "vouchers",
+                                              TallyJob.created_at >= last.created_at - timedelta(seconds=30)).order_by(TallyJob.id))
+    return [{"id": j.id, "from": (j.summary or {}).get("from"), "to": (j.summary or {}).get("to"), "status": j.status, "error": j.error,
+             "vouchers": (j.summary or {}).get("vouchers"), "kept": (j.summary or {}).get("kept"),
+             "unclassified": (j.summary or {}).get("unclassified"), "at": j.finished_at} for j in batch]
+
+
+class VouchersIn(BaseModel):
+    date_from: date
+    date_to: date
+
+
+@router.post("/api/orgs/{org_id}/tally/vouchers")
+def tally_vouchers(org_id: int, body: VouchersIn, ctx: Ctx = Depends(current_ctx)):
+    """Read the company's vouchers from Tally for a period, into the books the GST audit reads (Audit › GST › Books files)."""
+    o = _org(ctx, org_id)
+    require_any(ctx, o.client_id, "prepare", ("compliance", "banking", "bills", "sales"))
+    if o.provider != "tally" or not o.tally_company:
+        raise HTTPException(409, "This company is not mapped to a Tally company yet. A firm admin maps it under Connect › Tally.")
+    if body.date_to < body.date_from or (body.date_to - body.date_from).days > 800:
+        raise HTTPException(422, "Pick a period of up to two years, the end after the start.")
+    c = service.connector_for(ctx.db, o)
+    if not c:
+        raise HTTPException(409, "No Tally connector is set up yet. A firm admin adds one under Connect › Tally.")
+    jobs = service.start_vouchers(ctx.db, o, c, body.date_from, body.date_to, ctx.user.id)
+    audit(ctx.db, ctx.user, "tally.vouchers", "org", o.id, client_id=o.client_id, org_id=o.id,
+          after={"from": body.date_from, "to": body.date_to, "jobs": [j.id for j in jobs]})
+    return tally_status(org_id, ctx)
 
 
 @router.post("/api/orgs/{org_id}/tally/sync")
