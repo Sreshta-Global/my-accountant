@@ -6,12 +6,17 @@ import { ZohoAdmin } from '@/components/Zoho'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
+import { Input, Label, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
-import { api } from '@/lib/api'
+import { api, download } from '@/lib/api'
+import { fmtDateTime } from '@/lib/utils'
 
 type Tab = 'zoho' | 'tally' | 'none'
 type OrgRow = { id: number; name: string; provider: string; external_org_id: string | null; zoho_linked?: boolean; zoho_org_name?: string | null }
+type TallyCo = { name: string; guid?: string | null; books_from?: string | null; connector?: string }
+type TallyConnT = { id: number; name: string; key_prefix: string; last_seen_at: string | null; online: boolean; status: any; companies: TallyCo[]; companies_at: string | null }
+type TallyOrgT = { org_id: number; tally_company: string | null; last_sync: any; pending: boolean }
+type TallyOvT = { connectors: TallyConnT[]; companies: TallyCo[]; orgs: TallyOrgT[]; public_url: string }
 type ClientRow = { id: number; name: string; gstin: string | null; orgs: OrgRow[] }
 
 const ZOHO_BACK: Record<string, string> = {
@@ -67,17 +72,15 @@ export function ConnectPage() {
 function TallyConnect({ clients, unconnected, onMsg }: { clients: ClientRow[]; unconnected: ClientRow[]; onMsg: (m: string) => void }) {
   const [adding, setAdding] = useState(false)
   const setTally = useSetTally(onMsg)
+  const { data: ov } = useQuery<TallyOvT>({ queryKey: ['tally-overview'], queryFn: () => api('/api/admin/tally'), refetchInterval: 10000 })
   return (
     <Card>
       <CardHeader>
         <CardTitle>Tally connect</CardTitle>
-        <span className="text-xs text-muted-foreground">Companies whose books are in Tally. Tally has no online sign-in: a small Tally connector installed beside Tally will send and receive entries. Until it is ready, use the file uploads (Tally exports) in each module.</span>
+        <span className="text-xs text-muted-foreground">Companies whose books are in Tally (Tally.ERP 9 or any TallyPrime). A small Tally connector on the office PC beside Tally reads from it over Tally's own XML link and calls this app over HTTPS. Nothing on your network is opened to the internet, and nothing is written into Tally.</span>
       </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-border p-3 text-sm">
-          <span className="font-medium">Tally connector</span><Badge tone="neutral">Coming soon</Badge>
-          <span className="text-xs text-muted-foreground">Download, connector key and connection status will appear here.</span>
-        </div>
+      <CardContent className="space-y-4">
+        <TallyConnectors ov={ov} onMsg={onMsg} />
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="text-muted-foreground">{adding ? 'Pick the company whose books are in Tally' : `${unconnected.length} companies not connected yet are hidden.`}</span>
@@ -94,26 +97,95 @@ function TallyConnect({ clients, unconnected, onMsg }: { clients: ClientRow[]; u
               ))}
             </div>
           )}
-          <p className="text-xs text-muted-foreground">Once the Tally connector is installed, Tally companies it finds that are not linked yet will also stay hidden here and appear only while you connect a company.</p>
         </div>
         {clients.length === 0 && <p className="text-sm text-muted-foreground">No company is set as Tally yet.</p>}
         <div className="divide-y divide-border rounded-lg border border-border">
-          {clients.flatMap((c) => c.orgs.filter((o) => o.provider === 'tally').map((o) => <TallyRow key={o.id} client={c} org={o} onMsg={onMsg} />))}
+          {clients.flatMap((c) => c.orgs.filter((o) => o.provider === 'tally').map((o) => <TallyRow key={o.id} client={c} org={o} ov={ov} onMsg={onMsg} />))}
         </div>
       </CardContent>
     </Card>
   )
 }
 
-function TallyRow({ client, org, onMsg }: { client: ClientRow; org: OrgRow; onMsg: (m: string) => void }) {
+function TallyConnectors({ ov, onMsg }: { ov?: TallyOvT; onMsg: (m: string) => void }) {
   const qc = useQueryClient()
-  const [name, setName] = useState(org.name)
+  const [name, setName] = useState('Office server')
+  const [newKey, setNewKey] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
+  const refresh = () => qc.invalidateQueries({ queryKey: ['tally-overview'] })
+  const add = useMutation({ mutationFn: () => api<any>('/api/admin/tally/connectors', { body: { name } }), onSuccess: (r) => { setNewKey(r.key); setAdding(false); refresh() }, onError: (e: Error) => onMsg(e.message) })
+  const revoke = useMutation({ mutationFn: (id: number) => api(`/api/admin/tally/connectors/${id}`, { method: 'DELETE' }), onSuccess: () => { onMsg('Connector key withdrawn: that connector can no longer reach the app.'); refresh() }, onError: (e: Error) => onMsg(e.message) })
+  const reread = useMutation({ mutationFn: () => api('/api/admin/tally/companies/refresh', { method: 'POST' }), onSuccess: () => { onMsg('Asked the connector for the companies open in Tally; the list updates within a minute.'); refresh() } })
+  const cs = ov?.connectors ?? []
+  return (
+    <div className="space-y-3 rounded-lg border border-border p-3">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-medium">Tally connector</span>
+        {cs.length === 0 && <Badge tone="neutral">Not installed</Badge>}
+        <span className="ml-auto flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={() => download('/api/admin/tally/connector.zip', 'MyAccountantTallyConnector.zip').catch((e) => onMsg(e.message))}>Download connector</Button>
+          {cs.length > 0 && <Button size="sm" variant="outline" disabled={reread.isPending} onClick={() => reread.mutate()}>Read Tally companies again</Button>}
+          <Button size="sm" onClick={() => { setAdding(true); setNewKey(null) }}>{cs.length ? 'Add another connector' : 'Add connector'}</Button>
+        </span>
+      </div>
+      {adding && (
+        <div className="flex flex-wrap items-end gap-2 rounded-md bg-muted/50 p-2 text-xs">
+          <div className="min-w-56 flex-1"><Label hint="where it runs, e.g. Office server">Name</Label><Input className="h-8 text-xs" value={name} onChange={(e) => setName(e.target.value)} /></div>
+          <Button size="sm" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
+          <Button size="sm" disabled={!name.trim() || add.isPending} onClick={() => add.mutate()}>Create key</Button>
+        </div>
+      )}
+      {newKey && (
+        <div className="space-y-2 rounded-md border border-warning/50 bg-warning/5 p-3 text-xs">
+          <p className="font-medium">Connector key (shown only now; copy it before leaving this page):</p>
+          <code className="block select-all break-all rounded bg-card p-2 text-sm">{newKey}</code>
+          <p>On the PC with Tally: unzip <b>Download connector</b>, open Windows PowerShell as Administrator in that folder and run:</p>
+          <code className="block select-all break-all rounded bg-card p-2">powershell -ExecutionPolicy Bypass -File .\install.ps1 -Key {newKey}</code>
+          <p className="text-muted-foreground">If Tally runs on another office PC, add <code>-TallyUrl http://THAT-PC-IP:9000</code>. In Tally: F1 Help › Settings › Connectivity › "TallyPrime acts as" Both, port 9000 (Tally.ERP 9: F12 › Advanced Configuration).</p>
+          <Button size="sm" variant="ghost" onClick={() => setNewKey(null)}>I've copied it</Button>
+        </div>
+      )}
+      {cs.map((c) => (
+        <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
+          <span className="font-medium">{c.name}</span>
+          <Badge tone={c.online ? 'high' : 'neutral'}>{c.online ? 'Online' : 'Offline'}</Badge>
+          {c.online && <Badge tone={c.status?.tally_ok ? 'high' : 'medium'}>{c.status?.tally_ok ? 'Tally reachable' : 'Tally not reachable'}</Badge>}
+          <span className="text-xs text-muted-foreground">
+            {c.last_seen_at ? `last heard ${fmtDateTime(c.last_seen_at)}` : 'not heard from yet (install it with the key)'}
+            {c.status?.host ? ` · on ${c.status.host}` : ''}{c.status?.product ? ` · ${c.status.product}` : ''}
+            {` · ${c.companies.length} compan${c.companies.length === 1 ? 'y' : 'ies'} open`} · key {c.key_prefix}…
+          </span>
+          {c.online && !c.status?.tally_ok && c.status?.tally_error && <span className="basis-full text-xs text-warning">Tally didn't answer at {c.status.tally_url}: open Tally with the companies loaded, and check Connectivity is set to Both / port 9000.</span>}
+          <Button className="ml-auto" size="sm" variant="ghost" disabled={revoke.isPending} onClick={() => revoke.mutate(c.id)}>Withdraw key</Button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function TallyRow({ client, org, ov, onMsg }: { client: ClientRow; org: OrgRow; ov?: TallyOvT; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
   const [showDeposits, setShowDeposits] = useState(false)
+  const t = ov?.orgs.find((x) => x.org_id === org.id)
+  const taken = new Set((ov?.orgs ?? []).filter((x) => x.org_id !== org.id && x.tally_company).map((x) => x.tally_company))
+  const choices = (ov?.companies ?? []).filter((x) => !taken.has(x.name))
+  const done = () => { qc.invalidateQueries({ queryKey: ['tally-overview'] }); qc.invalidateQueries({ queryKey: ['clients'] }) }
   const save = useMutation({
-    mutationFn: (body: { provider?: string; name?: string }) => api(`/api/admin/orgs/${org.id}/books`, { method: 'PUT', body }),
-    onSuccess: (_r, body) => { onMsg(body.provider === 'zoho' ? `${client.name} is no longer set as Tally; link it to a Zoho organization under Zoho connect.` : 'Saved.'); qc.invalidateQueries({ queryKey: ['clients'] }); qc.invalidateQueries({ queryKey: ['zoho-overview'] }) },
+    mutationFn: (body: { provider?: string }) => api(`/api/admin/orgs/${org.id}/books`, { method: 'PUT', body }),
+    onSuccess: () => { onMsg(`${client.name} is no longer set as Tally; link it to a Zoho organization under Zoho connect.`); done(); qc.invalidateQueries({ queryKey: ['zoho-overview'] }) },
     onError: (e: Error) => onMsg(e.message),
   })
+  const map = useMutation({
+    mutationFn: (company: string) => api(`/api/admin/orgs/${org.id}/tally-company`, { method: 'PUT', body: { company: company || null } }),
+    onSuccess: (_r, company) => { onMsg(company ? `${client.name} mapped to Tally company ${company}. Press Sync from Tally to bring in its ledgers.` : `${client.name} unmapped.`); done() },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const sync = useMutation({
+    mutationFn: () => api(`/api/orgs/${org.id}/tally/sync`, { method: 'POST' }),
+    onSuccess: () => { onMsg(`${client.name}: asked the connector to read Tally. Ledgers come in within a minute while Tally is open.`); done() },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const last = t?.last_sync
   return (
     <div className="space-y-2 px-3 py-2.5 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -122,15 +194,20 @@ function TallyRow({ client, org, onMsg }: { client: ClientRow; org: OrgRow; onMs
           <div className="text-xs text-muted-foreground">{client.gstin ? `GSTIN ${client.gstin}` : 'No GSTIN entered'}</div>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">Company name in Tally</span>
-          <Input className="h-8 w-64 text-xs" value={name} onChange={(e) => setName(e.target.value)} aria-label={`Tally company name for ${client.name}`} />
-          <Button size="sm" variant="outline" disabled={!name.trim() || name.trim() === org.name || save.isPending} onClick={() => save.mutate({ name })}>Save</Button>
+          <span className="text-xs text-muted-foreground">Company in Tally</span>
+          <Select className="h-8 w-72 text-xs" value={t?.tally_company ?? ''} disabled={map.isPending} onChange={(e) => map.mutate(e.target.value)} aria-label={`Tally company for ${client.name}`}>
+            <option value="">{choices.length ? 'Pick the company open in Tally…' : 'No Tally company found yet'}</option>
+            {t?.tally_company && !choices.some((x) => x.name === t.tally_company) && <option value={t.tally_company}>{t.tally_company} (not open in Tally now)</option>}
+            {choices.map((x) => <option key={x.name} value={x.name}>{x.name}{x.books_from ? ` (books from ${x.books_from})` : ''}</option>)}
+          </Select>
         </div>
         <span className="ml-auto flex items-center gap-2">
-          <Badge tone="neutral">Connector not installed</Badge>
+          {t?.tally_company && <Button size="sm" disabled={sync.isPending || t.pending} onClick={() => sync.mutate()}>{t.pending ? 'Reading Tally…' : 'Sync from Tally'}</Button>}
           <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => save.mutate({ provider: 'zoho' })}>Move to Zoho</Button>
         </span>
       </div>
+      {last?.error && <p className="text-xs text-warning">Last read failed: {last.error}</p>}
+      {last?.at && <p className="text-xs text-muted-foreground">Synced {fmtDateTime(last.at)}: {last.accounts} ledgers ({last.added} new), {last.vendors ?? 0} suppliers, {last.deposit_accounts_added ?? 0} new bank/cash accounts.</p>}
       <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setShowDeposits(!showDeposits)}>{showDeposits ? 'Hide' : 'Show'} Deposit To accounts</button>
       {showDeposits && <div className="rounded-md border border-border p-3"><OrgDeposits clientId={client.id} clientName="" org={org} onMsg={onMsg} /></div>}
     </div>

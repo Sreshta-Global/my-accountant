@@ -82,7 +82,7 @@ function ClientRow({ c, o, onMsg }: { c: ClientT; o: Org | null; onMsg: (m: stri
         <div className="font-medium">{c.name}</div>
         <div className="text-xs text-muted-foreground">
           {book === 'zoho' && <>Zoho organization {st?.zoho_org_name ?? st?.zoho_org_id}{last ? ` · last synced ${fmtDateTime(last)}` : ' · never synced'}</>}
-          {book === 'tally' && <>Tally company {o?.name}</>}
+          {book === 'tally' && <TallyLine o={o!} />}
           {book === 'none' && 'Not connected to Zoho or Tally yet. A firm admin connects it under Connect.'}
         </div>
         {st?.status === 'signin_needed' && <div className="text-xs text-warning">The Zoho sign-in for this company has expired. A firm admin must sign in again under Connect.</div>}
@@ -95,7 +95,38 @@ function ClientRow({ c, o, onMsg }: { c: ClientT; o: Org | null; onMsg: (m: stri
           <RefreshCw className={sync.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> {sync.isPending ? 'Syncing…' : 'Sync from Zoho'}
         </Button>
       )}
-      {book === 'tally' && <Button size="sm" variant="outline" disabled title="The Tally connector is not installed yet"><RefreshCw className="h-3.5 w-3.5" /> Sync from Tally</Button>}
+      {book === 'tally' && o && <TallySync c={c} o={o} onMsg={onMsg} />}
     </div>
+  )
+}
+
+type TallyStT = { tally_company: string | null; last_sync: any; pending: boolean; connector: string | null; connector_online: boolean; tally_ok: boolean; company_open: boolean }
+
+function useTally(o: Org) {
+  return useQuery<TallyStT>({ queryKey: ['tally', o.id], queryFn: () => api(`/api/orgs/${o.id}/tally`), retry: false,
+    refetchInterval: (q) => (q.state.data?.pending ? 4000 : false) })
+}
+
+function TallyLine({ o }: { o: Org }) {
+  const { data: t } = useTally(o)
+  if (!t) return <>Tally</>
+  if (!t.tally_company) return <>Tally · not mapped to a Tally company yet (a firm admin maps it under Connect › Tally)</>
+  const at = t.last_sync?.at
+  return <>Tally company {t.tally_company}{at ? ` · last synced ${fmtDateTime(at)}` : ' · never synced'}{t.connector ? (t.connector_online ? (t.company_open ? '' : ' · not open in Tally now') : ' · connector offline') : ''}{t.last_sync?.error ? ` · last read failed: ${t.last_sync.error}` : ''}</>
+}
+
+function TallySync({ c, o, onMsg }: { c: ClientT; o: Org; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const { data: t } = useTally(o)
+  const sync = useMutation({
+    mutationFn: () => api(`/api/orgs/${o.id}/tally/sync`, { method: 'POST' }),
+    onSuccess: () => { onMsg(`${c.name}: reading Tally. Ledgers come in within a minute while Tally is open.`); qc.invalidateQueries({ queryKey: ['tally', o.id] }) },
+    onError: (e: Error) => onMsg(`${c.name}: ${e.message}`),
+  })
+  const busy = sync.isPending || !!t?.pending
+  return (
+    <Button size="sm" variant="outline" disabled={!canSync(c) || !t?.tally_company || busy} title={canSync(c) ? '' : 'You need Prepare access for this company'} onClick={() => sync.mutate()}>
+      <RefreshCw className={busy ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> {busy ? 'Reading Tally…' : 'Sync from Tally'}
+    </Button>
   )
 }

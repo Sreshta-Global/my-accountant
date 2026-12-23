@@ -1,0 +1,131 @@
+"""Tally connector: key, heartbeat, company list, mapping, Sync from Tally into the chart of accounts."""
+
+import base64
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.tally import xmlio
+
+PW = "ChangeMe-2026!"
+
+COMPANIES = """<ENVELOPE><BODY><DATA><COLLECTION>
+<COMPANY NAME="Acme Traders 2025-26"><GUID>abc-1</GUID><BOOKSFROM>20250401</BOOKSFROM><STARTINGFROM>20250401</STARTINGFROM></COMPANY>
+<COMPANY NAME="Other &amp; Co"><GUID>abc-2</GUID></COMPANY>
+</COLLECTION></DATA></BODY></ENVELOPE>"""
+
+GROUPS = """<ENVELOPE><BODY><DATA><COLLECTION>
+<GROUP NAME="Bank Accounts"><PARENT>&#4; Primary</PARENT></GROUP>
+<GROUP NAME="Sundry Creditors"><PARENT>&#4; Primary</PARENT></GROUP>
+<GROUP NAME="Indirect Expenses"><PARENT>&#4; Primary</PARENT></GROUP>
+<GROUP NAME="Office Costs"><PARENT>Indirect Expenses</PARENT></GROUP>
+<GROUP NAME="Duties &amp; Taxes"><PARENT>&#4; Primary</PARENT></GROUP>
+</COLLECTION></DATA></BODY></ENVELOPE>"""
+
+# PRIMARY left empty on purpose for two ledgers: older releases may not answer $_PrimaryGroup, so groups fill it
+LEDGERS = """<ENVELOPE><BODY><DATA><COLLECTION>
+<LEDGER NAME="HDFC Bank 1234"><GUID>g-1</GUID><PARENT>Bank Accounts</PARENT><MAPRIMARY>Bank Accounts</MAPRIMARY><CLOSINGBALANCE>-1500.00</CLOSINGBALANCE></LEDGER>
+<LEDGER NAME="Stationery"><GUID>g-2</GUID><PARENT>Office Costs</PARENT></LEDGER>
+<LEDGER NAME="Input CGST"><GUID>g-3</GUID><PARENT>Duties &amp; Taxes</PARENT></LEDGER>
+<LEDGER NAME="Paper Mills Pvt Ltd"><GUID>g-4</GUID><PARENT>Sundry Creditors</PARENT><MAPRIMARY>Sundry Creditors</MAPRIMARY><PARTYGSTIN>29aabcp1234q1z5</PARTYGSTIN></LEDGER>
+<LEDGER NAME="Old Ledger"><GUID>g-5</GUID><PARENT>Office Costs</PARENT><ISDELETED>Yes</ISDELETED></LEDGER>
+</COLLECTION></DATA></BODY></ENVELOPE>"""
+
+
+def b64(s: str) -> str:
+    return base64.b64encode(s.encode("utf-8")).decode()
+
+
+@pytest.fixture(scope="module")
+def c():
+    with TestClient(app) as client:
+        yield client
+
+
+def login(c, email):
+    r = c.post("/api/auth/login", json={"email": email, "password": PW})
+    return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def run_jobs(c, key, answers):
+    """Play the connector: take each queued job and answer it from `answers` by kind."""
+    h = {"Authorization": f"Bearer {key}"}
+    done = []
+    while True:
+        j = c.post("/api/tally-agent/next", headers=h).json()["job"]
+        if not j:
+            return done
+        assert j["xml"].startswith("<ENVELOPE>")
+        r = c.post(f"/api/tally-agent/jobs/{j['id']}", headers=h, json={"ok": True, "body_b64": b64(answers[j["kind"]])}).json()
+        done.append((j["kind"], r["status"]))
+
+
+def test_tally_connector_end_to_end(c):
+    admin, staff = login(c, "admin@sreshta.local"), login(c, "staff@sreshta.local")
+    assert c.post("/api/admin/tally/connectors", headers=staff, json={"name": "x"}).status_code == 403
+    made = c.post("/api/admin/tally/connectors", headers=admin, json={"name": "Office server"}).json()
+    key = made["key"]
+    assert key.startswith("mak_") and "key" not in c.get("/api/admin/tally", headers=admin).json()["connectors"][0]
+    assert c.post("/api/tally-agent/hello", headers={"Authorization": "Bearer mak_wrong"}, json={}).status_code == 401
+
+    # heartbeat with Tally reachable -> the app asks for the open companies
+    h = {"Authorization": f"Bearer {key}"}
+    assert c.post("/api/tally-agent/hello", headers=h, json={"version": "1.0.0", "tally_ok": True, "product": "TallyPrime Server is Running"}).status_code == 200
+    assert run_jobs(c, key, {"companies": COMPANIES}) == [("companies", "done")]
+    ov = c.get("/api/admin/tally", headers=admin).json()
+    assert ov["connectors"][0]["online"] and [x["name"] for x in ov["companies"]] == ["Acme Traders 2025-26", "Other & Co"]
+    assert ov["companies"][0]["books_from"] == "2025-04-01"
+
+    # a company set as Tally, mapped to its Tally company
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Acme Traders"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "Acme Traders", "provider": "tally"}).json()["id"]
+    assert c.post(f"/api/orgs/{oid}/tally/sync", headers=admin).status_code == 409  # not mapped yet
+    assert c.put(f"/api/admin/orgs/{oid}/tally-company", headers=staff, json={"company": "Acme Traders 2025-26"}).status_code == 403
+    assert c.put(f"/api/admin/orgs/{oid}/tally-company", headers=admin, json={"company": "Acme Traders 2025-26"}).status_code == 200
+
+    # staff with Prepare syncs; the connector answers groups then ledgers
+    sid = next(u["id"] for u in c.get("/api/admin/users", headers=admin).json() if u["email"] == "staff@sreshta.local")
+    perms = [f"{m}:{a}" for m in ("banking", "bills", "sales") for a in ("view", "prepare")]
+    c.put(f"/api/admin/users/{sid}/grants", headers=admin, json={"client_id": cid, "permissions": perms})
+    st = c.post(f"/api/orgs/{oid}/tally/sync", headers=staff).json()
+    assert st["pending"] and st["company_open"]
+    assert run_jobs(c, key, {"groups": GROUPS, "ledgers": LEDGERS}) == [("groups", "done"), ("ledgers", "done")]
+    st = c.get(f"/api/orgs/{oid}/tally", headers=staff).json()
+    assert not st["pending"] and st["last_sync"]["accounts"] == 3 and st["last_sync"]["vendors_added"] == 1
+
+    accounts = {a["name"]: a for a in c.get(f"/api/admin/orgs/{oid}/ledger-accounts", headers=admin).json()}
+    assert set(accounts) == {"HDFC Bank 1234", "Stationery", "Input CGST"}
+    assert accounts["Stationery"]["account_type"] == "Expense"  # Office Costs > Indirect Expenses
+    assert accounts["HDFC Bank 1234"]["account_type"] == "Bank"
+    deps = [d["name"] for d in c.get(f"/api/admin/orgs/{oid}/deposit-accounts", headers=admin).json()]
+    assert deps == ["HDFC Bank 1234"]
+
+    # Tally reports an error (company not open) -> the sync fails with Tally's words, nothing changes
+    c.post(f"/api/orgs/{oid}/tally/sync", headers=staff)
+    err = "<ENVELOPE><BODY><DATA><LINEERROR>Could not find Company 'Acme Traders 2025-26'</LINEERROR></DATA></BODY></ENVELOPE>"
+    run_jobs(c, key, {"groups": err, "ledgers": err})
+    assert "Could not find Company" in c.get(f"/api/orgs/{oid}/tally", headers=staff).json()["last_sync"]["error"]
+
+    # withdrawing the key locks the connector out
+    assert c.delete(f"/api/admin/tally/connectors/{made['id']}", headers=admin).status_code == 200
+    assert c.post("/api/tally-agent/hello", headers=h, json={}).status_code == 401
+
+
+def test_connector_download_has_server_and_bom(c):
+    import io
+    import zipfile
+
+    admin = login(c, "admin@sreshta.local")
+    r = c.get("/api/admin/tally/connector.zip", headers=admin)
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    names = sorted(n.split("/")[-1] for n in z.namelist())
+    assert names == ["README.txt", "connector.ps1", "install.ps1", "uninstall.ps1"]
+    inst = z.read("MyAccountantTallyConnector/install.ps1")
+    assert inst.startswith(b"\xef\xbb\xbf") and b"__SERVER_URL__" not in inst
+
+
+def test_utf16_answer_and_odd_characters():
+    raw = ('<ENVELOPE><COMPANY NAME="Sri Lakshmi &#4; Stores"><GUID>x</GUID></COMPANY></ENVELOPE>').encode("utf-16")
+    root = xmlio.parse(xmlio.decode(base64.b64encode(raw).decode()))
+    assert xmlio.read_companies(root)[0]["name"] == "Sri Lakshmi  Stores"

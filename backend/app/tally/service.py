@@ -1,0 +1,165 @@
+"""Queueing Tally requests for a connector and applying what comes back.
+
+Sync from Tally reads the company's groups, then its ledgers, and fills the same tables Zoho's sync
+fills: the chart of accounts (ledger_accounts), Deposit To accounts (bank and cash ledgers) and vendors
+(Sundry Creditors with their GSTIN). Read only: nothing is ever written to Tally here.
+"""
+
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import DepositAccount, LedgerAccount, Org, TallyConnector, TallyJob, Vendor
+from app.tally import xmlio
+
+ONLINE = timedelta(minutes=3)     # a connector heard from within this is "online"
+COMPANIES_EVERY = timedelta(minutes=10)
+STUCK = timedelta(minutes=15)     # a job running longer than this is given up
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def online(c: TallyConnector) -> bool:
+    return bool(c.last_seen_at and not c.revoked_at and now() - c.last_seen_at < ONLINE)
+
+
+def connectors(db: Session, firm_id: int) -> list[TallyConnector]:
+    return list(db.scalars(select(TallyConnector).where(TallyConnector.firm_id == firm_id, TallyConnector.revoked_at.is_(None))
+                           .order_by(TallyConnector.last_seen_at.desc().nulls_last())))
+
+
+def connector_for(db: Session, org: Org) -> TallyConnector | None:
+    """The connector that has the org's Tally company open, else the one heard from most recently."""
+    cs = connectors(db, org.firm_id)
+    for c in cs:
+        if org.tally_company and any(x.get("name") == org.tally_company for x in (c.companies or [])):
+            return c
+    return cs[0] if cs else None
+
+
+def queue(db: Session, c: TallyConnector, kind: str, xml: str, org_id: int | None = None, user_id: int | None = None) -> TallyJob:
+    j = TallyJob(firm_id=c.firm_id, connector_id=c.id, org_id=org_id, kind=kind, request_xml=xml, created_by=user_id)
+    db.add(j)
+    db.flush()
+    return j
+
+
+def pending(db: Session, connector_id: int, kind: str | None = None, org_id: int | None = None) -> list[TallyJob]:
+    q = select(TallyJob).where(TallyJob.connector_id == connector_id, TallyJob.status.in_(("queued", "running")))
+    if kind:
+        q = q.where(TallyJob.kind == kind)
+    if org_id:
+        q = q.where(TallyJob.org_id == org_id)
+    return list(db.scalars(q))
+
+
+def ask_companies(db: Session, c: TallyConnector) -> None:
+    if not pending(db, c.id, "companies"):
+        queue(db, c, "companies", xmlio.companies_request())
+
+
+def start_sync(db: Session, org: Org, c: TallyConnector, user_id: int | None) -> list[TallyJob]:
+    if pending(db, c.id, org_id=org.id):
+        return pending(db, c.id, org_id=org.id)
+    return [queue(db, c, "groups", xmlio.groups_request(org.tally_company), org.id, user_id),
+            queue(db, c, "ledgers", xmlio.ledgers_request(org.tally_company), org.id, user_id)]
+
+
+def next_job(db: Session, c: TallyConnector) -> TallyJob | None:
+    for j in db.scalars(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "running")):
+        if j.started_at and now() - j.started_at > STUCK:
+            j.status, j.error, j.finished_at = "failed", "No answer from the connector in time.", now()
+    j = db.scalar(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "queued").order_by(TallyJob.id).limit(1))
+    if j:
+        j.status, j.started_at = "running", now()
+    return j
+
+
+def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str | None) -> None:
+    """Read the connector's answer for one job and apply it."""
+    j.finished_at = now()
+    org = db.get(Org, j.org_id) if j.org_id else None
+    try:
+        if not ok:
+            raise xmlio.TallyError(error or "The connector could not reach Tally.")
+        root = xmlio.parse(xmlio.decode(body_b64 or ""))
+        xmlio.check(root)
+        if j.kind == "companies":
+            c = db.get(TallyConnector, j.connector_id)
+            c.companies, c.companies_at = xmlio.read_companies(root), now()
+            j.summary = {"companies": len(c.companies)}
+        elif j.kind == "groups":
+            j.summary = {"groups": xmlio.read_groups(root)}
+        elif j.kind == "ledgers":
+            groups = {}
+            g = db.scalar(select(TallyJob).where(TallyJob.org_id == j.org_id, TallyJob.kind == "groups", TallyJob.status == "done")
+                          .order_by(TallyJob.id.desc()).limit(1))
+            if g and g.summary:
+                groups = g.summary.get("groups") or {}
+            j.summary = apply_ledgers(db, org, xmlio.read_ledgers(root), groups)
+            org.tally_sync = {"at": now().isoformat(), **j.summary}
+        j.status = "done"
+    except (xmlio.TallyError, ValueError, SyntaxError) as e:  # ParseError is a SyntaxError
+        j.status, j.error = "failed", str(e)[:2000]
+        if org is not None and j.kind in ("groups", "ledgers"):
+            org.tally_sync = {**(org.tally_sync or {}), "error": j.error, "error_at": now().isoformat()}
+    db.flush()
+
+
+def _type(primary: str | None) -> str | None:
+    return xmlio.PRIMARY_TYPE.get((primary or "").strip().lower())
+
+
+def apply_ledgers(db: Session, org: Org, ledgers: list[dict], groups: dict[str, str]) -> dict:
+    accounts = {a.name: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == org.id))}
+    by_ext = {a.external_account_id: a for a in accounts.values() if a.external_account_id}
+    deps = {d.name: d for d in db.scalars(select(DepositAccount).where(DepositAccount.org_id == org.id))}
+    vendors = {v.name: v for v in db.scalars(select(Vendor).where(Vendor.org_id == org.id))}
+    added = updated = dep_added = ven_added = 0
+    seen = set()
+    for r in ledgers:
+        primary = r["primary"] or groups.get(r["parent"] or "", r["parent"])
+        t = _type(primary)
+        if t == "Accounts Payable":  # a supplier: goes to vendors, not the chart of accounts
+            v = vendors.get(r["name"])
+            if v is None:
+                v = Vendor(firm_id=org.firm_id, org_id=org.id, name=r["name"][:200])
+                db.add(v)
+                vendors[v.name] = v
+                ven_added += 1
+            v.external_contact_id = (r["guid"] or "")[:60] or v.external_contact_id
+            if r["gstin"] and len(r["gstin"]) == 15:
+                v.gstin, v.pan = r["gstin"], r["gstin"][2:12]
+            continue
+        if t == "Accounts Receivable":  # customers stay out of the chart (they can be many thousands)
+            continue
+        a = by_ext.get(r["guid"]) or accounts.get(r["name"])
+        if a is None:
+            a = LedgerAccount(firm_id=org.firm_id, org_id=org.id, name=r["name"][:200])
+            db.add(a)
+            accounts[a.name] = a
+            added += 1
+        else:
+            updated += 1
+        a.name, a.account_type, a.parent, a.is_active = r["name"][:200], t, (r["parent"] or None), True
+        a.external_account_id = (r["guid"] or "")[:60] or None
+        seen.add(a.name)
+        if t in ("Bank", "Cash"):
+            d = deps.get(r["name"])
+            if d is None:
+                d = DepositAccount(firm_id=org.firm_id, org_id=org.id, name=r["name"][:200])
+                db.add(d)
+                deps[d.name] = d
+                dep_added += 1
+            d.account_type, d.external_account_id, d.is_active = t, a.external_account_id, True
+    gone = 0
+    for a in accounts.values():
+        if a.name not in seen and a.external_account_id and a.is_active:
+            a.is_active, gone = False, gone + 1
+    db.flush()
+    return {"accounts": len(seen), "added": added, "updated": updated, "deactivated": gone,
+            "deposit_accounts_added": dep_added, "vendors": sum(1 for r in ledgers if _type(r["primary"] or groups.get(r["parent"] or "", r["parent"])) == "Accounts Payable"),
+            "vendors_added": ven_added}

@@ -98,6 +98,9 @@ class Org(Base):
     zoho_calls: Mapped[dict | None] = mapped_column(JSON)
     # Banking: {"salary_account_ids": [...], "history_months": 12, "history_read_at": iso, "history_from": "YYYY-MM-DD", "history_partial": bool}
     banking_settings: Mapped[dict | None] = mapped_column(JSON)
+    # Tally: the company's name in Tally as the connector reports it (mapped under Connect > Tally); last Sync from Tally
+    tally_company: Mapped[str | None] = mapped_column(String(250))
+    tally_sync: Mapped[dict | None] = mapped_column(JSON)
 
     client: Mapped[Client] = relationship(back_populates="orgs")
 
@@ -1304,3 +1307,46 @@ RLS_TABLES = (
 )
 # Built-in rows (firm_id null) are readable by every firm.
 RLS_SHARED_TABLES = ("source_profiles", "rule_sets")
+
+
+# ---- Tally connector -------------------------------------------------------------------
+class TallyConnector(Base):
+    """A Tally connector program installed beside Tally (e.g. on the office server).
+
+    It calls the app over HTTPS with its key (only the key's hash is kept), reports what Tally has open,
+    and runs the XML requests queued for it against Tally's own HTTP port. One firm can have several."""
+
+    __tablename__ = "tally_connectors"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    key_prefix: Mapped[str] = mapped_column(String(16), unique=True)
+    key_hash: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # {"version": connector version, "tally_url": ..., "tally_ok": bool, "tally_error": str, "product": "TallyPrime 6.2" ...}
+    status: Mapped[dict | None] = mapped_column(JSON)
+    # [{"name", "guid", "books_from", "starting_from", "ending_at", "gstin"}], read from Tally
+    companies: Mapped[list | None] = mapped_column(JSON)
+    companies_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TallyJob(Base):
+    """One XML request for Tally, queued by the app and run by a connector: queued -> running -> done | failed."""
+
+    __tablename__ = "tally_jobs"
+    __table_args__ = (Index("ix_tally_jobs_queue", "connector_id", "status"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    connector_id: Mapped[int] = mapped_column(ForeignKey("tally_connectors.id"), index=True)
+    org_id: Mapped[int | None] = mapped_column(ForeignKey("orgs.id"))
+    kind: Mapped[str] = mapped_column(String(30))  # companies | groups | ledgers
+    request_xml: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(12), default="queued")
+    error: Mapped[str | None] = mapped_column(Text)
+    summary: Mapped[dict | None] = mapped_column(JSON)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
