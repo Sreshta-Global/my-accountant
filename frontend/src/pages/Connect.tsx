@@ -135,16 +135,7 @@ function TallyConnectors({ ov, onMsg }: { ov?: TallyOvT; onMsg: (m: string) => v
           <Button size="sm" disabled={!name.trim() || add.isPending} onClick={() => add.mutate()}>Create key</Button>
         </div>
       )}
-      {newKey && (
-        <div className="space-y-2 rounded-md border border-warning/50 bg-warning/5 p-3 text-xs">
-          <p className="font-medium">Connector key (shown only now; copy it before leaving this page):</p>
-          <code className="block select-all break-all rounded bg-card p-2 text-sm">{newKey}</code>
-          <p>On the PC with Tally: unzip <b>Download connector</b>, open Windows PowerShell as Administrator in that folder and run:</p>
-          <code className="block select-all break-all rounded bg-card p-2">powershell -ExecutionPolicy Bypass -File .\install.ps1 -Key {newKey}</code>
-          <p className="text-muted-foreground">If Tally runs on another office PC, add <code>-TallyUrl http://THAT-PC-IP:9000</code>. In Tally: F1 Help › Settings › Connectivity › "TallyPrime acts as" Both, port 9000 (Tally.ERP 9: F12 › Advanced Configuration).</p>
-          <Button size="sm" variant="ghost" onClick={() => setNewKey(null)}>I've copied it</Button>
-        </div>
-      )}
+      {newKey && <NewKey k={newKey} onDone={() => setNewKey(null)} />}
       {cs.map((c) => (
         <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
           <span className="font-medium">{c.name}</span>
@@ -253,5 +244,32 @@ function NotConnected({ clients, onZoho, onMsg }: { clients: ClientRow[]; onZoho
         </div>
       </CardContent>
     </Card>
+  )
+}
+
+// The key is masked: copy buttons put it (or the whole install command) on the clipboard without showing it,
+// so it doesn't end up readable in a photo or screen share.
+function NewKey({ k, onDone }: { k: string; onDone: () => void }) {
+  const [show, setShow] = useState(false)
+  const [copied, setCopied] = useState('')
+  const cmd = `powershell -ExecutionPolicy Bypass -File .\\install.ps1 -Key ${k}`
+  const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => setCopied(what), () => setShow(true))
+  const masked = `${k.slice(0, 8)}${'•'.repeat(24)}`
+  return (
+    <div className="space-y-2 rounded-md border border-warning/50 bg-warning/5 p-3 text-xs">
+      <p className="font-medium">Connector key, shown only now. Copy it before leaving this page, and keep it out of photos, chat and email.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <code className="min-w-0 flex-1 select-all break-all rounded bg-card p-2 text-sm">{show ? k : masked}</code>
+        <Button size="sm" onClick={() => copy(k, 'key')}>{copied === 'key' ? 'Key copied' : 'Copy key'}</Button>
+        <Button size="sm" variant="ghost" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</Button>
+      </div>
+      <p>On the PC with Tally: unzip <b>Download connector</b>, open Windows PowerShell as Administrator in that folder, paste the install command (right-click) and press Enter:</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <code className="min-w-0 flex-1 break-all rounded bg-card p-2">powershell -ExecutionPolicy Bypass -File .\install.ps1 -Key {show ? k : masked}</code>
+        <Button size="sm" variant="outline" onClick={() => copy(cmd, 'cmd')}>{copied === 'cmd' ? 'Command copied' : 'Copy install command'}</Button>
+      </div>
+      <p className="text-muted-foreground">If Tally runs on another office PC, add <code>-TallyUrl http://THAT-PC-IP:9000</code>. In Tally: F1 Help › Settings › Connectivity › "TallyPrime acts as" Both, port 9000 (Tally.ERP 9: F12 › Advanced Configuration).</p>
+      <Button size="sm" variant="ghost" onClick={onDone}>I've copied it</Button>
+    </div>
   )
 }
