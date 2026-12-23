@@ -92,13 +92,19 @@ def _existing(db: Session, etype: str, eid: int, action: str | None = None) -> d
 
 # ---- banking ---------------------------------------------------------------------------
 def bank_plan(db: Session, s: BankSession) -> list[Item]:
-    bank = db.get(DepositAccount, s.bank_account_id)
+    banks = {d.id: d for d in db.scalars(select(DepositAccount).where(DepositAccount.org_id == s.org_id))}
     lines = {l.id: l for l in db.scalars(select(BankLine).where(BankLine.session_id == s.id))}
     items = {i.id: i for i in db.scalars(select(BankOpenItem).where(BankOpenItem.session_id == s.id))}
     accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == s.org_id))}
     vendors = {v.name: v for v in db.scalars(select(Vendor).where(Vendor.org_id == s.org_id, Vendor.is_active))}
     out: list[Item] = []
-    no_bank = None if bank and bank.external_account_id else "The bank account has no Zoho id; run Sync from Zoho in Admin"
+
+    def bank_of(l):  # the line's own account in a session over every account, else the session's
+        return banks.get(l.bank_account_id or s.bank_account_id)
+
+    def no_bank(l):
+        b = bank_of(l)
+        return None if b and b.external_account_id else "The bank account has no Zoho id; run Sync from Zoho in Admin"
     from_file = None if s.source == "zoho" else "This session was read from a file; start it from Zoho to post directly, or use the sheets"
     if s.source == "zoho" and ((s.stats or {}).get("load") or {}).get("directions") != 2:
         from_file = "This session was loaded before a fix and has deposits and withdrawals swapped; start a new session from Zoho"
@@ -113,14 +119,17 @@ def bank_plan(db: Session, s: BankSession) -> list[Item]:
                   sum((abs(l.amount) for l in ls), Decimal(0)))
         it.done = _existing(db, "bank_match", m.id)
         it.last_error = None if it.done else _last_error(db, "bank_match", m.id)
-        it.problem = from_file or no_bank
+        it.problem = from_file or (no_bank(ls[0]) if ls else None)
         if not it.problem and len(ls) != 1:
             it.problem = "Several bank lines in one match can't be posted through Zoho; use the Payments sheet"
         elif not it.problem and (len({i.party_external_id for i in its}) != 1 or any(not i.external_id for i in its)):
             it.problem = "The documents belong to different parties"
         if not it.problem:
             l = ls[0]
-            remaining, alloc = abs(l.amount), []
+            bank = bank_of(l)
+            # a receipt short of the invoice by the customer's TDS: the TDS is recorded as tax deducted on the payment
+            withheld = m.difference if m.pass_name == "tds" and m.kind == "INV" and len(its) == 1 and m.difference > 0 else Decimal(0)
+            remaining, alloc = abs(l.amount) + withheld, []
             for k, i in enumerate(its):
                 a = remaining if k == len(its) - 1 else min(i.amount, remaining)
                 alloc.append((i, a))
@@ -129,6 +138,9 @@ def bank_plan(db: Session, s: BankSession) -> list[Item]:
             body = {"amount": _f(abs(l.amount)), "date": l.date.isoformat(), "payment_mode": MODE.get(l.channel or "", "Bank Transfer"),
                     "reference_number": (l.party_ref or l.reference or "")[:50], "description": (l.narration or "")[:500],
                     doc: [{f"{doc[:-1]}_id": i.external_id, "amount_applied": _f(a)} for i, a in alloc if a > 0]}
+            if withheld:
+                body["tax_amount_withheld"] = _f(withheld)
+                it.extra = {"tds_withheld": str(withheld)}
             if m.kind == "INV":
                 body.update(customer_id=its[0].party_external_id, account_id=bank.external_account_id)
             else:
@@ -142,7 +154,8 @@ def bank_plan(db: Session, s: BankSession) -> list[Item]:
         it = Item(f"line:{l.id}", "bank_line", l.id, l.category or "", f"{l.party or l.narration or ''}"[:80], abs(l.amount))
         it.done = _existing(db, "bank_line", l.id)
         it.last_error = None if it.done else _last_error(db, "bank_line", l.id)
-        it.problem = from_file or no_bank or (None if acc and acc.external_account_id else "The account has no Zoho id; run Sync from Zoho")
+        bank = bank_of(l)
+        it.problem = from_file or no_bank(l) or (None if acc and acc.external_account_id else "The account has no Zoho id; run Sync from Zoho")
         base = {"date": l.date.isoformat() if l.date else None, "amount": _f(abs(l.amount)),
                 "reference_number": (l.party_ref or l.reference or "")[:50], "description": (l.narration or "")[:500]}
         if it.problem:
@@ -237,8 +250,14 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
             line = {"account_id": la.external_account_id, "description": desc[:2000], "rate": float(unit), "quantity": float(qty)}
             if qty == 1:
                 line["quantity"] = 1
-            if tid:
+            if tid and reverse_charge(b):
+                line["reverse_charge_tax_id"] = tid  # how Zoho keeps an RCM line: no tax charged, the GST self-assessed
+            elif tid:
                 line["tax_id"] = tid
+            if ln.get("discount") and not unreg:
+                line["discount"] = _f(Decimal(ln["discount"]))
+            if ln.get("itc") and v:
+                line["itc_eligibility"] = ln["itc"]
             if ln.get("hsn"):
                 line["hsn_or_sac"] = str(ln["hsn"])
             lines.append(line)
@@ -256,6 +275,15 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
                 it.body["destination_of_supply"] = dst
             if reverse_charge(b):
                 it.body["is_reverse_charge_applied"] = True
+            if b.reference_no:
+                it.body["reference_number"] = b.reference_no
+            if b.location_id:
+                it.body["location_id"] = b.location_id
+            if any(ln.get("discount") for ln in b.lines or []):
+                it.body["discount_type"] = "item_level"
+            elif b.discount or b.discount_percent:
+                it.body.update(discount_type="entity_level", is_discount_before_tax=b.discount_before_tax is not False,
+                               discount=f"{format(Decimal(b.discount_percent).normalize(), 'f')}%" if b.discount_percent else _f(b.discount))
             if t:
                 it.body["tds_tax_id"] = t.external_id  # Zoho works out the TDS on the bill and books it to its TDS account
             it.attach = ("/bills/{id}/attachment", "attachment", b.upload_id) if b.upload_id else None
@@ -268,6 +296,8 @@ def bill_plan(db: Session, bills: list[Bill], taxes: dict | None) -> list[Item]:
                 it.body["tax_id"] = lines[0]["tax_id"]
             if b.vendor_gstin:
                 it.body["gst_no"] = b.vendor_gstin
+            if b.location_id:
+                it.body["location_id"] = b.location_id
             it.attach = ("/expenses/{id}/receipt", "receipt", b.upload_id) if b.upload_id else None
     return out
 

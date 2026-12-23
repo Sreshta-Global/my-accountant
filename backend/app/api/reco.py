@@ -770,6 +770,8 @@ def job_status(jid: int, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(404, "Job not found")
     if j.client_id:
         require_any(ctx, j.client_id, "view")
-    return {"id": j.id, "type": j.type, "status": j.status, "progress": j.progress, "message": j.message}
+    return {"id": j.id, "type": j.type, "status": j.status, "progress": j.progress, "message": j.message,
+            # what a Zoho history read found (Banking); other jobs report through their own session
+            **({"result": j.result} if j.type == "bank_history" and j.status == "done" else {})}
 
 from app.api import reco_files  # noqa: E402,F401  (registers its routes on this router)

@@ -38,9 +38,19 @@ def bank_run(db, job_id: int, progress) -> dict:
     s.status = "running"
     loaded = bank.load(db, s, progress)
     matched = bank.match(db, s, progress)
+    learned = None
+    if s.source == "zoho":
+        from app.banking import history
+        from app.models import Org
+        from app.zoho import connection
+
+        org = db.get(Org, s.org_id)
+        if history.needs_read(org):
+            progress(70, "Reading how Zoho booked payments before")
+            learned = history.read(db, org, connection.client_for(db, org.id), lambda p, m: progress(70 + p // 10, m))
     progress(80, "Suggesting ledgers for the rest")
     suggested = bank.suggest_all(db, s)
-    s.stats = {"load": loaded, "matched": matched, "suggested": suggested}
+    s.stats = {"load": loaded, "matched": matched, "suggested": suggested, **({"history": learned} if learned else {})}
     bank.refresh_stats(db, s)
     s.status = "ready"
     actor = db.get(User, job.created_by) if job.created_by else None
@@ -56,6 +66,25 @@ def bank_run_failed(db, job_id: int, message: str) -> None:
     if s:
         s.status = "failed"
         s.stats = {**(s.stats or {}), "error": message}
+
+
+@task("bank_history")
+def bank_history(db, job_id: int, progress) -> dict:
+    """Read Zoho's history again for a company (Banking › Read Zoho history again); open sessions' suggestions are redone."""
+    from app.banking import history, service as bank
+    from app.models import BankSession, Org
+    from app.zoho import connection
+
+    job = db.get(Job, job_id)
+    org = db.get(Org, int((job.result or {})["org_id"]))
+    out = history.read(db, org, connection.client_for(db, org.id), progress, force=True)
+    progress(90, "Suggesting again on open banking sessions")
+    for s in db.scalars(select(BankSession).where(BankSession.org_id == org.id, BankSession.status == "ready")):
+        bank.suggest_all(db, s)
+        bank.refresh_stats(db, s)
+    actor = db.get(User, job.created_by) if job.created_by else None
+    audit(db, actor, "bank.history", "org", org.id, client_id=org.client_id, org_id=org.id, after=out)
+    return out
 
 
 @task("bill_read")

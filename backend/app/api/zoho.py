@@ -481,7 +481,7 @@ def bank_accounts(org_id: int, ctx: Ctx = Depends(current_ctx)):
 # ---- banking straight from Zoho --------------------------------------------------------
 class ZohoSessionIn(BaseModel):
     org_id: int
-    bank_account_id: int
+    bank_account_id: int | None = None  # empty: every bank account of the company at once
     name: str | None = None
 
 
@@ -493,9 +493,14 @@ def create_zoho_session(client_id: int, body: ZohoSessionIn, ctx: Ctx = Depends(
     o = ctx.db.get(Org, body.org_id)
     if not o or o.client_id != client_id:
         raise HTTPException(400, "Org does not belong to this client")
-    bank = ctx.db.get(DepositAccount, body.bank_account_id)
-    if not bank or bank.org_id != o.id or not bank.is_active or not bank.external_account_id:
-        raise HTTPException(400, "Pick a bank account that came from Zoho (Sync from Zoho first)")
+    bank = None
+    if body.bank_account_id:
+        bank = ctx.db.get(DepositAccount, body.bank_account_id)
+        if not bank or bank.org_id != o.id or not bank.is_active or not bank.external_account_id:
+            raise HTTPException(400, "Pick a bank account that came from Zoho (Sync from Zoho first)")
+    elif not ctx.db.scalar(select(DepositAccount.id).where(DepositAccount.org_id == o.id, DepositAccount.is_active,
+                                                           DepositAccount.external_account_id.is_not(None)).limit(1)):
+        raise HTTPException(400, "No bank accounts from Zoho yet: run Sync from Zoho in Admin first")
     try:
         client_for(ctx.db, o.id)
     except zc.ZohoError as e:
@@ -504,12 +509,13 @@ def create_zoho_session(client_id: int, body: ZohoSessionIn, ctx: Ctx = Depends(
     job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="bank_run", created_by=ctx.user.id, message="Queued")
     ctx.db.add(job)
     ctx.db.flush()
+    label = bank.name if bank else "All bank accounts"
     s = BankSession(firm_id=ctx.user.firm_id, client_id=client_id, org_id=o.id, created_by=ctx.user.id, rules=dict(rs.config) if rs else {},
-                    status="running", job_id=job.id, source="zoho", bank_account_id=bank.id, bank_account=bank.name,
-                    name=body.name or f"{bank.name} · from Zoho {datetime.now():%d %b %Y}")
+                    status="running", job_id=job.id, source="zoho", bank_account_id=bank.id if bank else None, bank_account=label,
+                    name=body.name or f"{label} · from Zoho {datetime.now():%d %b %Y}")
     ctx.db.add(s)
     ctx.db.flush()
-    audit(ctx.db, ctx.user, "bank.create", "bank_session", s.id, client_id=client_id, org_id=o.id, after={"source": "zoho", "bank_account": bank.name})
+    audit(ctx.db, ctx.user, "bank.create", "bank_session", s.id, client_id=client_id, org_id=o.id, after={"source": "zoho", "bank_account": label})
     ctx.db.commit()
     set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
     enqueue(job.id, ctx.user.firm_id)
@@ -666,6 +672,25 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
     service.stats(ctx.db, b)
     return {"results": results, "created": sum(1 for r in results if r["result"] == "created"),
             "found": sum(1 for r in results if r["result"] == "found")}
+
+
+@router.post("/bill-batches/{bid}/refresh-vendors")
+def refresh_vendors(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """Read Zoho's vendor list again (read only) and pick new vendors on the batch's bills that have none."""
+    b = _batch(ctx, bid, "prepare")
+    from app.bills import service
+
+    try:
+        z = client_for(ctx.db, b.org_id)
+        res = sync.sync_vendors(ctx.db, ctx.db.get(Org, b.org_id), z)
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    before = {x.id for x in ctx.db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft", Bill.vendor_id.is_not(None)))}
+    service.refresh(ctx.db, b)
+    service.mark_duplicates(ctx.db, b)
+    service.stats(ctx.db, b)
+    after = {x.id for x in ctx.db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft", Bill.vendor_id.is_not(None)))}
+    return {"sync": res, "picked": len(after - before)}
 
 
 # ---- the write log ------------------------------------------------------------------------

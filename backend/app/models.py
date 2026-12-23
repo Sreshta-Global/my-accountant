@@ -96,6 +96,8 @@ class Org(Base):
     gst_locations: Mapped[dict | None] = mapped_column(JSON)  # GSTIN -> Zoho location_id: documents of that GSTIN post there
     # Zoho API allowance: {"limit": calls a day on the org's Zoho plan or None, "day": "YYYY-MM-DD", "used": calls that day}
     zoho_calls: Mapped[dict | None] = mapped_column(JSON)
+    # Banking: {"salary_account_ids": [...], "history_months": 12, "history_read_at": iso, "history_from": "YYYY-MM-DD", "history_partial": bool}
+    banking_settings: Mapped[dict | None] = mapped_column(JSON)
 
     client: Mapped[Client] = relationship(back_populates="orgs")
 
@@ -380,7 +382,8 @@ class BankSession(Base):
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
     name: Mapped[str] = mapped_column(String(200))
     # The Zoho bank account this statement belongs to (Deposit To / Paid Through on every output).
-    bank_account_id: Mapped[int] = mapped_column(ForeignKey("deposit_accounts.id"))
+    # Empty for a session read from every bank account at once: then each line carries its own bank_account_id.
+    bank_account_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
     bank_account: Mapped[str] = mapped_column(String(200))
     source: Mapped[str] = mapped_column(String(10), default="file", server_default="file")  # file | zoho
     statement_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
@@ -458,6 +461,8 @@ class BankLine(Base):
     party: Mapped[str | None] = mapped_column(String(200))
     party_ref: Mapped[str | None] = mapped_column(String(120))  # UPI ID / UTR / RRN
     external_id: Mapped[str | None] = mapped_column(String(60))  # Zoho uncategorized transaction_id
+    # The bank account this line is in, when the session reads every account (else the session's account)
+    bank_account_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
     # Mapping (for lines not settled by a match)
     category: Mapped[str | None] = mapped_column(String(30))
     account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
@@ -487,6 +492,31 @@ class BankRule(Base):
     hits: Mapped[int] = mapped_column(Integer, default=0)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BankHistory(Base):
+    """How a payment in or out of the company's banks was booked in Zoho before (read back from Zoho, kept per org).
+
+    Banking learns from it: the same payee (UPI ID, account, name) booked to the same account before -> suggest that again."""
+
+    __tablename__ = "bank_history"
+    __table_args__ = (UniqueConstraint("org_id", "source", "external_id"), Index("ix_bank_history_org_key", "org_id", "party_key"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    source: Mapped[str] = mapped_column(String(20))  # bank_txn | expense
+    external_id: Mapped[str] = mapped_column(String(60))
+    date: Mapped[dt.date | None] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))  # always positive
+    direction: Mapped[str] = mapped_column(String(2))  # CR money in | DR money out
+    text: Mapped[str | None] = mapped_column(Text)  # description, payee, reference as Zoho has them
+    party_key: Mapped[str | None] = mapped_column(String(200))
+    party_ref: Mapped[str | None] = mapped_column(String(120))  # UPI ID when the text carries one
+    txn_type: Mapped[str | None] = mapped_column(String(40))  # Zoho transaction_type
+    category: Mapped[str | None] = mapped_column(String(30))  # the app's category it maps to
+    account_name: Mapped[str | None] = mapped_column(String(200))  # the other side: expense / ledger account
+    contact: Mapped[str | None] = mapped_column(String(200))
+    bank_external_id: Mapped[str | None] = mapped_column(String(60))
 
 
 class BankExport(Base):
@@ -561,8 +591,9 @@ class BillExport(Base):
 class Bill(Base):
     """One purchase document. With a vendor it goes to Zoho as a Bill; without one, as an Expense.
 
-    lines holds what is posted: [{"taxable": "1000.00", "rate": "18"}]; Zoho computes the tax from the rate,
-    and adjustment carries the bill's round-off. What was read from the file is kept in extracted."""
+    lines holds what is posted: [{"taxable": "1000.00", "rate": "18"}], plus optional "discount" (the line's discount
+    amount, taxable being the amount before it) and "itc" (eligible | ineligible_section17 | ineligible_others);
+    Zoho computes the tax from the rate, and adjustment carries the bill's round-off. What was read from the file is kept in extracted."""
 
     __tablename__ = "bills"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -591,6 +622,13 @@ class Bill(Base):
     lines: Mapped[list | None] = mapped_column(JSON)
     cess: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
     adjustment: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    # Zoho's bill-level discount: the amount, and the % when it was given as one; before tax it lowers the GST
+    discount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, server_default="0")
+    discount_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
+    discount_before_tax: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    reverse_charge_set: Mapped[bool | None] = mapped_column("reverse_charge", Boolean)  # None: as the GSTR-2B or the bill says
+    reference_no: Mapped[str | None] = mapped_column(String(100))  # Zoho's "Order Number" / reference#
+    location_id: Mapped[str | None] = mapped_column(String(40))  # Zoho location (branch); None = Zoho's default
     total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     notes: Mapped[str | None] = mapped_column(Text)
     suggestion: Mapped[dict | None] = mapped_column(JSON)
