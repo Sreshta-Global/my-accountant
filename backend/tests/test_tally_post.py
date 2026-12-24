@@ -154,7 +154,13 @@ def test_gstr2b_bills_checked_against_tally_purchases(c):  # noqa: F811
     from app.models import BooksFile, Client
     with session_factory()() as db:
         set_tenant(db, None, True)
-        org = db.query(Org).filter(Org.provider == "tally").first()
+        any_org = db.query(Org).first()
+        cl = Client(firm_id=any_org.firm_id, name="2B Tally Co")
+        db.add(cl)
+        db.flush()
+        org = Org(firm_id=any_org.firm_id, client_id=cl.id, name="2B Tally Co", provider="tally")
+        db.add(org)
+        db.flush()
         uid = db.query(User).filter(User.email == "admin@sreshta.local").one().id
         b = BillBatch(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, name="2B", status="running", source="gstr2b",
                       created_by=uid, stats={})
