@@ -161,7 +161,7 @@ function BillList({ bills, sel, onSel, data }: { bills: BillT[]; sel: number | n
             {b.status === 'draft' ? (b.problems.length ? <Badge tone="medium">{b.problems.length} to fix</Badge> : <Badge tone="high">ready</Badge>)
               : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? (data.batch.provider === 'tally' ? 'in Tally' : 'in Zoho') : b.status}</Badge>}
             {b.duplicate_of && b.status === 'draft' && <Badge tone="low">duplicate?</Badge>}
-            {b.company_check && b.status === 'draft' && <Badge tone="low">other company?</Badge>}
+            {b.company_check && b.status === 'draft' && <Badge tone="low">{b.company_check.own_invoice ? 'own sales invoice?' : 'other company?'}</Badge>}
           </div>
         </button>
       ))}
@@ -454,7 +454,9 @@ function CompanyCheck({ bill, busy, onMove, onKeep, onSkip }: {
   return (
     <div className="space-y-2 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-xs">
       <div className="flex items-start gap-1.5 font-medium"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        {cc.buyer_gstin
+        {cc.own_invoice
+          ? <span>This looks like this company's own sales invoice{cc.own_gstin && <> (its GSTIN <span className="font-mono">{cc.own_gstin}</span> is the seller's)</>}{cc.buyer_gstin && <>, made out to GSTIN <span className="font-mono">{cc.buyer_gstin}</span></>}. A sales invoice belongs under Sales, not Bills. Skip it, or keep it only if it really is a bill to this company.</span>
+          : cc.buyer_gstin
           ? <span>This bill is made out to GSTIN <span className="font-mono">{cc.buyer_gstin}</span>{cc.client_name ? ` (${cc.client_name})` : ', which is not one of your companies'}, not to this company{cc.own_gstin && <> (GSTIN <span className="font-mono">{cc.own_gstin}</span>)</>}. Where does it belong?</span>
           : <span>This bill names {cc.client_name}, and not this company. Where does it belong?</span>}
       </div>
@@ -472,7 +474,7 @@ function CompanyCheck({ bill, busy, onMove, onKeep, onSkip }: {
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          {cc.move_to.length > 0 ? <>
+          {cc.own_invoice ? null : cc.move_to.length > 0 ? <>
             <Select className="h-8 min-w-0 flex-1 text-xs" value={to} aria-label="Move to company" onChange={(e) => setTo(e.target.value ? Number(e.target.value) : '')}>
               <option value="">Move to which company…</option>
               {cc.move_to.map((o) => <option key={o.org_id} value={o.org_id}>{o.name}{o.client_name && o.client_name !== o.name ? ` (${o.client_name})` : ''}{o.match ? ' (this GSTIN)' : ''}</option>)}
