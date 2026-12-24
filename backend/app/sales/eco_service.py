@@ -618,7 +618,7 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
     from app.zoho.client import ZohoError
     from app.zoho.connection import client_for
 
-    org = db.get(Org, b.org_id)
+    org = db.get(Org, b.org_id) if hasattr(db, "get") else None  # (tests pass a stand-in session)
     if org is not None and org.provider == "tally":
         return tally_check(db, b, made, marketplace, org)
     try:
@@ -949,7 +949,7 @@ def recheck(db: Session, b: SalesBatch, user=None) -> dict:
     from app.zoho.connection import client_for
 
     invs = db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id)).all()
-    org = db.get(Org, b.org_id)
+    org = db.get(Org, b.org_id) if hasattr(db, "get") else None
     released = 0 if org is not None and org.provider == "tally" else release_deleted(db, client_for(db, b.org_id), invs, user)
     keys = ("in_zoho", "clash", "cn_clash", "original_zoho", "original_paid", "pos_mismatch")
     for x in invs:
