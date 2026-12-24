@@ -296,3 +296,28 @@ def read_result(root) -> dict:
     return {"created": num("CREATED"), "altered": num("ALTERED"), "ignored": num("IGNORED"), "errors": num("ERRORS"),
             "combined": num("COMBINED"), "exceptions": num("EXCEPTIONS"), "lines": errors,
             "voucher_id": (vid.text or "").strip() if vid is not None and (vid.text or "").strip() not in ("", "0") else None}
+
+
+# ---- supplier ledgers -----------------------------------------------------------------------
+def ledger_xml(company: str, name: str, gstin: str | None, state: str | None) -> str:
+    """An Import of one supplier ledger under Sundry Creditors, bill-wise on. GST details are written both the old way
+    (PARTYGSTIN, GSTREGISTRATIONTYPE, LEDSTATENAME: Tally.ERP 9 and TallyPrime before 3.0) and the dated way TallyPrime 3.0+
+    keeps them (LEDGSTREGDETAILS.LIST, LEDMAILINGDETAILS.LIST); each release takes the fields it knows."""
+    reg = "Regular" if gstin else "Unregistered/Consumer"
+    x = (f'<LEDGER NAME="{escape(name)}" ACTION="Create"><NAME.LIST><NAME>{escape(name)}</NAME></NAME.LIST>'
+         "<PARENT>Sundry Creditors</PARENT><ISBILLWISEON>Yes</ISBILLWISEON><COUNTRYNAME>India</COUNTRYNAME>"
+         f"<GSTREGISTRATIONTYPE>{reg}</GSTREGISTRATIONTYPE>")
+    if gstin:
+        x += f"<PARTYGSTIN>{escape(gstin)}</PARTYGSTIN><INCOMETAXNUMBER>{escape(gstin[2:12])}</INCOMETAXNUMBER>"
+    if state:
+        x += f"<LEDSTATENAME>{escape(state)}</LEDSTATENAME>"
+    x += (f"<LEDGSTREGDETAILS.LIST><APPLICABLEFROM>20170701</APPLICABLEFROM><GSTREGISTRATIONTYPE>{reg}</GSTREGISTRATIONTYPE>"
+          + (f"<PLACEOFSUPPLY>{escape(state)}</PLACEOFSUPPLY>" if state else "")
+          + (f"<GSTIN>{escape(gstin)}</GSTIN>" if gstin else "") + "</LEDGSTREGDETAILS.LIST>")
+    x += ("<LEDMAILINGDETAILS.LIST><APPLICABLEFROM>20170701</APPLICABLEFROM>"
+          f"<MAILINGNAME>{escape(name)}</MAILINGNAME>" + (f"<STATE>{escape(state)}</STATE>" if state else "")
+          + "<COUNTRY>India</COUNTRY></LEDMAILINGDETAILS.LIST></LEDGER>")
+    return ("<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC>"
+            f"<REPORTNAME>All Masters</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>"
+            f'</STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE xmlns:UDF="TallyUDF">{x}</TALLYMESSAGE>'
+            "</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>")

@@ -85,7 +85,7 @@ export function BillsReviewPage() {
             : 'with a vendor a bill goes to Zoho as a Bill; without one, as an Expense'}</p>
         </div>
         {can('bills:prepare') && <DeleteBatch b={b as any} onDone={() => nav('/bills')} />}
-        {tab === 'review' && can('bills:prepare') && b.source !== 'gstr2b' && <RefreshVendors bid={id!} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
+        {tab === 'review' && can('bills:prepare') && b.source !== 'gstr2b' && <RefreshVendors bid={id!} tally={tally} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
         {tab === 'review' && can('bills:approve') && (
           <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>
         )}
@@ -109,7 +109,7 @@ export function BillsReviewPage() {
       </div>
       <CompanyGstin orgId={b.org_id} />
       {b.source === 'gstr2b' && <TwoBNote stats={st} />}
-      {tab === 'review' && <MissingVendors bid={id!} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
+      {tab === 'review' && <MissingVendors bid={id!} tally={tally} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
       {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setErr('') }} items={[
@@ -159,7 +159,7 @@ function BillList({ bills, sel, onSel, data }: { bills: BillT[]; sel: number | n
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">{b.bill_no ?? b.filename}</span>
             {b.status === 'draft' ? (b.problems.length ? <Badge tone="medium">{b.problems.length} to fix</Badge> : <Badge tone="high">ready</Badge>)
-              : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? 'in Zoho' : b.status}</Badge>}
+              : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? (data.batch.provider === 'tally' ? 'in Tally' : 'in Zoho') : b.status}</Badge>}
             {b.duplicate_of && b.status === 'draft' && <Badge tone="low">duplicate?</Badge>}
             {b.company_check && b.status === 'draft' && <Badge tone="low">other company?</Badge>}
           </div>
@@ -217,17 +217,18 @@ function useCreateVendors(bid: string) {
   const qc = useQueryClient()
   return async (vendors: { gstin: string | null; name: string; bill_ids: number[] }[]) => {
     try {
-      return await api<{ results: VendorResultT[]; created: number; found: number }>(`/api/bill-batches/${bid}/create-vendors`, { body: { vendors } })
+      return await api<{ results: VendorResultT[]; created: number; found: number; queued?: number }>(`/api/bill-batches/${bid}/create-vendors`, { body: { vendors } })
     } finally {
-      qc.invalidateQueries({ queryKey: ['bill-review', bid] })
-      qc.invalidateQueries({ queryKey: ['missing-vendors', bid] })
+      const again = () => { qc.invalidateQueries({ queryKey: ['bill-review', bid] }); qc.invalidateQueries({ queryKey: ['missing-vendors', bid] }) }
+      again()
+      ;[8000, 20000, 45000].forEach((ms) => setTimeout(again, ms)) // a supplier sent to Tally is created when the connector next calls
     }
   }
 }
 
-function MissingVendors({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string) => void; onErr: (m: string) => void }) {
+function MissingVendors({ bid, tally, onMsg, onErr }: { bid: string; tally: boolean; onMsg: (m: string) => void; onErr: (m: string) => void }) {
   const { can } = useAuth()
-  const { data } = useQuery<{ vendors: MissingT[]; linked: boolean }>({ queryKey: ['missing-vendors', bid], queryFn: () => api(`/api/bill-batches/${bid}/missing-vendors`) })
+  const { data } = useQuery<{ vendors: MissingT[]; linked: boolean; writes?: boolean | null; company?: string | null }>({ queryKey: ['missing-vendors', bid], queryFn: () => api(`/api/bill-batches/${bid}/missing-vendors`) })
   const createVendors = useCreateVendors(bid)
   const [open, setOpen] = useState(false)
   const [names, setNames] = useState<Record<string, string>>({})
@@ -244,7 +245,9 @@ function MissingVendors({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string)
     try {
       const r = await createVendors(chosen.map((m) => ({ gstin: m.gstin, name: (names[m.key] ?? m.name ?? '').trim(), bill_ids: m.bill_ids })))
       setResults(r.results)
-      onMsg(`${r.created} vendor${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
+      onMsg(tally
+        ? `${r.queued ?? 0} supplier${r.queued === 1 ? '' : 's'} sent to Tally${r.found ? `, ${r.found} already there and picked` : ''}. Each is picked on its bills once Tally creates it, usually within a minute.`
+        : `${r.created} vendor${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
       setConfirm(false)
     } catch (e: any) {
       onErr(e.message)
@@ -257,22 +260,23 @@ function MissingVendors({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string)
     <div className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-        <span className="flex-1">{rows.length ? `${rows.length} supplier${rows.length === 1 ? ' is' : 's are'} not in your Zoho vendor list (${gst} with a GSTIN).` : 'Vendors created.'}</span>
-        {rows.length > 0 && can('bills:post') && data?.linked && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Create in Zoho…'}</Button>}
-        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">Link this org to Zoho (Connect › Zoho) to create them.</span>}
+        <span className="flex-1">{rows.length ? `${rows.length} supplier${rows.length === 1 ? ' is' : 's are'} not in your ${tally ? 'Tally supplier ledgers' : 'Zoho vendor list'} (${gst} with a GSTIN).` : 'Vendors created.'}</span>
+        {rows.length > 0 && can('bills:post') && data?.linked && data?.writes !== false && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : tally ? 'Create in Tally…' : 'Create in Zoho…'}</Button>}
+        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">{tally ? 'Link this company to its Tally company (Connect › Tally) to create them.' : 'Link this org to Zoho (Connect › Zoho) to create them.'}</span>}
+        {rows.length > 0 && tally && data?.linked && data?.writes === false && <span className="text-muted-foreground">The Tally connector is read only: create these ledgers in Tally under Sundry Creditors and press Sync from Tally, or switch on posting by running install.cmd again (answer Y).</span>}
       </div>
       {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={r.result === 'created' || r.result === 'found' ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
       {open && rows.length > 0 && (
         <div className="mt-2 space-y-2">
           <table className="w-full">
-            <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">Name in Zoho</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Bills</th></tr></thead>
+            <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">{tally ? 'Ledger name in Tally' : 'Name in Zoho'}</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Bills</th></tr></thead>
             <tbody>
               {rows.map((m) => (
                 <tr key={m.key} className="border-t border-border">
                   <td><input type="checkbox" aria-label={`Create ${m.name}`} checked={isPicked(m)} onChange={(e) => setPicked({ ...picked, [m.key]: e.target.checked })} /></td>
                   <td className="py-1 pr-2"><Input className="h-7 text-xs" value={names[m.key] ?? m.name ?? ''} aria-label="Vendor name" onChange={(e) => setNames({ ...names, [m.key]: e.target.value })} /></td>
                   <td className="font-mono">{m.gstin ?? '—'}</td>
-                  <td>{m.treatment_label}</td>
+                  <td>{tally ? (m.gstin ? 'Regular' : 'Unregistered') : m.treatment_label}</td>
                   <td>{m.state ?? '—'}</td>
                   <td className="text-right tabular-nums">{m.bill_ids.length} · {money(m.total)}</td>
                 </tr>
@@ -281,44 +285,52 @@ function MissingVendors({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string)
           </table>
           <p className="text-muted-foreground">Suppliers without a GSTIN are left unticked: tick one only if it should be a vendor (created as unregistered, so its bills carry no GST). Otherwise post those bills as expenses.</p>
           {confirm ? (
-            <span className="flex items-center gap-1">This creates {chosen.length} vendor{chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a vendor already there is linked instead.
+            <span className="flex items-center gap-1">{tally
+              ? `This creates ${chosen.length} ledger${chosen.length === 1 ? '' : 's'} under Sundry Creditors in Tally company ${data?.company ?? ''}, with GSTIN and state. A supplier already read from Tally is picked instead.`
+              : `This creates ${chosen.length} vendor${chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a vendor already there is linked instead.`}
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
               <Button size="sm" disabled={busy} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></span>
-          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} vendor{chosen.length === 1 ? '' : 's'} in Zoho</Button>}
+          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} {tally ? `supplier${chosen.length === 1 ? '' : 's'} in Tally` : `vendor${chosen.length === 1 ? '' : 's'} in Zoho`}</Button>}
         </div>
       )}
     </div>
   )
 }
 
-function RefreshVendors({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string) => void; onErr: (m: string) => void }) {
+function RefreshVendors({ bid, tally, onMsg, onErr }: { bid: string; tally: boolean; onMsg: (m: string) => void; onErr: (m: string) => void }) {
   const qc = useQueryClient()
   const m = useMutation({
     mutationFn: () => api<{ sync: { added: number; vendors: number }; picked: number }>(`/api/bill-batches/${bid}/refresh-vendors`, { body: {} }),
     onSuccess: (r) => {
-      onMsg(`Zoho has ${r.sync.vendors} vendors (${r.sync.added} new). ${r.picked ? `Picked on ${r.picked} bill${r.picked === 1 ? '' : 's'}.` : 'No bill needed a new one.'}`)
-      qc.invalidateQueries({ queryKey: ['bill-review', bid] })
-      qc.invalidateQueries({ queryKey: ['missing-vendors', bid] })
+      onMsg(tally ? 'Reading the suppliers from Tally. New ones are picked on the bills within a minute, while Tally is open.'
+        : `Zoho has ${r.sync.vendors} vendors (${r.sync.added} new). ${r.picked ? `Picked on ${r.picked} bill${r.picked === 1 ? '' : 's'}.` : 'No bill needed a new one.'}`)
+      const again = () => { qc.invalidateQueries({ queryKey: ['bill-review', bid] }); qc.invalidateQueries({ queryKey: ['missing-vendors', bid] }) }
+      again()
+      if (tally) [10000, 30000, 60000].forEach((ms) => setTimeout(again, ms))
     },
     onError: (e: Error) => onErr(e.message),
   })
-  return <Button size="sm" variant="outline" disabled={m.isPending} title="For vendors you created directly in Zoho" onClick={() => m.mutate()}>
-    <RotateCcw className="h-4 w-4" /> {m.isPending ? 'Reading Zoho…' : 'Refresh vendors from Zoho'}</Button>
+  return <Button size="sm" variant="outline" disabled={m.isPending} title={tally ? 'For supplier ledgers you created directly in Tally' : 'For vendors you created directly in Zoho'} onClick={() => m.mutate()}>
+    <RotateCcw className="h-4 w-4" /> {m.isPending ? (tally ? 'Asking Tally…' : 'Reading Zoho…') : tally ? 'Refresh suppliers from Tally' : 'Refresh vendors from Zoho'}</Button>
 }
 
-function NewVendor({ bill, bid, onMade, onErr }: { bill: BillT; bid: string; onMade: (id: number, m: string) => void; onErr: (m: string) => void }) {
+function NewVendor({ bill, bid, tally, onMade, onErr }: { bill: BillT; bid: string; tally: boolean; onMade: (id: number, m: string) => void; onErr: (m: string) => void }) {
   const createVendors = useCreateVendors(bid)
   const [open, setOpen] = useState(false)
   const [name, setName] = useState(bill.supplier_name ?? '')
   const [busy, setBusy] = useState(false)
-  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>Create this vendor in Zoho…</button>
+  const [sent, setSent] = useState('')
+  if (sent) return <p className="mt-1 text-xs text-success">{sent}</p>
+  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>{tally ? 'Create this supplier in Tally…' : 'Create this vendor in Zoho…'}</button>
   async function go() {
     setBusy(true)
     try {
       const r = await createVendors([{ gstin: bill.vendor_gstin, name: name.trim(), bill_ids: [bill.id] }])
       const x = r.results[0]
       if (x?.vendor_id && (x.result === 'created' || x.result === 'found')) onMade(x.vendor_id, `${x.name || x.gstin}: ${x.message}`)
+      else if (x?.result === 'queued') onErr('')
       else onErr(x?.message ?? 'Not created')
+      if (x?.result === 'queued') setSent(x.message)
       setOpen(false)
     } catch (e: any) {
       onErr(e.message)
@@ -328,9 +340,9 @@ function NewVendor({ bill, bid, onMade, onErr }: { bill: BillT; bid: string; onM
   }
   return (
     <div className="mt-1 space-y-1 rounded-md border border-border p-2 text-xs">
-      <div className="flex items-center gap-2"><Label>Name in Zoho</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New vendor name" onChange={(e) => setName(e.target.value)} /></div>
+      <div className="flex items-center gap-2"><Label>{tally ? 'Ledger name in Tally' : 'Name in Zoho'}</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New vendor name" onChange={(e) => setName(e.target.value)} /></div>
       <div className="text-muted-foreground">{bill.vendor_gstin ? <>GSTIN <span className="font-mono">{bill.vendor_gstin}</span> · Registered business</> : 'No GSTIN: created as an unregistered business, so the bill carries no GST'}</div>
-      <div className="flex items-center gap-1">Create it in Zoho Books?
+      <div className="flex items-center gap-1">{tally ? 'Create it in Tally under Sundry Creditors?' : 'Create it in Zoho Books?'}
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
         <Button size="sm" disabled={busy || !name.trim()} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></div>
     </div>
@@ -481,6 +493,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
 }) {
   const { can } = useAuth()
   const qc = useQueryClient()
+  const tallyOrg = data.batch.provider === 'tally'
   const editable = bill.status === 'draft' && can('bills:prepare')
   const [f, setF] = useState({
     vendor_id: bill.vendor_id, account_id: bill.account_id, paid_through_id: bill.paid_through_id, bill_no: bill.bill_no ?? '',
@@ -596,7 +609,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
         <CardHeader>
           <div className="flex w-full items-center gap-2">
             <CardTitle>{f.vendor_id ? 'Bill' : 'Expense'}</CardTitle>
-            <span className="text-xs text-muted-foreground">{f.vendor_id ? 'Zoho › Purchases › Bills' : 'Zoho › Purchases › Expenses'}</span>
+            <span className="text-xs text-muted-foreground">{tallyOrg ? (f.vendor_id ? 'Tally › purchase voucher' : 'Tally › payment voucher') : f.vendor_id ? 'Zoho › Purchases › Bills' : 'Zoho › Purchases › Expenses'}</span>
             <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
               <button aria-label="Previous bill" disabled={!nav.prev} onClick={nav.prev} className="cursor-pointer rounded p-1 hover:bg-muted disabled:opacity-30"><ChevronLeft className="h-4 w-4" /></button>
               {nav.pos}
@@ -615,13 +628,13 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
               {bill.warnings.map((w, i) => <div key={i} className="mt-0.5 flex items-start gap-1 text-[oklch(0.45_0.1_70)]"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</div>)}
             </div>
             <div>
-              <Label hint="from your Zoho vendor list">Vendor</Label>
+              <Label hint={tallyOrg ? 'from your Tally supplier ledgers' : 'from your Zoho vendor list'}>Vendor</Label>
               <VendorPicker vendors={data.vendors} value={f.vendor_id} onChange={(v) => set({ vendor_id: v })} />
               {sv && <p className="mt-1 text-xs text-muted-foreground">Suggested: {vendorName(sv.id)} ({sv.score}) · {sv.reason}
                 {f.vendor_id !== sv.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ vendor_id: sv.id })}>use</button>}</p>}
-              {!sv && bill.vendor_gstin && !f.vendor_id && <p className="mt-1 text-xs text-muted-foreground">GSTIN {bill.vendor_gstin} is not in your vendor list. Create it in Zoho below, or post it as an expense.</p>}
+              {!sv && bill.vendor_gstin && !f.vendor_id && <p className="mt-1 text-xs text-muted-foreground">GSTIN {bill.vendor_gstin} is not in your vendor list. Create it in {tallyOrg ? 'Tally' : 'Zoho'} below, or post it as an expense.</p>}
               {!f.vendor_id && editable && can('bills:post') && (bill.vendor_gstin || bill.supplier_name) && !data.vendors.some((v) => v.is_active && v.gstin && v.gstin === bill.vendor_gstin) &&
-                <NewVendor bill={bill} bid={bid} onMade={(vid, m) => { set({ vendor_id: vid, paid_through_id: null }); onErr(''); setNote(m) }} onErr={onErr} />}
+                <NewVendor bill={bill} bid={bid} tally={tallyOrg} onMade={(vid, m) => { set({ vendor_id: vid, paid_through_id: null }); onErr(''); setNote(m) }} onErr={onErr} />}
               {note && <p className="mt-1 text-xs text-success">{note}</p>}
             </div>
             {!f.vendor_id && (
@@ -784,7 +797,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
               </>
             ) : (
               <>
-                <Badge tone={bill.status === 'skipped' ? 'neutral' : 'high'}>{bill.status === 'posted' ? 'in Zoho' : bill.status}{bill.exported ? ' to a Zoho sheet' : ''}</Badge>
+                <Badge tone={bill.status === 'skipped' ? 'neutral' : 'high'}>{bill.status === 'posted' ? (tallyOrg ? 'in Tally' : 'in Zoho') : bill.status}{bill.exported ? ' to a Zoho sheet' : ''}</Badge>
                 {!bill.exported && bill.status !== 'posted' && can('bills:approve') && <Button size="sm" variant="outline" disabled={busy} onClick={() => act('reopen', 'Back to review.')}><RotateCcw className="h-4 w-4" /> Back to review</Button>}
                 {delBtn}
               </>

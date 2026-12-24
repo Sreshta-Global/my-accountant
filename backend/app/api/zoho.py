@@ -649,7 +649,14 @@ def missing_vendors(bid: int, ctx: Ctx = Depends(current_ctx)):
     b = _batch(ctx, bid, "view")
     from app.zoho import vendors as zv
 
-    return {"vendors": zv.missing(ctx.db, b), "linked": conn_for(ctx.db, b.org_id) is not None}
+    org = ctx.db.get(Org, b.org_id)
+    if org is not None and org.provider == "tally":
+        from app.tally import service as ts
+
+        c = ts.connector_for(ctx.db, org) if org.tally_company else None
+        return {"vendors": zv.missing(ctx.db, b), "provider": "tally", "linked": c is not None,
+                "writes": (c.status or {}).get("writes") if c else None, "company": org.tally_company}
+    return {"vendors": zv.missing(ctx.db, b), "provider": "zoho", "linked": conn_for(ctx.db, b.org_id) is not None}
 
 
 class VendorAsk(BaseModel):
@@ -673,6 +680,19 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
     from app.bills import service
     from app.zoho import vendors as zv
 
+    org = ctx.db.get(Org, b.org_id)
+    if org is not None and org.provider == "tally":
+        from app.tally import service as ts
+
+        c = ts.connector_for(ctx.db, org) if org.tally_company else None
+        if not c:
+            raise HTTPException(409, "This company isn't linked to a Tally company with a connector yet (Connect › Tally).")
+        if (c.status or {}).get("writes") is False:
+            raise HTTPException(409, ts.REFUSED_HELP + " Or create the ledger in Tally yourself and press Sync from Tally.")
+        results = ts.create_vendors(ctx.db, org, c, b, [v.model_dump() for v in body.vendors], ctx.user.id)
+        service.stats(ctx.db, b)
+        return {"results": results, "created": 0, "queued": sum(1 for r in results if r["result"] == "queued"),
+                "found": sum(1 for r in results if r["result"] == "found")}
     conn = conn_for(ctx.db, b.org_id)
     login = login_of(ctx.db, conn) if conn else None
     if login and "create vendors and customers" in missing_scopes(login):
@@ -695,6 +715,16 @@ def refresh_vendors(bid: int, ctx: Ctx = Depends(current_ctx)):
     """Read Zoho's vendor list again (read only) and pick new vendors on the batch's bills that have none."""
     b = _batch(ctx, bid, "prepare")
     from app.bills import service
+
+    org = ctx.db.get(Org, b.org_id)
+    if org is not None and org.provider == "tally":  # Tally answers later: its suppliers are picked on the bills when the read comes back
+        from app.tally import service as ts
+
+        c = ts.connector_for(ctx.db, org) if org.tally_company else None
+        if not c:
+            raise HTTPException(409, "This company isn't linked to a Tally company with a connector yet (Connect › Tally).")
+        ts.start_sync(ctx.db, org, c, ctx.user.id)
+        return {"sync": {"tally": True}, "picked": 0}
 
     try:
         z = client_for(ctx.db, b.org_id)

@@ -183,3 +183,52 @@ def test_gstr2b_bills_checked_against_tally_purchases(c):  # noqa: F811
         assert b.stats["in_zoho"] == 1 and "1 bill fall" in b.stats["zoho_check"]
         assert "Tally" in bills[0].warnings[-1]
         db.rollback()
+
+
+LEDGER_CREATED = "<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><LASTVCHID>0</LASTVCHID><LASTMID>77</LASTMID><ERRORS>0</ERRORS></RESPONSE>"
+
+
+def test_missing_supplier_created_in_tally(c):  # noqa: F811  (runs after test_post_bills_to_tally: Post Co, connector allows writes)
+    admin = login(c, "admin@sreshta.local")
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        org = db.query(Org).filter(Org.name == "Post Co", Org.provider == "tally").one()
+        uid = db.query(User).filter(User.email == "admin@sreshta.local").one().id
+        b = BillBatch(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, name="New supplier", status="ready", created_by=uid)
+        db.add(b)
+        db.flush()
+        x = Bill(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, batch_id=b.id, status="draft", bill_no="N-1",
+                 bill_date=dt.date(2025, 4, 7), vendor_gstin="27AAACN1111B1Z2", supplier_name="New Supplies LLP",
+                 lines=[{"taxable": "100", "rate": "18"}], total=Decimal("118"))
+        db.add(x)
+        db.commit()
+        bid, xid = b.id, x.id
+    m = c.get(f"/api/bill-batches/{bid}/missing-vendors", headers=admin).json()
+    assert m["provider"] == "tally" and m["linked"] and m["writes"] is True and m["vendors"][0]["gstin"] == "27AAACN1111B1Z2"
+    r = c.post(f"/api/bill-batches/{bid}/create-vendors", headers=admin,
+               json={"vendors": [{"gstin": "27AAACN1111B1Z2", "name": "New Supplies LLP", "bill_ids": [xid]}]}).json()
+    assert r["queued"] == 1
+    again = c.post(f"/api/bill-batches/{bid}/create-vendors", headers=admin,
+                   json={"vendors": [{"gstin": "27AAACN1111B1Z2", "name": "New Supplies LLP", "bill_ids": [xid]}]}).json()
+    assert again["results"][0]["result"] == "skipped"  # sent once only
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        from app.models import TallyJob
+        j = db.query(TallyJob).filter(TallyJob.kind == "create_ledger").order_by(TallyJob.id.desc()).first()
+        assert "<PARENT>Sundry Creditors</PARENT>" in j.request_xml and "<PARTYGSTIN>27AAACN1111B1Z2</PARTYGSTIN>" in j.request_xml
+        assert "<LEDSTATENAME>Maharashtra</LEDSTATENAME>" in j.request_xml and "<REPORTNAME>All Masters</REPORTNAME>" in j.request_xml
+        xmlio.parse(j.request_xml)
+    # play the connector: the next job is this one
+    from app.models import TallyJob as TJ
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        from app.tally import service as ts
+        j = db.get(TJ, j.id)
+        j.status = "running"
+        ts.finish(db, j, True, b64(LEDGER_CREATED), None)
+        db.commit()
+        set_tenant(db, None, True)
+        bill = db.get(Bill, xid)
+        v = db.get(Vendor, bill.vendor_id)
+        assert v.name == "New Supplies LLP" and v.gstin == "27AAACN1111B1Z2" and v.external_contact_id
+    assert c.get(f"/api/bill-batches/{bid}/missing-vendors", headers=admin).json()["vendors"] == []

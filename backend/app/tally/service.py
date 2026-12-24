@@ -133,6 +133,8 @@ def next_job(db: Session, c: TallyConnector) -> TallyJob | None:
     for j in db.scalars(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "running")):
         if j.started_at and now() - j.started_at > STUCK:
             j.status, j.error, j.finished_at = "failed", "No answer from the connector in time.", now()
+            if j.kind == "create_ledger":
+                _ledger_done(db, j, "No answer from the connector in time. Check Tally, then press Sync from Tally.")
             if j.kind == "post_bill":
                 _post_done(db, j, None, "No answer from the connector in time. Check the voucher in Tally; posting again is safe, "
                                         "since Tally takes a bill only once.")
@@ -149,6 +151,8 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
     text = ""
     if j.kind == "post_bill":
         return _finish_post(db, j, ok, body_b64, error)
+    if j.kind == "create_ledger":
+        return _finish_ledger(db, j, ok, body_b64, error)
     try:
         if not ok:
             raise xmlio.TallyError(error or "The connector could not reach Tally.")
@@ -175,6 +179,9 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
                                     for r in rows}
             j.summary["raw"], j.summary["raw_chars"] = text[:4000], len(text)  # a sample of Tally's answer, for diagnosis
             org.tally_sync = {"at": now().isoformat(), **{k: v for k, v in j.summary.items() if not k.startswith("raw") and k != "primary"}}
+            from app.bills import service as bs
+
+            bs.refresh_org(db, org.id)  # suppliers just read from Tally are picked on draft bills that had none
         elif j.kind == "vouchers":
             vs = xmlio.read_vouchers(root)
             j.summary = keep_vouchers(db, org, j, vs)
@@ -335,4 +342,118 @@ def _finish_post(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error
         j.status, j.error = "failed", str(e)[:2000]
         j.summary = {**(j.summary or {}), **({"raw": text[:4000]} if text else {})}
         _post_done(db, j, None, j.error, {"raw": text[:4000]} if text else None)
+    db.flush()
+
+
+# ---- supplier ledgers created from Bills ------------------------------------------------------
+def create_vendors(db: Session, org: Org, c: TallyConnector, b: BillBatch, asks: list[dict], user_id: int) -> list[dict]:
+    """asks: [{gstin?, name, bill_ids?}]. A supplier already in the app's list from Tally (by GSTIN, else exact name) is just
+    picked on the bills; otherwise one Import job per supplier creates its ledger under Sundry Creditors. Once Tally answers,
+    the supplier is added to the vendor list and picked on those bills."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.bills.gstr2b import clean_gstin
+    from app.export.sales_batch import NAMES
+    from app.tally import post as tp
+
+    vendors = db.scalars(select(Vendor).where(Vendor.org_id == org.id, Vendor.is_active)).all()
+    by_gstin = {v.gstin: v for v in vendors if v.gstin}
+    by_name = {v.name.strip().lower(): v for v in vendors}
+    drafts = db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft")).all()
+    out = []
+    for a in asks:
+        g, name = clean_gstin(a.get("gstin")), (a.get("name") or "").strip()[:200]
+        ids = [x.id for x in drafts if x.vendor_id is None and ((g and clean_gstin(x.vendor_gstin) == g) or x.id in set(a.get("bill_ids") or []))]
+        res = {"gstin": g, "name": name}
+        v = by_gstin.get(g) if g else None
+        if v is None and name.lower() in by_name and (not g or not by_name[name.lower()].gstin):
+            v = by_name[name.lower()]
+        if v is not None:
+            n = _pick(db, v, ids)
+            out.append({**res, "result": "found", "vendor_id": v.id, "bills": n, "message": f"Already in Tally as {v.name}; picked on the bills"})
+            continue
+        if not name:
+            out.append({**res, "result": "skipped", "message": "Type the supplier's name"})
+            continue
+        if name.lower() in by_name:
+            out.append({**res, "result": "skipped", "message": f"Tally already has a ledger named {name} ({by_name[name.lower()].gstin}). "
+                                                              "Change the name if it's a different supplier"})
+            continue
+        action = f"tally:{g or name.lower()}"[:40]
+        try:
+            with db.begin_nested():
+                row = ZohoPost(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, entity_type="vendor", entity_id=org.id,
+                               action=action, status="posting", posted_by=user_id, request={"how": "connector", "name": name, "gstin": g})
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            out.append({**res, "result": "skipped", "message": "Already sent to Tally; press Sync from Tally if it doesn't show"})
+            continue
+        state = NAMES.get(g[:2]) if g else None
+        j = queue(db, c, "create_ledger", tp.ledger_xml(org.tally_company, name, g, state), org.id, user_id)
+        j.summary = {"post_id": row.id, "name": name, "gstin": g, "state": state, "bill_ids": ids}
+        out.append({**res, "result": "queued", "bills": len(ids), "message": "Sent to Tally; picked on the bills once Tally creates it"})
+    db.flush()
+    return out
+
+
+def _pick(db: Session, v: Vendor, bill_ids: list[int]) -> int:
+    n = 0
+    for bid in bill_ids:
+        x = db.get(Bill, bid)
+        if x is not None and x.status == "draft" and x.vendor_id is None:
+            x.vendor_id, n = v.id, n + 1
+    db.flush()
+    return n
+
+
+def _ledger_done(db: Session, j: TallyJob, error: str | None, response: dict | None = None) -> None:
+    s = j.summary or {}
+    row = db.get(ZohoPost, s.get("post_id")) if s.get("post_id") else None
+    if row is not None and row.status == "posting":
+        row.response = response
+        row.status, row.error = ("failed", error[:2000]) if error else ("posted", None)
+    if error:
+        return
+    org = db.get(Org, j.org_id)
+    v = db.scalar(select(Vendor).where(Vendor.org_id == org.id, Vendor.name == s["name"]))
+    if v is None:
+        g = s.get("gstin")
+        v = Vendor(firm_id=org.firm_id, org_id=org.id, name=s["name"], gstin=g, pan=g[2:12] if g else None,
+                   gst_treatment="Regular" if g else "Unregistered/Consumer", place=s.get("state"),
+                   external_contact_id=f"tally:{s['name']}"[:60], is_active=True)  # Sync from Tally puts the ledger's GUID here
+        db.add(v)
+        db.flush()
+    v.is_active = True
+    if row is not None:
+        row.zoho_id = str(v.id)
+    _pick(db, v, s.get("bill_ids") or [])
+    for bid in {db.get(Bill, x).batch_id for x in s.get("bill_ids") or [] if db.get(Bill, x)}:
+        from app.bills import service as bs
+
+        bb = db.get(BillBatch, bid)
+        bs.refresh(db, bb)
+        bs.stats(db, bb)
+
+
+def _finish_ledger(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str | None) -> None:
+    from app.tally import post as tp
+
+    text = ""
+    try:
+        if not ok:
+            msg = error or "The connector could not reach Tally."
+            raise xmlio.TallyError(REFUSED_HELP if "Refused by the connector" in msg else msg)
+        text = xmlio.decode(body_b64 or "")
+        r = tp.read_result(xmlio.parse(text))
+        exists = any("already exist" in x.lower() or "duplicate" in x.lower() for x in r["lines"])
+        if not exists and (r["errors"] or r["exceptions"] or not (r["created"] or r["altered"] or r["combined"])):
+            raise xmlio.TallyError("; ".join(r["lines"]) or f"Tally didn't create the ledger (created {r['created']}, errors {r['errors']}).")
+        j.summary = {**(j.summary or {}), "result": r}
+        j.status = "done"
+        _ledger_done(db, j, None, r)
+    except (xmlio.TallyError, ValueError, SyntaxError) as e:
+        j.status, j.error = "failed", str(e)[:2000]
+        j.summary = {**(j.summary or {}), **({"raw": text[:4000]} if text else {})}
+        _ledger_done(db, j, j.error, {"raw": text[:4000]} if text else None)
     db.flush()
