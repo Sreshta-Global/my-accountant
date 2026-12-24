@@ -135,7 +135,7 @@ def next_job(db: Session, c: TallyConnector) -> TallyJob | None:
             j.status, j.error, j.finished_at = "failed", "No answer from the connector in time.", now()
             if j.kind == "create_ledger":
                 _ledger_done(db, j, "No answer from the connector in time. Check Tally, then press Sync from Tally.")
-            if j.kind in ("post_bill", "post_sale"):
+            if j.kind in ("post_bill", "post_sale", "post_eco"):
                 _post_done(db, j, None, "No answer from the connector in time. Check the voucher in Tally; posting again is safe, "
                                         "since Tally takes a document only once.")
     j = db.scalar(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "queued").order_by(TallyJob.id).limit(1))
@@ -149,7 +149,7 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
     j.finished_at = now()
     org = db.get(Org, j.org_id) if j.org_id else None
     text = ""
-    if j.kind in ("post_bill", "post_sale"):
+    if j.kind in ("post_bill", "post_sale", "post_eco"):
         return _finish_post(db, j, ok, body_b64, error)
     if j.kind == "create_ledger":
         return _finish_ledger(db, j, ok, body_b64, error)
@@ -355,6 +355,41 @@ def start_sale_posts(db: Session, org: Org, c: TallyConnector, invs: list, user_
     return out
 
 
+def start_eco_posts(db: Session, org: Org, c: TallyConnector, items: list, user_id: int) -> list[dict]:
+    """Marketplace settlements: one Import job per voucher that is ready (app.tally.eco_post), logged in zoho_posts."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.tally import eco_post as ep
+    from app.tally import post as tp
+
+    out = []
+    for it in items:
+        if it.problem or it.done or not it.entries:
+            out.append({"id": it.id, "label": it.label, "result": "skipped", "message": it.problem or "Already posted"})
+            continue
+        xml = tp.import_xml(org.tally_company, [ep.voucher_xml(org.firm_id, it)])
+        req = {"how": "connector", "remote_id": it.remote_id(org.firm_id), "voucher_type": it.vtype, "company": org.tally_company,
+               "amount": str(it.amount), "entries": [{k: str(v) if k == "amount" else v for k, v in e.items() if k != "bills"} for e in it.entries]}
+        if it.kind == "receipt":
+            req["alloc"] = it.alloc
+        elif it.kind == "billpay":
+            req.update(it.alloc)
+        try:
+            with db.begin_nested():
+                row = ZohoPost(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, entity_type=it.entity_type,
+                               entity_id=it.entity_id, action=it.log_action, status="posting", posted_by=user_id, request=req)
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            out.append({"id": it.id, "label": it.label, "result": "skipped", "message": "Already being posted"})
+            continue
+        j = queue(db, c, "post_eco", xml, org.id, user_id)
+        j.summary = {"eco": it.id, "post_id": row.id, **({"payout_id": it.entity_id} if it.kind == "receipt" else {})}
+        out.append({"id": it.id, "label": it.label, "result": "queued", "job_id": j.id})
+    db.flush()
+    return out
+
+
 def _post_done(db: Session, j: TallyJob, voucher_id: str | None, error: str | None, response: dict | None = None) -> None:
     s = j.summary or {}
     row = db.get(ZohoPost, s.get("post_id")) if s.get("post_id") else None
@@ -372,6 +407,12 @@ def _post_done(db: Session, j: TallyJob, voucher_id: str | None, error: str | No
             from app.bills import service as bs
 
             bs.stats(db, b)
+    if s.get("payout_id") and not error:
+        from app.models import EcoPayout
+
+        p = db.get(EcoPayout, s["payout_id"])
+        if p is not None and p.status == "approved":
+            p.status = "posted"
     if s.get("sale_id") and not error:
         from app.models import SalesBatch, SalesInvoice
         from app.sales import service as ss

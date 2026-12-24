@@ -660,7 +660,7 @@ def _s_out(ctx: Ctx, s: EcoSettlement) -> dict:
     bank = ctx.db.get(DepositAccount, s.bank_account_id) if s.bank_account_id else None
     org = ctx.db.get(Org, s.org_id)
     return {"id": s.id, "name": s.name, "client_id": s.client_id, "org_id": s.org_id, "org_name": org.name if org else None,
-            "marketplace": s.marketplace, "format_key": s.format_key, "bank_account_id": s.bank_account_id,
+            "provider": org.provider if org else None, "marketplace": s.marketplace, "format_key": s.format_key, "bank_account_id": s.bank_account_id,
             "bank_name": bank.name if bank else None, "stats": s.stats or {}, "created_at": s.created_at.isoformat()}
 
 
@@ -841,6 +841,10 @@ def unmatched_question(sid: int, ctx: Ctx = Depends(current_ctx)):
     from app.api.sales import _zerr
 
     s = _settlement(ctx, sid)
+    o = ctx.db.get(Org, s.org_id)
+    if o is not None and o.provider == "tally":  # Tally: what matches no invoice is shown on each receipt (On Account, or left)
+        return {"choice": es.unmatched_choice(es.settings(ctx.db, s.org_id), s), "default": None, "advance": "0",
+                "fifo_applied": "0", "fifo_left": "0", "fifo": []}
     try:
         z = client_for(ctx.db, s.org_id)
         rows = [p for p in _pick(ctx, s, [], ("approved",))]

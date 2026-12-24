@@ -248,6 +248,9 @@ class TallySettingsIn(BaseModel):
     payment_type: str | None = None
     sales_type: str | None = None
     credit_type: str | None = None
+    receipt_type: str | None = None
+    contra_type: str | None = None
+    journal_type: str | None = None
     ledgers: dict[str, str | None] | None = None
 
 
@@ -483,6 +486,131 @@ def sales_tally_imported(bid: int, body: SalesIdsIn, ctx: Ctx = Depends(current_
         done += 1
     ss.stats(ctx.db, b)
     audit(ctx.db, ctx.user, "tally.sales_imported", "sales_batch", b.id, client_id=b.client_id, org_id=o.id, after={"documents": done})
+    return {"marked": done}
+
+
+# ---- posting marketplace settlements into Tally ------------------------------------------
+def _eco_settlement(ctx: Ctx, sid: int, action: str):
+    from app.models import EcoSettlement
+
+    st = ctx.db.get(EcoSettlement, sid)
+    if not st or st.firm_id != ctx.user.firm_id:
+        raise HTTPException(404, "Settlement not found")
+    require(ctx, st.client_id, "sales", action)
+    o = ctx.db.get(Org, st.org_id)
+    if not o or o.provider != "tally":
+        raise HTTPException(409, "This company's books are not kept in Tally.")
+    return st, o
+
+
+def _eco_items(ctx: Ctx, st) -> list:
+    from app.models import EcoPayout
+    from app.tally import eco_post as ep
+
+    rows = list(ctx.db.scalars(select(EcoPayout).where(EcoPayout.settlement_id == st.id, EcoPayout.status.in_(("approved", "posted")))
+                               .order_by(EcoPayout.date, EcoPayout.id)))
+    return ep.plan(ctx.db, st, rows)
+
+
+def _eco_waiting(db: Session, org_id: int) -> dict[str, dict]:
+    out = {}
+    for j in db.scalars(select(TallyJob).where(TallyJob.org_id == org_id, TallyJob.kind == "post_eco",
+                                               TallyJob.status.in_(("queued", "running")))):
+        out[(j.summary or {}).get("eco")] = {"status": j.status}
+    return out
+
+
+@router.get("/api/eco-settlements/{sid}/tally-preview")
+def eco_tally_preview(sid: int, ctx: Ctx = Depends(current_ctx)):
+    from app.tally import post as tp
+
+    st, o = _eco_settlement(ctx, sid, "view")
+    items = _eco_items(ctx, st)
+    waiting = _eco_waiting(ctx.db, o.id)
+    c = service.connector_for(ctx.db, o)
+    cs = (c.status or {}) if c else {}
+    return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
+            "tally_ok": bool(cs.get("tally_ok")), "writes": cs.get("writes"), "connector_version": cs.get("version"),
+            "copies": len(cs.get("copies") or {}),
+            "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or []))),
+            "items": [{**i.out(), "waiting": waiting.get(i.id)} for i in items],
+            "ready": sum(1 for i in items if not i.problem and not i.done and i.entries), "posted": sum(1 for i in items if i.done),
+            "settings": tp.settings(ctx.db, o)}
+
+
+class EcoTallyPostIn(BaseModel):
+    ids: list[str]
+    company: str
+
+
+@router.post("/api/eco-settlements/{sid}/tally-post")
+def eco_tally_post(sid: int, body: EcoTallyPostIn, ctx: Ctx = Depends(current_ctx)):
+    st, o = _eco_settlement(ctx, sid, "post")
+    if not body.ids:
+        raise HTTPException(400, "Choose what to post")
+    if body.company != o.tally_company:
+        raise HTTPException(409, "The Tally company has changed since the preview. Open the preview again.")
+    c = service.connector_for(ctx.db, o)
+    if not c:
+        raise HTTPException(409, "No Tally connector is set up yet. A firm admin adds one under Connect › Tally.")
+    if (c.status or {}).get("writes") is False:
+        raise HTTPException(409, service.REFUSED_HELP)
+    want = set(body.ids)
+    results = service.start_eco_posts(ctx.db, o, c, [i for i in _eco_items(ctx, st) if i.id in want], ctx.user.id)
+    audit(ctx.db, ctx.user, "tally.post_settlement", "eco_settlement", st.id, client_id=st.client_id, org_id=o.id,
+          after={"company": o.tally_company, "results": results})
+    return {"results": results, "queued": sum(1 for r in results if r["result"] == "queued")}
+
+
+@router.get("/api/eco-settlements/{sid}/tally-xml")
+def eco_tally_xml(sid: int, ids: str = "", ctx: Ctx = Depends(current_ctx)):
+    from app.tally import eco_post as ep
+    from app.tally import post as tp
+
+    st, o = _eco_settlement(ctx, sid, "prepare")
+    want = {x for x in ids.split(",") if x.strip()}
+    vs = [ep.voucher_xml(o.firm_id, i) for i in _eco_items(ctx, st) if i.id in want and not i.problem and not i.done and i.entries]
+    if not vs:
+        raise HTTPException(409, "None of the chosen entries is ready for Tally.")
+    audit(ctx.db, ctx.user, "tally.settlement_xml", "eco_settlement", st.id, client_id=st.client_id, org_id=o.id, after={"vouchers": len(vs)})
+    return Response(tp.import_xml(o.tally_company, vs).encode("utf-8"), media_type="application/xml",
+                    headers={"Content-Disposition": f'attachment; filename="tally-settlement-{st.id}.xml"'})
+
+
+class EcoIdsIn(BaseModel):
+    ids: list[str]
+
+
+@router.post("/api/eco-settlements/{sid}/tally-imported")
+def eco_tally_imported(sid: int, body: EcoIdsIn, ctx: Ctx = Depends(current_ctx)):
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models import EcoPayout
+
+    st, o = _eco_settlement(ctx, sid, "post")
+    want = set(body.ids)
+    done = 0
+    for it in _eco_items(ctx, st):
+        if it.id not in want or it.problem or it.done or not it.entries:
+            continue
+        req = {"how": "file", "remote_id": it.remote_id(o.firm_id), "company": o.tally_company, "amount": str(it.amount)}
+        if it.kind == "receipt":
+            req["alloc"] = it.alloc
+        elif it.kind == "billpay":
+            req.update(it.alloc)
+        try:
+            with ctx.db.begin_nested():
+                ctx.db.add(ZohoPost(firm_id=o.firm_id, client_id=o.client_id, org_id=o.id, entity_type=it.entity_type, entity_id=it.entity_id,
+                                    action=it.log_action, status="posted", posted_by=ctx.user.id, zoho_id=it.remote_id(o.firm_id)[:60], request=req))
+                ctx.db.flush()
+        except IntegrityError:
+            continue
+        if it.kind == "receipt":
+            p = ctx.db.get(EcoPayout, it.entity_id)
+            if p is not None and p.status == "approved":
+                p.status = "posted"
+        done += 1
+    audit(ctx.db, ctx.user, "tally.settlement_imported", "eco_settlement", st.id, client_id=st.client_id, org_id=o.id, after={"vouchers": done})
     return {"marked": done}
 
 

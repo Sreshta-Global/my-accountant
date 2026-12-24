@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { PostToZoho } from '@/components/Zoho'
+import { TallyPost } from '@/components/TallyPost'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -694,7 +695,7 @@ export function SettlementReviewPage() {
       {(s.stats.not_paid_out ?? []).length > 0 && <p className="text-xs text-muted-foreground">Not paid out in this file (they will be in a later one): {s.stats.not_paid_out.length} settlement group(s).</p>}
       <div className="flex items-center gap-2">
         <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
-          {([['payouts', `Payouts (${data.payouts.length})`], ['zoho', 'Post to Zoho']] as const).map(([v, l]) => (
+          {([['payouts', `Payouts (${data.payouts.length})`], ['zoho', s.provider === 'tally' ? 'Post to Tally' : 'Post to Zoho']] as const).map(([v, l]) => (
             <button key={v} role="tab" aria-selected={tab === v} onClick={() => setTab(v)}
               className={cn('cursor-pointer rounded px-3 py-1', tab === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>))}
         </div>
@@ -744,6 +745,8 @@ export function SettlementReviewPage() {
             </tbody>
           </table>
         </Card>
+      ) : s.provider === 'tally' ? (
+        <TallyPost kind="settlement" bid={id!} orgId={s.org_id} canPost={can('sales:post')} canPrepare={can('sales:prepare')} onPosted={refresh} />
       ) : (
         <PostToZoho previewUrl={`/api/eco-settlements/${id}/zoho-preview`} postUrl={`/api/eco-settlements/${id}/zoho-post`} queryKey={['eco-zoho', id]}
           canPost={can('sales:post')} onPosted={refresh}

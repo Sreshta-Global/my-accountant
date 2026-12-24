@@ -35,7 +35,8 @@ from app.models import Bill, DepositAccount, LedgerAccount, Org, TdsTax, Vendor,
 
 ACTION = "tally"  # the action of a bill's row in the posts log (zoho_posts) once it is in Tally
 ROLES = ("cgst", "sgst", "igst", "cess", "tds", "round_off", "discount", "out_cgst", "out_sgst", "out_igst", "out_cess")
-DEFAULTS = {"purchase_type": "Purchase", "payment_type": "Payment", "sales_type": "Sales", "credit_type": "Credit Note"}
+DEFAULTS = {"purchase_type": "Purchase", "payment_type": "Payment", "sales_type": "Sales", "credit_type": "Credit Note",
+            "receipt_type": "Receipt", "contra_type": "Contra", "journal_type": "Journal"}
 GUESS = {  # role -> name pattern used when the company hasn't picked the ledger
     "cgst": r"input.*\bc\s*gst|\bc\s*gst.*(input|receivable|itc)",
     "sgst": r"input.*\b[su]t?\s*gst|\b[su]t?\s*gst.*(input|receivable|itc)",

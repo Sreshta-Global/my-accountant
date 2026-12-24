@@ -377,3 +377,58 @@ def test_marketplace_check_against_tally():
         assert b.stats["in_zoho"] == 1 and b.stats["renumbered"] == 1 and "not read from Tally yet" in b.stats["zoho_check"]
         assert db.query(TallyJob).filter(TallyJob.kind == "vouchers").count() > before  # May asked of the connector
         db.rollback()
+
+
+def test_settlement_into_tally():
+    from app.models import (Customer, DepositAccount, EcoPayout, EcoSettings, EcoSettlement, LedgerAccount, SalesBatch,
+                            SalesInvoice, ZohoPost)
+    from app.tally import eco_post as ep
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        org = db.query(Org).filter(Org.name == "Post Co", Org.provider == "tally").one()
+        uid = db.query(User).filter(User.email == "admin@sreshta.local").one().id
+        f = dict(firm_id=org.firm_id, org_id=org.id)
+        settle = DepositAccount(name="Amazon Settlement", external_account_id="t-set", account_type="Bank", is_active=True, **f)
+        hdfc = DepositAccount(name="HDFC Bank", external_account_id="t-hdfc", account_type="Bank", is_active=True, **f)
+        tcs = LedgerAccount(name="TCS Receivable", external_account_id="t-tcs", is_active=True, **f)
+        b2c = Customer(name="Amazon B2C", external_contact_id="t-amz", is_active=True, **f)
+        db.add_all([settle, hdfc, tcs, b2c])
+        db.flush()
+        es = db.query(EcoSettings).filter(EcoSettings.org_id == org.id).one_or_none() or EcoSettings(config={}, **f)
+        db.add(es)
+        es.config = {**(es.config or {}), "tcs_account_id": tcs.id, "rates": {"Amazon": {"tcs": 0.5, "tds": 0}},
+                     "settlement": {"Amazon": {"transfers": True, "payout_bank_id": hdfc.id, "tds_tcs": True}}}
+        b = SalesBatch(client_id=org.client_id, firm_id=org.firm_id, org_id=org.id, name="Amz sales", status="ready", created_by=uid, source="eco")
+        db.add(b)
+        db.flush()
+        inv = SalesInvoice(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, batch_id=b.id, status="posted", source="eco",
+                           marketplace="Amazon", order_id="O-1", invoice_no="AMZ-1", invoice_date=dt.date(2025, 4, 3), customer_id=b2c.id,
+                           total=Decimal("118"), lines=[{"taxable": "100", "rate": "18"}], extracted={"taxable": "100", "order_ids": ["O-1"]})
+        db.add(inv)
+        db.flush()
+        db.add(ZohoPost(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, entity_type="sales_invoice", entity_id=inv.id,
+                        action="tally", status="posted", posted_by=uid))
+        s = EcoSettlement(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, marketplace="Amazon", name="Apr payouts",
+                          bank_account_id=settle.id, created_by=uid)
+        db.add(s)
+        db.flush()
+        p = EcoPayout(firm_id=org.firm_id, org_id=org.id, settlement_id=s.id, ref="SET-9", date=dt.date(2025, 4, 10), bank=Decimal("90"),
+                      sales=Decimal("168"), refunds=Decimal("0"), status="approved", orders=[{"order_id": "O-1", "sold": "118", "refunded": "0"}])
+        db.add(p)
+        db.flush()
+        items = {i.id: i for i in ep.plan(db, s, [p], today=dt.date(2025, 6, 1))}
+        r = items[f"payout:{p.id}:receipt"]
+        assert r.problem is None, r.problem
+        assert r.entries[0] == {"ledger": "Amazon Settlement", "amount": Decimal("168.00")}
+        bills = r.entries[1]["bills"]
+        assert {(x["name"], x["type"], x["amount"]) for x in bills} == {("AMZ-1", "Agst Ref", Decimal("118.00")),
+                                                                         ("Amazon payout SET-9", "On Account", Decimal("50.00"))}
+        t = items[f"payout:{p.id}:transfer"]
+        assert t.entries == [{"ledger": "HDFC Bank", "amount": Decimal("90.00")}, {"ledger": "Amazon Settlement", "amount": Decimal("-90.00")}]
+        tc = next(i for i in items.values() if i.kind == "tcs")
+        assert tc.amount == Decimal("0.50") and tc.entries[0]["ledger"] == "TCS Receivable" and tc.vtype == "Journal"
+        x = ep.voucher_xml(org.firm_id, r)
+        xmlio.parse("<ENVELOPE>" + x + "</ENVELOPE>")
+        assert "<BILLTYPE>Agst Ref</BILLTYPE><AMOUNT>118.00</AMOUNT>" in x and 'VCHTYPE="Receipt"' in x
+        db.rollback()
