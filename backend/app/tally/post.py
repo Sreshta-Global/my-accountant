@@ -34,8 +34,8 @@ from app.bills.service import amounts, bill_discount, gst_cost, line_account, re
 from app.models import Bill, DepositAccount, LedgerAccount, Org, TdsTax, Vendor, ZohoPost
 
 ACTION = "tally"  # the action of a bill's row in the posts log (zoho_posts) once it is in Tally
-ROLES = ("cgst", "sgst", "igst", "cess", "tds", "round_off", "discount")
-DEFAULTS = {"purchase_type": "Purchase", "payment_type": "Payment"}
+ROLES = ("cgst", "sgst", "igst", "cess", "tds", "round_off", "discount", "out_cgst", "out_sgst", "out_igst", "out_cess")
+DEFAULTS = {"purchase_type": "Purchase", "payment_type": "Payment", "sales_type": "Sales", "credit_type": "Credit Note"}
 GUESS = {  # role -> name pattern used when the company hasn't picked the ledger
     "cgst": r"input.*\bc\s*gst|\bc\s*gst.*(input|receivable|itc)",
     "sgst": r"input.*\b[su]t?\s*gst|\b[su]t?\s*gst.*(input|receivable|itc)",
@@ -44,7 +44,12 @@ GUESS = {  # role -> name pattern used when the company hasn't picked the ledger
     "tds": r"\btds\b.*payable|\btds\b",
     "round_off": r"round(ed|ing)?[\s-]*off",
     "discount": r"discount.*(received|purchase)|purchase.*discount",
+    "out_cgst": r"output.*\bc\s*gst|\bc\s*gst.*(output|payable)",
+    "out_sgst": r"output.*\b[su]t?\s*gst|\b[su]t?\s*gst.*(output|payable)",
+    "out_igst": r"output.*\bi\s*gst|\bi\s*gst.*(output|payable)",
+    "out_cess": r"output.*cess|cess.*(output|payable)",
 }
+NOT = {r: (r"input|receivable|itc" if r.startswith("out_") else None if r == "tds" else r"output|payable") for r in GUESS}
 Q = Decimal("0.01")
 
 
@@ -60,8 +65,7 @@ def settings(db: Session, org: Org) -> dict:
         if pick and pick in names:
             led[r] = pick
         else:
-            hit = next((n for n in names if re.search(GUESS[r], n, re.I) and not (r != "tds" and re.search(r"output|payable", n, re.I))),
-                       None)
+            hit = next((n for n in names if re.search(GUESS[r], n, re.I) and not (NOT[r] and re.search(NOT[r], n, re.I))), None)
             led[r], guessed[r] = hit, bool(hit)
     out["ledgers"], out["guessed"] = led, guessed
     return out
@@ -94,7 +98,7 @@ class Plan:
     last_error: str | None = None
 
     def out(self) -> dict:
-        return {"bill_id": self.bill_id, "label": self.label, "amount": str(self.amount), "voucher_type": self.vtype,
+        return {"bill_id": self.bill_id, "id": self.bill_id, "label": self.label, "amount": str(self.amount), "voucher_type": self.vtype,
                 "entries": [{**e, "amount": str(e["amount"])} for e in self.entries], "problem": self.problem, "notes": self.notes,
                 "posted": self.done, "last_error": self.last_error}
 
@@ -244,7 +248,7 @@ def _entry(e: dict) -> str:
          f"<ISDEEMEDPOSITIVE>{'Yes' if debit else 'No'}</ISDEEMEDPOSITIVE><AMOUNT>{amt:.2f}</AMOUNT>")
     if e.get("bill_ref"):
         x += "<ISPARTYLEDGER>Yes</ISPARTYLEDGER>"
-        x += (f"<BILLALLOCATIONS.LIST><NAME>{escape(e['bill_ref'])}</NAME><BILLTYPE>New Ref</BILLTYPE>"
+        x += (f"<BILLALLOCATIONS.LIST><NAME>{escape(e['bill_ref'])}</NAME><BILLTYPE>{escape(e.get('bill_type') or 'New Ref')}</BILLTYPE>"
               f"<AMOUNT>{amt:.2f}</AMOUNT></BILLALLOCATIONS.LIST>")
     return x + "</ALLLEDGERENTRIES.LIST>"
 

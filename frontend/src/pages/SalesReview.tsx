@@ -9,6 +9,7 @@ import { Input, Label, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { TallyPost } from '@/components/TallyPost'
 import type { BillLineT, CustomerT, SalesBatchT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
 import { cn, money } from '@/lib/utils'
 import { Stat } from './Review'
@@ -153,9 +154,12 @@ export function SalesReviewPage() {
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setErr('') }} items={[
         { value: 'review', label: 'To review', count: drafts.length },
         { value: 'done', label: 'Approved / skipped', count: done.length },
-        { value: 'zoho', label: 'Post to Zoho' },
+        { value: 'zoho', label: b.provider === 'tally' ? 'Post to Tally' : 'Post to Zoho' },
       ]} />
-      {tab === 'zoho' ? (
+      {tab === 'zoho' && b.provider === 'tally' ? (
+        <TallyPost kind="sales" bid={id!} orgId={b.org_id} canPost={can('sales:post')} canPrepare={can('sales:prepare')}
+          onPosted={() => qc.invalidateQueries({ queryKey: ['sales-review', id] })} />
+      ) : tab === 'zoho' ? (
         <div className="space-y-3">
         {can('sales:post') && <MarkSent id={id!} onMsg={setMsg} onErr={setErr} />}
         <PostToZoho previewUrl={`/api/sales-batches/${id}/zoho-preview`} postUrl={`/api/sales-batches/${id}/zoho-post`} queryKey={['sales-zoho', id]}

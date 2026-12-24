@@ -135,9 +135,9 @@ def next_job(db: Session, c: TallyConnector) -> TallyJob | None:
             j.status, j.error, j.finished_at = "failed", "No answer from the connector in time.", now()
             if j.kind == "create_ledger":
                 _ledger_done(db, j, "No answer from the connector in time. Check Tally, then press Sync from Tally.")
-            if j.kind == "post_bill":
+            if j.kind in ("post_bill", "post_sale"):
                 _post_done(db, j, None, "No answer from the connector in time. Check the voucher in Tally; posting again is safe, "
-                                        "since Tally takes a bill only once.")
+                                        "since Tally takes a document only once.")
     j = db.scalar(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "queued").order_by(TallyJob.id).limit(1))
     if j:
         j.status, j.started_at = "running", now()
@@ -149,7 +149,7 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
     j.finished_at = now()
     org = db.get(Org, j.org_id) if j.org_id else None
     text = ""
-    if j.kind == "post_bill":
+    if j.kind in ("post_bill", "post_sale"):
         return _finish_post(db, j, ok, body_b64, error)
     if j.kind == "create_ledger":
         return _finish_ledger(db, j, ok, body_b64, error)
@@ -322,6 +322,39 @@ def start_bill_posts(db: Session, org: Org, c: TallyConnector, bills: list[Bill]
     return out
 
 
+def start_sale_posts(db: Session, org: Org, c: TallyConnector, invs: list, user_id: int) -> list[dict]:
+    """Sales: one Import job per invoice / credit note that is ready, logged like bills (entity sales_invoice, action tally)."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.tally import post as tp
+    from app.tally import sales_post as sp
+
+    plans = {p.bill_id: p for p in sp.plan(db, org, invs)}
+    out = []
+    for inv in invs:
+        p = plans[inv.id]
+        if p.problem or p.done:
+            out.append({"id": inv.id, "label": p.label, "result": "skipped", "message": p.problem or "Already posted"})
+            continue
+        xml = tp.import_xml(org.tally_company, [sp.voucher_xml(inv, p, sp.party_of(db, inv))])
+        try:
+            with db.begin_nested():
+                row = ZohoPost(firm_id=inv.firm_id, client_id=inv.client_id, org_id=inv.org_id, entity_type=sp.ENTITY, entity_id=inv.id,
+                               action=tp.ACTION, status="posting", posted_by=user_id,
+                               request={"how": "connector", "remote_id": sp.remote_id(inv), "voucher_type": p.vtype,
+                                        "company": org.tally_company, "entries": [{**e, "amount": str(e["amount"])} for e in p.entries]})
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            out.append({"id": inv.id, "label": p.label, "result": "skipped", "message": "Already being posted"})
+            continue
+        j = queue(db, c, "post_sale", xml, org.id, user_id)
+        j.summary = {"sale_id": inv.id, "post_id": row.id}
+        out.append({"id": inv.id, "label": p.label, "result": "queued", "job_id": j.id})
+    db.flush()
+    return out
+
+
 def _post_done(db: Session, j: TallyJob, voucher_id: str | None, error: str | None, response: dict | None = None) -> None:
     s = j.summary or {}
     row = db.get(ZohoPost, s.get("post_id")) if s.get("post_id") else None
@@ -339,6 +372,16 @@ def _post_done(db: Session, j: TallyJob, voucher_id: str | None, error: str | No
             from app.bills import service as bs
 
             bs.stats(db, b)
+    if s.get("sale_id") and not error:
+        from app.models import SalesBatch, SalesInvoice
+        from app.sales import service as ss
+
+        inv = db.get(SalesInvoice, s["sale_id"])
+        if inv is not None:
+            inv.status = "posted"
+            sb = db.get(SalesBatch, inv.batch_id)
+            if sb is not None:
+                ss.stats(db, sb)
 
 
 def _finish_post(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str | None) -> None:

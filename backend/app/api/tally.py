@@ -221,12 +221,12 @@ def _batch_bills(ctx: Ctx, b: BillBatch, ids: list[int] | None = None) -> list[B
     return list(ctx.db.scalars(q.order_by(Bill.id)))
 
 
-def _post_jobs(db: Session, org_id: int, bill_ids: list[int]) -> dict[int, dict]:
-    """The latest posting job of each bill that is still waiting for the connector."""
+def _post_jobs(db: Session, org_id: int, bill_ids: list[int], kind: str = "post_bill", key: str = "bill_id") -> dict[int, dict]:
+    """The latest posting job of each bill (or sales document) that is still waiting for the connector."""
     out = {}
-    for j in db.scalars(select(TallyJob).where(TallyJob.org_id == org_id, TallyJob.kind == "post_bill",
+    for j in db.scalars(select(TallyJob).where(TallyJob.org_id == org_id, TallyJob.kind == kind,
                                                TallyJob.status.in_(("queued", "running"))).order_by(TallyJob.id)):
-        bid = (j.summary or {}).get("bill_id")
+        bid = (j.summary or {}).get(key)
         if bid in bill_ids:
             out[bid] = {"status": j.status, "at": j.created_at}
     return out
@@ -237,7 +237,7 @@ def tally_settings(org_id: int, ctx: Ctx = Depends(current_ctx)):
     from app.tally import post as tp
 
     o = _org(ctx, org_id)
-    require(ctx, o.client_id, "bills", "view")
+    require_any(ctx, o.client_id, "view", ("bills", "sales"))
     names = [a.name for a in ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == o.id, LedgerAccount.is_active)
                                             .order_by(LedgerAccount.name))]
     return {**tp.settings(ctx.db, o), "ledger_names": names, "roles": list(tp.ROLES)}
@@ -246,6 +246,8 @@ def tally_settings(org_id: int, ctx: Ctx = Depends(current_ctx)):
 class TallySettingsIn(BaseModel):
     purchase_type: str | None = None
     payment_type: str | None = None
+    sales_type: str | None = None
+    credit_type: str | None = None
     ledgers: dict[str, str | None] | None = None
 
 
@@ -254,7 +256,7 @@ def save_tally_settings(org_id: int, body: TallySettingsIn, ctx: Ctx = Depends(c
     from app.tally import post as tp
 
     o = _org(ctx, org_id)
-    require(ctx, o.client_id, "bills", "post")
+    require_any(ctx, o.client_id, "post", ("bills", "sales"))
     names = set(ctx.db.scalars(select(LedgerAccount.name).where(LedgerAccount.org_id == o.id, LedgerAccount.is_active)))
     for r, n in (body.ledgers or {}).items():
         if r not in tp.ROLES or (n and n not in names):
@@ -360,6 +362,127 @@ def tally_imported(bid: int, body: TallyBillsIn, ctx: Ctx = Depends(current_ctx)
         done += 1
     bs.stats(ctx.db, b)
     audit(ctx.db, ctx.user, "tally.bills_imported", "bill_batch", b.id, client_id=b.client_id, org_id=o.id, after={"bills": done})
+    return {"marked": done}
+
+
+# ---- posting sales into Tally -----------------------------------------------------------
+def _sales_batch(ctx: Ctx, bid: int, action: str):
+    from app.models import SalesBatch
+
+    b = ctx.db.get(SalesBatch, bid)
+    if not b or b.firm_id != ctx.user.firm_id:
+        raise HTTPException(404, "Sales batch not found")
+    require(ctx, b.client_id, "sales", action)
+    o = ctx.db.get(Org, b.org_id)
+    if not o or o.provider != "tally":
+        raise HTTPException(409, "This company's books are not kept in Tally.")
+    return b, o
+
+
+def _batch_sales(ctx: Ctx, b, ids: list[int] | None = None) -> list:
+    from app.models import SalesInvoice
+
+    q = select(SalesInvoice).where(SalesInvoice.batch_id == b.id, SalesInvoice.status.in_(("approved", "posted")))
+    if ids is not None:
+        q = q.where(SalesInvoice.id.in_(ids))
+    return list(ctx.db.scalars(q.order_by(SalesInvoice.invoice_date, SalesInvoice.id)))
+
+
+@router.get("/api/sales-batches/{bid}/tally-preview")
+def sales_tally_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
+    from app.tally import post as tp
+    from app.tally import sales_post as sp
+
+    b, o = _sales_batch(ctx, bid, "view")
+    invs = _batch_sales(ctx, b)
+    plans = sp.plan(ctx.db, o, invs)
+    waiting = _post_jobs(ctx.db, o.id, [x.id for x in invs], "post_sale", "sale_id")
+    c = service.connector_for(ctx.db, o)
+    st = (c.status or {}) if c else {}
+    return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
+            "tally_ok": bool(st.get("tally_ok")), "writes": st.get("writes"), "connector_version": st.get("version"),
+            "copies": len(st.get("copies") or {}),
+            "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or []))),
+            "items": [{**p.out(), "waiting": waiting.get(p.bill_id)} for p in plans],
+            "ready": sum(1 for p in plans if not p.problem and not p.done), "posted": sum(1 for p in plans if p.done),
+            "settings": tp.settings(ctx.db, o)}
+
+
+class SalesTallyPostIn(BaseModel):
+    ids: list[int]
+    company: str
+
+
+@router.post("/api/sales-batches/{bid}/tally-post")
+def sales_tally_post(bid: int, body: SalesTallyPostIn, ctx: Ctx = Depends(current_ctx)):
+    b, o = _sales_batch(ctx, bid, "post")
+    if not body.ids:
+        raise HTTPException(400, "Choose what to post")
+    if body.company != o.tally_company:
+        raise HTTPException(409, "The Tally company has changed since the preview. Open the preview again.")
+    c = service.connector_for(ctx.db, o)
+    if not c:
+        raise HTTPException(409, "No Tally connector is set up yet. A firm admin adds one under Connect › Tally.")
+    if (c.status or {}).get("writes") is False:
+        raise HTTPException(409, service.REFUSED_HELP)
+    results = service.start_sale_posts(ctx.db, o, c, _batch_sales(ctx, b, body.ids), ctx.user.id)
+    audit(ctx.db, ctx.user, "tally.post_sales", "sales_batch", b.id, client_id=b.client_id, org_id=o.id,
+          after={"company": o.tally_company, "results": results})
+    return {"results": results, "queued": sum(1 for r in results if r["result"] == "queued")}
+
+
+@router.get("/api/sales-batches/{bid}/tally-xml")
+def sales_tally_xml(bid: int, ids: str = "", ctx: Ctx = Depends(current_ctx)):
+    from app.tally import post as tp
+    from app.tally import sales_post as sp
+
+    b, o = _sales_batch(ctx, bid, "prepare")
+    try:
+        want = [int(x) for x in ids.split(",") if x.strip()]
+    except ValueError as e:
+        raise HTTPException(422, "ids: document ids separated by commas") from e
+    invs = _batch_sales(ctx, b, want)
+    plans = {p.bill_id: p for p in sp.plan(ctx.db, o, invs)}
+    vs = [sp.voucher_xml(x, plans[x.id], sp.party_of(ctx.db, x)) for x in invs if not plans[x.id].problem and not plans[x.id].done]
+    if not vs:
+        raise HTTPException(409, "None of the chosen documents is ready for Tally.")
+    audit(ctx.db, ctx.user, "tally.sales_xml", "sales_batch", b.id, client_id=b.client_id, org_id=o.id, after={"documents": len(vs)})
+    return Response(tp.import_xml(o.tally_company, vs).encode("utf-8"), media_type="application/xml",
+                    headers={"Content-Disposition": f'attachment; filename="tally-sales-{b.id}.xml"'})
+
+
+class SalesIdsIn(BaseModel):
+    ids: list[int]
+
+
+@router.post("/api/sales-batches/{bid}/tally-imported")
+def sales_tally_imported(bid: int, body: SalesIdsIn, ctx: Ctx = Depends(current_ctx)):
+    from sqlalchemy.exc import IntegrityError
+
+    from app.sales import service as ss
+    from app.tally import post as tp
+    from app.tally import sales_post as sp
+
+    b, o = _sales_batch(ctx, bid, "post")
+    invs = _batch_sales(ctx, b, body.ids)
+    plans = {p.bill_id: p for p in sp.plan(ctx.db, o, invs)}
+    done = 0
+    for x in invs:
+        p = plans[x.id]
+        if p.problem or p.done:
+            continue
+        try:
+            with ctx.db.begin_nested():
+                ctx.db.add(ZohoPost(firm_id=x.firm_id, client_id=x.client_id, org_id=x.org_id, entity_type=sp.ENTITY, entity_id=x.id,
+                                    action=tp.ACTION, status="posted", posted_by=ctx.user.id, zoho_id=sp.remote_id(x),
+                                    request={"how": "file", "remote_id": sp.remote_id(x), "company": o.tally_company}))
+                ctx.db.flush()
+        except IntegrityError:
+            continue
+        x.status = "posted"
+        done += 1
+    ss.stats(ctx.db, b)
+    audit(ctx.db, ctx.user, "tally.sales_imported", "sales_batch", b.id, client_id=b.client_id, org_id=o.id, after={"documents": done})
     return {"marked": done}
 
 

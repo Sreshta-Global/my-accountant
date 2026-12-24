@@ -190,6 +190,7 @@ def test_gstr2b_bills_checked_against_tally_purchases(c):  # noqa: F811
         db.rollback()
 
 
+VOUCHER_CREATED = "<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><LASTVCHID>9</LASTVCHID><ERRORS>0</ERRORS></RESPONSE>"
 LEDGER_CREATED = "<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><LASTVCHID>0</LASTVCHID><LASTMID>77</LASTMID><ERRORS>0</ERRORS></RESPONSE>"
 
 
@@ -290,3 +291,52 @@ def test_sync_reads_sundry_debtors_as_customers():
         cu = db.query(Customer).filter(Customer.org_id == org.id, Customer.name == "Retail Buyer").one()
         assert cu.gstin == "29AAACR3333D1Z4" and cu.pan == "AAACR3333D" and cu.place == "Karnataka" and cu.external_contact_id == "g-cus-1"
         db.rollback()
+
+
+def test_post_sales_to_tally(c):  # noqa: F811  (after the tests above: Post Co with a writable connector and "Buyer Traders")
+    from app.models import Customer, LedgerAccount, SalesBatch, SalesInvoice, TallyJob
+    from app.tally import service as ts
+
+    admin = login(c, "admin@sreshta.local")
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        org = db.query(Org).filter(Org.name == "Post Co", Org.provider == "tally").one()
+        uid = db.query(User).filter(User.email == "admin@sreshta.local").one().id
+        for n, g in (("Sales Local", "s-1"), ("Output CGST", "s-2"), ("Output SGST", "s-3")):
+            db.add(LedgerAccount(firm_id=org.firm_id, org_id=org.id, name=n, external_account_id=g, is_active=True,
+                                 account_type="Income" if n.startswith("Sales") else "Other Current Liability"))
+        db.flush()
+        acc = db.query(LedgerAccount).filter(LedgerAccount.org_id == org.id, LedgerAccount.name == "Sales Local").one()
+        cu = db.query(Customer).filter(Customer.org_id == org.id, Customer.name == "Buyer Traders").one()
+        b = SalesBatch(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, name="Sales to post", status="ready", created_by=uid)
+        db.add(b)
+        db.flush()
+        kw = dict(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, batch_id=b.id, status="approved", customer_id=cu.id,
+                  account_id=acc.id, invoice_date=dt.date(2025, 5, 2), lines=[{"taxable": "1000", "rate": "18"}])
+        inv = SalesInvoice(invoice_no="S-100", total=Decimal("1180.20"), adjustment=Decimal("0.20"), **kw)
+        cn = SalesInvoice(invoice_no="CN-1", doc_type="credit_note", ref_invoice_no="S-100", total=Decimal("1180"), **kw)
+        db.add_all([inv, cn])
+        db.commit()
+        bid, iid, cid = b.id, inv.id, cn.id
+    r = c.get(f"/api/sales-batches/{bid}/tally-preview", headers=admin).json()
+    items = {i["id"]: i for i in r["items"]}
+    assert items[iid]["problem"] is None and items[iid]["voucher_type"] == "Sales", items[iid]
+    assert {e["ledger"]: e["amount"] for e in items[iid]["entries"]} == {
+        "Sales Local": "-1000.00", "Output CGST": "-90.00", "Output SGST": "-90.00", "Rounded Off": "-0.20", "Buyer Traders": "1180.20"}
+    cn_e = {e["ledger"]: e for e in items[cid]["entries"]}
+    assert items[cid]["voucher_type"] == "Credit Note" and cn_e["Buyer Traders"]["amount"] == "-1180.00"
+    assert cn_e["Buyer Traders"]["bill_type"] == "Agst Ref" and cn_e["Sales Local"]["amount"] == "1000.00"
+    p = c.post(f"/api/sales-batches/{bid}/tally-post", headers=admin, json={"ids": [iid], "company": r["company"]}).json()
+    assert p["queued"] == 1
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        j = db.query(TallyJob).filter(TallyJob.kind == "post_sale").order_by(TallyJob.id.desc()).first()
+        assert 'REMOTEID="myacc-sale-' in j.request_xml and "<VOUCHERNUMBER>S-100</VOUCHERNUMBER>" in j.request_xml
+        xmlio.parse(j.request_xml)
+        j.status = "running"
+        ts.finish(db, j, True, b64(VOUCHER_CREATED), None)
+        db.commit()
+        set_tenant(db, None, True)
+        assert db.get(SalesInvoice, iid).status == "posted"
+    r = c.get(f"/api/sales-batches/{bid}/tally-preview", headers=admin).json()
+    assert {i["id"]: i for i in r["items"]}[iid]["posted"]["where"] == "Tally"

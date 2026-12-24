@@ -8,9 +8,9 @@ import { Input, Label, Select } from '@/components/ui/input'
 import { api, download } from '@/lib/api'
 import { money } from '@/lib/utils'
 
-type Entry = { ledger: string; amount: string; bill_ref?: string }
+type Entry = { ledger: string; amount: string; bill_ref?: string; bill_type?: string }
 type Item = {
-  bill_id: number; label: string; amount: string; voucher_type: string; entries: Entry[]; problem: string | null; notes: string[]
+  id: number; bill_id: number; label: string; amount: string; voucher_type: string; entries: Entry[]; problem: string | null; notes: string[]
   posted: { status: string; where: string; id: string | null; how?: string; at: string } | null; last_error: string | null
   waiting: { status: string } | null
 }
@@ -21,10 +21,16 @@ type Preview = {
 const ROLE: Record<string, string> = {
   cgst: 'Input CGST', sgst: 'Input SGST / UTGST', igst: 'Input IGST', cess: 'Input Cess', tds: 'TDS deducted (payable)',
   round_off: 'Round off', discount: 'Discount after tax',
+  out_cgst: 'Output CGST', out_sgst: 'Output SGST / UTGST', out_igst: 'Output IGST', out_cess: 'Output Cess',
 }
+const BILL_ROLES = ['cgst', 'sgst', 'igst', 'cess', 'tds', 'round_off', 'discount']
+const SALES_ROLES = ['out_cgst', 'out_sgst', 'out_igst', 'out_cess', 'round_off']
 
 /** Bills › Post to Tally: each approved bill as a Tally voucher, posted through the connector or downloaded as an import file. */
-export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted }: { bid: string; orgId: number; canPost: boolean; canPrepare: boolean; onPosted: () => void }) {
+export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted, kind = 'bills' }: { bid: string; orgId: number; canPost: boolean; canPrepare: boolean; onPosted: () => void; kind?: 'bills' | 'sales' }) {
+  const sales = kind === 'sales'
+  const base = sales ? `/api/sales-batches/${bid}` : `/api/bill-batches/${bid}`
+  const noun = sales ? 'documents' : 'bills'
   const qc = useQueryClient()
   const [sel, setSel] = useState<Set<number>>(new Set())
   const [open, setOpen] = useState<number | null>(null)
@@ -32,31 +38,31 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted }: { bid: 
   const [settings, setSettings] = useState(false)
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
-  const key = ['bill-tally', bid]
+  const key = [sales ? 'sales-tally' : 'bill-tally', bid]
   const { data, isLoading, error } = useQuery<Preview>({
-    queryKey: key, queryFn: () => api(`/api/bill-batches/${bid}/tally-preview`),
+    queryKey: key, queryFn: () => api(`${base}/tally-preview`),
     refetchInterval: (q) => (q.state.data?.items.some((i) => i.waiting) ? 3000 : false),
   })
   const ready = useMemo(() => data?.items.filter((i) => !i.problem && !i.posted && !i.waiting) ?? [], [data])
-  useEffect(() => { setSel(new Set(ready.map((i) => i.bill_id))) }, [ready.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setSel(new Set(ready.map((i) => i.id))) }, [ready.length]) // eslint-disable-line react-hooks/exhaustive-deps
   const refresh = () => { qc.invalidateQueries({ queryKey: key }); onPosted() }
   const post = useMutation({
-    mutationFn: () => api<any>(`/api/bill-batches/${bid}/tally-post`, { body: { bill_ids: [...sel], company: data?.company } }),
+    mutationFn: () => api<any>(`${base}/tally-post`, { body: sales ? { ids: [...sel], company: data?.company } : { bill_ids: [...sel], company: data?.company } }),
     onSuccess: (r) => { setConfirm(false); setErr(''); setMsg(`Sent ${r.queued} to Tally. Each shows Posted once Tally has created the voucher.`); refresh() },
     onError: (e: Error) => { setConfirm(false); setErr(e.message) },
   })
   const file = useMutation({
-    mutationFn: () => download(`/api/bill-batches/${bid}/tally-xml?ids=${[...sel].join(',')}`, `tally-bills-${bid}.xml`),
+    mutationFn: () => download(`${base}/tally-xml?ids=${[...sel].join(',')}`, `tally-${kind}-${bid}.xml`),
     onError: (e: Error) => setErr(e.message),
   })
   const imported = useMutation({
-    mutationFn: () => api<any>(`/api/bill-batches/${bid}/tally-imported`, { body: { bill_ids: [...sel] } }),
+    mutationFn: () => api<any>(`${base}/tally-imported`, { body: sales ? { ids: [...sel] } : { bill_ids: [...sel] } }),
     onSuccess: (r) => { setMsg(`Marked ${r.marked} as in Tally.`); refresh() },
     onError: (e: Error) => setErr(e.message),
   })
   if (isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>
   if (error || !data) return <p className="text-sm text-danger">{(error as Error)?.message}</p>
-  const chosen = data.items.filter((i) => sel.has(i.bill_id))
+  const chosen = data.items.filter((i) => sel.has(i.id))
   const total = chosen.reduce((s, i) => s + Number(i.amount || 0), 0)
   const toggle = (id: number) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
 
@@ -73,11 +79,15 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted }: { bid: 
             {data.writes === false && <Badge tone="low">read only</Badge>}
             <Button size="sm" variant="outline" className="ml-auto" onClick={() => setSettings((x) => !x)}><Settings className="h-3.5 w-3.5" /> Settings</Button>
           </div>
-          <p className="text-xs text-muted-foreground">
+          {sales ? <p className="text-xs text-muted-foreground">
+            Each approved invoice becomes one Sales voucher: the customer debited with a bill-wise New Ref of the invoice number, the sales
+            ledger and Output GST credited, round off as set below. A credit note is the reverse, set against the original invoice. Ledgers
+            must already be in Tally (Sync from Tally): nothing is created there. A document goes into Tally only once.
+          </p> : <p className="text-xs text-muted-foreground">
             Each approved bill becomes one voucher: the supplier credited with a bill-wise New Ref of the bill number, the expense ledgers and
             Input GST debited, TDS and round off as set below. Ledgers must already be in Tally (Sync from Tally): nothing is created there.
             A bill goes into Tally only once, whether posted from here or imported from the file.
-          </p>
+          </p>}
           {(data.copies ?? 0) > 1 && (
             <p className="rounded-md border border-danger/30 bg-danger/5 px-2 py-1.5 text-xs text-danger">
               Two copies of the connector are running on the Tally PC (an older, read-only one was left running). Restart that PC, or run
@@ -90,13 +100,13 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted }: { bid: 
               <span>
                 {data.writes === false ? 'The connector on the Tally PC is read only.' : `The connector (version ${data.connector_version ?? '?'}) may be read only.`}{' '}
                 To post from here, run install.cmd again on that PC (download it again from Connect › Tally), press Enter to keep the key, and answer Y to
-                "Allow posting into Tally". Or download the import file and import it in Tally yourself. Try the first bills on a copy of the company.
+                "Allow posting into Tally". Or download the import file and import it in Tally yourself. Try the first {noun} on a copy of the company.
               </span>
             </p>
           )}
         </CardContent>
       </Card>
-      {settings && <TallySettings orgId={orgId} canEdit={canPost} onSaved={() => qc.invalidateQueries({ queryKey: key })} />}
+      {settings && <TallySettings orgId={orgId} canEdit={canPost} sales={sales} onSaved={() => qc.invalidateQueries({ queryKey: key })} />}
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
       {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
 
@@ -114,13 +124,13 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted }: { bid: 
       <p className="text-xs text-muted-foreground">Import file: in TallyPrime, Import › Transactions (Tally.ERP 9: Gateway › Import Data › Vouchers), pick the file, then press Mark as imported here.</p>
 
       <Card>
-        <CardHeader><CardTitle>Bills</CardTitle></CardHeader>
+        <CardHeader><CardTitle>{sales ? 'Invoices and credit notes' : 'Bills'}</CardTitle></CardHeader>
         <CardContent className="divide-y divide-border p-0">
           {data.items.map((i) => (
-            <div key={i.bill_id} className="px-4 py-2 text-sm">
+            <div key={i.id} className="px-4 py-2 text-sm">
               <div className="flex items-center gap-2">
-                <input type="checkbox" disabled={!!i.problem || !!i.posted || !!i.waiting} checked={sel.has(i.bill_id)} onChange={() => toggle(i.bill_id)} />
-                <button className="cursor-pointer text-left hover:underline" onClick={() => setOpen(open === i.bill_id ? null : i.bill_id)}>{i.label}</button>
+                <input type="checkbox" disabled={!!i.problem || !!i.posted || !!i.waiting} checked={sel.has(i.id)} onChange={() => toggle(i.id)} />
+                <button className="cursor-pointer text-left hover:underline" onClick={() => setOpen(open === i.id ? null : i.id)}>{i.label}</button>
                 {i.voucher_type && <span className="text-xs text-muted-foreground">{i.voucher_type}</span>}
                 <span className="ml-auto tabular-nums">{money(i.amount)}</span>
                 {i.posted ? <Badge tone="high"><CheckCircle2 className="mr-1 h-3 w-3" />{i.posted.status === 'posting' ? 'sent, no answer yet' : `in ${i.posted.where}${i.posted.how === 'file' ? ' (file)' : ''}`}</Badge>
@@ -130,12 +140,12 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted }: { bid: 
               {i.problem && <div className="ml-6 text-xs text-danger">{i.problem}</div>}
               {!i.posted && i.last_error && <div className="ml-6 text-xs text-danger">Last try: {i.last_error}</div>}
               {i.notes.map((n) => <div key={n} className="ml-6 text-xs text-warning">{n}</div>)}
-              {open === i.bill_id && i.entries.length > 0 && (
+              {open === i.id && i.entries.length > 0 && (
                 <table className="ml-6 mt-1 text-xs">
                   <tbody>
                     {i.entries.map((e, k) => (
                       <tr key={k}>
-                        <td className="pr-4">{e.ledger}{e.bill_ref ? ` (New Ref ${e.bill_ref})` : ''}</td>
+                        <td className="pr-4">{e.ledger}{e.bill_ref ? ` (${e.bill_type ?? 'New Ref'} ${e.bill_ref})` : ''}</td>
                         <td className="pr-4 text-right tabular-nums">{Number(e.amount) > 0 ? money(e.amount) : ''}</td>
                         <td className="text-right tabular-nums">{Number(e.amount) < 0 ? money(String(-Number(e.amount))) : ''}</td>
                       </tr>
@@ -146,18 +156,18 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted }: { bid: 
               )}
             </div>
           ))}
-          {!data.items.length && <p className="p-4 text-sm text-muted-foreground">Approve bills first.</p>}
+          {!data.items.length && <p className="p-4 text-sm text-muted-foreground">Approve {noun} first.</p>}
         </CardContent>
       </Card>
     </div>
   )
 }
 
-function TallySettings({ orgId, canEdit, onSaved }: { orgId: number; canEdit: boolean; onSaved: () => void }) {
+function TallySettings({ orgId, canEdit, onSaved, sales }: { orgId: number; canEdit: boolean; onSaved: () => void; sales?: boolean }) {
   const { data } = useQuery<any>({ queryKey: ['tally-settings', orgId], queryFn: () => api(`/api/orgs/${orgId}/tally/settings`) })
   const [f, setF] = useState<any>(null)
   const [msg, setMsg] = useState('')
-  useEffect(() => { if (data) setF({ purchase_type: data.purchase_type, payment_type: data.payment_type, ledgers: { ...data.ledgers } }) }, [data])
+  useEffect(() => { if (data) setF({ purchase_type: data.purchase_type, payment_type: data.payment_type, sales_type: data.sales_type, credit_type: data.credit_type, ledgers: { ...data.ledgers } }) }, [data])
   const save = useMutation({
     mutationFn: () => api(`/api/orgs/${orgId}/tally/settings`, { method: 'PUT', body: f }),
     onSuccess: () => { setMsg('Saved.'); onSaved() },
@@ -169,12 +179,20 @@ function TallySettings({ orgId, canEdit, onSaved }: { orgId: number; canEdit: bo
       <CardHeader><CardTitle>Posting settings for this company</CardTitle></CardHeader>
       <CardContent className="space-y-3 text-sm">
         <div className="grid gap-3 md:grid-cols-2">
+          {sales ? <>
+          <div><Label>Voucher type for sales invoices</Label>
+            <Input value={f.sales_type ?? ''} disabled={!canEdit} onChange={(e) => setF({ ...f, sales_type: e.target.value })} />
+            <p className="mt-0.5 text-xs text-muted-foreground">As named in Tally, e.g. Sales.</p></div>
+          <div><Label>Voucher type for credit notes</Label>
+            <Input value={f.credit_type ?? ''} disabled={!canEdit} onChange={(e) => setF({ ...f, credit_type: e.target.value })} /></div>
+          </> : <>
           <div><Label>Voucher type for bills from a supplier</Label>
             <Input value={f.purchase_type ?? ''} disabled={!canEdit} onChange={(e) => setF({ ...f, purchase_type: e.target.value })} />
             <p className="mt-0.5 text-xs text-muted-foreground">As named in Tally, e.g. Purchase, or Journal if purchases are booked as journals.</p></div>
           <div><Label>Voucher type for expenses paid at once</Label>
             <Input value={f.payment_type ?? ''} disabled={!canEdit} onChange={(e) => setF({ ...f, payment_type: e.target.value })} /></div>
-          {data.roles.map((r: string) => (
+          </>}
+          {data.roles.filter((r: string) => (sales ? SALES_ROLES : BILL_ROLES).includes(r)).map((r: string) => (
             <div key={r}><Label>{ROLE[r] ?? r}{data.guessed?.[r] ? ' (guessed by name)' : ''}</Label>
               <Select value={f.ledgers[r] ?? ''} disabled={!canEdit} onChange={(e) => setF({ ...f, ledgers: { ...f.ledgers, [r]: e.target.value || null } })}>
                 <option value="">— not used —</option>
