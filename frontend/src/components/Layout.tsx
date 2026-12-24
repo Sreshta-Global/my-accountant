@@ -1,16 +1,17 @@
-import { BarChart3, Building2, ClipboardCheck, FileText, Landmark, LogOut, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
+import { BarChart3, Boxes, Building2, ClipboardCheck, FileText, Landmark, LogOut, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 import { Select } from './ui/input'
 
-const NAV = [
+const NAV: { to: string; label: string; icon: typeof BarChart3; soon?: boolean }[] = [
   { to: '/reco', label: 'Reconciliation', icon: ClipboardCheck },
   { to: '/banking', label: 'Banking', icon: Landmark },
   { to: '/bills', label: 'Bills', icon: Receipt },
   { to: '/sales', label: 'Sales', icon: ShoppingCart },
   { to: '/audit', label: 'Audit', icon: ShieldCheck },
-  { to: '/statements', label: 'Statements', icon: BarChart3, soon: true },
+  { to: '/statements', label: 'Financial statements', icon: BarChart3 },
+  { to: '/fixed-assets', label: 'Fixed assets', icon: Boxes },
 ]
 
 export function Layout() {

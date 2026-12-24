@@ -224,21 +224,34 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
             warnings.append(f"{f.filename}: GSTIN {f.gstin} is not {client.name}'s ({own_gstin})")
 
     # books
-    z = client_for(db, org.id)
-    rd = Reader(db, org, z, progress=progress)
-    progress(3, "Reading customers and vendors from Zoho")
-    vendors, customers = rd.contacts("vendor"), rd.contacts("customer")
-    books: dict = {}
-    spans = [("invoice", "invoices", 5, 35), ("creditnote", "credit notes", 35, 45), ("bill", "bills", 45, 75),
-             ("expense", "expenses", 75, 85), ("vendorcredit", "vendor credits", 85, 90)]
-    for kind, name, lo, hi in spans:
-        try:
-            rows = rd.listing(kind, start, end)
-        except ZohoError as e:
-            books[kind] = []
-            warnings.append(f"Couldn't read {name} from Zoho ({e}). If it says not authorised, sign in to Zoho again in Admin.")
-            continue
-        books[kind] = rd.docs(kind, rows, name, lo, hi)
+    upload = (rec.stats or {}).get("source") == "upload"
+    if upload:
+        from app.audit import registers as reg
+
+        progress(5, "Reading the uploaded books files")
+        bfiles = reg.stored(db, org.id)
+        b = reg.assemble(bfiles)
+        vendors, customers = b["vendors"], b["customers"]
+        books = {k: b[k] for k in reg.DOC_KINDS}
+        rd = reg.Offline()
+        warnings += reg.coverage_notes(bfiles, {"invoice": (start, end), "creditnote": (start, end), "bill": (start, end),
+                                                "expense": (start, end), "vendorcredit": (start, end)})
+    else:
+        z = client_for(db, org.id)
+        rd = Reader(db, org, z, progress=progress)
+        progress(3, "Reading customers and vendors from Zoho")
+        vendors, customers = rd.contacts("vendor"), rd.contacts("customer")
+        books = {}
+        spans = [("invoice", "invoices", 5, 35), ("creditnote", "credit notes", 35, 45), ("bill", "bills", 45, 75),
+                 ("expense", "expenses", 75, 85), ("vendorcredit", "vendor credits", 85, 90)]
+        for kind, name, lo, hi in spans:
+            try:
+                rows = rd.listing(kind, start, end)
+            except ZohoError as e:
+                books[kind] = []
+                warnings.append(f"Couldn't read {name} from Zoho ({e}). If it says not authorised, sign in to Zoho again in Admin.")
+                continue
+            books[kind] = rd.docs(kind, rows, name, lo, hi)
     for k in books:
         contacts = vendors if k in PURCHASE else customers
         for d in books[k]:
@@ -322,10 +335,19 @@ def reconcile(db: Session, rec: ReturnReco, progress) -> dict:
     details = [invoice_diffs(files, months, books["invoice"], books["creditnote"], customers),
                supplier_diffs(files, months, books["bill"] + books["expense"] + books["vendorcredit"], vendors)]
     annual = annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, start, end)
+    from app.audit import itc_review
+
+    two = itc_review.two_docs(files, months, nxt, start, end, inward)
+    bk = itc_review.books_docs(books["bill"] + books["expense"] + books["vendorcredit"], vendors, own, start, end, _split)
+    if rd.stopped and rd.pending:
+        review = {"skipped": "Not every document could be read, so the ITC review was left as it was"}
+    else:
+        review = itc_review.refresh(db, rec, itc_review.match(two, bk))
     coverage = {p: {k: (files[(k, p)].source if (k, p) in files else None) for k in ("GSTR1", "GSTR1A", "GSTR3B", "GSTR2A", "GSTR2B")}
                 for p in months + nxt}
     stats = {"read": rd.read, "cached": rd.cached, "pending": rd.pending, "stopped": rd.stopped, "zoho_calls": rd.z.calls,
-             "docs": {k: len(v) for k, v in books.items()}, "files": len(files)}
+             "docs": {k: len(v) for k, v in books.items()}, "files": len(files), "source": "upload" if upload else "zoho",
+             "itc_review": review}
     return {"months": [{"period": p, "label": label(p)} for p in months], "tables": tables, "details": details, "annual": annual,
             "coverage": coverage, "warnings": warnings, "stats": stats}
 

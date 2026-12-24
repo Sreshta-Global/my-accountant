@@ -26,6 +26,7 @@ A profile config looks like:
 import csv
 import io
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -52,6 +53,7 @@ class ParsedRow:
     invoice_total: Decimal | None = None
     payment_ref: str | None = None
     raw: dict = field(default_factory=dict)
+    date_typed: bool = field(default=False, repr=False, compare=False)  # the date came from a date cell, not text
 
 
 class ProfileError(ValueError):
@@ -60,6 +62,19 @@ class ProfileError(ValueError):
 
 def _norm(s: Any) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip().lower()
+
+
+def _hkey(s: Any) -> str:
+    """Column names compared without spaces, underscores or punctuation: "SettlementDate" = "Settlement Date"."""
+    return re.sub(r"[^a-z0-9]", "", _norm(s))
+
+
+def _rows(ws) -> list[list[Any]]:
+    """All rows of a read-only sheet. Some exporters (card terminal settlement reports) write a wrong size into the
+    file (A1 only), and openpyxl then reads just the first row; the size is worked out from the cells instead."""
+    if hasattr(ws, "reset_dimensions"):
+        ws.reset_dimensions()
+    return [list(r) for r in ws.iter_rows(values_only=True)]
 
 
 def read_table(path: Path, sheet: str | int | None = None) -> list[list[Any]]:
@@ -72,7 +87,7 @@ def read_table(path: Path, sheet: str | int | None = None) -> list[list[Any]]:
             ws = wb.worksheets[sheet]
         else:
             ws = wb[sheet]
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        rows = _rows(ws)
         wb.close()
         return rows
     if suffix in (".csv", ".txt"):
@@ -120,7 +135,7 @@ def parse_amount(v: Any) -> Decimal | None:
 
 
 _DEFAULT_DATE_FORMATS = (
-    "%d-%b-%y", "%d-%b-%Y", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", "%d/%m/%y",
+    "%d-%b-%y", "%d-%b-%Y", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", "%d/%m/%y", "%d-%m-%y", "%d.%m.%y",
     "%d %b %Y", "%d %B %Y", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S",
     "%d/%m/%Y %H:%M", "%d-%b-%Y %H:%M:%S",
 )
@@ -155,8 +170,45 @@ def _clean_str(v: Any) -> str | None:
     return s or None
 
 
+def read_sheets(path: Path, sheet: str | int | None = None) -> list[tuple[str | None, list[list[Any]]]]:
+    """(sheet name, rows) for every visible sheet of a workbook, or just the one asked for; a CSV is one unnamed table."""
+    if sheet is not None or path.suffix.lower() not in (".xlsx", ".xlsm"):
+        return [(sheet if isinstance(sheet, str) else None, read_table(path, sheet))]
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        return [(ws.title, _rows(ws)) for ws in wb.worksheets if ws.sheet_state == "visible"]
+    finally:
+        wb.close()
+
+
 def parse_file(path: Path, config: dict) -> list[ParsedRow]:
-    rows = read_table(path, config.get("sheet"))
+    """Every visible sheet that has the profile's header row is read (a workbook with one sheet per month), unless the
+    profile names a sheet. Sheets without the header (notes, summaries, pivots) are skipped."""
+    tables = read_sheets(path, config.get("sheet"))
+    out: list[ParsedRow] = []
+    first_error: ProfileError | None = None
+    found = 0
+    for name, rows in tables:
+        try:
+            got = _parse_rows(rows, config)
+        except _NoHeader as e:
+            first_error = first_error or e
+            continue
+        found += 1
+        if len(tables) > 1:
+            for r in got:
+                r.raw = {"Sheet": name, **r.raw}
+        out.extend(got)
+    if not found:
+        raise first_error or ProfileError("The file has no rows")
+    return out
+
+
+class _NoHeader(ProfileError):
+    pass
+
+
+def _parse_rows(rows: list[list[Any]], config: dict) -> list[ParsedRow]:
     colmap: dict = config.get("columns", {})
     amount_columns: dict = config.get("amount_columns") or {}
 
@@ -171,31 +223,31 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
     if debit_credit:
         required.append(wanted(colmap.get("debit")) + wanted(colmap.get("credit")))
 
-    all_names = {_norm(n) for spec in list(colmap.values()) + list(amount_columns) for n in wanted(spec)}
+    all_names = {_hkey(n) for spec in list(colmap.values()) + list(amount_columns) for n in wanted(spec)}
     for r in (config.get("include_if") or []) + (config.get("exclude_if") or []):
-        all_names.add(_norm(r["column"]))
+        all_names.add(_hkey(r["column"]))
 
     # Header row = first row (in the first 30) that contains every required column.
     header_idx = None
-    req_norm = [[_norm(n) for n in wanted(spec)] for spec in required]
+    req_norm = [[_hkey(n) for n in wanted(spec)] for spec in required]
     for i, r in enumerate(rows[:30]):
-        cells = {_norm(c) for c in r}
+        cells = {_hkey(c) for c in r} - {""}
         if all(any(n in cells for n in alts) for alts in req_norm):
             header_idx = i
             break
     if header_idx is None:
-        raise ProfileError(
+        raise _NoHeader(
             "Could not find the header row. Expected columns: "
             + ", ".join(" / ".join(wanted(s)) for s in required)
         )
     if config.get("multiline"):
         rows, header_idx = _fold_multiline(rows, header_idx, config["multiline"], colmap.get("date"), wanted)
-    header = [_norm(c) for c in rows[header_idx]]
+    header = [_hkey(c) for c in rows[header_idx]]
 
     def idx(spec) -> int | None:
         for n in wanted(spec):
-            if _norm(n) in header:
-                return header.index(_norm(n))
+            if _hkey(n) in header:
+                return header.index(_hkey(n))
         return None
 
     pos = {f: idx(colmap.get(f)) for f in FIELDS if colmap.get(f)}
@@ -236,6 +288,7 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
         )
         if base["date"] is None and pos.get("date") is not None:
             continue  # totals / footer rows
+        base["date_typed"] = isinstance(cell(pos.get("date")), (datetime, date))
         if base["mode"] is None and config.get("mode_from_ref") and base["payment_ref"]:
             base["mode"] = mode_from_ref(base["payment_ref"], config["mode_from_ref"])
         if amount_columns:
@@ -258,7 +311,27 @@ def parse_file(path: Path, config: dict) -> list[ParsedRow]:
             if a is None or (skip_zero and a == 0):
                 continue
             out.append(ParsedRow(amount=a * sign, **base))
+    if config.get("dayfirst"):
+        _unswap_dates(out)
     return out
+
+
+def _unswap_dates(out: list[ParsedRow]) -> None:
+    """A dd/mm date typed into Excel on an mm/dd computer: 13/04/2026 stays text, but 09/04/2026 becomes 4 Sep.
+
+    When the text dates of a table (read day first) fall mostly in one month, a real date cell outside that month
+    whose day is that month number is the swapped kind, and its day and month are swapped back.
+    """
+    text_months = Counter((r.date.year, r.date.month) for r in out if r.date and not r.date_typed)
+    if not text_months:
+        return
+    (year, month), n = text_months.most_common(1)[0]
+    if n < 5 or n < 0.6 * sum(text_months.values()):
+        return  # not a one-month table
+    for r in out:
+        d = r.date
+        if r.date_typed and d and (d.year, d.month) != (year, month) and d.day == month:
+            r.date = date(d.year, month, d.month)
 
 
 def _fold_multiline(rows, header_idx, cfg: dict, date_spec, wanted) -> tuple[list[list[Any]], int]:
@@ -273,9 +346,9 @@ def _fold_multiline(rows, header_idx, cfg: dict, date_spec, wanted) -> tuple[lis
     "Label: value" into extra columns named after the label (Reference#, Description, Payee...).
     """
     header = list(rows[header_idx])
-    hnorm = [_norm(c) for c in header]
-    col = next((hnorm.index(_norm(n)) for n in wanted(cfg.get("column")) if _norm(n) in hnorm), None)
-    dcol = next((hnorm.index(_norm(n)) for n in wanted(date_spec) if _norm(n) in hnorm), None)
+    hnorm = [_hkey(c) for c in header]
+    col = next((hnorm.index(_hkey(n)) for n in wanted(cfg.get("column")) if _hkey(n) in hnorm), None)
+    dcol = next((hnorm.index(_hkey(n)) for n in wanted(date_spec) if _hkey(n) in hnorm), None)
     if col is None or dcol is None:
         return rows, header_idx
     strip = re.compile(cfg["strip_regex"], re.I) if cfg.get("strip_regex") else None

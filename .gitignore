@@ -10,3 +10,4 @@ frontend/dist/
 *.log
 .DS_Store
 backend/tests/.storage/
+*.whl

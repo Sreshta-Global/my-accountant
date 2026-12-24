@@ -11,7 +11,7 @@ import { useAuth } from '@/lib/auth'
 import type { CoaPreviewT, DepositAccountT, ProfileT } from '@/lib/types'
 
 const ACTIONS = ['view', 'prepare', 'approve', 'post']
-const MODS = [['reco', 'Reco'], ['banking', 'Banking'], ['bills', 'Bills'], ['sales', 'Sales'], ['compliance', 'Audit']] as const
+const MODS = [['reco', 'Reco'], ['banking', 'Banking'], ['bills', 'Bills'], ['sales', 'Sales'], ['compliance', 'Audit'], ['statements', 'Financial statements'], ['fixed_assets', 'Fixed assets']] as const
 const ZOHO_BACK: Record<string, string> = {
   connected: 'Signed in to Zoho. Link each Zoho organization below to a company in the app; nothing is linked until you click Link.',
 }
@@ -125,7 +125,7 @@ export function AdminPage() {
           {clients.map((c) => (
             <div key={c.id} className="text-sm">
               <span className="font-medium">{c.name}</span>
-              {c.gstin && <span className="ml-2 text-xs text-muted-foreground">GSTIN {c.gstin}</span>}
+              <ClientGstin client={c} onMsg={setMsg} />
               <div className="text-xs text-muted-foreground">{c.orgs.map((o: any) => `${o.name} (${o.provider} ${o.external_org_id ?? ''})`).join(', ')}</div>
               <DeleteClient client={c} onMsg={setMsg} />
             </div>
@@ -146,6 +146,15 @@ export function AdminPage() {
         </CardHeader>
         <CardContent className="space-y-5">
           {clients.flatMap((c) => c.orgs.map((o: any) => <OrgDeposits key={o.id} clientId={c.id} clientName={c.name} org={o} onMsg={setMsg} />))}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle className="shrink-0">File layouts</CardTitle>
+          <span className="text-xs text-muted-foreground">Layouts mapped from a client's own billing sheets and statements (Map columns on New reconciliation). Each is used for that client only. To change a layout's columns, add one of its files on New reconciliation and press Change columns.</span>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {clients.map((c) => <ClientLayouts key={c.id} client={c} onMsg={setMsg} />)}
         </CardContent>
       </Card>
     </div>
@@ -196,6 +205,9 @@ function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: number; c
             <option value="">No default statement</option>
             {statements.map((p) => <option key={p.id} value={p.id}>Default for: {p.name}</option>)}
           </Select>
+          <Input className="h-8 w-48 text-xs" defaultValue={a.invoice_ref_regex ?? ''} placeholder="Invoice series (optional)" aria-label="Invoice series pattern"
+            title="Only invoices whose number fits this pattern are matched to payments into this account, e.g. ^INV-D for one outlet's series. Leave empty to allow every invoice."
+            onBlur={(e) => { const v = e.target.value.trim(); if (v !== (a.invoice_ref_regex ?? '')) patch.mutate({ id: a.id, body: { invoice_ref_regex: v } }) }} />
           <button className="text-xs text-muted-foreground hover:text-foreground cursor-pointer" onClick={() => patch.mutate({ id: a.id, body: { is_active: !a.is_active } })}>
             {a.is_active ? 'Deactivate' : 'Reactivate'}
           </button>
@@ -291,5 +303,90 @@ function DeleteClient({ client, onMsg }: { client: any; onMsg: (m: string) => vo
       )}
       <Button variant="ghost" size="sm" onClick={() => { setOpen(false); setTyped('') }}>Cancel</Button>
     </div>
+  )
+}
+
+function ClientLayouts({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const { data: profiles = [] } = useQuery<ProfileT[]>({ queryKey: ['profiles', client.id], queryFn: () => api(`/api/profiles?client_id=${client.id}`) })
+  const [names, setNames] = useState<Record<number, string>>({})
+  const mine = profiles.filter((p) => p.client_id === client.id && ['ledger', 'statement'].includes(p.kind))
+  const refresh = () => qc.invalidateQueries({ queryKey: ['profiles', client.id] })
+  const rename = useMutation({
+    mutationFn: (p: ProfileT) => api(`/api/profiles/${p.id}`, { method: 'PUT', body: { name: names[p.id].trim(), kind: p.kind, config: p.config, client_id: p.client_id } }),
+    onSuccess: () => { refresh(); onMsg('Layout renamed.') },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  const remove = useMutation({
+    mutationFn: (p: ProfileT) => api(`/api/profiles/${p.id}`, { method: 'DELETE' }),
+    onSuccess: () => { refresh(); onMsg('Layout deleted.') },
+    onError: (e: Error) => onMsg(e.message),
+  })
+  if (!mine.length) return null
+  return (
+    <div>
+      <div className="mb-1 text-sm font-medium">{client.name}</div>
+      <table className="w-full text-xs">
+        <tbody>
+          {mine.map((p) => {
+            const m = p.config?.mapping
+            const cols = m ? [...Object.values<string>(m.columns), ...Object.entries<string>(m.mode_columns ?? {}).map(([c, mode]) => `${c} → ${mode}`)].join(', ') : 'set up by the app for this client'
+            return (
+              <tr key={p.id} className="border-t border-border align-middle">
+                <td className="w-72 py-1.5 pr-2">
+                  <Input className="h-8 text-xs" value={names[p.id] ?? p.name} onChange={(e) => setNames({ ...names, [p.id]: e.target.value })} />
+                </td>
+                <td className="w-32 pr-2 text-muted-foreground">{p.kind === 'ledger' ? 'Billing sheet' : 'Payment statement'}</td>
+                <td className="pr-2 text-muted-foreground">{cols}</td>
+                <td className="w-44 whitespace-nowrap text-right">
+                  <Button size="sm" variant="outline" disabled={!names[p.id]?.trim() || names[p.id] === p.name} onClick={() => rename.mutate(p)}>Rename</Button>{' '}
+                  {m && <Button size="sm" variant="danger" onClick={() => { if (window.confirm(`Delete the layout "${p.name}"?`)) remove.mutate(p) }}>Delete</Button>}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** The company's own GSTIN, changeable here (firm admin). Saving checks every bill under review again. */
+function ClientGstin({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const [edit, setEdit] = useState(false)
+  const [g, setG] = useState('')
+  const [sure, setSure] = useState(false)
+  const value = g.toUpperCase().trim()
+  const save = useMutation({
+    mutationFn: () => api(`/api/clients/${client.id}/gstin`, { method: 'PUT', body: { gstin: value } }),
+    onSuccess: (r: any) => {
+      onMsg(`${client.name}: GSTIN changed to ${r.gstin}. ${r.rechecked} bill${r.rechecked === 1 ? '' : 's'} under review checked again.`)
+      setEdit(false); setSure(false)
+      qc.invalidateQueries({ queryKey: ['admin-clients'] }); qc.invalidateQueries({ queryKey: ['clients'] })
+      qc.invalidateQueries({ queryKey: ['company-gstin'] }); qc.invalidateQueries({ queryKey: ['bill-review'] })
+    },
+    onError: (e: Error) => { onMsg(e.message); setSure(false) },
+  })
+  if (!edit)
+    return (
+      <span className="ml-2 text-xs text-muted-foreground">
+        {client.gstin ? <>GSTIN <span className="font-mono">{client.gstin}</span></> : 'No GSTIN'}
+        <button className="ml-1.5 cursor-pointer text-primary hover:underline" onClick={() => { setG(client.gstin ?? ''); setEdit(true) }}>change</button>
+      </span>
+    )
+  return (
+    <span className="ml-2 inline-flex flex-wrap items-center gap-1.5 text-xs">
+      <Input className="h-7 w-48 font-mono text-xs" value={g} autoFocus aria-label="Company GSTIN" onChange={(e) => { setG(e.target.value); setSure(false) }} />
+      {sure ? (
+        <>
+          <span>Change {client.name}'s GSTIN from {client.gstin ?? 'blank'} to <span className="font-mono">{value}</span>? Bills under review are checked again.</span>
+          <Button size="sm" disabled={save.isPending} onClick={() => save.mutate()}>Yes, change it</Button>
+        </>
+      ) : (
+        <Button size="sm" disabled={value.length !== 15 || value === client.gstin} onClick={() => setSure(true)}>Save</Button>
+      )}
+      <Button size="sm" variant="outline" onClick={() => { setEdit(false); setSure(false) }}>Cancel</Button>
+    </span>
   )
 }

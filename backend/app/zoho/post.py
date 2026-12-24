@@ -63,11 +63,12 @@ class Item:
     done: dict | None = None  # an earlier post of the same thing
     last_error: str | None = None  # Zoho's answer the last time this was tried
     params: dict | None = None  # query parameters for the write (e.g. keep our own invoice number)
+    extra: dict | None = None  # shown in the preview only
 
     def out(self) -> dict:
         return {"ref": self.ref, "entity_type": self.entity_type, "entity_id": self.entity_id, "action": self.action, "label": self.label,
                 "amount": str(self.amount), "problem": self.problem, "posted": self.done, "attach": bool(self.attach),
-                "last_error": self.last_error}
+                "last_error": self.last_error, **(self.extra or {})}
 
 
 def _f(d: Decimal) -> float:
@@ -417,3 +418,62 @@ def _attach(db, z, it: Item, zoho_id: str, *, user, client_id, org_id, firm_id, 
         msg = f"entry created, but the file was not attached: {e}"
     _commit(db, firm_id, platform)
     return msg
+
+
+# ---- reconciliation (billing sheet / statements) -----------------------------------------
+def reco_plan(db: Session, s, matches: list, deposits: dict, z: ZohoClient | None) -> list[Item]:
+    """Customer payments for accepted reco matches, checked against Zoho's open invoices right now.
+
+    Each invoice takes at most its live balance across all modes; the rest of a receipt stays on the payment
+    as the customer's advance. A receipt whose invoice is not open in Zoho (paid, void, or another number)
+    is held back, because posting it would pay the invoice twice.
+    """
+    from app.export import zoho_payments
+    from app.zoho.sync import _open_docs
+
+    live: dict[str, dict] = {}
+    if z is not None:
+        for r in _open_docs(z, "/invoices", "invoices", ["Status.Unpaid", "Status.PartiallyPaid", "Status.OverDue"]):
+            if r.get("invoice_number"):
+                live[r["invoice_number"]] = r
+    balances = {k: Decimal(str(v.get("balance") or 0)).quantize(Decimal("0.01")) for k, v in live.items()}
+    pays, problems = zoho_payments.build_payments(s, matches, (s.rules_snapshot or {}).get("export"), deposits=deposits,
+                                                  balances=balances)
+    bad = {p.match_id: p.message for p in problems}
+    accounts = {d.id: d for d in db.scalars(select(DepositAccount).where(DepositAccount.org_id == s.org_id))}
+    out: list[Item] = []
+    for m in matches:
+        if m.id in bad:
+            it = Item(f"reco:{m.id}", "reco_match", m.id, "customerpayment", f"Match {m.id}", Decimal(0))
+            it.problem = bad[m.id]
+            out.append(it)
+    for p in pays:
+        label = f"{p.invoice or 'advance'} · {p.customer} · {p.mode}"
+        it = Item(f"reco:{p.match_id}:{p.key}", "reco_match", p.match_id, f"customerpayment:{p.key}", label, p.amount)
+        prev = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "reco_match", ZohoPost.entity_id == p.match_id,
+                                                ZohoPost.action == it.action, ZohoPost.status.in_(("posting", "posted"))))
+        it.done = {"status": prev.status, "zoho_id": prev.zoho_id, "at": prev.created_at.isoformat()} if prev else None
+        if not it.done:
+            last = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == "reco_match", ZohoPost.entity_id == p.match_id,
+                                                    ZohoPost.action == it.action).order_by(ZohoPost.id.desc()).limit(1))
+            it.last_error = last.error if last and last.status == "failed" else None
+        dep = accounts.get(p.deposit_account_id)
+        inv = live.get(p.invoice)
+        if z is None:
+            it.problem = "Not connected to Zoho for this company"
+        elif not dep or not dep.external_account_id:
+            it.problem = f"{p.deposit_to} has no Zoho id; run Sync from Zoho in Admin"
+        elif inv is None:
+            it.problem = f"{p.invoice or 'The invoice'} is not open in Zoho (already paid, void, or numbered differently); check it there"
+        else:
+            body = {"customer_id": str(inv.get("customer_id")), "payment_mode": p.mode, "amount": _f(p.amount),
+                    "date": p.date.isoformat() if p.date else None, "reference_number": (p.reference or "")[:50],
+                    "description": p.description[:500], "account_id": dep.external_account_id,
+                    "invoices": [{"invoice_id": str(live[n]["invoice_id"]), "amount_applied": _f(a)} for n, a in p.applications if n in live]}
+            it.path, it.body = "/customerpayments", body
+            if p.advance > 0:
+                it.label += f" (advance {_f(p.advance):,.2f})"
+        it.extra = {"advance": str(p.advance), "applied": [[n, str(a)] for n, a in p.applications], "deposit_to": p.deposit_to,
+                    "date": p.date.isoformat() if p.date else None, "invoice": p.invoice, "customer": p.customer, "mode": p.mode}
+        out.append(it)
+    return out

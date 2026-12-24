@@ -39,6 +39,7 @@ SCOPES = ",".join([
     "ZohoBooks.bills.READ", "ZohoBooks.bills.CREATE", "ZohoBooks.bills.UPDATE",
     "ZohoBooks.expenses.READ", "ZohoBooks.expenses.CREATE", "ZohoBooks.expenses.UPDATE",
     "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ",  # customer credit notes and vendor credits, for the GST reconciliation
+    "ZohoBooks.reports.READ",  # the Trial Balance report, for the financial statements
 ])
 MAX_PAGES = 100
 
@@ -47,6 +48,10 @@ class ZohoError(Exception):
     def __init__(self, message: str, status: int | None = None, code: int | None = None):
         super().__init__(message)
         self.status, self.code = status, code
+
+
+class TooManyRows(ZohoError):
+    """A list ran past the page limit; nothing from it was used."""
 
 
 def http() -> httpx.Client:
@@ -159,14 +164,14 @@ class ZohoClient:
     def post(self, path: str, body: dict | None = None, files: dict | None = None, params: dict | None = None) -> dict:
         return self.request("POST", path, params=params, json=body, files=files)
 
-    def get_all(self, path: str, key: str, **params) -> list[dict]:
+    def get_all(self, path: str, key: str, max_pages: int = MAX_PAGES, **params) -> list[dict]:
         out: list[dict] = []
-        for page in range(1, MAX_PAGES + 1):
+        for page in range(1, max_pages + 1):
             d = self.get(path, page=page, per_page=200, **params)
             out.extend(d.get(key) or [])
             if not (d.get("page_context") or {}).get("has_more_page"):
                 return out
-        raise ZohoError(f"More than {MAX_PAGES * 200} rows in {path}; narrow the period")
+        raise TooManyRows(f"More than {max_pages * 200} rows in {path}; narrow the period")
 
     def organizations(self) -> list[dict]:
         return self.request("GET", "/organizations", org=False).get("organizations") or []
