@@ -270,6 +270,11 @@ def in_zoho_check(db: Session, b: SalesBatch, invs: list[SalesInvoice]) -> None:
     invs = [x for x in invs if x.invoice_no]
     if not invs:
         return
+    org = db.get(Org, b.org_id)
+    if org is not None and org.provider == "tally":  # the same check against the sales vouchers read from Tally
+        from app.sales.eco_service import tally_check
+
+        return tally_check(db, b, invs, None, org)
     try:
         zc = client_for(db, b.org_id)
     except ZohoError:

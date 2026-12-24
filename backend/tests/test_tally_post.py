@@ -340,3 +340,40 @@ def test_post_sales_to_tally(c):  # noqa: F811  (after the tests above: Post Co 
         assert db.get(SalesInvoice, iid).status == "posted"
     r = c.get(f"/api/sales-batches/{bid}/tally-preview", headers=admin).json()
     assert {i["id"]: i for i in r["items"]}[iid]["posted"]["where"] == "Tally"
+
+
+def test_marketplace_check_against_tally():
+    from app.models import BooksFile, EcoSettings, SalesBatch, SalesInvoice, TallyJob
+    from app.sales.eco_service import tally_check
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        org = db.query(Org).filter(Org.name == "Post Co", Org.provider == "tally").one()
+        uid = db.query(User).filter(User.email == "admin@sreshta.local").one().id
+        db.add(BooksFile(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, kind="invoice", filename="Tally", count=2,
+                         date_from=dt.date(2025, 4, 1), date_to=dt.date(2025, 4, 30), uploaded_by=uid,
+                         data={"source": "tally", "docs": [
+                             {"kind": "invoice", "number": "IN-1", "date": "2025-04-05", "total": 118, "party": "Amazon B2C", "gstin": ""},
+                             {"kind": "invoice", "number": "IN-2", "date": "2025-04-01", "total": 500, "party": "Someone Else", "gstin": ""}]}))
+        es = db.query(EcoSettings).filter(EcoSettings.org_id == org.id).one_or_none()
+        if es is None:
+            es = EcoSettings(firm_id=org.firm_id, org_id=org.id, config={})
+            db.add(es)
+        es.config = {**(es.config or {}), "numbering": {"Amazon": {"prefix": "AMZ-", "suffix": "", "when": "clash"}}}
+        b = SalesBatch(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, name="Amazon Apr", status="ready", created_by=uid, source="eco")
+        db.add(b)
+        db.flush()
+        kw = dict(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, batch_id=b.id, status="draft", source="eco",
+                  customer_name="Amazon B2C", lines=[{"taxable": "100", "rate": "18"}])
+        same = SalesInvoice(invoice_no="IN-1", invoice_date=dt.date(2025, 4, 5), total=Decimal("118"), **kw)
+        clash = SalesInvoice(invoice_no="IN-2", invoice_date=dt.date(2025, 4, 9), total=Decimal("118"), **kw)
+        may = SalesInvoice(invoice_no="IN-3", invoice_date=dt.date(2025, 5, 2), total=Decimal("118"), **kw)
+        db.add_all([same, clash, may])
+        db.flush()
+        before = db.query(TallyJob).filter(TallyJob.kind == "vouchers").count()
+        tally_check(db, b, [same, clash, may], "Amazon", org)
+        assert same.status == "skipped" and same.extracted["in_zoho"]["where"] == "Tally"
+        assert clash.invoice_no == "AMZ-IN-2" and clash.extracted["report_no"] == "IN-2"
+        assert b.stats["in_zoho"] == 1 and b.stats["renumbered"] == 1 and "not read from Tally yet" in b.stats["zoho_check"]
+        assert db.query(TallyJob).filter(TallyJob.kind == "vouchers").count() > before  # May asked of the connector
+        db.rollback()
