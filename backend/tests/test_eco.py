@@ -1148,7 +1148,7 @@ def test_file_check_comes_before_the_zoho_comparison(monkeypatch):
     assert len(fc["lines"]) == 3 and fc["lines"][0]["source"].startswith("april.xlsx")
     # step 2 not done: nothing can be approved
     rv = {r["invoice_no"]: r for r in c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()["invoices"]}
-    assert any("Compare with Zoho first" in p for p in rv["F-1"]["problems"])
+    assert any("Press Compare (step 2" in p for p in rv["F-1"]["problems"])
     # the comparison with Zoho lifts the hold (Zoho itself stood in for: the recheck with no Zoho changes)
     import app.sales.eco_service as es
     from app.core.db import session_factory, set_tenant
@@ -1163,6 +1163,6 @@ def test_file_check_comes_before_the_zoho_comparison(monkeypatch):
         es.recheck(db, sb)
         db.commit()
     rv = {r["invoice_no"]: r for r in c.get(f"/api/sales-batches/{b['id']}/review", headers=h).json()["invoices"]}
-    assert not any("Compare with Zoho first" in p for p in rv["F-1"]["problems"])
+    assert not any("Press Compare (step 2" in p for p in rv["F-1"]["problems"])
     assert c.get(f"/api/sales-batches/{b['id']}/file-check", headers=h).json()["compared"] is True
     assert c.get(f"/api/sales-batches/{b['id']}/excel", headers=h).status_code == 200

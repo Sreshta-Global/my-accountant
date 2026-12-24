@@ -991,9 +991,9 @@ def zoho_problems(inv: SalesInvoice, b: SalesBatch | None = None) -> list[str]:
     ex = inv.extracted or {}
     out = []
     if b is not None and not compared(b):
-        out.append("Compare with Zoho first (step 2): nothing is approved or posted before it")
+        out.append("Press Compare (step 2, at the top of the batch) first: nothing is approved or posted before it")
     if c := ex.get("clash"):
-        out.append(f"Number clash: Zoho invoice {c.get('invoice_number')} dated {c.get('date')} for {c.get('customer')}")
+        out.append(f"Number clash: {c.get('where') or 'Zoho'} invoice {c.get('invoice_number')} dated {c.get('date')} for {c.get('customer')}")
     if c := ex.get("cn_clash"):
         out.append(f"Zoho credit note {c.get('creditnote_number')} has this reference but another customer, total or invoice "
                    f"({c.get('customer')}, {c.get('total')}, against {c.get('applied') or 'no invoice'}): check it")

@@ -715,6 +715,7 @@ function MarkSent({ id, onMsg, onErr }: { id: string; onMsg: (m: string) => void
 
 /** Per month and seller GSTIN: what goes to Zoho beside the report's totals, TDS / TCS, and the warnings. */
 function FileCheck({ bid }: { bid: number }) {
+  const bk = useBooks()
   const [open, setOpen] = useState(true)
   const [view, setView] = useState<'rate' | 'hsn' | 'state'>('rate')
   const { data } = useQuery<any>({ queryKey: ['sales-file-check', bid], queryFn: () => api(`/api/sales-batches/${bid}/file-check`), enabled: open })
@@ -724,7 +725,7 @@ function FileCheck({ bid }: { bid: number }) {
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
-        <CardTitle className="text-base">Step 1 · File check: what the file says, before Zoho</CardTitle>
+        <CardTitle className="text-base">Step 1 · File check: what the file says, before {bk}</CardTitle>
         <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</Button>
       </CardHeader>
       {open && <CardContent className="space-y-3 overflow-x-auto text-xs">
@@ -774,7 +775,7 @@ function FileCheck({ bid }: { bid: number }) {
               <td className="pr-3">{money(r.taxable)}</td><td className="pr-3">{money(r.cgst)}</td><td className="pr-3">{money(r.sgst)}</td><td className="pr-3">{money(r.igst)}</td></tr>)}</tbody></table>}
           {data.warnings.length > 0 && <div><div className="mb-1 font-medium">Warnings from the file and your settings</div>
             <ul className="space-y-0.5">{data.warnings.map((w: any) => <li key={w.text}><AlertTriangle className="mr-1 inline h-3 w-3 text-warning" />{w.text} <span className="text-muted-foreground">({w.count})</span></li>)}</ul></div>}
-          <p className="text-muted-foreground">Nothing here comes from Zoho. "Report" is the file's own figures; the others are what will be posted: each line's taxable value at its GST rate (the product master's where set), CGST + SGST when the ship-to state is the seller's state, IGST otherwise. The differences should be 0. Discount and shipping are shown as the report gives them (the taxable value already includes them). Download Excel for every line ({data.lines} lines). Then press Compare with Zoho (step 2).</p>
+          <p className="text-muted-foreground">Nothing here comes from {bk}. "Report" is the file's own figures; the others are what will be posted: each line's taxable value at its GST rate (the product master's where set), CGST + SGST when the ship-to state is the seller's state, IGST otherwise. The differences should be 0. Discount and shipping are shown as the report gives them (the taxable value already includes them). Download Excel for every line ({data.lines} lines). Then press Compare (step 2) at the top.</p>
         </>}
       </CardContent>}
     </Card>
@@ -782,14 +783,15 @@ function FileCheck({ bid }: { bid: number }) {
 }
 
 function DryRun({ bid, compared }: { bid: number; compared: boolean }) {
+  const bk = useBooks()
   const [open, setOpen] = useState(false)
   const { data } = useQuery<any>({ queryKey: ['sales-dry-run', bid], queryFn: () => api(`/api/sales-batches/${bid}/dry-run`), enabled: open && compared })
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
-        <CardTitle className="text-base">Step 2 · Compared with Zoho: what will be posted</CardTitle>
+        <CardTitle className="text-base">Step 2 · Compared with {bk}: what will be posted</CardTitle>
         {compared ? <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</Button>
-          : <span className="text-xs text-muted-foreground">Press "Compare with Zoho" at the top once the file check is right. Nothing can be approved or posted before it.</span>}
+          : <span className="text-xs text-muted-foreground">Press "Compare" at the top once the file check is right. Nothing can be approved or posted before it.</span>}
       </CardHeader>
       {open && compared && <CardContent className="space-y-3 overflow-x-auto text-xs">
         {!data ? <p className="text-muted-foreground">Working it out…</p> : <>
