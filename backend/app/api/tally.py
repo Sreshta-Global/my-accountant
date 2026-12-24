@@ -6,7 +6,7 @@ import hmac
 import io
 import secrets
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -33,7 +33,7 @@ def _hash(key: str) -> str:
 def _conn_out(c: TallyConnector, db: Session | None = None) -> dict:
     out = {"id": c.id, "name": c.name, "key_prefix": c.key_prefix, "created_at": c.created_at, "last_seen_at": c.last_seen_at,
            "online": service.online(c), "status": c.status or {}, "companies": c.companies or [], "companies_at": c.companies_at,
-           "companies_job": None}
+           "companies_job": None, "copies": len((c.status or {}).get("copies") or {})}
     if db is not None:  # the latest "list companies" request, so a failure doesn't look like "0 companies open"
         j = db.scalar(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.kind == "companies").order_by(TallyJob.id.desc()).limit(1))
         if j:
@@ -277,6 +277,7 @@ def tally_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
     st = (c.status or {}) if c else {}
     return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
             "tally_ok": bool(st.get("tally_ok")), "writes": st.get("writes"), "connector_version": st.get("version"),
+            "copies": len(st.get("copies") or {}),
             "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or []))),
             "items": [{**p.out(), "waiting": waiting.get(p.bill_id)} for p in plans],
             "ready": sum(1 for p in plans if not p.problem and not p.done), "posted": sum(1 for p in plans if p.done),
@@ -383,13 +384,19 @@ class HelloIn(BaseModel):
     product: str | None = None
     host: str | None = None
     writes: bool | None = None  # connector 1.2.0+: posting into Tally switched on at install
+    pid: int | None = None  # connector 1.2.1+: its Windows process, to tell two copies apart
 
 
 @router.post("/api/tally-agent/hello")
 def hello(body: HelloIn, request: Request, a=Depends(agent)):
     db, c = a
     c.last_seen_at = service.now()
-    c.status = {**body.model_dump(), "ip": request.client.host if request.client else None}
+    now = service.now()
+    # every copy heard from in the last two minutes: two at once means an old copy was left running beside the new one
+    seen = {k: v for k, v in ((c.status or {}).get("copies") or {}).items()
+            if v.get("at") and now - datetime.fromisoformat(v["at"]) < timedelta(minutes=2)}
+    seen[f"{body.host or ''}:{body.pid or body.version or ''}"] = {"version": body.version, "writes": body.writes, "at": now.isoformat()}
+    c.status = {**body.model_dump(), "ip": request.client.host if request.client else None, "copies": seen}
     if body.tally_ok and (not c.companies_at or service.now() - c.companies_at > service.COMPANIES_EVERY):
         service.ask_companies(db, c)
     return {"poll_seconds": 5 if service.pending(db, c.id) else 15}

@@ -133,6 +133,11 @@ def test_post_bills_to_tally(c):  # noqa: F811
     r = c.post(f"/api/bill-batches/{bid}/tally-post", headers=admin, json={"bill_ids": [ids[1]], "company": "Other & Co"})
     assert r.status_code == 409 and "install.cmd" in r.json()["detail"]
     c.post("/api/tally-agent/hello", headers=h, json={"version": "1.2.0", "tally_ok": True, "writes": True})
+    # an old copy left running beside the new one is noticed
+    c.post("/api/tally-agent/hello", headers=h, json={"version": "1.2.1", "pid": 4242, "host": "PC", "tally_ok": True, "writes": True})
+    c.post("/api/tally-agent/hello", headers=h, json={"version": "1.1.0", "pid": 17, "host": "PC", "tally_ok": True})
+    assert c.get(f"/api/bill-batches/{bid}/tally-preview", headers=admin).json()["copies"] >= 2
+    c.post("/api/tally-agent/hello", headers=h, json={"version": "1.2.0", "tally_ok": True, "writes": True})
 
     # the file route: after importing by hand, mark it as in Tally
     r = c.post(f"/api/bill-batches/{bid}/tally-imported", headers=admin, json={"bill_ids": [ids[1]]}).json()

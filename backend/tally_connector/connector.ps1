@@ -5,7 +5,7 @@
 # Settings: config.json next to this file (written by install.ps1).
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.2.0'
+$Version = '1.2.1'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Cfg = Get-Content -Raw -Path (Join-Path $Here 'config.json') | ConvertFrom-Json
 $Server = $Cfg.server.TrimEnd('/')
@@ -57,6 +57,9 @@ function Send-ToTally([string]$Xml) {
     return $ms.ToArray()
 }
 
+# One copy at a time: a second copy (e.g. one left running by an earlier install) exits here
+$mutex = New-Object Threading.Mutex($false, 'Global\MyAccountantTallyConnector')
+if (-not $mutex.WaitOne(0)) { Write-Log "Connector $Version not started: another copy is already running."; exit 0 }
 Write-Log ("Connector $Version started. Server $Server, Tally $TallyUrl, " + $(if ($AllowWrites) { 'reading and writing' } else { 'read only' }))
 $lastState = ''
 while ($true) {
@@ -65,7 +68,7 @@ while ($true) {
         $t = Test-Tally
         $state = if ($t.ok) { 'Tally reachable' } else { "Tally not reachable: $($t.error)" }
         if ($state -ne $lastState) { Write-Log $state; $lastState = $state }
-        $hello = Invoke-App '/api/tally-agent/hello' @{ version = $Version; writes = $AllowWrites; tally_url = $TallyUrl; tally_ok = $t.ok; tally_error = $t.error; product = $t.product; host = $env:COMPUTERNAME }
+        $hello = Invoke-App '/api/tally-agent/hello' @{ version = $Version; pid = $PID; writes = $AllowWrites; tally_url = $TallyUrl; tally_ok = $t.ok; tally_error = $t.error; product = $t.product; host = $env:COMPUTERNAME }
         if ($hello.poll_seconds) { $wait = [int]$hello.poll_seconds }
         if ($t.ok) {
             for ($i = 0; $i -lt 25; $i++) {

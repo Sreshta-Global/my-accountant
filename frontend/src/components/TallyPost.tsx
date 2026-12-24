@@ -16,7 +16,7 @@ type Item = {
 }
 type Preview = {
   company: string | null; connector: string | null; online: boolean; tally_ok: boolean; writes: boolean | null; connector_version: string | null
-  company_open: boolean; items: Item[]; ready: number; posted: number
+  company_open: boolean; copies?: number; items: Item[]; ready: number; posted: number
 }
 const ROLE: Record<string, string> = {
   cgst: 'Input CGST', sgst: 'Input SGST / UTGST', igst: 'Input IGST', cess: 'Input Cess', tds: 'TDS deducted (payable)',
@@ -78,6 +78,12 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted }: { bid: 
             Input GST debited, TDS and round off as set below. Ledgers must already be in Tally (Sync from Tally): nothing is created there.
             A bill goes into Tally only once, whether posted from here or imported from the file.
           </p>
+          {(data.copies ?? 0) > 1 && (
+            <p className="rounded-md border border-danger/30 bg-danger/5 px-2 py-1.5 text-xs text-danger">
+              Two copies of the connector are running on the Tally PC (an older, read-only one was left running). Restart that PC, or run
+              install.cmd from the latest download (Connect › Tally): it stops the old copy.
+            </p>
+          )}
           {data.writes !== true && (
             <p className="flex items-start gap-1.5 rounded-md border border-warning/30 bg-warning/5 px-2 py-1.5 text-xs">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
