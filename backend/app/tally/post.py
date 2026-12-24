@@ -299,13 +299,13 @@ def read_result(root) -> dict:
 
 
 # ---- supplier ledgers -----------------------------------------------------------------------
-def ledger_xml(company: str, name: str, gstin: str | None, state: str | None) -> str:
-    """An Import of one supplier ledger under Sundry Creditors, bill-wise on. GST details are written both the old way
+def ledger_xml(company: str, name: str, gstin: str | None, state: str | None, parent: str = "Sundry Creditors") -> str:
+    """An Import of one party ledger (a supplier under Sundry Creditors, a customer under Sundry Debtors), bill-wise on. GST details are written both the old way
     (PARTYGSTIN, GSTREGISTRATIONTYPE, LEDSTATENAME: Tally.ERP 9 and TallyPrime before 3.0) and the dated way TallyPrime 3.0+
     keeps them (LEDGSTREGDETAILS.LIST, LEDMAILINGDETAILS.LIST); each release takes the fields it knows."""
     reg = "Regular" if gstin else "Unregistered/Consumer"
     x = (f'<LEDGER NAME="{escape(name)}" ACTION="Create"><NAME.LIST><NAME>{escape(name)}</NAME></NAME.LIST>'
-         "<PARENT>Sundry Creditors</PARENT><ISBILLWISEON>Yes</ISBILLWISEON><COUNTRYNAME>India</COUNTRYNAME>"
+         f"<PARENT>{escape(parent)}</PARENT><ISBILLWISEON>Yes</ISBILLWISEON><COUNTRYNAME>India</COUNTRYNAME>"
          f"<GSTREGISTRATIONTYPE>{reg}</GSTREGISTRATIONTYPE>")
     if gstin:
         x += f"<PARTYGSTIN>{escape(gstin)}</PARTYGSTIN><INCOMETAXNUMBER>{escape(gstin[2:12])}</INCOMETAXNUMBER>"

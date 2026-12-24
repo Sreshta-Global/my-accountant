@@ -252,17 +252,23 @@ function useCreateCustomers(bid: string) {
   const qc = useQueryClient()
   return async (customers: { gstin: string | null; name: string; invoice_ids: number[] }[]) => {
     try {
-      return await api<{ results: CustomerResultT[]; created: number; found: number }>(`/api/sales-batches/${bid}/create-customers`, { body: { customers } })
+      return await api<{ results: CustomerResultT[]; created: number; found: number; queued?: number }>(`/api/sales-batches/${bid}/create-customers`, { body: { customers } })
     } finally {
       qc.invalidateQueries({ queryKey: ['sales-review', bid] })
       qc.invalidateQueries({ queryKey: ['missing-customers', bid] })
+      // a Tally customer is created by the connector a little later: look again then
+      setTimeout(() => { qc.invalidateQueries({ queryKey: ['sales-review', bid] }); qc.invalidateQueries({ queryKey: ['missing-customers', bid] }) }, 20000)
     }
   }
 }
 
+type MissingResp = { customers: MissingT[]; linked: boolean; provider?: string; writes?: boolean | null; company?: string | null }
+
 function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string) => void; onErr: (m: string) => void }) {
   const { can } = useAuth()
-  const { data } = useQuery<{ customers: MissingT[]; linked: boolean }>({ queryKey: ['missing-customers', bid], queryFn: () => api(`/api/sales-batches/${bid}/missing-customers`) })
+  const { data } = useQuery<MissingResp>({ queryKey: ['missing-customers', bid], queryFn: () => api(`/api/sales-batches/${bid}/missing-customers`) })
+  const tally = data?.provider === 'tally'
+  const books = tally ? 'Tally' : 'Zoho'
   const create = useCreateCustomers(bid)
   const [open, setOpen] = useState(false)
   const [names, setNames] = useState<Record<string, string>>({})
@@ -280,7 +286,9 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
     try {
       const r = await create(chosen.map((m) => ({ gstin: m.gstin, name: nameOf(m), invoice_ids: m.invoice_ids })))
       setResults(r.results)
-      onMsg(`${r.created} customer${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
+      onMsg(tally
+        ? `${r.queued ?? 0} customer${r.queued === 1 ? '' : 's'} sent to Tally${r.found ? `, ${r.found} already there and picked` : ''}. They are picked on the invoices once Tally creates them (Tally must be open with this company).`
+        : `${r.created} customer${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
       setConfirm(false)
     } catch (e: any) {
       onErr(e.message)
@@ -293,16 +301,17 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
     <div className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-        <span className="flex-1">{rows.length ? `${rows.length} customer${rows.length === 1 ? ' is' : 's are'} not in your Zoho customer list.` : 'Customers created.'}</span>
-        {rows.length > 0 && can('sales:post') && data?.linked && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Create in Zoho…'}</Button>}
-        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">Link this org to Zoho (Connect › Zoho) to create them.</span>}
+        <span className="flex-1">{rows.length ? `${rows.length} customer${rows.length === 1 ? ' is' : 's are'} not in your ${books} customer list.` : 'Customers created.'}</span>
+        {rows.length > 0 && can('sales:post') && data?.linked && !(tally && data?.writes === false) && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : `Create in ${books}…`}</Button>}
+        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">{tally ? 'Map this company to a Tally company (Connect › Tally) to create them.' : 'Link this org to Zoho (Connect › Zoho) to create them.'}</span>}
+        {rows.length > 0 && tally && data?.linked && data?.writes === false && <span className="text-muted-foreground">The Tally connector is read only. Run install.cmd again on the Tally PC and answer Y to "Allow posting into Tally?".</span>}
       </div>
-      {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={r.result === 'created' || r.result === 'found' ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
+      {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={['created', 'found', 'queued'].includes(r.result) ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
       {open && rows.length > 0 && (
         <div className="mt-2 space-y-2">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[560px]">
-              <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">Name in Zoho</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Invoices</th></tr></thead>
+              <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">Name in {books}</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Invoices</th></tr></thead>
               <tbody>
                 {rows.map((m) => (
                   <tr key={m.key} className="border-t border-border">
@@ -319,10 +328,12 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
           </div>
           {noName > 0 && <p className="text-muted-foreground">GSTR-1 carries no customer names, so type the name for each GSTIN. Rows without a name are left out.</p>}
           {confirm ? (
-            <span className="flex flex-wrap items-center gap-1">This creates {chosen.length} customer{chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a customer already there is linked instead.
+            <span className="flex flex-wrap items-center gap-1">{tally
+              ? <>This creates {chosen.length} ledger{chosen.length === 1 ? '' : 's'} under Sundry Debtors in Tally company {data?.company}, with GSTIN and state. A customer already in the list read from Tally is picked instead.</>
+              : <>This creates {chosen.length} customer{chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a customer already there is linked instead.</>}
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
               <Button size="sm" disabled={busy} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></span>
-          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} customer{chosen.length === 1 ? '' : 's'} in Zoho</Button>}
+          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} customer{chosen.length === 1 ? '' : 's'} in {books}</Button>}
         </div>
       )}
     </div>
@@ -331,16 +342,20 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
 
 function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: string; onMade: (id: number, m: string) => void; onErr: (m: string) => void }) {
   const create = useCreateCustomers(bid)
+  const { data: miss } = useQuery<MissingResp>({ queryKey: ['missing-customers', bid], queryFn: () => api(`/api/sales-batches/${bid}/missing-customers`) })
+  const tally = miss?.provider === 'tally'
+  const books = tally ? 'Tally' : 'Zoho'
   const [open, setOpen] = useState(false)
   const [name, setName] = useState(inv.customer_name ?? '')
   const [busy, setBusy] = useState(false)
-  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>Create this customer in Zoho…</button>
+  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>Create this customer in {books}…</button>
   async function go() {
     setBusy(true)
     try {
       const r = await create([{ gstin: inv.customer_gstin, name: name.trim(), invoice_ids: [inv.id] }])
       const x = r.results[0]
       if (x?.customer_id && (x.result === 'created' || x.result === 'found')) onMade(x.customer_id, `${x.name || x.gstin}: ${x.message}`)
+      else if (x?.result === 'queued') onErr(`${x.name}: ${x.message}`)
       else onErr(x?.message ?? 'Not created')
       setOpen(false)
     } catch (e: any) {
@@ -351,9 +366,9 @@ function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: str
   }
   return (
     <div className="mt-1 space-y-1 rounded-md border border-border p-2 text-xs">
-      <div className="flex items-center gap-2"><Label>Name in Zoho</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New customer name" onChange={(e) => setName(e.target.value)} /></div>
+      <div className="flex items-center gap-2"><Label>Name in {books}</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New customer name" onChange={(e) => setName(e.target.value)} /></div>
       <div className="text-muted-foreground">{inv.customer_gstin ? <>GSTIN <span className="font-mono">{inv.customer_gstin}</span> · Registered business</> : 'No GSTIN: created as a consumer'}</div>
-      <div className="flex items-center gap-1">Create it in Zoho Books?
+      <div className="flex items-center gap-1">{tally ? 'Create it in Tally (under Sundry Debtors)?' : 'Create it in Zoho Books?'}
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
         <Button size="sm" disabled={busy || !name.trim()} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></div>
     </div>

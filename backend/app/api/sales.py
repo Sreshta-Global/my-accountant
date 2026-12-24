@@ -644,7 +644,15 @@ def missing_customers(bid: int, ctx: Ctx = Depends(current_ctx)):
     b = _batch(ctx, bid, "view")
     from app.zoho import customers as zcu
 
-    return {"customers": zcu.missing(ctx.db, b), "linked": conn_for(ctx.db, b.org_id) is not None}
+    o = ctx.db.get(Org, b.org_id)
+    if o is not None and o.provider == "tally":
+        from app.tally import service as ts
+
+        c = ts.connector_for(ctx.db, o)
+        st = (c.status or {}) if c else {}
+        return {"customers": zcu.missing(ctx.db, b), "provider": "tally", "linked": bool(c and o.tally_company),
+                "writes": bool(st.get("writes")), "company": o.tally_company}
+    return {"customers": zcu.missing(ctx.db, b), "provider": "zoho", "linked": conn_for(ctx.db, b.org_id) is not None}
 
 
 class CustomerAsk(BaseModel):
@@ -666,6 +674,24 @@ def create_customers(bid: int, body: CustomersIn, ctx: Ctx = Depends(current_ctx
     if not body.customers or len(body.customers) > 200:
         raise HTTPException(400, "Choose the customers to create (at most 200 at a time)")
     from app.zoho import customers as zcu
+
+    o = ctx.db.get(Org, b.org_id)
+    if o is not None and o.provider == "tally":
+        from app.tally import service as ts
+
+        c = ts.connector_for(ctx.db, o)
+        if not c or not o.tally_company:
+            raise HTTPException(409, "This company is not mapped to a Tally company with a connector yet (Connect › Tally).")
+        if (c.status or {}).get("writes") is False:
+            raise HTTPException(409, ts.REFUSED_HELP)
+        results = ts.create_customers(ctx.db, o, c, b, [x.model_dump() for x in body.customers], ctx.user.id)
+        audit(ctx.db, ctx.user, "tally.create_customers", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id,
+              after={"results": results})
+        service.refresh(ctx.db, b)
+        service.mark_duplicates(ctx.db, b)
+        service.stats(ctx.db, b)
+        return {"results": results, "created": 0, "queued": sum(1 for r in results if r["result"] == "queued"),
+                "found": sum(1 for r in results if r["result"] == "found")}
 
     _scope_check(ctx, b.org_id, "create vendors and customers", "creating customers")
     try:

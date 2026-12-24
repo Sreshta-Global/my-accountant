@@ -79,7 +79,7 @@ export function NewSalesPage() {
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            {customers.length === 0 && <div>No customer list yet, so invoices can't be matched to customers. <Link to="/sales" className="underline">Sync from Zoho on the Sales page</Link>.</div>}
+            {customers.length === 0 && <div>No customer list yet, so invoices can't be matched to customers. <Link to="/sales" className="underline">Sync from {org?.provider === 'tally' ? 'Tally' : 'Zoho'} on the Sales page</Link>.</div>}
             {ledgers.length === 0 && <div>No chart of accounts yet, so income accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Sync it in Connect</Link> : 'Ask a firm admin.'}</div>}
           </div>
         </div>

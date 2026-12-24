@@ -84,9 +84,19 @@ function CustomerCount({ orgId }: { orgId: number }) {
   const [msg, setMsg] = useState('')
   const { data: customers = [] } = useQuery<CustomerT[]>({ queryKey: ['customers', orgId], queryFn: () => api(`/api/orgs/${orgId}/customers`) })
   const active = customers.filter((c) => c.is_active)
+  const tally = org?.provider === 'tally'
+  const books = tally ? 'Tally' : 'Zoho'
   const sync = useMutation({
-    mutationFn: () => api<any>(`/api/orgs/${orgId}/zoho/sync`, { method: 'POST' }),
-    onSuccess: (r) => { setMsg(`Synced: ${r.customers?.customers ?? 0} customers, ${r.accounts?.accounts ?? 0} accounts.`); qc.invalidateQueries() },
+    mutationFn: () => api<any>(tally ? `/api/orgs/${orgId}/tally/sync` : `/api/orgs/${orgId}/zoho/sync`, { method: 'POST' }),
+    onSuccess: (r) => {
+      if (tally) {
+        setMsg('Asked the connector to read Tally. Customers (Sundry Debtors) come in within a minute while Tally is open with this company.')
+        setTimeout(() => qc.invalidateQueries(), 20000)
+        setTimeout(() => qc.invalidateQueries(), 60000)
+        return
+      }
+      setMsg(`Synced: ${r.customers?.customers ?? 0} customers, ${r.accounts?.accounts ?? 0} accounts.`); qc.invalidateQueries()
+    },
     onError: (e: Error) => setMsg(e.message),
   })
   return (
@@ -97,12 +107,13 @@ function CustomerCount({ orgId }: { orgId: number }) {
           <div className="text-sm font-medium">Customer list for {org?.name}: {active.length} customers</div>
           <div className="text-xs text-muted-foreground">
             {active.length ? 'Invoices are matched to these by GSTIN, then by name. ' : 'No customers yet. '}
-            The list comes from Zoho. Customers missing from Zoho can be created from the review screen.
+            {tally ? 'The list comes from the ledgers under Sundry Debtors in Tally. Customers missing from Tally can be created from the review screen.'
+              : 'The list comes from Zoho. Customers missing from Zoho can be created from the review screen.'}
           </div>
           {msg && <div className="mt-1 text-xs">{msg}</div>}
         </div>
         {can('sales:prepare') && <Button size="sm" variant={active.length ? 'outline' : 'default'} disabled={sync.isPending} onClick={() => sync.mutate()}>
-          {sync.isPending ? 'Syncing…' : 'Sync from Zoho'}</Button>}
+          {sync.isPending ? 'Syncing…' : `Sync from ${books}`}</Button>}
       </CardContent>
     </Card>
   )

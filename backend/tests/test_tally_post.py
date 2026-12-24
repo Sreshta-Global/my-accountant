@@ -237,3 +237,56 @@ def test_missing_supplier_created_in_tally(c):  # noqa: F811  (runs after test_p
         v = db.get(Vendor, bill.vendor_id)
         assert v.name == "New Supplies LLP" and v.gstin == "27AAACN1111B1Z2" and v.external_contact_id
     assert c.get(f"/api/bill-batches/{bid}/missing-vendors", headers=admin).json()["vendors"] == []
+
+
+def test_missing_customer_created_in_tally(c):  # noqa: F811  (runs after the tests above: Post Co, connector allows writes)
+    from app.models import Customer, SalesBatch, SalesInvoice
+
+    admin = login(c, "admin@sreshta.local")
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        org = db.query(Org).filter(Org.name == "Post Co", Org.provider == "tally").one()
+        uid = db.query(User).filter(User.email == "admin@sreshta.local").one().id
+        b = SalesBatch(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, name="New customer", status="ready", created_by=uid)
+        db.add(b)
+        db.flush()
+        x = SalesInvoice(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, batch_id=b.id, status="draft", invoice_no="S-1",
+                         customer_gstin="29AAACB2222C1Z3", customer_name="Buyer Traders", total=Decimal("118"))
+        db.add(x)
+        db.commit()
+        bid, xid = b.id, x.id
+    m = c.get(f"/api/sales-batches/{bid}/missing-customers", headers=admin).json()
+    assert m["provider"] == "tally" and m["linked"] and m["writes"] is True and m["customers"][0]["gstin"] == "29AAACB2222C1Z3"
+    r = c.post(f"/api/sales-batches/{bid}/create-customers", headers=admin,
+               json={"customers": [{"gstin": "29AAACB2222C1Z3", "name": "Buyer Traders", "invoice_ids": [xid]}]}).json()
+    assert r["queued"] == 1
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        from app.models import TallyJob
+        from app.tally import service as ts
+        j = db.query(TallyJob).filter(TallyJob.kind == "create_ledger").order_by(TallyJob.id.desc()).first()
+        assert "<PARENT>Sundry Debtors</PARENT>" in j.request_xml and "<LEDSTATENAME>Karnataka</LEDSTATENAME>" in j.request_xml
+        j.status = "running"
+        ts.finish(db, j, True, b64(LEDGER_CREATED), None)
+        db.commit()
+        set_tenant(db, None, True)
+        inv = db.get(SalesInvoice, xid)
+        cu = db.get(Customer, inv.customer_id)
+        assert cu.name == "Buyer Traders" and cu.gstin == "29AAACB2222C1Z3"
+    assert c.get(f"/api/sales-batches/{bid}/missing-customers", headers=admin).json()["customers"] == []
+
+
+def test_sync_reads_sundry_debtors_as_customers():
+    from app.models import Customer
+    from app.tally import service as ts
+
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        org = db.query(Org).filter(Org.name == "Post Co", Org.provider == "tally").one()
+        ledgers = [{"name": "Retail Buyer", "guid": "g-cus-1", "parent": "Debtors Bangalore", "primary": None, "gstin": "29AAACR3333D1Z4",
+                    "gst_type": "Regular", "state": "Karnataka", "pan": None}]
+        out = ts.apply_ledgers(db, org, ledgers, {"Debtors Bangalore": "Sundry Debtors"})
+        assert out["customers"] == 1 and out["customers_added"] == 1
+        cu = db.query(Customer).filter(Customer.org_id == org.id, Customer.name == "Retail Buyer").one()
+        assert cu.gstin == "29AAACR3333D1Z4" and cu.pan == "AAACR3333D" and cu.place == "Karnataka" and cu.external_contact_id == "g-cus-1"
+        db.rollback()

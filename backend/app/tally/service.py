@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Bill, BillBatch, BooksFile, DepositAccount, LedgerAccount, Org, TallyConnector, TallyJob, Vendor, ZohoPost
+from app.models import Bill, BillBatch, BooksFile, Customer, DepositAccount, LedgerAccount, Org, TallyConnector, TallyJob, Vendor, ZohoPost
 from app.tally import books, xmlio
 
 ONLINE = timedelta(minutes=3)     # a connector heard from within this is "online"
@@ -182,6 +182,9 @@ def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str 
             from app.bills import service as bs
 
             bs.refresh_org(db, org.id)  # suppliers just read from Tally are picked on draft bills that had none
+            from app.sales import service as ss
+
+            ss.refresh_org(db, org.id)  # and customers on draft sales invoices
         elif j.kind == "vouchers":
             vs = xmlio.read_vouchers(root)
             j.summary = keep_vouchers(db, org, j, vs)
@@ -211,7 +214,8 @@ def apply_ledgers(db: Session, org: Org, ledgers: list[dict], groups: dict[str, 
     by_ext = {a.external_account_id: a for a in accounts.values() if a.external_account_id}
     deps = {d.name: d for d in db.scalars(select(DepositAccount).where(DepositAccount.org_id == org.id))}
     vendors = {v.name: v for v in db.scalars(select(Vendor).where(Vendor.org_id == org.id))}
-    added = updated = dep_added = ven_added = 0
+    customers = {x.name: x for x in db.scalars(select(Customer).where(Customer.org_id == org.id))}
+    added = updated = dep_added = ven_added = cus_added = cus_seen = 0
     seen = set()
     for r in ledgers:
         primary = r["primary"] or groups.get(r["parent"] or "", r["parent"])
@@ -233,7 +237,24 @@ def apply_ledgers(db: Session, org: Org, ledgers: list[dict], groups: dict[str, 
             if r.get("state"):
                 v.place = r["state"][:60]
             continue
-        if t == "Accounts Receivable":  # customers stay out of the chart (they can be many thousands)
+        if t == "Accounts Receivable":  # a customer (Sundry Debtors): to the customer list, not the chart of accounts
+            cus_seen += 1
+            cu = customers.get(r["name"])
+            if cu is None:
+                cu = Customer(firm_id=org.firm_id, org_id=org.id, name=r["name"][:200])
+                db.add(cu)
+                customers[cu.name] = cu
+                cus_added += 1
+            cu.external_contact_id = (r["guid"] or "")[:60] or cu.external_contact_id
+            cu.is_active = True
+            if r["gstin"]:
+                cu.gstin, cu.pan = r["gstin"], r["gstin"][2:12]
+            elif r.get("pan") and len(r["pan"]) == 10:
+                cu.pan = r["pan"]
+            if r.get("gst_type"):
+                cu.gst_treatment = r["gst_type"][:60]
+            if r.get("state"):
+                cu.place = r["state"][:60]
             continue
         a = by_ext.get(r["guid"]) or accounts.get(r["name"])
         if a is None:
@@ -261,7 +282,7 @@ def apply_ledgers(db: Session, org: Org, ledgers: list[dict], groups: dict[str, 
     db.flush()
     return {"accounts": len(seen), "added": added, "updated": updated, "deactivated": gone,
             "deposit_accounts_added": dep_added, "vendors": sum(1 for r in ledgers if _type(r["primary"] or groups.get(r["parent"] or "", r["parent"])) == "Accounts Payable"),
-            "vendors_added": ven_added}
+            "vendors_added": ven_added, "customers": cus_seen, "customers_added": cus_added}
 
 
 # ---- posting bills -----------------------------------------------------------------------
@@ -397,6 +418,96 @@ def create_vendors(db: Session, org: Org, c: TallyConnector, b: BillBatch, asks:
     return out
 
 
+def create_customers(db: Session, org: Org, c: TallyConnector, b, asks: list[dict], user_id: int) -> list[dict]:
+    """Sales: asks [{gstin?, name, invoice_ids?}]. A customer already in the app's list from Tally (by GSTIN, else exact name)
+    is just picked on the invoices; otherwise one Import job per customer creates its ledger under Sundry Debtors. Once Tally
+    answers, the customer is added to the customer list and picked on those invoices."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.bills.gstr2b import clean_gstin
+    from app.export.sales_batch import NAMES
+    from app.models import SalesInvoice
+    from app.tally import post as tp
+
+    customers = db.scalars(select(Customer).where(Customer.org_id == org.id, Customer.is_active)).all()
+    by_gstin = {x.gstin: x for x in customers if x.gstin}
+    by_name = {x.name.strip().lower(): x for x in customers}
+    drafts = db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id, SalesInvoice.status == "draft")).all()
+    out = []
+    for a in asks:
+        g, name = clean_gstin(a.get("gstin")), (a.get("name") or "").strip()[:200]
+        want = set(a.get("invoice_ids") or [])
+        ids = [x.id for x in drafts if x.customer_id is None and ((g and clean_gstin(x.customer_gstin) == g) or x.id in want)]
+        res = {"gstin": g, "name": name}
+        cu = by_gstin.get(g) if g else None
+        if cu is None and name.lower() in by_name and (not g or not by_name[name.lower()].gstin):
+            cu = by_name[name.lower()]
+        if cu is not None:
+            n = _pick_inv(db, cu, ids)
+            out.append({**res, "result": "found", "customer_id": cu.id, "invoices": n, "message": f"Already in Tally as {cu.name}; picked on the invoices"})
+            continue
+        if not name:
+            out.append({**res, "result": "skipped", "message": "Type the customer's name"})
+            continue
+        if name.lower() in by_name:
+            out.append({**res, "result": "skipped", "message": f"Tally already has a ledger named {name} ({by_name[name.lower()].gstin}). "
+                                                              "Change the name if it's a different customer"})
+            continue
+        action = f"tally:{g or name.lower()}"[:40]
+        try:
+            with db.begin_nested():
+                row = ZohoPost(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, entity_type="customer", entity_id=org.id,
+                               action=action, status="posting", posted_by=user_id, request={"how": "connector", "name": name, "gstin": g})
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            out.append({**res, "result": "skipped", "message": "Already sent to Tally; press Sync from Tally if it doesn't show"})
+            continue
+        state = NAMES.get(g[:2]) if g else None
+        j = queue(db, c, "create_ledger", tp.ledger_xml(org.tally_company, name, g, state, "Sundry Debtors"), org.id, user_id)
+        j.summary = {"post_id": row.id, "party": "customer", "name": name, "gstin": g, "state": state, "invoice_ids": ids}
+        out.append({**res, "result": "queued", "invoices": len(ids), "message": "Sent to Tally; picked on the invoices once Tally creates it"})
+    db.flush()
+    return out
+
+
+def _pick_inv(db: Session, cu: Customer, invoice_ids: list[int]) -> int:
+    from app.models import SalesInvoice
+
+    n = 0
+    for iid in invoice_ids:
+        x = db.get(SalesInvoice, iid)
+        if x is not None and x.status == "draft" and x.customer_id is None:
+            x.customer_id, n = cu.id, n + 1
+    db.flush()
+    return n
+
+
+def _customer_done(db: Session, j: TallyJob, row) -> None:
+    from app.models import SalesBatch, SalesInvoice
+    from app.sales import service as ss
+
+    s = j.summary or {}
+    org = db.get(Org, j.org_id)
+    cu = db.scalar(select(Customer).where(Customer.org_id == org.id, Customer.name == s["name"]))
+    if cu is None:
+        g = s.get("gstin")
+        cu = Customer(firm_id=org.firm_id, org_id=org.id, name=s["name"], gstin=g, pan=g[2:12] if g else None,
+                      gst_treatment="Regular" if g else "Unregistered/Consumer", place=s.get("state"),
+                      external_contact_id=f"tally:{s['name']}"[:60], is_active=True)  # Sync from Tally puts the ledger's GUID here
+        db.add(cu)
+        db.flush()
+    cu.is_active = True
+    if row is not None:
+        row.zoho_id = str(cu.id)
+    _pick_inv(db, cu, s.get("invoice_ids") or [])
+    for bid in {x.batch_id for x in (db.get(SalesInvoice, i) for i in s.get("invoice_ids") or []) if x}:
+        sb = db.get(SalesBatch, bid)
+        ss.refresh(db, sb)
+        ss.mark_duplicates(db, sb)
+        ss.stats(db, sb)
+
+
 def _pick(db: Session, v: Vendor, bill_ids: list[int]) -> int:
     n = 0
     for bid in bill_ids:
@@ -414,6 +525,9 @@ def _ledger_done(db: Session, j: TallyJob, error: str | None, response: dict | N
         row.response = response
         row.status, row.error = ("failed", error[:2000]) if error else ("posted", None)
     if error:
+        return
+    if s.get("party") == "customer":
+        _customer_done(db, j, row)
         return
     org = db.get(Org, j.org_id)
     v = db.scalar(select(Vendor).where(Vendor.org_id == org.id, Vendor.name == s["name"]))
