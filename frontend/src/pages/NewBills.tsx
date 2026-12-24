@@ -51,7 +51,9 @@ export function NewBillsPage() {
   const dz2b = useDropzone({ multiple: false, onDrop: pick2b })
 
   async function submit() {
-    if (!client || !org || (mode === 'files' ? !files.length : !twob)) return
+    if (!client) { setErr('Pick the company in the top bar first.'); return }
+    if (!org) { setErr(`${client.name} isn't connected to Zoho or Tally yet (Connect). If it was just connected, reload the page.`); return }
+    if (mode === 'files' ? !files.length : !twob) { setErr(mode === 'files' ? 'Add the bill files first.' : 'Attach the GSTR-2B first.'); return }
     setErr('')
     setBusy(true)
     try {

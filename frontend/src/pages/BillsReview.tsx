@@ -98,7 +98,7 @@ export function BillsReviewPage() {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
         <Stat label="Bills" value={st.bills ?? 0} sub={money(st.total)} />
         {b.source === 'gstr2b'
-          ? <Stat label="Already in Zoho" value={st.in_zoho ?? 0} sub="set aside, found in Zoho's bills" />
+          ? <Stat label={tally ? 'Already in Tally' : 'Already in Zoho'} value={st.in_zoho ?? 0} sub={tally ? "set aside, found in Tally's purchases" : "set aside, found in Zoho's bills"} />
           : <Stat label="Read well" value={st.read_good ?? 0} sub={`${st.read_partial ?? 0} partly · ${st.unread ?? 0} to type`} tone="high" />}
         <Stat label="To review" value={st.draft ?? 0} sub={`${ready} ready to approve`} tone="medium" />
         <Stat label="Approved" value={st.approved ?? 0} />
@@ -186,7 +186,7 @@ function TwoBDetails({ bill }: { bill: BillT }) {
         <Badge tone="info">GSTR-2B</Badge>
       </div>
       <div className="space-y-3 p-3 text-xs">
-        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Zoho already has this invoice: bill {z.bill_number} from {z.vendor ?? 'the vendor'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
+        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">{z.where ?? 'Zoho'} already has this invoice: bill {z.bill_number} from {z.vendor ?? 'the vendor'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
         <div>
           {row('Supplier', <>{bill.supplier_name}{bill.vendor_gstin && <> · <span className="font-mono">{bill.vendor_gstin}</span></>}</>)}
           {row('Invoice', `${bill.bill_no ?? ''}${bill.bill_date ? ` · ${bill.bill_date}` : ''}`)}

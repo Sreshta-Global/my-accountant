@@ -198,6 +198,9 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
 
     if not bills:
         return
+    org = db.get(Org, b.org_id)
+    if org is not None and org.provider == "tally":
+        return in_tally_check(db, b, bills, org)
     try:
         zc = client_for(db, b.org_id)
     except ZohoError:
@@ -241,6 +244,51 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
                 n += 1
                 break
     b.stats = {**b.stats, "zoho_check": f"Checked against {len(zbills)} bills in Zoho", "in_zoho": n}
+    db.flush()
+
+
+def in_tally_check(db: Session, b: BillBatch, bills: list[Bill], org: Org) -> None:
+    """For a company kept in Tally: set aside bills already among the purchase vouchers read from Tally (Audit › GST › Books
+    files › Read from Tally), by supplier GSTIN (else name) and bill number. Only the months read so far can be checked."""
+    from app.models import BooksFile
+
+    have: dict[str, list[dict]] = {}
+    months = set()
+    for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org.id, BooksFile.kind == "bill")):
+        if (f.data or {}).get("source") != "tally":
+            continue
+        if f.date_from:
+            months.add(f.date_from.strftime("%Y-%m"))
+        for d in (f.data or {}).get("docs") or []:
+            for no in {norm_no(d.get("number")), norm_no(d.get("id"))} - {""}:
+                have.setdefault(no, []).append(d)
+    if not months:
+        b.stats = {**b.stats, "zoho_check": "No vouchers read from Tally yet (Audit › GST › Books files › Read from Tally), so the "
+                                            "bills weren't checked against Tally's purchases"}
+        return
+    n = 0
+    unchecked = 0
+    for bill in bills:
+        if bill.bill_date and bill.bill_date.strftime("%Y-%m") not in months:
+            unchecked += 1
+        for d in have.get(norm_no(bill.bill_no), []) if norm_no(bill.bill_no) else []:
+            g = (d.get("gstin") or "").upper()
+            same = (g == (bill.vendor_gstin or "").upper()) if g and bill.vendor_gstin else \
+                fuzz.token_sort_ratio(party_key(bill.supplier_name), party_key(d.get("party") or "")) >= 85
+            if same:
+                bill.status = "skipped"
+                bill.extracted = {**(bill.extracted or {}), "in_zoho": {"bill_id": d.get("guid"), "bill_number": d.get("number"),
+                                                                         "date": d.get("date"), "total": d.get("total"),
+                                                                         "vendor": d.get("party"), "where": "Tally"}}
+                bill.warnings = (bill.warnings or []) + [
+                    f"Already in {org.name}'s Tally as {d.get('voucher_type') or 'voucher'} {d.get('voucher') or ''} "
+                    f"({d.get('party')}, {d.get('date')}, bill {d.get('number')}); set aside"]
+                n += 1
+                break
+    note = f"Checked against the purchases read from Tally ({len(months)} month{'s' if len(months) != 1 else ''})"
+    if unchecked:
+        note += f"; {unchecked} bill{'s' if unchecked != 1 else ''} fall in months not read from Tally yet"
+    b.stats = {**b.stats, "zoho_check": note, "in_zoho": n}
     db.flush()
 
 

@@ -147,3 +147,33 @@ def test_read_import_results():
     assert r["created"] == 1 and r["voucher_id"] == "4521" and not r["lines"]
     r = tp.read_result(xmlio.parse(NO_LEDGER))
     assert r["errors"] == 1 and r["voucher_id"] is None and r["lines"] == ["Ledger 'Stationery' does not exist!"]
+
+
+def test_gstr2b_bills_checked_against_tally_purchases(c):  # noqa: F811
+    from app.bills import service as bs
+    from app.models import BooksFile, Client
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        org = db.query(Org).filter(Org.provider == "tally").first()
+        uid = db.query(User).filter(User.email == "admin@sreshta.local").one().id
+        b = BillBatch(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, name="2B", status="running", source="gstr2b",
+                      created_by=uid, stats={})
+        db.add(b)
+        db.flush()
+        mk = lambda no, d: Bill(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, batch_id=b.id, status="draft",  # noqa: E731
+                                bill_no=no, bill_date=d, vendor_gstin="29AABCP1234Q1Z5", supplier_name="Paper and Co")
+        bills = [mk("INV/0077", dt.date(2025, 4, 9)), mk("INV-78", dt.date(2025, 4, 10)), mk("X-1", dt.date(2025, 6, 1))]
+        db.add_all(bills)
+        bs.in_tally_check(db, b, bills, org)
+        assert "No vouchers read from Tally" in b.stats["zoho_check"]
+        db.add(BooksFile(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, kind="bill", filename="From Tally",
+                         date_from=dt.date(2025, 4, 1), date_to=dt.date(2025, 4, 30), count=1, uploaded_by=uid,
+                         data={"source": "tally", "docs": [{"number": "INV-0077", "id": "INV-0077", "gstin": "29AABCP1234Q1Z5",
+                                                            "party": "Paper & Co", "date": "2025-04-09", "total": 118.0,
+                                                            "voucher": "12", "voucher_type": "Purchase"}]}))
+        db.flush()
+        bs.in_tally_check(db, b, bills, org)
+        assert [x.status for x in bills] == ["skipped", "draft", "draft"]
+        assert b.stats["in_zoho"] == 1 and "1 bill fall" in b.stats["zoho_check"]
+        assert "Tally" in bills[0].warnings[-1]
+        db.rollback()

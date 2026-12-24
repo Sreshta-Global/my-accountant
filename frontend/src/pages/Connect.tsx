@@ -163,7 +163,7 @@ function TallyRow({ client, org, ov, onMsg }: { client: ClientRow; org: OrgRow; 
   const t = ov?.orgs.find((x) => x.org_id === org.id)
   const taken = new Set((ov?.orgs ?? []).filter((x) => x.org_id !== org.id && x.tally_company).map((x) => x.tally_company))
   const choices = (ov?.companies ?? []).filter((x) => !taken.has(x.name))
-  const done = () => { qc.invalidateQueries({ queryKey: ['tally-overview'] }); qc.invalidateQueries({ queryKey: ['clients'] }) }
+  const done = () => { qc.invalidateQueries({ queryKey: ['tally-overview'] }); qc.invalidateQueries({ queryKey: ['clients'] }); qc.invalidateQueries({ queryKey: ['me'] }) }
   const save = useMutation({
     mutationFn: (body: { provider?: string }) => api(`/api/admin/orgs/${org.id}/books`, { method: 'PUT', body }),
     onSuccess: () => { onMsg(`${client.name} is no longer set as Tally; link it to a Zoho organization under Zoho connect.`); done(); qc.invalidateQueries({ queryKey: ['zoho-overview'] }) },
@@ -216,7 +216,7 @@ function useSetTally(onMsg: (m: string) => void) {
       if (o) await api(`/api/admin/orgs/${o.id}/books`, { method: 'PUT', body: { provider: 'tally' } })
       else await api(`/api/admin/clients/${c.id}/orgs`, { body: { name: c.name, provider: 'tally' } })
     },
-    onSuccess: (_r, c) => { onMsg(`${c.name} is set as a Tally company: it is now under Tally connect.`); qc.invalidateQueries({ queryKey: ['clients'] }); qc.invalidateQueries({ queryKey: ['zoho-overview'] }) },
+    onSuccess: (_r, c) => { onMsg(`${c.name} is set as a Tally company: it is now under Tally connect.`); qc.invalidateQueries({ queryKey: ['clients'] }); qc.invalidateQueries({ queryKey: ['zoho-overview'] }); qc.invalidateQueries({ queryKey: ['me'] }) },
     onError: (e: Error) => onMsg(e.message),
   })
 }
