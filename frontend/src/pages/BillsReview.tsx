@@ -330,7 +330,7 @@ function NewVendor({ bill, bid, tally, onMade, onErr }: { bill: BillT; bid: stri
       if (x?.vendor_id && (x.result === 'created' || x.result === 'found')) onMade(x.vendor_id, `${x.name || x.gstin}: ${x.message}`)
       else if (x?.result === 'queued') onErr('')
       else onErr(x?.message ?? 'Not created')
-      if (x?.result === 'queued') setSent(x.message)
+      if (x?.result === 'queued') setSent(x.message ?? 'Sent to Tally')
       setOpen(false)
     } catch (e: any) {
       onErr(e.message)
