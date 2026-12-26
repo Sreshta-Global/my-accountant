@@ -2,11 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, LogOut } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
+import { UploadTray } from '@/components/PortalFolders'
 import { PortalView, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label } from '@/components/ui/input'
 import { api, download, getPortalToken, setPortalToken } from '@/lib/api'
+import { useUploads } from '@/lib/uploads'
 
 type FirmT = { name: string; logo_url: string | null; primary_color: string | null; slug: string | null }
 type PMe = { user: { name: string; email: string; mfa_enabled: boolean }; needs_mfa: boolean; firm: FirmT; companies: { id: number; name: string; level: 'admin' | 'staff' }[] }
@@ -171,12 +173,27 @@ function Company({ id, firm, menu }: { id: number; firm: FirmT; menu: React.Reac
       return api(`/api/portal/requests/${r.id}/files`, { form })
     }, ...done,
   })
+  const up = useUploads(id)
+  const change = async <T,>(p: Promise<T>) => { const r = await p; setErr(null); await qc.invalidateQueries({ queryKey: ['portal-home', id] }); return r }
   const remove = useMutation({ mutationFn: (d: PDoc) => api(`/api/portal/docs/${d.id}`, { method: 'DELETE' }), ...done })
   if (!home.data) return <div className="p-8 text-sm text-muted-foreground">{home.error ? home.error.message : 'Loading…'}</div>
   return (
-    <PortalView data={home.data} firm={firm} menu={menu} notice={err && <div className="mb-4"><Err e={err} /></div>}
+    <><PortalView data={home.data} firm={firm} menu={menu} notice={err && <div className="mb-4"><Err e={err} /></div>}
       busy={send.isPending ? send.variables.r.id : null} imagePath={(b) => `/api/portal/companies/${id}/banners/${b}/image`}
       onDownload={(d) => download(`/api/portal/docs/${d.id}/file`, d.filename).catch(setErr)}
-      onSend={(r, files) => send.mutate({ r, files })} onRemove={(d) => remove.mutate(d)} />
+      onSend={(r, files) => (r.folder_id ? up.add(r.folder_id, files) : send.mutate({ r, files }))} onRemove={(d) => remove.mutate(d)}
+      folders={{
+        scope: `own-${id}`,
+        load: (f) => api(`/api/portal/folders/${f}/files`),
+        edit: {
+          make: (name, parent_id) => change(api(`/api/portal/companies/${id}/folders`, { body: { name, parent_id } }).then((r) => r.id as number)),
+          change: (f, body) => change(api(`/api/portal/folders/${f}`, { method: 'PATCH', body })),
+          drop: (f) => change(api(`/api/portal/folders/${f}`, { method: 'DELETE' })),
+          dropFile: (f) => change(api(`/api/portal/docs/${f}`, { method: 'DELETE' })),
+          upload: up.add,
+          fail: setErr,
+        },
+      }} />
+      <UploadTray {...up} /></>
   )
 }

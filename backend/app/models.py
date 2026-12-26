@@ -1412,14 +1412,33 @@ class PortalRequest(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class PortalFolder(Base):
+    """A folder of the client's own bills and papers. One with a request_id is where that request's files go.
+    admin_only is kept the same on everything below a private folder."""
+
+    __tablename__ = "portal_folders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("portal_folders.id"), index=True)
+    request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class PortalDoc(Base):
-    """A file in the client's company folder (request_id empty) or sent against a request. Kept encrypted on disk."""
+    """A file from the client (uploaded_by_portal), in one of their folders and perhaps against a request; or one the firm
+    put in the company folder (folder_id and request_id both empty). Kept encrypted on disk."""
 
     __tablename__ = "portal_docs"
     id: Mapped[int] = mapped_column(primary_key=True)
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
     request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id"), index=True)
+    folder_id: Mapped[int | None] = mapped_column(ForeignKey("portal_folders.id"), index=True)
     category: Mapped[str | None] = mapped_column(String(40))
     title: Mapped[str] = mapped_column(String(200))
     filename: Mapped[str] = mapped_column(String(300))
@@ -1431,6 +1450,13 @@ class PortalDoc(Base):
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # the client's files only
+    status: Mapped[str] = mapped_column(String(10), default="sent", server_default="sent")  # sent | received | again
+    reply: Mapped[str | None] = mapped_column(String(300))  # why it is wanted again
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # a copy was saved at the firm
+    used_in: Mapped[str | None] = mapped_column(String(10))  # bills | sales, with the batch it was read into
+    used_batch_id: Mapped[int | None] = mapped_column(Integer)
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the file is gone, this record stays
 
 
 class PortalBanner(Base):

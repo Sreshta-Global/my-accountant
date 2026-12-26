@@ -1,7 +1,7 @@
 """The clients' side. Every route takes portal_ctx (or signed_in while setting up), never the staff's current_ctx."""
 
 import segno
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,12 +10,11 @@ from app.api.auth import firm_branding
 from app.core.crypto import decrypt, encrypt
 from app.core.db import get_db
 from app.core.security import hash_password, new_totp_secret, totp_uri, verify_password, verify_totp
-from app.models import Client, Firm, PortalBanner, PortalDoc, PortalRequest
-from app.portal import files, view
+from app.models import Client, Firm, PortalBanner, PortalDoc, PortalFolder, PortalRequest
+from app.portal import files, folders, view
 from app.portal.auth import MIN_PASSWORD, PortalCtx, by_invite, log, make_token, now, portal_ctx, signed_in
 
 router = APIRouter(prefix="/api/portal", tags=["portal"])
-MAX_FILES = 50  # on one request
 
 
 class InviteIn(BaseModel):
@@ -131,39 +130,115 @@ def download(doc_id: int, ctx: PortalCtx = Depends(portal_ctx)):
     return out
 
 
+async def _receive(ctx: PortalCtx, f: PortalFolder, uploads: list[UploadFile]) -> dict:
+    def note(d: PortalDoc, r: PortalRequest | None) -> None:
+        log(ctx.db, ctx.user, "file_sent", "portal_doc", d.id, client_id=d.client_id, ip=ctx.ip,
+            after={"filename": d.filename, "sha256": d.sha256, "size": d.size, **({"request": r.title} if r else {"folder": f.name})})
+
+    return await folders.receive(ctx.db, f, uploads, ctx.user.id, note)
+
+
 @router.post("/requests/{request_id}/files")
 async def send_files(request_id: int, files_: list[UploadFile] = File(..., alias="files"), ctx: PortalCtx = Depends(portal_ctx)):
     r = _mine(ctx, ctx.db.get(PortalRequest, request_id))
     if r.status == "accepted":
         raise HTTPException(409, "This request is complete. Ask your accountant to open it again.")
-    have = len(list(ctx.db.scalars(select(PortalDoc.id).where(PortalDoc.request_id == r.id))))
-    if have + len(files_) > MAX_FILES:
-        raise HTTPException(400, f"At most {MAX_FILES} files can be sent for one request")
-    good = [await files.read(f) for f in files_]  # all are checked before any is kept
-    for name, data in good:
-        d = PortalDoc(firm_id=r.firm_id, client_id=r.client_id, request_id=r.id, title=name[:200], admin_only=r.admin_only,
-                      uploaded_by_portal=ctx.user.id, **files.save(r.firm_id, name, data))
-        ctx.db.add(d)
-        ctx.db.flush()
-        log(ctx.db, ctx.user, "file_sent", "portal_doc", d.id, client_id=r.client_id,
-            after={"filename": name, "sha256": d.sha256, "size": d.size, "request": r.title}, ip=ctx.ip)
-    r.status, r.reply = "received", None
+    return await _receive(ctx, folders.for_request(ctx.db, ctx.db.get(Client, r.client_id), r), files_)
+
+
+# ---- their own folders ----------------------------------------------------------------------------------------------
+class FolderIn(BaseModel):
+    name: str
+    parent_id: int | None = None
+    private: bool = False  # for the client admin only
+
+
+@router.post("/companies/{client_id}/folders")
+def make_folder(client_id: int, body: FolderIn, ctx: PortalCtx = Depends(portal_ctx)):
+    level = ctx.level(client_id)
+    parent = _mine(ctx, ctx.db.get(PortalFolder, body.parent_id)) if body.parent_id else None
+    if parent and parent.client_id != client_id:
+        raise HTTPException(404, "Not found")
+    f = folders.get_or_make(ctx.db, ctx.db.get(Client, client_id), parent, body.name, level=level, private=body.private and level == "admin",
+                            created_by_portal=ctx.user.id)
+    return {"id": f.id, "name": f.name}
+
+
+class FolderPatch(BaseModel):
+    name: str | None = None
+    private: bool | None = None
+
+
+@router.patch("/folders/{folder_id}")
+def change_folder(folder_id: int, body: FolderPatch, ctx: PortalCtx = Depends(portal_ctx)):
+    f = _mine(ctx, ctx.db.get(PortalFolder, folder_id))
+    level = ctx.level(f.client_id)
+    before = {"name": f.name, "private": f.admin_only}
+    if body.name is not None:
+        if f.request_id:
+            raise HTTPException(409, "Your accountant made this folder for a request, so its name stays")
+        folders.rename(ctx.db, f, body.name, folders.all_of(ctx.db, f.client_id, level))
+    if body.private is not None and body.private != f.admin_only:
+        if level != "admin":
+            raise HTTPException(403, "Only the company's admin can do this")
+        folders.set_private(ctx.db, f, body.private)
+    log(ctx.db, ctx.user, "folder_changed", "portal_folder", f.id, client_id=f.client_id, ip=ctx.ip,
+        after={"before": before, "name": f.name, "private": f.admin_only})
     return {"ok": True}
+
+
+@router.delete("/folders/{folder_id}")
+def delete_folder(folder_id: int, ctx: PortalCtx = Depends(portal_ctx)):
+    f = _mine(ctx, ctx.db.get(PortalFolder, folder_id))
+    if f.request_id:
+        raise HTTPException(409, "Your accountant asked for documents in this folder, so it stays")
+    if not folders.is_empty(ctx.db, f):
+        raise HTTPException(409, "Only an empty folder can be deleted")
+    log(ctx.db, ctx.user, "folder_deleted", "portal_folder", f.id, client_id=f.client_id, after={"name": f.name}, ip=ctx.ip)
+    ctx.db.delete(f)
+    return {"ok": True}
+
+
+@router.get("/folders/{folder_id}/files")
+def folder_files(folder_id: int, ctx: PortalCtx = Depends(portal_ctx)):
+    f = _mine(ctx, ctx.db.get(PortalFolder, folder_id))
+    return [{**folders.file_out(d), "mine": d.uploaded_by_portal == ctx.user.id} for d in folders.files_in(ctx.db, [f.id])]
+
+
+@router.post("/folders/{folder_id}/files")
+async def upload(folder_id: int, files_: list[UploadFile] = File(..., alias="files"), replaces: int | None = Form(None),
+                 ctx: PortalCtx = Depends(portal_ctx)):
+    """Any time, asked or not. `replaces` is a file wanted again: the new one takes its place."""
+    f = _mine(ctx, ctx.db.get(PortalFolder, folder_id))
+    old = ctx.db.get(PortalDoc, replaces) if replaces else None
+    if replaces and (old is None or old.folder_id != f.id or old.status != "again"):
+        raise HTTPException(404, "Not found")
+    out = await _receive(ctx, f, files_)
+    if old is None:
+        return out
+    if not out["added"]:
+        raise HTTPException(400, "This file is already in the folder")
+    _drop(ctx, old)
+    return out
+
+
+def _drop(ctx: PortalCtx, d: PortalDoc) -> None:
+    log(ctx.db, ctx.user, "file_removed", "portal_doc", d.id, client_id=d.client_id, after={"filename": d.filename, "sha256": d.sha256}, ip=ctx.ip)
+    key = d.storage_key
+    ctx.db.delete(d)
+    ctx.db.commit()
+    files.remove([key])
 
 
 @router.delete("/docs/{doc_id}")
 def take_back(doc_id: int, ctx: PortalCtx = Depends(portal_ctx)):
-    """A file they sent by mistake, until the firm accepts the request."""
+    """A file they sent by mistake, until the firm marks it received."""
     d = _mine(ctx, ctx.db.get(PortalDoc, doc_id))
     r = ctx.db.get(PortalRequest, d.request_id) if d.request_id else None
-    if d.uploaded_by_portal != ctx.user.id or r is None or r.status == "accepted":
-        raise HTTPException(403, "Only a file you sent yourself can be removed, and only until it is accepted")
-    log(ctx.db, ctx.user, "file_removed", "portal_doc", d.id, client_id=d.client_id, after={"filename": d.filename}, ip=ctx.ip)
-    key = d.storage_key
-    ctx.db.delete(d)
-    ctx.db.flush()
-    if not ctx.db.scalar(select(PortalDoc.id).where(PortalDoc.request_id == r.id).limit(1)):
+    mine = d.uploaded_by_portal == ctx.user.id or (d.uploaded_by_portal and d.status == "again")
+    if not mine or d.status == "received" or (r and r.status == "accepted"):
+        raise HTTPException(403, "Only a file you sent yourself can be removed, and only until your accountant has received it")
+    if r and r.status == "received" and not ctx.db.scalar(select(PortalDoc.id).where(PortalDoc.request_id == r.id, PortalDoc.id != d.id).limit(1)):
         r.status = "open"
-    ctx.db.commit()
-    files.remove([key])
+    _drop(ctx, d)
     return {"ok": True}

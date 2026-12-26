@@ -1,19 +1,21 @@
-import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Folder, House, Pause, Play, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, Landmark, Pause, Play, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { FoldersPage, type FolderActions, type PFolder } from '@/components/PortalFolders'
 import { Badge } from '@/components/ui/badge'
 import { api } from '@/lib/api'
 import { cn, fmtDate } from '@/lib/utils'
 
-export type PDoc = { id: number; request_id: number | null; category: string | null; title: string; filename: string; size: number; expires_on: string | null; admin_only: boolean; from_client: boolean; created_at: string }
-export type PRequest = { id: number; title: string; note: string | null; period: string | null; due_on: string | null; admin_only: boolean; status: 'open' | 'received' | 'accepted'; reply: string | null; overdue: boolean; files: PDoc[] }
+export type PDoc = { id: number; request_id: number | null; category: string | null; title: string; filename: string; size: number; expires_on: string | null; admin_only: boolean; from_client: boolean; status: 'sent' | 'received' | 'again'; reply: string | null; cleared: boolean; created_at: string }
+export type PRequest = { id: number; title: string; note: string | null; period: string | null; due_on: string | null; admin_only: boolean; status: 'open' | 'received' | 'accepted'; reply: string | null; overdue: boolean; folder_id: number | null; file_count: number; files: PDoc[] }
 export type PBanner = { id: number; title: string; text: string | null; link_url: string | null; has_image: boolean }
 export type Stage = 'done' | 'review' | 'you' | 'sent' | 'progress' | 'new'
 export type PItem = { id: number; name: string; period: string; due_on: string; stage: Stage; completed_on: string | null; ack_number: string | null; reason: string | null; ask: string | null; request_id: number | null }
 export type PFirm = { name: string; logo_url: string | null }
-export type PHome = { client: { id: number; name: string }; level: 'admin' | 'staff'; banners: PBanner[]; compliance: PItem[]; requests: PRequest[]; folder: PDoc[] }
+export type PHome = { client: { id: number; name: string }; level: 'admin' | 'staff'; banners: PBanner[]; compliance: PItem[]; requests: PRequest[]; folders: PFolder[]; folder: PDoc[] }
 
-export const ACCEPT = '.pdf,.png,.jpg,.jpeg,.heic,.xlsx,.xls,.docx,.doc,.csv,.txt'
+// Not .heic: without it an iPhone hands its photos over as JPG, which Bills can read. A .heic that is dropped in is still taken.
+export const ACCEPT = '.pdf,.png,.jpg,.jpeg,.xlsx,.xls,.docx,.doc,.csv,.txt'
 export const monthName = (p: string) => new Date(p + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
 
 export function sizeText(n: number) {
@@ -47,13 +49,13 @@ export function AuthImage({ path, alt, className }: { path: string; alt: string;
   return url ? <img src={url} alt={alt} className={className} /> : null
 }
 
-const BTN = 'inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-[15px] font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#a57efd] disabled:pointer-events-none disabled:opacity-50'
-const FOCUS = 'cursor-pointer focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#a57efd]'
+export const BTN = 'inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-[15px] font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#a57efd] disabled:pointer-events-none disabled:opacity-50'
+export const FOCUS = 'cursor-pointer focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#a57efd]'
 const isoToday = () => new Date().toLocaleDateString('en-CA')
-const dayMonth = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+export const dayMonth = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
 const longMonth = (m: string) => new Date(m + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'long' })
-const sentences = (parts: (string | null | false | undefined)[]) => parts.filter(Boolean).map((x) => String(x).trim().replace(/[.\s]+$/, '')).join('. ')
-const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
+export const sentences = (parts: (string | null | false | undefined)[]) => parts.filter(Boolean).map((x) => String(x).trim().replace(/[.\s]+$/, '')).join('. ')
+export const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
 
 const STAGE: Record<Stage, { label: string; tag: string; step: number }> = {
   done: { label: 'Completed', tag: 'bg-leaf-soft text-leaf', step: 3 },
@@ -67,8 +69,8 @@ const STAGE: Record<Stage, { label: string; tag: string; step: number }> = {
 function Tag({ stage, children }: { stage: Stage; children?: ReactNode }) {
   return <span className={cn('inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-[13px] font-semibold', STAGE[stage].tag)}>{stage === 'done' && <Check className="h-3.5 w-3.5" strokeWidth={3} />}{children ?? STAGE[stage].label}</span>
 }
-const Tick = () => <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-leaf-soft text-leaf"><Check className="h-4.5 w-4.5" strokeWidth={2.6} /></span>
-const H2 = ({ children, note }: { children: ReactNode; note?: ReactNode }) => <div className="mb-2 flex min-h-11 items-center gap-3"><h2 className="text-lg font-semibold tracking-tight">{children}</h2>{note}</div>
+export const Tick = () => <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-leaf-soft text-leaf"><Check className="h-4.5 w-4.5" strokeWidth={2.6} /></span>
+export const H2 = ({ children, note }: { children: ReactNode; note?: ReactNode }) => <div className="mb-2 flex min-h-11 items-center gap-3"><h2 className="text-lg font-semibold tracking-tight">{children}</h2>{note}</div>
 
 function Banners({ items, imagePath }: { items: PBanner[]; imagePath: (id: number) => string }) {
   const [i, setI] = useState(0)
@@ -119,11 +121,12 @@ type Actions = {
   onSend?: (r: PRequest, files: File[]) => void
   onRemove?: (d: PDoc) => void
   busy?: number | null
+  folders: FolderActions
 }
 type Page = 'home' | 'compliance' | 'documents' | 'folder'
-type Props = { data: PHome; firm: PFirm; menu?: ReactNode; notice?: ReactNode; embedded?: boolean } & Actions
+export type Props = { data: PHome; firm: PFirm; menu?: ReactNode; notice?: ReactNode; embedded?: boolean } & Actions
 
-function SendButton({ r, onSend, busy, dark }: { r: PRequest; dark?: boolean } & Pick<Actions, 'onSend' | 'busy'>) {
+export function SendButton({ r, onSend, busy, dark }: { r: PRequest; dark?: boolean } & Pick<Actions, 'onSend' | 'busy'>) {
   const input = useRef<HTMLInputElement>(null)
   const sending = busy === r.id
   return (
@@ -141,12 +144,14 @@ export function PortalView(p: Props) {
   const { data, firm, embedded } = p
   const [page, setPage] = useState<Page>('home')
   const todo = data.requests.filter((r) => r.status === 'open')
-  const go = (x: Page) => { setPage(x); if (!embedded) window.scrollTo(0, 0) }
+  const redo = data.folders.filter((f) => f.again && !todo.some((r) => r.folder_id === f.id))
+  const [folder, setFolder] = useState<number | null>(null)
+  const go: Go = (x, f = null) => { setPage(x); setFolder(f); if (!embedded) window.scrollTo(0, 0) }
   const items: { id: Page; label: string; short: string; icon: typeof House; n?: number }[] = [
     { id: 'home', label: 'Home', short: 'Home', icon: House },
     ...(data.compliance.length ? [{ id: 'compliance' as const, label: 'Compliance', short: 'Compliance', icon: CalendarCheck }] : []),
-    { id: 'documents', label: 'Documents', short: 'Documents', icon: Upload, n: todo.length },
-    { id: 'folder', label: 'Company folder', short: 'Folder', icon: Folder },
+    { id: 'documents', label: 'Documents', short: 'Documents', icon: Upload, n: todo.length + redo.length },
+    { id: 'folder', label: 'Company folder', short: 'Company', icon: Landmark },
   ]
   const at = items.some((x) => x.id === page) ? page : 'home'
   const logo = <img src={firm.logo_url || '/brand/sreshta-logo.svg'} alt={firm.name} className="h-10 max-w-36 object-contain" />
@@ -174,9 +179,9 @@ export function PortalView(p: Props) {
               {p.menu}
             </div>
             {p.notice}
-            {at === 'home' && <Home {...p} todo={todo} go={go} />}
+            {at === 'home' && <Home {...p} todo={todo} redo={redo} go={go} />}
             {at === 'compliance' && <Compliance {...p} />}
-            {at === 'documents' && <Documents {...p} todo={todo} />}
+            {at === 'documents' && <FoldersPage {...p} todo={todo} at={folder} onOpen={(f) => go('documents', f)} />}
             {at === 'folder' && <FolderPage {...p} />}
             <p className="mt-10 flex items-center gap-2 text-[13px] text-dim"><ShieldCheck className="h-4 w-4 shrink-0" /> Your files are kept encrypted, and every sign-in and download is recorded.</p>
           </main>
@@ -195,9 +200,11 @@ export function PortalView(p: Props) {
   )
 }
 
-const H1 = ({ children, sub }: { children: ReactNode; sub?: ReactNode }) => <div className="mb-5"><h1 className="text-[26px] font-bold leading-tight tracking-tight @2xl:text-3xl">{children}</h1>{sub && <p className="mt-0.5 text-dim">{sub}</p>}</div>
+export const H1 = ({ children, sub }: { children: ReactNode; sub?: ReactNode }) => <div className="mb-5"><h1 className="text-[26px] font-bold leading-tight tracking-tight @2xl:text-3xl">{children}</h1>{sub && <p className="mt-0.5 text-dim">{sub}</p>}</div>
 
-function Home({ data, todo, go, ...a }: Props & { todo: PRequest[]; go: (p: Page) => void }) {
+type Go = (p: Page, folder?: number | null) => void
+
+function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: PFolder[]; go: Go }) {
   const today = isoToday()
   const month = today.slice(0, 7)
   const due = data.compliance.filter((i) => i.due_on.startsWith(month))
@@ -211,8 +218,9 @@ function Home({ data, todo, go, ...a }: Props & { todo: PRequest[]; go: (p: Page
   const next = data.compliance.filter((i) => i.stage !== 'done').slice(0, 5)
   const hour = new Date().getHours()
   const need = todo[0]
-  const waiting = need ? null : you[0]
-  const n = todo.length || you.length
+  const again = need ? null : redo[0]
+  const waiting = need || again ? null : you[0]
+  const n = todo.length + redo.length || you.length
   return (
     <>
       <H1>Good {hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}. {n ? `${plural(n, 'thing')} ${n === 1 ? 'needs' : 'need'} you.` : 'Nothing is pending from your side.'}</H1>
@@ -225,17 +233,18 @@ function Home({ data, todo, go, ...a }: Props & { todo: PRequest[]; go: (p: Page
             <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[13.5px] text-[#e3dafa]">{parts.map((x) => <span key={x.label} className="flex items-center gap-2"><i className={cn('h-2.5 w-2.5 rounded-[3px]', x.bar)} />{x.n} {x.label}</span>)}</div>
           </div>
         )}
-        {need || waiting ? (
+        {need || again || waiting ? (
           <div className="flex flex-col gap-2.5 bg-saffron p-6 text-[#2f1d00] @2xl:p-7">
-            <h2 className="text-[21px] font-bold leading-tight tracking-tight">{need ? need.title : `${waiting!.name} is waiting for your documents`}</h2>
-            <p>{need ? sentences([need.reply && `Please send again: ${need.reply}`, need.note, need.period && monthName(need.period), need.due_on && `Needed by ${dayMonth(need.due_on)}`]) : sentences([waiting!.period, waiting!.reason])}</p>
+            <h2 className="text-[21px] font-bold leading-tight tracking-tight">{need ? need.title : again ? `Please send ${plural(again.again, 'file')} again` : `${waiting!.name} is waiting for your documents`}</h2>
+            <p>{need ? sentences([need.reply && `Please send again: ${need.reply}`, need.note, need.period && monthName(need.period), need.due_on && `Needed by ${dayMonth(need.due_on)}`]) : again ? `In ${again.name}. Open the folder to see what was wrong.` : sentences([waiting!.period, waiting!.reason])}</p>
             <div className="mt-auto flex flex-wrap items-center gap-x-5 gap-y-2 pt-2">
               {need && <SendButton r={need} dark {...a} />}
-              {todo.length > 1 && <button className={cn('min-h-11 font-semibold underline underline-offset-4', FOCUS)} onClick={() => go('documents')}>See all {todo.length}</button>}
+              {again && <button className={cn(BTN, 'bg-[#2f1d00] text-white hover:bg-black')} onClick={() => go('documents', again.id)}>Open the folder</button>}
+              {todo.length + redo.length > 1 && <button className={cn('min-h-11 font-semibold underline underline-offset-4', FOCUS)} onClick={() => go('documents')}>See all {todo.length + redo.length}</button>}
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-4 bg-leaf-soft p-6 @2xl:p-7"><Tick /><div><h2 className="text-[19px] font-bold tracking-tight">You are all set</h2><p className="text-[#2c5a45]">When we need a document, it will show here.</p></div></div>
+          <div className="flex items-center gap-4 bg-leaf-soft p-6 @2xl:p-7"><Tick /><div><h2 className="text-[19px] font-bold tracking-tight">You are all set</h2><p className="text-[#2c5a45]">When we need a document, it will show here. You can also send your bills any time.</p><button className={cn(BTN, 'mt-3 bg-white text-leaf hover:bg-[#f3fbf6]')} onClick={() => go('documents')}><Upload className="h-4.5 w-4.5" /> Upload documents</button></div></div>
         )}
       </section>
       <div className={cn('mt-8 grid gap-8', next.length > 0 && data.banners.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>
@@ -352,53 +361,18 @@ function Compliance({ data, ...a }: Props) {
   )
 }
 
-function Sent({ r, onDownload, onRemove }: { r: PRequest } & Pick<Actions, 'onDownload' | 'onRemove'>) {
+export function Sent({ r, onDownload, onRemove }: { r: PRequest } & Pick<Actions, 'onDownload' | 'onRemove'>) {
   return (
     <>
       {r.files.map((d) => (
         <div key={d.id} className="flex items-center gap-2 text-[13.5px] text-dim">
           <FileText className="h-4 w-4 shrink-0" />
-          <button className={cn('break-all text-left font-medium text-violet hover:underline', FOCUS)} onClick={() => onDownload(d)}>{d.filename}</button>
+          {d.cleared ? <span className="break-all">{d.filename}</span> : <button className={cn('break-all text-left font-medium text-violet hover:underline', FOCUS)} onClick={() => onDownload(d)}>{d.filename}</button>}
           <span className="whitespace-nowrap">{sizeText(d.size)}, {dayMonth(d.created_at.slice(0, 10))}</span>
-          {onRemove && r.status !== 'accepted' && <button className={cn('grid h-9 w-9 place-items-center rounded-lg hover:bg-tint hover:text-danger', FOCUS)} aria-label={`Remove ${d.filename}`} onClick={() => onRemove(d)}><Trash2 className="h-4 w-4" /></button>}
+          {onRemove && r.status !== 'accepted' && d.status !== 'received' && <button className={cn('grid h-9 w-9 place-items-center rounded-lg hover:bg-tint hover:text-danger', FOCUS)} aria-label={`Remove ${d.filename}`} onClick={() => onRemove(d)}><Trash2 className="h-4 w-4" /></button>}
         </div>
       ))}
-    </>
-  )
-}
-
-function Documents({ data, todo, ...a }: Props & { todo: PRequest[] }) {
-  const rest = data.requests.filter((r) => r.status !== 'open').reverse()
-  const meta = (r: PRequest) => sentences([r.period && monthName(r.period), r.note])
-  return (
-    <>
-      <H1 sub={todo.length ? `${todo.length} to send. PDF, photo, Excel or Word.` : 'Nothing is pending from your side.'}>Documents</H1>
-      {todo.map((r) => (
-        <div key={r.id} className="mb-3 grid items-center gap-x-5 gap-y-3.5 rounded-2xl border border-hair px-5 py-4.5 @2xl:grid-cols-[minmax(0,1fr)_auto]">
-          <div>
-            <b className="text-base font-semibold">{r.title}</b>
-            {meta(r) && <p className="whitespace-pre-line text-dim">{meta(r)}</p>}
-            {r.due_on && <p className={cn('text-[13.5px]', r.overdue ? 'font-semibold text-[#a3480b]' : 'text-dim')}>{r.overdue ? 'Was needed by' : 'Needed by'} {dayMonth(r.due_on)}</p>}
-            {r.reply && <p className="mt-2 rounded-xl bg-saffron-soft px-3.5 py-2.5 text-[#5e3a00]">Please send again: {r.reply}</p>}
-            <Sent r={r} {...a} />
-          </div>
-          <SendButton r={r} {...a} />
-        </div>
-      ))}
-      {rest.length > 0 && (
-        <div className="mt-7">
-          <H2>Already sent</H2>
-          {rest.map((r) => (
-            <div key={r.id} className="grid items-center gap-x-5 gap-y-3 border-t border-hair py-4 @2xl:grid-cols-[minmax(0,1fr)_auto]">
-              <div className="flex gap-3.5">
-                {r.status === 'accepted' ? <Tick /> : <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-tint text-violet"><Upload className="h-4 w-4" /></span>}
-                <div className="min-w-0"><b className="font-semibold">{r.title}</b><p className="text-[13.5px] text-dim">{sentences([meta(r), r.status === 'accepted' ? 'Accepted' : 'We are checking it'])}</p><Sent r={r} {...a} /></div>
-              </div>
-              {r.status !== 'accepted' && <SendButton r={r} {...a} />}
-            </div>
-          ))}
-        </div>
-      )}
+      {r.file_count > r.files.length && <p className="text-[13.5px] text-dim">and {plural(r.file_count - r.files.length, 'earlier file')}, in Documents</p>}
     </>
   )
 }

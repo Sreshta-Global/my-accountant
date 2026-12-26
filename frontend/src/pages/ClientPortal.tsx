@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Download, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { ACCEPT, AuthImage, Expiry, PortalView, RequestStatus, monthName, sizeText, type PBanner, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
+import { ClientFiles, Inbox, type InboxT, type Run } from '@/components/ClientFiles'
+import { ACCEPT, AuthImage, Expiry, PortalView, RequestStatus, monthName, plural, sizeText, type PBanner, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -10,12 +11,12 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { ClientT } from '@/lib/types'
-import { fmtDate, fmtDateTime } from '@/lib/utils'
+import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 
 type LoginT = { id: number; name: string; email: string; level: 'admin' | 'staff'; state: 'active' | 'invited' | 'off'; mfa_enabled: boolean; last_login_at: string | null }
 type Overview = { categories: string[]; requests: PRequest[]; folder: PDoc[]; users: LoginT[] }
 type BannerT = PBanner & { client_ids: number[]; is_active: boolean; starts_on: string | null; ends_on: string | null }
-type TabT = 'requests' | 'folder' | 'logins' | 'banners' | 'view'
+type TabT = 'inbox' | 'files' | 'requests' | 'folder' | 'logins' | 'banners' | 'view'
 type P = { c: ClientT; d: Overview; edit: boolean }
 
 const base = (c: ClientT) => `/api/clients/${c.id}/portal`
@@ -29,13 +30,30 @@ function useAct() {
 const Err = ({ e }: { e: unknown }) => (e ? <p role="alert" className="rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">{(e as Error).message}</p> : null)
 
 export function ClientPortalPage() {
-  const { me, client } = useAuth()
-  const [tab, setTab] = useState<TabT>('requests')
+  const { me, client, setClientOrg } = useAuth()
+  const [tab, setTab] = useState<TabT>('inbox')
+  const [at, setAt] = useState<number | null>(null)
+  const [err, setErr] = useState<Error | null>(null)
+  const qc = useQueryClient()
+  const inbox = useQuery<InboxT[]>({ queryKey: ['cp-inbox'], queryFn: () => api('/api/portal-inbox'), refetchInterval: 60000 })
   const isAdmin = !!me && me.user.role !== 'member'
   const { data, error } = useQuery<Overview>({ queryKey: ['cp-overview', client?.id], queryFn: () => api(base(client!)), enabled: !!client, retry: false })
   if (!client) return <p className="text-sm text-muted-foreground">Add a client first.</p>
   const edit = isAdmin || client.permissions.some((p) => p.endsWith(':prepare'))
+  const run: Run = async (f) => {
+    setErr(null)
+    try {
+      return await f()
+    } catch (e) {
+      setErr(e as Error)
+    } finally {
+      void qc.invalidateQueries({ predicate: (q) => /^cp-(?!blob)/.test(String(q.queryKey[0])) })
+    }
+  }
+  const openFolder = (c: number, f: number | null) => { if (c !== client.id) setClientOrg(c); setAt(f ?? 0); setTab('files') }
   const items: { value: TabT; label: string; count?: number }[] = [
+    { value: 'inbox', label: 'New files, all clients', count: inbox.data?.reduce((n, r) => n + r.files, 0) },
+    { value: 'files', label: 'Client folders' },
     { value: 'requests', label: 'Document requests', count: data?.requests.filter((r) => r.status !== 'accepted').length },
     { value: 'folder', label: 'Company folder', count: data?.folder.length },
     { value: 'logins', label: 'Logins', count: data?.users.length },
@@ -46,11 +64,13 @@ export function ClientPortalPage() {
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">Client login: {client.name}</h1>
-        <p className="text-sm text-muted-foreground">What this client sees when they sign in, and what you ask them for. They never see your working screens or any other client.</p>
+        <p className="text-sm text-muted-foreground">Files clients send you, what you ask them for, and what they see when they sign in. They never see your working screens or any other client.</p>
       </div>
-      <Tabs value={tab} onChange={setTab} items={items} />
-      <Err e={error} />
-      {data && tab === 'requests' && <Requests key={client.id} c={client} d={data} edit={edit} />}
+      <Tabs value={tab} onChange={(t) => { setTab(t); setErr(null) }} items={items} />
+      <Err e={error ?? inbox.error ?? err} />
+      {tab === 'inbox' && inbox.data && <Inbox rows={inbox.data} onOpen={(r) => openFolder(r.client_id, r.folder_id)} />}
+      {tab === 'files' && <ClientFiles key={client.id} c={client} requests={data?.requests ?? []} edit={edit} at={at} onAt={setAt} run={run} onError={setErr} />}
+      {data && tab === 'requests' && <Requests key={client.id} c={client} d={data} edit={edit} onFolder={(f) => openFolder(client.id, f)} />}
       {data && tab === 'folder' && <FolderTab key={client.id} c={client} d={data} edit={edit} />}
       {data && tab === 'logins' && <Logins key={client.id} c={client} d={data} edit={isAdmin} />}
       {tab === 'banners' && isAdmin && <Banners clients={me.clients} />}
@@ -59,11 +79,14 @@ export function ClientPortalPage() {
   )
 }
 
-function Requests({ c, d, edit }: P) {
+const USUAL = ['Purchase bills', 'Sales bills', 'Expense vouchers', 'Bank statement']
+
+function Requests({ c, d, edit, onFolder }: P & { onFolder: (f: number) => void }) {
   const act = useAct()
   const thisMonth = new Date().toLocaleDateString('en-CA').slice(0, 7)
-  const blank = { title: '', note: '', period: thisMonth, due_on: '', admin_only: false }
-  const [f, setF] = useState(blank)
+  const [f, setF] = useState({ titles: [] as string[], other: '', note: '', period: thisMonth, due_on: '', admin_only: false })
+  const titles = [...f.titles, ...f.other.split(',').map((x) => x.trim()).filter(Boolean)]
+  const [asked, setAsked] = useState('')
   const [back, setBack] = useState<{ id: number; text: string } | null>(null)
   const months = [...new Set(d.requests.map((r) => r.period ?? ''))].sort().reverse()
   const real = months.filter(Boolean)
@@ -76,17 +99,21 @@ function Requests({ c, d, edit }: P) {
     <div className="space-y-4">
       {edit && (
         <Card>
-          <CardHeader><CardTitle>Ask for a document</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Ask for documents</CardTitle></CardHeader>
           <CardContent className="space-y-3">
+            <fieldset className="flex flex-wrap items-center gap-2 text-sm"><legend className="mb-1.5 text-xs font-medium text-muted-foreground">Tick what you need. Each gets its own folder.</legend>
+              {USUAL.map((t) => <label key={t} className={cn('flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2', f.titles.includes(t) ? 'border-primary bg-primary/5' : 'border-border')}><input type="checkbox" checked={f.titles.includes(t)} onChange={(e) => setF({ ...f, titles: e.target.checked ? [...f.titles, t] : f.titles.filter((x) => x !== t) })} /> {t}</label>)}
+              <Input aria-label="Other documents" className="min-w-60 flex-1" placeholder="Anything else, with commas between" value={f.other} onChange={(e) => setF({ ...f, other: e.target.value })} />
+            </fieldset>
             <div className="grid gap-3 md:grid-cols-6">
-              <div className="md:col-span-2"><Label>Document</Label><Input aria-label="Document" placeholder="e.g. Bank statement, HDFC" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></div>
               <div><Label>For month</Label><Input aria-label="For month" type="month" value={f.period} onChange={(e) => setF({ ...f, period: e.target.value })} /></div>
               <div><Label>Needed by</Label><Input aria-label="Needed by" type="date" value={f.due_on} onChange={(e) => setF({ ...f, due_on: e.target.value })} /></div>
               <div className="md:col-span-2"><Label>Who sees it</Label><Select aria-label="Who sees it" value={f.admin_only ? 'a' : 'b'} onChange={(e) => setF({ ...f, admin_only: e.target.value === 'a' })}><option value="b">Client admin and client staff</option><option value="a">Client admin only (e.g. salaries)</option></Select></div>
+              <div className="md:col-span-2"><Label hint="the client reads this">Note</Label><Input aria-label="Note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></div>
             </div>
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="min-w-60 flex-1"><Label hint="the client reads this">Note</Label><Input aria-label="Note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></div>
-              <Button disabled={!f.title.trim() || act.isPending} onClick={() => act.mutate(() => api(`${base(c)}/requests`, { body: { ...f, period: f.period || null, due_on: f.due_on || null } }), { onSuccess: () => setF({ ...f, title: '', note: '' }) })}>Ask the client</Button>
+            <div className="flex items-center gap-3">
+              <Button disabled={!titles.length || act.isPending} onClick={() => act.mutate(async () => { const r = await api(`${base(c)}/requests/set`, { body: { titles, note: f.note, admin_only: f.admin_only, period: f.period || null, due_on: f.due_on || null } }); setAsked(r.added === titles.length ? 'Asked.' : `${plural(r.added, 'item')} asked. The rest was already asked for this month.`); setF({ ...f, titles: [], other: '', note: '' }) })}>{titles.length > 1 ? `Ask the client for ${titles.length} items` : 'Ask the client'}</Button>
+              {asked && <span className="text-sm text-muted-foreground">{asked}</span>}
             </div>
             {real.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3 text-sm">
@@ -117,7 +144,7 @@ function Requests({ c, d, edit }: P) {
                   {r.status === 'received' ? <Badge tone="info">Received, to check</Badge> : <RequestStatus r={r} />}
                   {edit && r.status === 'received' && <Button size="sm" variant="success" disabled={act.isPending} onClick={() => patch(r, { status: 'accepted' })}>Accept</Button>}
                   {edit && r.status !== 'open' && <Button size="sm" variant="outline" onClick={() => setBack({ id: r.id, text: '' })}>Ask again</Button>}
-                  {edit && r.files.length === 0 && <Button size="icon" variant="ghost" aria-label={`Delete ${r.title}`} onClick={() => window.confirm(`Delete the request "${r.title}"?`) && act.mutate(() => api(`/api/portal-requests/${r.id}`, { method: 'DELETE' }))}><Trash2 className="h-4 w-4" /></Button>}
+                  {edit && r.file_count === 0 && <Button size="icon" variant="ghost" aria-label={`Delete ${r.title}`} onClick={() => window.confirm(`Delete the request "${r.title}"?`) && act.mutate(() => api(`/api/portal-requests/${r.id}`, { method: 'DELETE' }))}><Trash2 className="h-4 w-4" /></Button>}
                 </div>
                 {back?.id === r.id && (
                   <div className="flex gap-2">
@@ -126,7 +153,7 @@ function Requests({ c, d, edit }: P) {
                     <Button variant="outline" onClick={() => setBack(null)}>Cancel</Button>
                   </div>
                 )}
-                {r.files.map((x) => <button key={x.id} onClick={() => get(x)} className="mr-4 inline-flex cursor-pointer items-center gap-1.5 text-xs text-primary hover:underline"><Download className="h-3.5 w-3.5" /> {x.filename} ({sizeText(x.size)}, {fmtDateTime(x.created_at)})</button>)}
+                {r.folder_id ? r.file_count > 0 && <Button size="sm" variant="outline" onClick={() => onFolder(r.folder_id!)}>Open the folder ({plural(r.file_count, 'file')})</Button> : r.files.map((x) => <button key={x.id} disabled={x.cleared} onClick={() => get(x)} className="mr-4 inline-flex cursor-pointer items-center gap-1.5 text-xs text-primary hover:underline"><Download className="h-3.5 w-3.5" /> {x.filename} ({sizeText(x.size)}, {fmtDateTime(x.created_at)})</button>)}
               </div>
             ))}
           </CardContent>
@@ -319,7 +346,8 @@ function ViewAs({ c }: { c: ClientT }) {
         This is what they see. Sending files is switched off here.
         <Select aria-label="See it as" className="ml-auto w-auto" value={level} onChange={(e) => setLevel(e.target.value as 'admin' | 'staff')}><option value="admin">As client admin</option><option value="staff">As client staff</option></Select>
       </div>
-      {data && me && <PortalView embedded data={data} firm={me.firm} imagePath={(b) => `/api/portal-banners/${b}/image`} onDownload={get} />}
+      {data && me && <PortalView embedded data={data} firm={me.firm} imagePath={(b) => `/api/portal-banners/${b}/image`} onDownload={get}
+        folders={{ scope: `preview-${c.id}-${level}`, load: (f) => api(`${base(c)}/folders/${f}/preview?level=${level}`) }} />}
     </div>
   )
 }

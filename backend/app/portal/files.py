@@ -50,14 +50,18 @@ def save(firm_id: int, name: str, data: bytes) -> dict:
     return {"filename": name, "storage_key": key, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
 
 
-def send(filename: str, storage_key: str) -> Response:
-    """Always as a download, never opened inside the app's own address."""
+def load(storage_key: str) -> bytes:
     try:
-        data = decrypt_bytes(storage.path(storage_key).read_bytes())
+        return decrypt_bytes(storage.path(storage_key).read_bytes())
     except FileNotFoundError as e:
-        raise HTTPException(404, "The file is missing on the server") from e
+        raise HTTPException(404, "This file is not on the server any more") from e
     except ValueError as e:
         raise HTTPException(500, str(e)) from e
+
+
+def send(filename: str, storage_key: str) -> Response:
+    """Always as a download, never opened inside the app's own address."""
+    data = load(storage_key)
     return Response(data, media_type="application/octet-stream",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}", "Cache-Control": "no-store"})
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import mimetypes
 import zipfile
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -259,6 +260,11 @@ async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form
         raise HTTPException(400, "No bills found. Accepted: PDF, JPG, PNG, TIFF, WEBP, XLSX, CSV, or a zip of them")
     if len(items) > MAX_FILES:
         raise HTTPException(400, f"At most {MAX_FILES} bills in one batch")
+    return start_batch(ctx, client_id, org, name, items, ignored)
+
+
+def start_batch(ctx: Ctx, client_id: int, org: Org, name: str, items: Iterable[tuple[str, bytes]], ignored: list[str]) -> dict:
+    """A batch of bill files, saved and then read in the background. The files may come one at a time."""
     job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="bill_read", created_by=ctx.user.id, message="Queued")
     ctx.db.add(job)
     ctx.db.flush()
@@ -266,7 +272,9 @@ async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form
                   status="running", job_id=job.id, created_by=ctx.user.id, stats={"ignored": ignored})
     ctx.db.add(b)
     ctx.db.flush()
+    names = []
     for fname, blob in items:
+        names.append(fname)
         key, sha = storage.save(ctx.user.firm_id or 0, fname, blob)
         u = Upload(firm_id=ctx.user.firm_id, client_id=client_id, filename=fname, storage_key=key, sha256=sha, size=len(blob),
                    scan_status=scan_for_viruses(blob), uploaded_by=ctx.user.id)
@@ -275,7 +283,7 @@ async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form
         ctx.db.add(Bill(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, batch_id=b.id, upload_id=u.id, filename=fname,
                         file_sha256=sha, lines=[]))
     audit(ctx.db, ctx.user, "bills.create", "bill_batch", b.id, client_id=client_id, org_id=org.id,
-          after={"name": b.name, "files": [n for n, _ in items], "ignored": ignored})
+          after={"name": b.name, "files": names, "ignored": ignored})
     ctx.db.commit()
     set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
     enqueue(job.id, ctx.user.firm_id)

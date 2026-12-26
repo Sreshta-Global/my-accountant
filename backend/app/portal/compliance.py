@@ -6,10 +6,11 @@ so the client sends files the usual way and the tracker reads back what came."""
 from datetime import date
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.models import Client, ComplianceItem, PortalDoc, PortalRequest, TrackerClient, utcnow
+from app.models import Client, ComplianceItem, PortalDoc, PortalFolder, PortalRequest, TrackerClient, utcnow
+from app.portal import folders
 
 STATUSES = ("not_started", "wip", "data_awaited", "pending_review", "completed")
 
@@ -32,6 +33,12 @@ def _has_files(db: Session, request_id: int) -> bool:
     return db.scalar(select(PortalDoc.id).where(PortalDoc.request_id == request_id).limit(1)) is not None
 
 
+def accept(db: Session, r: PortalRequest) -> None:
+    """The request is complete, and with it every file sent for it that isn't wanted again."""
+    r.status, r.reply, r.accepted_at = "accepted", None, utcnow()
+    db.execute(update(PortalDoc).where(PortalDoc.request_id == r.id, PortalDoc.status == "sent").values(status="received"))
+
+
 def close_request(db: Session, item: ComplianceItem) -> None:
     """Nothing is asked any more: a request with files stays, as done; one without goes away."""
     r = db.get(PortalRequest, item.request_id) if item.request_id else None
@@ -39,10 +46,10 @@ def close_request(db: Session, item: ComplianceItem) -> None:
         return
     if _has_files(db, r.id):
         if r.status != "accepted":
-            r.status, r.reply, r.accepted_at = "accepted", None, utcnow()
+            accept(db, r)
     else:
         item.request_id = None
-        db.flush()
+        folders.forget_request(db, r)
         db.delete(r)
     db.flush()
 
@@ -63,6 +70,9 @@ def _ask(db: Session, item: ComplianceItem, old_ask: str | None, by: date | None
         db.add(r)
     r.title, r.note, r.due_on, r.admin_only = item.ask, f"For {item.name}, {item.period}", by, item.admin_only
     db.flush()
+    f = db.scalar(select(PortalFolder).where(PortalFolder.request_id == r.id).limit(1))
+    if f and f.admin_only != r.admin_only:
+        folders.set_private(db, f, r.admin_only, by_firm=True)
     item.request_id = r.id
 
 
@@ -97,7 +107,7 @@ def state(db: Session, firm_id: int) -> dict:
     asked = db.execute(select(ComplianceItem.task_id, PortalRequest).join(PortalRequest, PortalRequest.id == ComplianceItem.request_id)
                        .where(ComplianceItem.firm_id == firm_id)).all()
     files: dict[int, list] = {}
-    for d in db.scalars(select(PortalDoc).where(PortalDoc.request_id.in_([r.id for _, r in asked] or [0])).order_by(PortalDoc.id)):
+    for d in db.scalars(select(PortalDoc).where(PortalDoc.request_id.in_([r.id for _, r in asked] or [0]), PortalDoc.cleared_at.is_(None)).order_by(PortalDoc.id)):
         files.setdefault(d.request_id, []).append({"id": d.id, "filename": d.filename, "size": d.size, "sent_at": d.created_at.isoformat()})
     return {"clients": [{"tracker_id": k.tracker_id, "client_id": k.client_id, "name": name} for k, name in links],
             "requests": [{"task_id": t, "status": r.status, "reply": r.reply, "files": files.get(r.id, [])} for t, r in asked]}
