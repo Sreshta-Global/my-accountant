@@ -29,16 +29,32 @@ function canSendFile(name: string) {
   }
 }
 
+/** A mobile number as WhatsApp wants it: digits with the country code. Ten digits are an Indian mobile. Null when it can't be one. */
+function waNumber(typed: string): string | null {
+  const plus = typed.trim().startsWith('+')
+  let n = typed.replace(/\D/g, '')
+  if (!plus) {
+    n = n.replace(/^0+/, '')
+    if (n.length === 10) n = `91${n}`
+  }
+  if (n.startsWith('91') && !/^91[6-9]\d{9}$/.test(n)) return null
+  return n.length >= 11 && n.length <= 15 ? n : null
+}
+
 /** Send one master document by WhatsApp or email, as the file itself or as a link, or download it.
  *  A web page can't put a file into WhatsApp or a mail. A phone's share window can; on a computer the file is saved and the person attaches it. */
 export function ShareDoc({ d, company, act, onDownload, onClose }: { d: PDoc; company: string; act: ShareActions; onDownload: () => void; onClose: () => void }) {
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
   const [file, setFile] = useState<File | null>(null)
-  const [as, setAs] = useState<'file' | 'link'>('file')
+  const [as, setAs] = useState<'file' | 'link'>(() => matchMedia('(pointer: coarse)').matches ? 'file' : 'link')
+  const [mobile, setMobile] = useState('')
   const [saved, setSaved] = useState<'w' | 'm' | ''>('') // saved on the computer, to be attached in WhatsApp or the mail
   const direct = canSendFile(d.filename)
   const phone = direct && matchMedia('(pointer: coarse)').matches
+  const to = waNumber(mobile)
+  const badMobile = !!mobile.trim() && !to
+  const chat = (text: string) => `https://wa.me/${to ?? ''}?text=${encodeURIComponent(text)}`
   const title = `${d.title}, ${company}`
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -63,7 +79,7 @@ export function ShareDoc({ d, company, act, onDownload, onClose }: { d: PDoc; co
     const tab = window.open('', '_blank') // opened at the click, or the browser blocks it
     void run('w', async () => {
       try {
-        const url = `https://wa.me/?text=${encodeURIComponent(await message())}`
+        const url = chat(await message())
         if (tab) { tab.opener = null; tab.location.href = url } else window.location.href = url
       } catch (e) {
         tab?.close()
@@ -89,7 +105,7 @@ export function ShareDoc({ d, company, act, onDownload, onClose }: { d: PDoc; co
     setSaved(k)
   })
   const row = (k: string, icon: ReactNode, label: string, note: string, go: () => unknown, tone = 'bg-tint text-violet') => (
-    <button disabled={!!busy} onClick={() => void go()} className="flex min-h-16 w-full cursor-pointer items-center gap-3.5 rounded-2xl border border-hair px-4 py-2.5 text-left hover:bg-tint focus-visible:outline-3 focus-visible:outline-[#a57efd] disabled:opacity-60">
+    <button disabled={!!busy || (k === 'w' && badMobile)} onClick={() => void go()} className="flex min-h-16 w-full cursor-pointer items-center gap-3.5 rounded-2xl border border-hair px-4 py-2.5 text-left hover:bg-tint focus-visible:outline-3 focus-visible:outline-[#a57efd] disabled:opacity-60">
       <span className={cn('grid h-11 w-11 shrink-0 place-items-center rounded-full', tone)}>{icon}</span>
       <span className="min-w-0"><b className="block font-semibold">{busy === k ? 'One moment…' : label}</b><span className="block text-[13.5px] text-dim">{note}</span></span>
     </button>
@@ -110,11 +126,11 @@ export function ShareDoc({ d, company, act, onDownload, onClose }: { d: PDoc; co
           <div className="rounded-2xl border border-hair p-4">
             <p className="font-semibold">The file is saved in your Downloads.</p>
             <ol className="mt-2 list-decimal space-y-1 pl-5">
-              <li>{saved === 'w' ? 'Open WhatsApp below and choose the person.' : 'Open your email below and type the address.'}</li>
+              <li>{saved === 'w' ? to ? 'Open WhatsApp below. It opens on their chat.' : 'Open WhatsApp below and choose the person.' : 'Open your email below and type the address.'}</li>
               <li>Drag <b className="break-words">{d.filename}</b> from Downloads into {saved === 'w' ? 'the chat' : 'the email'}, or use the {saved === 'w' ? '+' : 'attach'} button.</li>
               <li>Press Send.</li>
             </ol>
-            <a href={saved === 'w' ? `https://wa.me/?text=${encodeURIComponent(title)}` : `mailto:?subject=${encodeURIComponent(title)}`} {...(saved === 'w' ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+            <a href={saved === 'w' ? chat(title) : `mailto:?subject=${encodeURIComponent(title)}`} {...(saved === 'w' ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
               className="mt-4 flex min-h-12 items-center justify-center gap-2 rounded-xl bg-violet px-4 font-semibold text-white hover:bg-violet-dark focus-visible:outline-3 focus-visible:outline-[#a57efd]">
               {saved === 'w' ? <><WhatsApp /> Open WhatsApp</> : <><Mail className="h-5 w-5" /> Open email</>}
             </a>
@@ -122,9 +138,17 @@ export function ShareDoc({ d, company, act, onDownload, onClose }: { d: PDoc; co
           </div>
         ) : (
           <div className="grid gap-2.5">
+            {!(phone && as === 'file') && (
+              <label className="mb-1 block">
+                <span className="mb-1 block text-[13.5px] font-semibold">WhatsApp number <span className="font-normal text-dim">(optional)</span></span>
+                <input type="tel" inputMode="tel" autoComplete="off" placeholder="10-digit mobile" value={mobile} onChange={(e) => setMobile(e.target.value)} aria-invalid={badMobile} aria-describedby="share-mobile"
+                  className={cn('h-12 w-full rounded-xl border bg-white px-3.5 text-base outline-none focus-visible:outline-3 focus-visible:outline-[#a57efd]', badMobile ? 'border-danger' : 'border-hair')} />
+                <span id="share-mobile" className={cn('mt-1 block text-[13px]', badMobile ? 'text-danger' : 'text-dim')}>{badMobile ? 'Enter a 10-digit mobile number. For other countries, start with + and the country code.' : 'Leave it empty to choose the person in WhatsApp.'}</span>
+              </label>
+            )}
             {as === 'link' ? (
               <>
-                {row('w', <WhatsApp />, 'WhatsApp', 'Opens WhatsApp with a link to the document', whatsapp, GREEN)}
+                {row('w', <WhatsApp />, 'WhatsApp', to ? 'Opens their chat with the message ready' : 'Opens WhatsApp with the message ready', whatsapp, GREEN)}
                 {row('m', <Mail className="h-5 w-5" />, 'Email', 'Opens your mail with a link to the document', mail)}
               </>
             ) : (
