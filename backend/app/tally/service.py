@@ -43,15 +43,18 @@ def has_open(c: TallyConnector, company: str | None) -> bool:
     return bool(k) and any(_key(x.get("name")) == k for x in (c.companies or []))
 
 
+def holders(db: Session, org: Org) -> list[TallyConnector]:
+    """Every online connector whose Tally has the org's company open (multi-user Tally: often several PCs at once)."""
+    return [c for c in connectors(db, org.firm_id) if online(c) and has_open(c, org.tally_company)]
+
+
 def holder(db: Session, org: Org) -> TallyConnector | None:
     """An online connector whose Tally has the org's company open: the only kind that is given that company's work.
 
     Each staff PC can run its own connector beside its own Tally, so a password-protected company is opened (with its
     password) only on the PC of the person who works on it, and its work never goes to another PC or to the server."""
-    for c in connectors(db, org.firm_id):
-        if online(c) and has_open(c, org.tally_company):
-            return c
-    return None
+    hs = holders(db, org)
+    return next((c for c in hs if (c.status or {}).get("writes")), hs[0] if hs else None)  # one that may post, if any
 
 
 def connector_for(db: Session, org: Org) -> TallyConnector | None:
@@ -171,13 +174,21 @@ def next_job(db: Session, c: TallyConnector) -> TallyJob | None:
             if j.kind in ("post_bill", "post_sale", "post_eco"):
                 _post_done(db, j, None, "No answer from the connector in time. Check the voucher in Tally; posting again is safe, "
                                         "since Tally takes a document only once.")
-    j = take(db, c)
-    if j:
-        j.connector_id, j.status, j.started_at = c.id, "running", now()
-    return j
+    from sqlalchemy import update
+
+    skip: set[int] = set()
+    while (j := take(db, c, skip)) is not None:
+        # claim it in one conditional UPDATE, so two PCs with the same company open never both take the same job
+        won = db.execute(update(TallyJob).where(TallyJob.id == j.id, TallyJob.status == "queued")
+                         .values(connector_id=c.id, status="running", started_at=now())).rowcount
+        if won:
+            db.refresh(j)
+            return j
+        skip.add(j.id)
+    return None
 
 
-def take(db: Session, c: TallyConnector) -> TallyJob | None:
+def take(db: Session, c: TallyConnector, skip: set[int] | None = None) -> TallyJob | None:
     """The next job this connector may run: its own company-list requests first, then the oldest queued job of a company
     its Tally has open, whichever connector it was queued on. A company's job never goes to a connector without it open;
     it waits until some connector's Tally has the company loaded."""
@@ -189,6 +200,8 @@ def take(db: Session, c: TallyConnector) -> TallyJob | None:
         return None
     for j in db.scalars(select(TallyJob).where(TallyJob.firm_id == c.firm_id, TallyJob.status == "queued", TallyJob.org_id.is_not(None))
                         .order_by(TallyJob.id)):
+        if skip and j.id in skip:
+            continue
         if j.kind in WRITES and (c.status or {}).get("writes") is False:
             continue  # posting waits for a connector installed with posting allowed
         org = db.get(Org, j.org_id)

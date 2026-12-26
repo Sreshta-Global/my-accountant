@@ -15,7 +15,7 @@ type Tab = 'zoho' | 'tally' | 'none'
 type OrgRow = { id: number; name: string; provider: string; external_org_id: string | null; zoho_linked?: boolean; zoho_org_name?: string | null }
 type TallyCo = { name: string; guid?: string | null; books_from?: string | null; connector?: string }
 type TallyConnT = { id: number; name: string; key_prefix: string; last_seen_at: string | null; online: boolean; status: any; companies: TallyCo[]; companies_at: string | null; companies_job: { status: string; error: string | null; at: string } | null; copies?: number }
-type TallyOrgT = { org_id: number; tally_company: string | null; last_sync: any; pending: boolean; open_on?: string | null; waiting?: number }
+type TallyOrgT = { org_id: number; tally_company: string | null; last_sync: any; pending: boolean; open_on?: string | null; post_ok?: boolean; waiting?: number }
 type TallyOvT = { connectors: TallyConnT[]; companies: TallyCo[]; orgs: TallyOrgT[]; public_url: string }
 type ClientRow = { id: number; name: string; gstin: string | null; orgs: OrgRow[] }
 
@@ -203,7 +203,7 @@ function TallyRow({ client, org, ov, onMsg }: { client: ClientRow; org: OrgRow; 
         </span>
       </div>
       {t?.tally_company && (t.open_on
-        ? <p className="text-xs text-muted-foreground">Open in Tally on {t.open_on} ✓{t.waiting ? ` · ${t.waiting} waiting` : ''}</p>
+        ? <p className="text-xs text-muted-foreground">Open in Tally on {t.open_on} ✓{t.post_ok ? '' : ' · read only there: posting waits for a PC where posting is allowed'}{t.waiting ? ` · ${t.waiting} waiting` : ''}</p>
         : <p className="text-xs text-warning">Waiting: open {t.tally_company} in Tally (on the server or the PC of the person who works on it){t.waiting ? ` · ${t.waiting} waiting` : ''}.</p>)}
       {last?.error && <p className="text-xs text-warning">Last read failed: {last.error}</p>}
       {last?.at && <p className="text-xs text-muted-foreground">Synced {fmtDateTime(last.at)}: {last.accounts} ledgers ({last.added} new), {last.vendors ?? 0} suppliers, {last.deposit_accounts_added ?? 0} new bank/cash accounts.</p>}

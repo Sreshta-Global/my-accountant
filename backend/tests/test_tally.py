@@ -285,3 +285,42 @@ def test_jobs_go_only_to_a_pc_with_the_company_open(c):
     both = secret.replace("</COLLECTION>", '<COMPANY NAME="Open Co"/></COLLECTION>')
     assert [k for k, _ in run_jobs(c, one["key"], {"companies": both, "groups": GROUPS, "ledgers": LEDGERS})] == ["companies", "groups", "ledgers"]
     c.delete(f"/api/admin/tally/connectors/{one['id']}", headers=admin)
+
+
+def test_same_company_open_on_two_pcs_job_claimed_once(c, monkeypatch):
+    """Multi-user Tally: two PCs with the same company open; one job goes to exactly one of them."""
+    admin = login(c, "admin@sreshta.local")
+    a = c.post("/api/admin/tally/connectors", headers=admin, json={"name": "PC A"}).json()
+    b = c.post("/api/admin/tally/connectors", headers=admin, json={"name": "PC B"}).json()
+    ha, hb = ({"Authorization": f"Bearer {x['key']}"} for x in (a, b))
+    shared = """<ENVELOPE><BODY><DATA><COLLECTION><COMPANY NAME="Shared Co"><GUID>s-1</GUID></COMPANY></COLLECTION></DATA></BODY></ENVELOPE>"""
+    c.post("/api/tally-agent/hello", headers=ha, json={"tally_ok": True, "writes": False})
+    c.post("/api/tally-agent/hello", headers=hb, json={"tally_ok": True, "writes": True})
+    run_jobs(c, a["key"], {"companies": shared})
+    run_jobs(c, b["key"], {"companies": shared})
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Shared Co"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "Shared Co", "provider": "tally"}).json()["id"]
+    c.put(f"/api/admin/orgs/{oid}/tally-company", headers=admin, json={"company": "Shared Co"})
+    row = next(o for o in c.get("/api/admin/tally", headers=admin).json()["orgs"] if o["org_id"] == oid)
+    assert "PC A" in row["open_on"] and "PC B" in row["open_on"] and row["post_ok"]
+
+    # both PCs see the same queued job; the one that claims second gets nothing
+    from app.tally import service
+    real_take = service.take
+    c.post(f"/api/orgs/{oid}/tally/sync", headers=admin)
+    first = c.post("/api/tally-agent/next", headers=ha).json()["job"]
+    assert first["kind"] == "groups"
+    from app.models import TallyJob
+    stale = {"done": False}
+
+    def take_stale(db, conn, skip=None):  # PC B read the queue before PC A's claim landed
+        if not stale["done"]:
+            stale["done"] = True
+            return db.get(TallyJob, first["id"])
+        return real_take(db, conn, skip)
+    monkeypatch.setattr(service, "take", take_stale)
+    second = c.post("/api/tally-agent/next", headers=hb).json()["job"]
+    assert second is None or second["id"] != first["id"]
+    monkeypatch.setattr(service, "take", real_take)
+    for x in (a, b):
+        c.delete(f"/api/admin/tally/connectors/{x['id']}", headers=admin)

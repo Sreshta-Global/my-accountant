@@ -47,15 +47,19 @@ def _pc(c: TallyConnector) -> str:
 
 
 def _open_on(db: Session, o: Org) -> str | None:
-    h = service.holder(db, o)
-    return _pc(h) if h else None
+    hs = service.holders(db, o) if o.tally_company else []
+    return ", ".join(_pc(h) for h in hs) or None
+
+
+def _post_ok(db: Session, o: Org) -> bool:
+    """Some PC with the company open allows posting."""
+    return any((h.status or {}).get("writes") for h in (service.holders(db, o) if o.tally_company else []))
 
 
 def _org_out(db: Session, o: Org) -> dict:
     jobs = list(db.scalars(select(TallyJob).where(TallyJob.org_id == o.id).order_by(TallyJob.id.desc()).limit(2)))
-    h = service.holder(db, o) if o.tally_company else None
     return {"org_id": o.id, "org_name": o.name, "client_id": o.client_id, "tally_company": o.tally_company, "last_sync": o.tally_sync,
-            "pending": any(j.status in ("queued", "running") for j in jobs), "open_on": _pc(h) if h else None,
+            "pending": any(j.status in ("queued", "running") for j in jobs), "open_on": _open_on(db, o), "post_ok": _post_ok(db, o),
             "waiting": service.waiting(db, o.id)}
 
 
@@ -166,7 +170,7 @@ def tally_status(org_id: int, ctx: Ctx = Depends(current_ctx)):
     h = service.holder(ctx.db, o)
     return {**_org_out(ctx.db, o), "connector": c.name if c else None, "connector_online": bool(c and service.online(c)),
             "tally_ok": bool(c and (c.status or {}).get("tally_ok")),
-            "company_open": bool(h), "open_on": _pc(h) if h else None,
+            "company_open": bool(h), "open_on": _open_on(ctx.db, o), "post_ok": _post_ok(ctx.db, o),
             "vouchers": _vouchers_out(ctx.db, o.id)}
 
 
@@ -301,7 +305,7 @@ def tally_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
     return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
             "tally_ok": bool(st.get("tally_ok")), "writes": st.get("writes"), "connector_version": st.get("version"),
             "copies": len(st.get("copies") or {}),
-            "company_open": bool(service.holder(ctx.db, o)), "open_on": _open_on(ctx.db, o), "queued": service.waiting(ctx.db, o.id),
+            "company_open": bool(service.holder(ctx.db, o)), "open_on": _open_on(ctx.db, o), "post_ok": _post_ok(ctx.db, o), "queued": service.waiting(ctx.db, o.id),
             "items": [{**p.out(), "waiting": waiting.get(p.bill_id)} for p in plans],
             "ready": sum(1 for p in plans if not p.problem and not p.done), "posted": sum(1 for p in plans if p.done),
             "settings": tp.settings(ctx.db, o)}
@@ -423,7 +427,7 @@ def sales_tally_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
     return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
             "tally_ok": bool(st.get("tally_ok")), "writes": st.get("writes"), "connector_version": st.get("version"),
             "copies": len(st.get("copies") or {}),
-            "company_open": bool(service.holder(ctx.db, o)), "open_on": _open_on(ctx.db, o), "queued": service.waiting(ctx.db, o.id),
+            "company_open": bool(service.holder(ctx.db, o)), "open_on": _open_on(ctx.db, o), "post_ok": _post_ok(ctx.db, o), "queued": service.waiting(ctx.db, o.id),
             "items": [{**p.out(), "waiting": waiting.get(p.bill_id)} for p in plans],
             "ready": sum(1 for p in plans if not p.problem and not p.done), "posted": sum(1 for p in plans if p.done),
             "settings": tp.settings(ctx.db, o)}
@@ -550,7 +554,7 @@ def eco_tally_preview(sid: int, ctx: Ctx = Depends(current_ctx)):
     return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
             "tally_ok": bool(cs.get("tally_ok")), "writes": cs.get("writes"), "connector_version": cs.get("version"),
             "copies": len(cs.get("copies") or {}),
-            "company_open": bool(service.holder(ctx.db, o)), "open_on": _open_on(ctx.db, o), "queued": service.waiting(ctx.db, o.id),
+            "company_open": bool(service.holder(ctx.db, o)), "open_on": _open_on(ctx.db, o), "post_ok": _post_ok(ctx.db, o), "queued": service.waiting(ctx.db, o.id),
             "items": [{**i.out(), "waiting": waiting.get(i.id)} for i in items],
             "ready": sum(1 for i in items if not i.problem and not i.done and i.entries), "posted": sum(1 for i in items if i.done),
             "settings": tp.settings(ctx.db, o)}
