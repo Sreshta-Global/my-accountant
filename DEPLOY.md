@@ -110,3 +110,10 @@ docker compose -f docker-compose.prod.yml logs -f --tail=100 api worker web
 docker compose -f docker-compose.prod.yml logs backup      # last backups
 free -h; df -h /                                           # memory and disk
 ```
+
+## Other apps on the same server
+
+Caddy also serves other apps kept in their own folders (e.g. Work Tracker in `~/work-tracker`). Each has one file in
+`~/caddy-sites/*.caddy` (another folder: set `CADDY_SITES` in `.env`) and joins the Docker network `edge`, where only
+Caddy can reach it. Make the folder before the first update to this version: `mkdir -p ~/caddy-sites`. After changing
+a file there: `docker compose -f docker-compose.prod.yml exec web caddy reload --config /etc/caddy/Caddyfile`.

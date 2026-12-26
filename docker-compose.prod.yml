@@ -91,7 +91,10 @@ services:
       APP_DOMAIN: ${APP_DOMAIN:-:80}
       ACME_EMAIL: ${ACME_EMAIL:-}
     ports: ["80:80", "443:443", "443:443/udp"]
-    volumes: [caddy_data:/data, caddy_config:/config]
+    # Other apps on this server add their address in CADDY_SITES (kept outside this folder, so updates here don't touch it)
+    # and join "edge". Nothing else of My Accountant is on that network.
+    volumes: [caddy_data:/data, caddy_config:/config, "${CADDY_SITES:-../caddy-sites}:/etc/caddy/sites:ro"]
+    networks: [default, edge]
     depends_on: [api]
 
   backup:
@@ -110,6 +113,10 @@ services:
     entrypoint: ["bash", "/backup.sh"]
     depends_on:
       db: { condition: service_healthy }
+
+networks:
+  edge:
+    name: edge
 
 volumes:
   pgdata:

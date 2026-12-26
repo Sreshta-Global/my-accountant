@@ -47,3 +47,6 @@
 		format console
 	}
 }
+
+# Other apps on this server, one file each. An empty folder is fine.
+import /etc/caddy/sites/*.caddy
