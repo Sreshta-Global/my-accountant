@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Download, Share2, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ClientFiles, Inbox, type InboxT, type Run } from '@/components/ClientFiles'
+import { Contacts, RecentMail, WaitingMail, type MailsT } from '@/components/Mail'
 import { ACCEPT, AuthImage, Expiry, PortalView, RequestStatus, monthName, plural, sizeText, type PBanner, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
 import { ShareDoc } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
@@ -17,7 +18,7 @@ import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 type LoginT = { id: number; name: string; email: string; level: 'admin' | 'staff'; state: 'active' | 'invited' | 'off'; mfa_enabled: boolean; last_login_at: string | null }
 type Overview = { categories: string[]; requests: PRequest[]; folder: PDoc[]; users: LoginT[] }
 type BannerT = PBanner & { client_ids: number[]; is_active: boolean; starts_on: string | null; ends_on: string | null }
-type TabT = 'inbox' | 'files' | 'requests' | 'folder' | 'logins' | 'banners' | 'view'
+type TabT = 'inbox' | 'files' | 'requests' | 'folder' | 'contacts' | 'logins' | 'banners' | 'view'
 type P = { c: ClientT; d: Overview; edit: boolean }
 
 const base = (c: ClientT) => `/api/clients/${c.id}/portal`
@@ -37,6 +38,7 @@ export function ClientPortalPage() {
   const [err, setErr] = useState<Error | null>(null)
   const qc = useQueryClient()
   const inbox = useQuery<InboxT[]>({ queryKey: ['cp-inbox'], queryFn: () => api('/api/portal-inbox'), refetchInterval: 60000 })
+  const mails = useQuery<MailsT>({ queryKey: ['cp-mails'], queryFn: () => api('/api/mail-items'), refetchInterval: 60000 })
   const isAdmin = !!me && me.user.role !== 'member'
   const { data, error } = useQuery<Overview>({ queryKey: ['cp-overview', client?.id], queryFn: () => api(base(client!)), enabled: !!client, retry: false })
   if (!client) return <p className="text-sm text-muted-foreground">Add a client first.</p>
@@ -53,10 +55,11 @@ export function ClientPortalPage() {
   }
   const openFolder = (c: number, f: number | null) => { if (c !== client.id) setClientOrg(c); setAt(f ?? 0); setTab('files') }
   const items: { value: TabT; label: string; count?: number }[] = [
-    { value: 'inbox', label: 'New files, all clients', count: inbox.data?.reduce((n, r) => n + r.files, 0) },
+    { value: 'inbox', label: 'New files, all clients', count: inbox.data?.reduce((n, r) => n + r.files, mails.data?.waiting.length ?? 0) },
     { value: 'files', label: 'Client folders' },
     { value: 'requests', label: 'Document requests', count: data?.requests.filter((r) => r.status !== 'accepted').length },
     { value: 'folder', label: 'Master Documents', count: data?.folder.length },
+    { value: 'contacts', label: 'Contacts' },
     { value: 'logins', label: 'Logins', count: data?.users.length },
     ...(isAdmin ? [{ value: 'banners' as const, label: 'Banners' }] : []),
     { value: 'view', label: 'View as client' },
@@ -69,7 +72,10 @@ export function ClientPortalPage() {
       </div>
       <Tabs value={tab} onChange={(t) => { setTab(t); setErr(null) }} items={items} />
       <Err e={error ?? inbox.error ?? err} />
+      {tab === 'inbox' && <WaitingMail rows={mails.data?.waiting ?? []} clients={me?.clients ?? []} run={run} />}
       {tab === 'inbox' && inbox.data && <Inbox rows={inbox.data} onOpen={(r) => openFolder(r.client_id, r.folder_id)} />}
+      {tab === 'inbox' && <RecentMail rows={mails.data?.recent ?? []} onOpen={openFolder} />}
+      {tab === 'contacts' && <Contacts key={client.id} c={client} edit={edit} run={run} />}
       {tab === 'files' && <ClientFiles key={client.id} c={client} requests={data?.requests ?? []} edit={edit} at={at} onAt={setAt} run={run} onError={setErr} />}
       {data && tab === 'requests' && <Requests key={client.id} c={client} d={data} edit={edit} onFolder={(f) => openFolder(client.id, f)} />}
       {data && tab === 'folder' && <FolderTab key={client.id} c={client} d={data} edit={edit} />}

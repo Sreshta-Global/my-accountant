@@ -174,7 +174,7 @@ def tree(db: Session, client_id: int, level: str = "admin") -> list[dict]:
 def file_out(d: PortalDoc) -> dict:
     """What the client may know of a file. That a copy was saved or read into the books is the firm's own matter."""
     return {"id": d.id, "folder_id": d.folder_id, "filename": d.filename, "size": d.size, "status": d.status, "reply": d.reply,
-            "cleared": d.cleared_at is not None, "by": d.uploaded_by_portal, "created_at": d.created_at.isoformat()}
+            "cleared": d.cleared_at is not None, "by": d.uploaded_by_portal, "via": d.via, "created_at": d.created_at.isoformat()}
 
 
 def files_in(db: Session, folder_ids: list[int]) -> list[PortalDoc]:
@@ -188,11 +188,19 @@ def room() -> dict:
     return {"free": u.free, "total": u.total}
 
 
+def full() -> bool:
+    return room()["free"] < KEEP_FREE
+
+
 async def receive(db: Session, f: PortalFolder, uploads: list, user_id: int, note) -> dict:
-    """Files into a folder. All are checked before any is kept. The same file twice in a folder is kept once."""
-    if room()["free"] < KEEP_FREE:
+    """What the client uploads into a folder. All are checked before any is kept."""
+    if full():
         raise HTTPException(507, "We can't take more files just now. Please tell your accountant that the storage is full.")
-    good = [await files.read(u) for u in uploads]
+    return put(db, f, [await files.read(u) for u in uploads], note, uploaded_by_portal=user_id)
+
+
+def put(db: Session, f: PortalFolder, good: list[tuple[str, bytes]], note, **who) -> dict:
+    """Checked files into a folder. The same file twice in a folder is kept once."""
     have = db.execute(select(PortalDoc.sha256, PortalDoc.status).where(PortalDoc.folder_id == f.id)).all()
     if len(have) + len(good) > MAX_FILES:
         raise HTTPException(400, f"A folder holds at most {MAX_FILES} files. Make another folder for the rest.")
@@ -208,7 +216,7 @@ async def receive(db: Session, f: PortalFolder, uploads: list, user_id: int, not
             continue
         seen.add(kept["sha256"])
         d = PortalDoc(firm_id=f.firm_id, client_id=f.client_id, folder_id=f.id, request_id=asked.id if asked else None, title=name[:200],
-                      admin_only=f.admin_only, uploaded_by_portal=user_id, **kept)
+                      admin_only=f.admin_only, **who, **kept)
         db.add(d)
         db.flush()
         added += 1

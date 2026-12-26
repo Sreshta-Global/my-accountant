@@ -23,7 +23,7 @@ def today() -> date:
 def doc_out(d: PortalDoc) -> dict:
     return {"id": d.id, "request_id": d.request_id, "category": d.category, "title": d.title, "filename": d.filename, "size": d.size,
             "expires_on": d.expires_on.isoformat() if d.expires_on else None, "admin_only": d.admin_only,
-            "from_client": d.uploaded_by_portal is not None, "status": d.status, "reply": d.reply, "cleared": d.cleared_at is not None,
+            "from_client": d.from_client, "status": d.status, "reply": d.reply, "cleared": d.cleared_at is not None,
             "folder_id": d.folder_id, "created_at": d.created_at.isoformat()}
 
 

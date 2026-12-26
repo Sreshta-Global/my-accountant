@@ -30,17 +30,21 @@ KINDS = {
 
 
 async def read(f: UploadFile) -> tuple[str, bytes]:
+    return check(f.filename, await f.read(get_settings().max_upload_mb * 1024 * 1024 + 1))
+
+
+def check(filename: str | None, data: bytes) -> tuple[str, bytes]:
+    """The file with a safe name, or why it can't be taken."""
     limit = get_settings().max_upload_mb
-    name = re.sub(r"[\x00-\x1f\x7f]", "", Path((f.filename or "file").replace("\\", "/")).name)[-200:] or "file"
-    data = await f.read(limit * 1024 * 1024 + 1)
+    name = re.sub(r"[\x00-\x1f\x7f]", "", Path((filename or "file").replace("\\", "/")).name)[-200:] or "file"
     if len(data) > limit * 1024 * 1024:
         raise HTTPException(413, f"{name} is larger than {limit} MB")
-    check = KINDS.get(Path(name).suffix.lower())
-    if check is None:
+    kind = KINDS.get(Path(name).suffix.lower())
+    if kind is None:
         raise HTTPException(400, f"{name}: send a PDF, photo (JPG, PNG, HEIC), Excel, Word, CSV or text file")
     if not data:
         raise HTTPException(400, f"{name} is empty")
-    if not check(data):
+    if not kind(data):
         raise HTTPException(400, f"{name} doesn't look like a {Path(name).suffix[1:].upper()} file. Open it, save it again and retry.")
     return name, data
 

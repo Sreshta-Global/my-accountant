@@ -269,7 +269,7 @@ def take_back(doc_id: int, ctx: PortalCtx = Depends(portal_ctx)):
     """A file they sent by mistake, until the firm marks it received."""
     d = _mine(ctx, ctx.db.get(PortalDoc, doc_id))
     r = ctx.db.get(PortalRequest, d.request_id) if d.request_id else None
-    mine = d.uploaded_by_portal == ctx.user.id or (d.uploaded_by_portal and d.status == "again")
+    mine = d.uploaded_by_portal == ctx.user.id or (d.from_client and d.status == "again")
     if not mine or d.status == "received" or (r and r.status == "accepted"):
         raise HTTPException(403, "Only a file you sent yourself can be removed, and only until your accountant has received it")
     if r and r.status == "received" and not ctx.db.scalar(select(PortalDoc.id).where(PortalDoc.request_id == r.id, PortalDoc.id != d.id).limit(1)):

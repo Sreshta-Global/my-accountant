@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { MailboxConnect } from '@/components/Mail'
 import { OrgDeposits } from '@/components/OrgDeposits'
 import { ZohoAdmin } from '@/components/Zoho'
 import { Badge } from '@/components/ui/badge'
@@ -11,7 +12,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { fmtDateTime } from '@/lib/utils'
 
-type Tab = 'zoho' | 'tally' | 'none' | 'tracker'
+type Tab = 'zoho' | 'tally' | 'none' | 'tracker' | 'mail'
 type OrgRow = { id: number; name: string; provider: string; external_org_id: string | null; zoho_linked?: boolean; zoho_org_name?: string | null }
 type TallyCo = { name: string; guid?: string | null; books_from?: string | null; connector?: string }
 type TallyConnT = { id: number; name: string; key_prefix: string; last_seen_at: string | null; online: boolean; status: any; companies: TallyCo[]; companies_at: string | null; companies_job: { status: string; error: string | null; at: string } | null; copies?: number }
@@ -62,10 +63,12 @@ export function ConnectPage() {
         { value: 'tally', label: 'Tally connect', count: count('tally') },
         { value: 'none', label: 'Not connected', count: count('none') },
         { value: 'tracker', label: 'Work tracker' },
+        { value: 'mail', label: 'Bills by email' },
       ]} />
       {tab === 'zoho' && <ZohoAdmin onMsg={setMsg} linkFor={linkFor} openUnlinked={justSignedIn} onLinkDone={() => setLinkFor(null)} />}
       {tab === 'tally' && <TallyConnect clients={clients.filter((c) => bookOf(c) === 'tally')} unconnected={clients.filter((c) => bookOf(c) === 'none')} onMsg={setMsg} />}
       {tab === 'tracker' && <TrackerConnect />}
+      {tab === 'mail' && <MailboxConnect />}
       {tab === 'none' && <NotConnected clients={clients.filter((c) => bookOf(c) === 'none')} onZoho={(c) => { setLinkFor({ client_id: c.id, org_id: c.orgs.find((o) => o.provider !== 'tally')?.id, name: c.name }); setMsg(''); setTab('zoho') }} onMsg={setMsg} />}
     </div>
   )

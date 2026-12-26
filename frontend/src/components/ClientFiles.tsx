@@ -14,7 +14,7 @@ import type { ClientT } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 
 export type InboxT = { client_id: number; client: string; folder_id: number | null; path: string[]; request: string | null; files: number; size: number; last_at: string }
-type FileT = PFile & { path: string[]; saved: boolean; used_in: 'bills' | 'sales' | null; used_batch_id: number | null; clearable: boolean }
+type FileT = PFile & { path: string[]; sender: string | null; saved: boolean; used_in: 'bills' | 'sales' | null; used_batch_id: number | null; clearable: boolean }
 type Space = { used: number; clearable: number; clearable_files: number; free: number; total: number }
 type Tree = { folders: PFolder[]; loose: number; space: Space }
 /** Runs a change and reads the page again; what fails is shown on the page. */
@@ -80,7 +80,7 @@ async function saveZip(c: ClientT, ids: number[], name: string): Promise<boolean
 
 const clearText = (n: number, size: number) => `Clear ${plural(n, 'file')} (${big(size)}) from the server?\n\nThis can't be undone. The client still sees that you received them. If you saved a zip, open it once first to be sure it is complete.`
 
-function Modal({ title, onClose, wide, children }: { title: string; onClose: () => void; wide?: boolean; children: React.ReactNode }) {
+export function Modal({ title, onClose, wide, children }: { title: string; onClose: () => void; wide?: boolean; children: React.ReactNode }) {
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     document.addEventListener('keydown', esc)
@@ -315,7 +315,7 @@ export function ClientFiles({ c, requests, edit, at, onAt, run, onError }: { c: 
                 <input type="checkbox" aria-label={`Choose ${f.filename}`} disabled={f.cleared} checked={sel.has(f.id)} onChange={(e) => { const s = new Set(sel); if (e.target.checked) s.add(f.id); else s.delete(f.id); setSel(s) }} />
                 <div className="min-w-48 flex-1">
                   {f.cleared ? <span className="break-all text-muted-foreground">{f.filename}</span> : <button className="cursor-pointer break-all text-left font-medium hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-primary" onClick={() => setView(i)}>{f.filename}</button>}
-                  <div className="text-xs text-muted-foreground">{[f.path.join(' / '), sizeText(f.size), fmtDateTime(f.created_at), f.reply && `You wrote: ${f.reply}`].filter(Boolean).join(' · ')}</div>
+                  <div className="text-xs text-muted-foreground">{[f.path.join(' / '), sizeText(f.size), fmtDateTime(f.created_at), f.sender && `emailed by ${f.sender}`, f.reply && `You wrote: ${f.reply}`].filter(Boolean).join(' · ')}</div>
                 </div>
                 <Status f={f} />
               </div>

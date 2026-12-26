@@ -30,7 +30,7 @@ def inbox(ctx: Ctx = Depends(current_ctx)):
     q = (select(PortalDoc.client_id, Client.name, PortalDoc.folder_id, PortalDoc.request_id, func.count().label("files"),
                 func.sum(PortalDoc.size).label("size"), func.max(PortalDoc.created_at).label("last"))
          .join(Client, Client.id == PortalDoc.client_id)
-         .where(PortalDoc.uploaded_by_portal.isnot(None), PortalDoc.status == "sent", Client.firm_id == ctx.firm_id)
+         .where(PortalDoc.from_client, PortalDoc.status == "sent", Client.firm_id == ctx.firm_id)
          .group_by(PortalDoc.client_id, Client.name, PortalDoc.folder_id, PortalDoc.request_id).order_by(func.max(PortalDoc.created_at).desc()))
     ids = visible_client_ids(ctx)
     if ids is not None:
@@ -45,7 +45,7 @@ def inbox(ctx: Ctx = Depends(current_ctx)):
 def _sent(ctx: Ctx, client_id: int, doc_ids: list[int] | None = None, action: str = "prepare") -> list[PortalDoc]:
     """This client's own files: the ones asked for, or all."""
     require_any(ctx, client_id, action)
-    q = select(PortalDoc).where(PortalDoc.client_id == client_id, PortalDoc.uploaded_by_portal.isnot(None))
+    q = select(PortalDoc).where(PortalDoc.client_id == client_id, PortalDoc.from_client)
     if doc_ids is not None:
         q = q.where(PortalDoc.id.in_(doc_ids or [0]))
     docs = list(ctx.db.scalars(q.order_by(PortalDoc.filename, PortalDoc.id)))
@@ -78,7 +78,7 @@ def client_files(client_id: int, folder_id: int | None = None, ctx: Ctx = Depend
         docs = [d for d in docs if d.folder_id in ids]
     books = folders.in_books(ctx.db, docs)
     up = len(folders.path_of(tree, folder_id))
-    return [{**folders.file_out(d), "path": folders.path_of(tree, d.folder_id)[up:], "saved": d.saved_at is not None,
+    return [{**folders.file_out(d), "sender": d.sender, "path": folders.path_of(tree, d.folder_id)[up:], "saved": d.saved_at is not None,
              "used_in": d.used_in if d.id in books else None, "used_batch_id": d.used_batch_id,
              "clearable": folders.clearable(d, books)} for d in docs]
 
@@ -114,7 +114,7 @@ class AgainIn(BaseModel):
 def ask_again(doc_id: int, body: AgainIn, ctx: Ctx = Depends(current_ctx)):
     """One file is wanted again, with why. Its request, if any, is open again."""
     d = ctx.db.get(PortalDoc, doc_id)
-    if d is None or not d.uploaded_by_portal:
+    if d is None or not d.from_client:
         raise HTTPException(404, "File not found")
     require_any(ctx, d.client_id, "prepare")
     if d.cleared_at:

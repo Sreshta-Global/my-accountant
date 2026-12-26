@@ -29,6 +29,7 @@ COLUMNS = {
     "zoho_apps": ["client_secret_enc"],
     "zoho_logins": ["refresh_token_enc", "access_token_enc"],
     "portal_users": ["totp_secret_enc", "totp_pending_enc"],
+    "mailboxes": ["password_enc"],
 }
 
 
@@ -67,13 +68,14 @@ def main() -> int:
                                  {"v": new.encrypt(plain).decode(), "id": rid})
                     changed += 1
         # Client documents are kept encrypted on disk with the same key.
-        for did, key in conn.execute(text("SELECT id, storage_key FROM portal_docs WHERE cleared_at IS NULL")).all():
+        for did, key in conn.execute(text("SELECT id, storage_key FROM portal_docs WHERE cleared_at IS NULL "
+                                          "UNION ALL SELECT id, storage_key FROM inbound_files")).all():
             p = s.storage_dir / key
             try:
                 blob = p.read_bytes()
             except FileNotFoundError:
                 unreadable += 1
-                print(f"portal_docs id {did}: its file is missing")
+                print(f"client file id {did}: its file is missing")
                 continue
             try:
                 decrypt_bytes(blob)
@@ -85,7 +87,7 @@ def main() -> int:
                 plain = decrypt_bytes(blob, old_raw)
             except ValueError:
                 unreadable += 1
-                print(f"portal_docs id {did}: opens with neither key, left as is")
+                print(f"client file id {did}: opens with neither key, left as is")
                 continue
             tmp = p.with_suffix(".rekey")
             tmp.write_bytes(encrypt_bytes(plain))

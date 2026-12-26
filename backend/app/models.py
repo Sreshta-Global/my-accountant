@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -22,7 +23,9 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    or_,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -1432,7 +1435,7 @@ class PortalFolder(Base):
 
 
 class PortalDoc(Base):
-    """A file from the client (uploaded_by_portal), in one of their folders and perhaps against a request; or one the firm
+    """A file from the client (from_client), in one of their folders and perhaps against a request; or one the firm
     put in the company folder (folder_id and request_id both empty). Kept encrypted on disk."""
 
     __tablename__ = "portal_docs"
@@ -1451,6 +1454,8 @@ class PortalDoc(Base):
     admin_only: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    via: Mapped[str | None] = mapped_column(String(10))  # email, when it didn't come through the client login
+    sender: Mapped[str | None] = mapped_column(String(254))  # the address it came from
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     # the client's files only
     status: Mapped[str] = mapped_column(String(10), default="sent", server_default="sent")  # sent | received | again
@@ -1459,6 +1464,83 @@ class PortalDoc(Base):
     used_in: Mapped[str | None] = mapped_column(String(10))  # bills | sales, with the batch it was read into
     used_batch_id: Mapped[int | None] = mapped_column(Integer)
     cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the file is gone, this record stays
+
+    @hybrid_property
+    def from_client(self) -> bool:
+        return self.uploaded_by_portal is not None or self.via is not None
+
+    @from_client.inplace.expression
+    @classmethod
+    def _from_client(cls):
+        return or_(cls.uploaded_by_portal.isnot(None), cls.via.isnot(None))
+
+
+class ClientContact(Base):
+    """A person at the client and where they write from, so that what they send finds its way to the client's folder."""
+
+    __tablename__ = "client_contacts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str | None] = mapped_column(String(254), index=True)  # lower case
+    mobile: Mapped[str | None] = mapped_column(String(15), index=True)  # digits with the country code, as WhatsApp gives it
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Mailbox(Base):
+    """The firm's address for bills. It is only read: nothing in it is changed, deleted or sent."""
+
+    __tablename__ = "mailboxes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), unique=True)
+    address: Mapped[str] = mapped_column(String(254))
+    host: Mapped[str] = mapped_column(String(200))
+    username: Mapped[str] = mapped_column(String(254))
+    password_enc: Mapped[str] = mapped_column(Text)
+    uid_validity: Mapped[int | None] = mapped_column(BigInteger)
+    last_uid: Mapped[int] = mapped_column(BigInteger, default=0)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the last check that worked
+    error: Mapped[str | None] = mapped_column(String(300))  # why the latest one didn't
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InboundItem(Base):
+    """One message that came in. waiting = a person has to say whose it is; its files are kept as InboundFile until then."""
+
+    __tablename__ = "inbound_items"
+    __table_args__ = (UniqueConstraint("firm_id", "digest", name="uq_inbound_digest"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)  # once filed
+    via: Mapped[str] = mapped_column(String(10), default="email")
+    digest: Mapped[str] = mapped_column(String(64))  # of the whole message, so that none is taken twice
+    sender: Mapped[str] = mapped_column(String(254))
+    sender_name: Mapped[str | None] = mapped_column(String(200))
+    subject: Mapped[str | None] = mapped_column(String(300))
+    text: Mapped[str | None] = mapped_column(Text)  # how it begins
+    status: Mapped[str] = mapped_column(String(10), index=True)  # waiting | filed | empty | dropped
+    reason: Mapped[str | None] = mapped_column(String(10))  # why it waits: unknown | several | unsure | team
+    options: Mapped[list | None] = mapped_column(JSON)  # client ids it may belong to
+    added: Mapped[int] = mapped_column(Integer, default=0)
+    same: Mapped[int] = mapped_column(Integer, default=0)  # already in the folder
+    problems: Mapped[list | None] = mapped_column(JSON)  # attachments that could not be taken, each with why
+    folder_id: Mapped[int | None] = mapped_column(ForeignKey("portal_folders.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    done_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class InboundFile(Base):
+    __tablename__ = "inbound_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("inbound_items.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
 
 
 class PortalShare(Base):

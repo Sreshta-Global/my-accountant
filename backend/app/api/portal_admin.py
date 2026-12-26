@@ -178,7 +178,7 @@ class DocPatch(BaseModel):
 @router.patch("/portal-docs/{doc_id}")
 def change_doc(doc_id: int, body: DocPatch, ctx: Ctx = Depends(current_ctx)):
     d = _doc(ctx, doc_id)
-    if d.uploaded_by_portal:
+    if d.from_client:
         raise HTTPException(400, "This is the client's own file")
     before = view.doc_out(d)
     new = body.model_dump(exclude_unset=True)
@@ -222,7 +222,7 @@ def stop_sharing(doc_id: int, ctx: Ctx = Depends(current_ctx)):
 @router.delete("/portal-docs/{doc_id}")
 def delete_doc(doc_id: int, ctx: Ctx = Depends(current_ctx)):
     d = _doc(ctx, doc_id)
-    if d.uploaded_by_portal:
+    if d.from_client:
         raise HTTPException(400, "This is the client's own file")
     audit(ctx.db, ctx.user, "portal_doc.delete", "portal_doc", d.id, client_id=d.client_id, before=view.doc_out(d))
     key = d.storage_key
