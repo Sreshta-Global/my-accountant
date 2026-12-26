@@ -30,7 +30,8 @@ CHECKS = [
      "Bills with input tax credit where the vendor was not paid in full within 180 days of the bill date. The credit on the "
      "unpaid part must be reversed (with interest) and can be claimed again once paid. Reverse-charge bills are left out.",
      [("doc_no", "Bill no.", "text"), ("doc_date", "Bill date", "date"), ("party", "Vendor", "text"), ("gstin", "GSTIN", "text"),
-      ("day180", "180 days ended", "date"), ("total", "Bill value", "money"), ("paid_by_180", "Paid within 180 days", "money"),
+      ("day180", "180 days ended", "date"), ("falls_in", "Reversal falls in FY", "text"), ("total", "Bill value", "money"),
+      ("paid_by_180", "Paid within 180 days", "money"),
       ("unpaid_at_180", "Unpaid at 180 days", "money"), ("itc", "ITC on the bill", "money"), ("itc_reverse", "ITC to reverse", "money"),
       ("paid_after", "Paid after 180 days", "money"), ("last_paid", "Last paid on", "date"), ("balance", "Balance now", "money"),
       ("status", "Status", "text")]),
@@ -92,11 +93,31 @@ def _f(check, doc, data, key_extra="", amount=None, tax=None, level=None) -> dic
             "amount": r2(amount or 0), "tax": r2(tax or 0), "data": data}
 
 
+def _gap(doc: dict, what: str) -> bool:
+    """True when the document came from an uploaded register that doesn't carry `what` (see app.audit.registers)."""
+    return what in (doc.get("gaps") or ())
+
+
+def _paid(doc: dict) -> tuple[list[dict], list[dict]]:
+    """Payments and credits; for a register without payment dates, what was paid counts as paid on the document's date."""
+    if not _gap(doc, "payments"):
+        return doc["payments"], doc["credits"]
+    paid = doc["total"] - doc["balance"]
+    return ([{"date": doc["date"], "amount": r2(paid)}] if paid > 0.5 else []), []
+
+
 def _itc_line(ln: dict) -> float:
     """The credit a bill/expense line carries, if it was taken."""
     if ln["itc"] in INELIGIBLE:
         return 0.0
     return ln["rcm_tax"] if ln["rcm"] else ln["tax"]
+
+
+def fy_of(iso: str) -> str:
+    """The financial year a date falls in, as 2025-26."""
+    y, m = int(iso[:4]), int(iso[5:7])
+    y = y if m >= 4 else y - 1
+    return f"{y}-{str(y + 1)[2:]}"
 
 
 # ---- the checks --------------------------------------------------------------------------------
@@ -111,11 +132,12 @@ def rule37(bills: list[dict], frm: date, as_of: date) -> list[dict]:
         itc = sum(_itc_line(ln) for ln in b["lines"] if not ln["rcm"])
         if itc <= 0.5:
             continue
-        paid_by = _upto(b["payments"], d180) + _upto(b["credits"], d180)
+        pays, creds = _paid(b)
+        paid_by = _upto(pays, d180) + _upto(creds, d180)
         unpaid = b["total"] - paid_by
         if unpaid <= 1:
             continue
-        after = [p for p in b["payments"] if d180 < p["date"] <= as_of.isoformat()]
+        after = [p for p in pays if d180 < p["date"] <= as_of.isoformat()]
         paid_after = sum(p["amount"] for p in after)
         if b["balance"] <= 0.5 and paid_after >= unpaid - 1:
             status = f"Paid late on {after[-1]['date'] if after else '?'}: reverse, then claim again"
@@ -123,9 +145,11 @@ def rule37(bills: list[dict], frm: date, as_of: date) -> list[dict]:
             status = "Part paid after 180 days"
         else:
             status = "Not paid" if paid_by <= 0 else "Part paid within 180 days"
+        if _gap(b, "payments"):
+            status = ("Not paid" if paid_by <= 0 else "Part paid") + " as per the register's balance (no payment dates)"
         rev = itc * unpaid / b["total"]
         out.append(_f("rule37", b, {
-            "doc_no": b["number"], "doc_date": b["date"], "party": b["party"], "gstin": b["gstin"], "day180": d180, "total": b["total"],
+            "doc_no": b["number"], "doc_date": b["date"], "party": b["party"], "gstin": b["gstin"], "day180": d180, "falls_in": fy_of(d180), "total": b["total"],
             "paid_by_180": r2(paid_by), "unpaid_at_180": r2(unpaid), "itc": r2(itc), "itc_reverse": r2(rev), "paid_after": r2(paid_after),
             "last_paid": after[-1]["date"] if after else None, "balance": b["balance"], "status": status}, amount=unpaid, tax=rev))
     return out
@@ -147,6 +171,7 @@ def rcm_import(docs: list[dict], vendors: dict, frm: date, to: date) -> list[dic
         if not _in(d["date"], frm, to) or d["rcm"] or not _overseas(d, vendors):
             continue
         lines = [ln for ln in d["lines"] if _service(ln) and not ln["rcm"] and abs(ln["tax"]) < 0.005 and ln["taxable"]]
+        unsure = _gap(d, "hsn")  # a register without HSN/SAC can't tell an import of goods from services
         if not lines:
             continue
         taxable = sum(ln["taxable"] for ln in lines)
@@ -155,7 +180,9 @@ def rcm_import(docs: list[dict], vendors: dict, frm: date, to: date) -> list[dic
             "treatment": d["treatment"] or (vendors.get(d["party_id"]) or {}).get("treatment", ""), "currency": d["currency"],
             "sac": ", ".join(sorted({ln["hsn"] for ln in lines if ln["hsn"]})), "item": "; ".join(ln["name"] for ln in lines)[:300],
             "account": ", ".join(sorted({ln["account"] for ln in lines if ln["account"]})), "taxable": r2(taxable),
-            "igst": r2(taxable * IGST_GUESS / 100), "problem": "Reverse charge not applied"}, amount=taxable, tax=taxable * IGST_GUESS / 100))
+            "igst": r2(taxable * IGST_GUESS / 100),
+            "problem": "Check: goods or services? The register has no HSN/SAC. If services, reverse charge was not applied"
+            if unsure else "Reverse charge not applied"}, amount=taxable, tax=taxable * IGST_GUESS / 100))
     return out
 
 
@@ -183,8 +210,8 @@ def lut(invoices: list[dict], customers: dict, settings: AuditSetting | None, fr
             problem = f"No LUT recorded in the app for FY {fy}"
         elif rec.get("filed_on") and inv["date"] < str(rec["filed_on"]):
             problem = f"Invoice dated before the LUT was filed on {rec['filed_on']}"
-        elif on_template:
-            problem = None  # the template prints the year's LUT
+        elif on_template or _gap(inv, "notes"):
+            problem = None  # the template prints the year's LUT, or the register can't show what the invoice says
         elif not found:
             problem = "Invoice mentions an LUT but no ARN number" if LUT_WORD.search(text) else "No LUT number on the invoice"
         elif expected not in found:
@@ -282,16 +309,19 @@ def r96a(invoices: list[dict], customers: dict, frm: date, as_of: date) -> list[
         due = plus(inv["date"], 365)
         if due > as_of.isoformat() or (due < frm.isoformat() and inv["balance"] <= 0.5):
             continue
-        in_time = _upto(inv["payments"], due) + _upto(inv["credits"], due)
+        pays, creds = _paid(inv)
+        in_time = _upto(pays, due) + _upto(creds, due)
         unpaid = inv["total"] - in_time
         if unpaid <= 1:
             continue
-        late = [p for p in inv["payments"] if due < p["date"] <= as_of.isoformat()]
+        late = [p for p in pays if due < p["date"] <= as_of.isoformat()]
         got_late = sum(p["amount"] for p in late)
         settled = inv["balance"] <= 0.5 and got_late >= unpaid - 1
         end = late[-1]["date"] if settled and late else as_of.isoformat()
         days = (date.fromisoformat(end) - date.fromisoformat(due)).days
         status = f"Received late on {late[-1]['date']}" if settled and late else ("Part received late" if got_late else "Not received")
+        if _gap(inv, "payments"):
+            status += " as per the register's balance (no receipt dates)"
         out.append(_f("r96a", inv, {
             "doc_no": inv["number"], "doc_date": inv["date"], "party": inv["party"], "currency": inv["currency"], "value": inv["total"],
             "due": due, "received_in_time": r2(in_time), "unpaid_at_due": r2(unpaid), "received_late": r2(got_late),
@@ -314,7 +344,28 @@ def books_url(db: Session, org_id: int) -> str | None:
     return f"{host}/app/{conn.zoho_org_id}#"
 
 
+def uploaded(run) -> bool:
+    """Whether the run reads the books from uploaded files (Audit › GST › Books files) instead of Zoho."""
+    return (run.stats or {}).get("source") == "upload"
+
+
+def upload_books(db: Session, run: AuditRun, progress) -> tuple[dict, object]:
+    from app.audit import registers as reg
+
+    progress(5, "Reading the uploaded books files")
+    files = reg.stored(db, run.org_id)
+    b = reg.assemble(files)
+    frm, to = run.period_from, run.period_to
+    notes = reg.coverage_notes(files, {"invoice": (frm, to), "bill": (frm - timedelta(days=180), to)})
+    books = {"bills": b["bill"], "expenses": b["expense"], "invoices": b["invoice"], "vendors": b["vendors"], "customers": b["customers"],
+             "listed": {"bills": len(b["bill"]), "expenses": len(b["expense"]), "invoices": len(b["invoice"])},
+             "upload": {"files": len(files), "gaps": [reg.GAP_NOTES[g] for g in b["gaps"] if g in reg.GAP_NOTES], "coverage": notes}}
+    return books, reg.Offline()
+
+
 def read_books(db: Session, run: AuditRun, progress) -> tuple[dict, Reader]:
+    if uploaded(run):
+        return upload_books(db, run, progress)
     org = db.get(Org, run.org_id)
     z = client_for(db, org.id)
     rd = Reader(db, org, z, progress=progress)
@@ -373,25 +424,51 @@ def check_all(db: Session, run: AuditRun, books: dict) -> tuple[list[dict], dict
     return found, {"turnover": turnover["taxable"], "exempt_turnover": turnover["exempt"], "exempt_share": round(share, 2)}
 
 
-def run_gst(db: Session, run: AuditRun, progress) -> dict:
-    books, rd = read_books(db, run, progress)
-    progress(92, "Running the GST checks")
-    found, rule42 = check_all(db, run, books)
-    prev = db.scalar(select(AuditRun).where(AuditRun.org_id == run.org_id, AuditRun.area == run.area, AuditRun.id != run.id,
-                                            AuditRun.status.in_(("ready", "partial"))).order_by(AuditRun.id.desc()))
+def run_reg(db: Session, run) -> str:
+    """The GSTIN a run of the checks is for ("*" = all registrations); runs made before registrations: the main GSTIN."""
+    from app.audit import regs
+
+    g = ((run.stats or {}).get("gstin") or "").upper()
+    return g or regs.main_gstin(db, db.get(Org, run.org_id))
+
+
+def _split_books(db: Session, run, books: dict) -> dict:
+    from app.audit import regs
+
+    g = run_reg(db, run)
+    part, notes = regs.split(db, db.get(Org, run.org_id), {k: books[k] for k in ("bills", "expenses", "invoices")}, g)
+    return {**books, **part, "reg_notes": notes}
+
+
+def save_findings(db: Session, run: AuditRun, found: list[dict], same) -> int:
+    """Keep a run's exceptions. Ticks, remarks and treatments come over from the last finished run of the area that `same` accepts;
+    returns how many exceptions had one."""
+    prev = next((r for r in db.scalars(select(AuditRun).where(AuditRun.org_id == run.org_id, AuditRun.area == run.area, AuditRun.id != run.id,
+                                                              AuditRun.status.in_(("ready", "partial"))).order_by(AuditRun.id.desc())) if same(r)), None)
     carry = {}
     if prev:
         for f in db.scalars(select(AuditFinding).where(AuditFinding.run_id == prev.id)):
-            if f.reviewed or f.remark:
+            if f.reviewed or f.remark or (f.data or {}).get("treat"):
                 carry[(f.check, f.key)] = f
     for f in found:
         old = carry.get((f["check"], f["key"]))
         db.add(AuditFinding(firm_id=run.firm_id, client_id=run.client_id, run_id=run.id, check=f["check"], key=f["key"][:160],
                             level=f["level"], doc_kind=f["doc_kind"], zoho_id=f["zoho_id"], doc_no=(f["doc_no"] or "")[:80] or None,
                             doc_date=date.fromisoformat(f["doc_date"]) if f["doc_date"] else None, party=f["party"] or None,
-                            amount=f["amount"], tax=f["tax"], data=f["data"],
+                            amount=f["amount"], tax=f["tax"],
+                            data={**f["data"], **({"treat": old.data["treat"]} if old and (old.data or {}).get("treat") else {})},
                             reviewed=bool(old and old.reviewed), remark=old.remark if old else None,
                             reviewed_by=old.reviewed_by if old else None, reviewed_at=old.reviewed_at if old else None))
+    return sum(1 for f in found if (f["check"], f["key"]) in carry)
+
+
+def run_gst(db: Session, run: AuditRun, progress) -> dict:
+    books, rd = read_books(db, run, progress)
+    books = _split_books(db, run, books)
+    progress(92, "Running the GST checks")
+    found, rule42 = check_all(db, run, books)
+    mine = run_reg(db, run)
+    carried = save_findings(db, run, found, lambda r: run_reg(db, r) == mine)
     checks = {c: {"count": 0, "amount": 0.0, "tax": 0.0} for c in CHECK_CODES}
     for f in found:
         k = checks[f["check"]]
@@ -401,7 +478,10 @@ def run_gst(db: Session, run: AuditRun, progress) -> dict:
     stats = {"checks": checks, "rule42": rule42, "listed": books["listed"],
              "docs": {"bills": len(books["bills"]), "expenses": len(books["expenses"]), "invoices": len(books["invoices"])},
              "read": rd.read, "cached": rd.cached, "pending": rd.pending, "zoho_calls": rd.z.calls, "stopped": rd.stopped,
-             "carried": sum(1 for f in found if (f["check"], f["key"]) in carry), "zoho_url": books_url(db, run.org_id),
+             "carried": carried,
+             "zoho_url": None if uploaded(run) else books_url(db, run.org_id),
+             "source": "upload" if uploaded(run) else "zoho", **({"upload": books["upload"]} if "upload" in books else {}),
+             "gstin": mine, "reg_notes": books.get("reg_notes") or [],
              "finished_at": datetime.now(timezone.utc).isoformat()}
     run.stats = stats
     run.status = "partial" if rd.stopped and rd.pending else "ready"

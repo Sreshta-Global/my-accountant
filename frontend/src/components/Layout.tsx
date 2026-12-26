@@ -1,10 +1,12 @@
-import { BarChart3, Boxes, Building2, ClipboardCheck, FileText, Landmark, LogOut, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
+import { BarChart3, Boxes, Building2, Users, ClipboardCheck, ExternalLink, FileText, Landmark, ListTodo, LogOut, Plug, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart, UserRoundCheck } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 import { Select } from './ui/input'
 
 const NAV: { to: string; label: string; icon: typeof BarChart3; soon?: boolean }[] = [
+  { to: '/clients', label: 'Clients', icon: Users },
+  { to: '/client-portal', label: 'Client login', icon: UserRoundCheck },
   { to: '/reco', label: 'Reconciliation', icon: ClipboardCheck },
   { to: '/banking', label: 'Banking', icon: Landmark },
   { to: '/bills', label: 'Bills', icon: Receipt },
@@ -26,9 +28,7 @@ export function Layout() {
           {me.firm.logo_url ? (
             <img src={me.firm.logo_url} alt="" className="h-7 w-7 rounded object-contain" />
           ) : (
-            <div className="grid h-7 w-7 place-items-center rounded bg-primary text-xs font-bold text-primary-foreground">
-              {me.firm.name.slice(0, 1)}
-            </div>
+            <img src="/brand/my-accountant-mark.svg" alt="" className="h-7 w-7 rounded-md" />
           )}
           <span className="truncate text-sm font-semibold" title={me.firm.name}>{me.firm.name}</span>
         </div>
@@ -47,9 +47,19 @@ export function Layout() {
             </NavLink>
           ))}
           <div className="my-2 border-t border-border" />
+          {me.firm.tracker_url && (
+            <a href={me.firm.tracker_url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">
+              <ListTodo className="h-4 w-4" /> <span className="flex-1">Work Tracker</span> <ExternalLink className="h-3.5 w-3.5 opacity-60" />
+            </a>
+          )}
           <NavLink to="/audit-log" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
             <ScrollText className="h-4 w-4" /> Audit log
           </NavLink>
+          {isAdmin && (
+            <NavLink to="/connect" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
+              <Plug className="h-4 w-4" /> Connect
+            </NavLink>
+          )}
           {isAdmin && (
             <NavLink to="/admin" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
               <Settings2 className="h-4 w-4" /> Admin

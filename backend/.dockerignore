@@ -1,0 +1,8 @@
+__pycache__
+*.pyc
+.venv
+.env
+var
+tests/fixtures/horizon
+tests/.storage
+.pytest_cache

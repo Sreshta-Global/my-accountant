@@ -1,5 +1,5 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Users } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Plus, Trash2, Users } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
@@ -45,11 +45,12 @@ export function BillsListPage() {
               <th className="px-4 py-2 text-right font-medium">Approved</th>
               <th className="px-4 py-2 text-right font-medium">Total</th>
               <th className="px-4 py-2 font-medium">Created</th>
+              <th className="px-2 py-2"></th>
             </tr>
           </thead>
           <tbody>
-            {isLoading && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={8}>Loading…</td></tr>}
-            {data?.length === 0 && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={8}>No bills yet.</td></tr>}
+            {isLoading && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={9}>Loading…</td></tr>}
+            {data?.length === 0 && <tr><td className="px-4 py-6 text-muted-foreground" colSpan={9}>No bills yet.</td></tr>}
             {data?.map((b) => (
               <tr key={b.id} className="border-t border-border hover:bg-muted/40">
                 <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/bills/${b.id}`}>{b.name}</Link>
@@ -63,6 +64,7 @@ export function BillsListPage() {
                 <td className="px-4 py-2.5 text-right tabular-nums">{(b.stats?.approved ?? 0) + (b.stats?.exported ?? 0)}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{money(b.stats?.total)}</td>
                 <td className="px-4 py-2.5 text-xs text-muted-foreground">{fmtDateTime(b.created_at)}</td>
+                <td className="px-2 py-2.5 text-right">{can('bills:prepare') && b.status !== 'running' && <DeleteBatch b={b} />}</td>
               </tr>
             ))}
           </tbody>
@@ -113,5 +115,31 @@ function VendorList({ orgId }: { orgId: number }) {
         )}
       </CardContent>
     </Card>
+  )
+}
+
+/** Delete a whole batch, after a confirm in the row. A batch with a bill already posted to Zoho is kept (the server says so). */
+export function DeleteBatch({ b, onDone }: { b: BillBatchT; onDone?: () => void }) {
+  const { client } = useAuth()
+  const qc = useQueryClient()
+  const [ask, setAsk] = useState(false)
+  const [err, setErr] = useState('')
+  const del = useMutation({
+    mutationFn: () => api(`/api/bill-batches/${b.id}`, { method: 'DELETE' }),
+    onSuccess: () => { setAsk(false); qc.invalidateQueries({ queryKey: ['bill-batches', client?.id] }); onDone?.() },
+    onError: (e: Error) => setErr(e.message),
+  })
+  const n = b.stats?.bills ?? 0
+  const sent = (b.stats?.exported ?? 0)
+  if (!ask) return <Button size="sm" variant="ghost" aria-label={`Delete batch ${b.name}`} title="Delete batch" onClick={() => { setErr(''); setAsk(true) }}><Trash2 className="h-4 w-4" /></Button>
+  return (
+    <div className="flex flex-col items-end gap-1 text-xs">
+      <span>Delete {b.name} with {n} bill{n === 1 ? '' : 's'} and their files?{sent ? ` ${sent} were in a downloaded Zoho sheet: delete them in Zoho too if you imported it.` : ''}</span>
+      {err && <span className="text-destructive">{err}</span>}
+      <span className="flex gap-1">
+        <Button size="sm" variant="ghost" onClick={() => setAsk(false)}>Cancel</Button>
+        <Button size="sm" variant="danger" disabled={del.isPending} onClick={() => del.mutate()}>Yes, delete</Button>
+      </span>
+    </div>
   )
 }

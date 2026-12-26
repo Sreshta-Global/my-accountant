@@ -91,6 +91,48 @@ PROFILES: list[dict] = [
         },
     },
     {
+        "key": "razorpay_payments",
+        "name": "Razorpay payments export (Payments > Export: id, amount, status, method, created_at…)",
+        "kind": "statement",
+        "config": {
+            "columns": {
+                "date": ["created_at"],
+                "amount": ["amount"],
+                "reference": ["id"],  # pay_…
+                "counterparty": ["email", "vpa"],
+                "description": ["method"],  # upi, card, wallet, netbanking
+                # the website's own reference to the payment (Shopify's payment session), when the billing side has it
+                "payment_ref": ["shopify_order_id"],
+                "status": ["status"],
+            },
+            # only money received: failed attempts are left out; a refunded payment was received (its refund is a
+            # credit note on the sales side)
+            "include_if": [{"column": "status", "regex": "^(captured|refunded)$"}],
+            "dayfirst": True,
+            "skip_zero": True,
+        },
+    },
+    {
+        "key": "razorpay_settlements",
+        "name": "Razorpay settlements report (setl_…, amount credited to the bank, UTR)",
+        "kind": "bank",
+        "config": {
+            # what reached the bank, by UTR: to tick against the bank statement or the transfers in Zoho. It has no
+            # payment-level detail, so it never clears invoices (the Razorpay payments export does that)
+            "columns": {
+                "date": ["created_at"],
+                "credit": ["amount"],
+                "reference": ["utr"],
+                "description": ["id"],
+                "payment_ref": ["additional_utr"],
+                "status": ["status"],
+            },
+            "include_if": [{"column": "status", "regex": "^processed$"}],
+            "dayfirst": True,
+            "skip_zero": True,
+        },
+    },
+    {
         "key": "zoho_bank_uncategorized",
         "name": "Zoho Books bank account statement (uncategorized lines)",
         "kind": "statement",

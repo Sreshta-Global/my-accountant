@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Download, ExternalLink, Play, Plus, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -10,22 +10,30 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
+import { BooksFilesHome, BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
 import { GstReturnsHome } from './GstReturns'
+import { IncomeTaxArea } from './TdsCheck'
+import { GstinSelect, regLabel, useGstin } from '@/components/GstinPicker'
 
 type CheckStat = { count: number; amount: number; tax: number }
-type RunT = {
+export type RunT = {
   id: number; client_id: number; org_id: number; org_name: string | null; area: string; period_from: string; period_to: string; as_of: string
   status: 'running' | 'ready' | 'partial' | 'failed'; created_at: string
   stats: { checks?: Record<string, CheckStat>; read?: number; cached?: number; pending?: number; stopped?: string | null; error?: string
     rule42?: { turnover: number; exempt_turnover: number; exempt_share: number }; zoho_url?: string | null; carried?: number
-    docs?: Record<string, number> }
+    docs?: Record<string, number>; source?: 'zoho' | 'upload'; upload?: { files: number; gaps: string[]; coverage: string[] }; gstin?: string; reg_notes?: string[] }
   job: { status: string; progress: number; message: string | null } | null
 }
 type Col = { key: string; label: string; type: 'text' | 'date' | 'money' | 'int' }
-type CheckT = { code: string; title: string; about: string; columns: Col[]; count: number }
-type FindingT = { id: number; check: string; level: string | null; doc_kind: string; zoho_id: string | null; doc_no: string | null
-  amount: string; tax: string; data: Record<string, any>; reviewed: boolean; remark: string | null; reviewed_by: string | null }
-type RunDetailT = RunT & { client_name: string | null; checks: CheckT[]; findings: FindingT[] }
+export type CheckT = { code: string; title: string; about: string; columns: Col[]; count: number }
+export type FindingT = { id: number; check: string; level: string | null; doc_kind: string; zoho_id: string | null; doc_no: string | null
+  amount: string; tax: string; data: Record<string, any>; reviewed: boolean; remark: string | null; reviewed_by: string | null
+  treat?: TreatT | null; treat_rule?: CheckRuleT | null; effective?: number | null }
+type TreatT = { status: string; reason?: string; amount?: number; month?: string; by?: string; at?: string; bulk?: string }
+type CheckRuleT = TreatT & { id: string; check: string; match: 'account' | 'vendor' | 'hsn'; value: string }
+type RunDetailT = RunT & { client_name: string | null; checks: CheckT[]; findings: FindingT[]; treat_statuses?: Record<string, Record<string, string>> }
+const TREATED = new Set(['rule37', 'blocked'])
+const MATCH_LABEL = { account: 'Ledger', vendor: 'Vendor', hsn: 'HSN/SAC' } as const
 type Lut = { fy: string; lut: string; filed_on: string | null }
 type RuleT = { code: string; match: 'hsn' | 'account'; pattern: string; category: string; level: 'blocked' | 'restricted'; section: string
   note: string; builtin: boolean; is_active: boolean; id: number | null }
@@ -38,25 +46,24 @@ const AREAS = [
 ] as const
 type Area = (typeof AREAS)[number]['value']
 const SOON: Record<string, string> = {
-  income_tax: 'TDS deducted and paid on time, cash payments over the limit (40A(3)), disallowances and 43B dues.',
   labour: 'PF, ESI and professional tax worked out against payroll, and paid on time.',
   accounting: 'Ledger hygiene: suspense balances, negative cash, unreconciled bank and duplicate entries.',
 }
-const NOWRAP = new Set(['doc_no', 'gstin', 'hsn', 'sac', 'section', 'currency', 'fy', 'level', 'doc_type', 'lut_found', 'lut_expected', 'treatment'])
+const NOWRAP = new Set(['doc_no', 'gstin', 'hsn', 'sac', 'section', 'currency', 'fy', 'level', 'doc_type', 'lut_found', 'lut_expected', 'treatment', 'pan', 'rate'])
 const ZOHO_PATH: Record<string, string> = { bill: 'bills', invoice: 'invoices', expense: 'expenses' }
 
-function fyNow() {
+export function fyNow() {
   const d = new Date()
   return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
 }
-const fyLabel = (y: number) => `${y}-${String(y + 1).slice(2)}`
+export const fyLabel = (y: number) => `${y}-${String(y + 1).slice(2)}`
 const lastDay = (ym: string) => { const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10) }
 
 function total(r: RunT) {
   return Object.values(r.stats.checks ?? {}).reduce((s, c) => s + c.count, 0)
 }
 
-function StatusBadge({ r }: { r: RunT }) {
+export function StatusBadge({ r }: { r: RunT }) {
   if (r.status === 'running') return <Badge tone="info">Reading {r.job?.progress ?? 0}%</Badge>
   if (r.status === 'failed') return <Badge tone="low">Failed</Badge>
   if (r.status === 'partial') return <Badge tone="medium">Part read</Badge>
@@ -66,17 +73,19 @@ function StatusBadge({ r }: { r: RunT }) {
 // ---- the Audit home: areas, GST run form, runs, LUT numbers, credit rules -------------------------
 export function AuditChecksPage() {
   const { client, can } = useAuth()
-  const [area, setArea] = useState<Area>('gst')
+  const [params, setParams] = useSearchParams()
+  const area: Area = AREAS.find((a) => a.value === params.get('area'))?.value ?? 'gst'
+  const setArea = (a: Area) => setParams(a === 'gst' ? {} : { area: a }, { replace: true })
   if (!client) return <p className="text-sm text-muted-foreground">Pick a client in the top bar.</p>
   if (!can('compliance:view')) return <p className="text-sm text-muted-foreground">You do not have Audit access for {client.name}. Ask a firm admin.</p>
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">Audit</h1>
-        <p className="text-sm text-muted-foreground">Checks run on {client.name}'s books in Zoho. Nothing in Zoho is changed.</p>
+        <p className="text-sm text-muted-foreground">Checks run on {client.name}'s books, read from Zoho, from Tally or from exported files. Nothing in the books is changed.</p>
       </div>
-      <Tabs value={area} onChange={setArea} items={AREAS.map((a) => ({ value: a.value, label: a.value === 'gst' ? a.label : `${a.label} · soon` }))} />
-      {area === 'gst' ? <GstArea /> : (
+      <Tabs value={area} onChange={setArea} items={AREAS.map((a) => ({ value: a.value, label: a.value in SOON ? `${a.label} · soon` : a.label }))} />
+      {area === 'gst' ? <GstArea /> : area === 'income_tax' ? <IncomeTaxArea /> : (
         <Card><CardContent className="p-6 text-sm text-muted-foreground">
           <div className="mb-1 font-medium text-foreground">{AREAS.find((a) => a.value === area)?.label} checks are coming next.</div>
           {SOON[area]}
@@ -87,17 +96,18 @@ export function AuditChecksPage() {
 }
 
 function GstArea() {
-  const [sub, setSub] = useState<'checks' | 'returns'>(() => (localGet('audit-gst-sub') === 'returns' ? 'returns' : 'checks'))
-  const pick = (v: 'checks' | 'returns') => { setSub(v); localSet('audit-gst-sub', v) }
+  type Sub = 'checks' | 'returns' | 'books'
+  const [sub, setSub] = useState<Sub>(() => { const v = localGet('audit-gst-sub'); return v === 'returns' || v === 'books' ? v : 'checks' })
+  const pick = (v: Sub) => { setSub(v); localSet('audit-gst-sub', v) }
   return (
     <div className="space-y-4">
       <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
-        {([['checks', 'Checks'], ['returns', 'Returns vs books']] as const).map(([v, l]) => (
+        {([['checks', 'Checks'], ['returns', 'Returns vs books'], ['books', 'Books files']] as const).map(([v, l]) => (
           <button key={v} role="tab" aria-selected={sub === v} onClick={() => pick(v)}
             className={cn('cursor-pointer rounded px-3 py-1', sub === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
         ))}
       </div>
-      {sub === 'checks' ? <GstHome /> : <GstReturnsHome />}
+      {sub === 'checks' ? <GstHome /> : sub === 'returns' ? <GstReturnsHome /> : <BooksFilesHome onNext={(v) => { localSet('books-source', 'upload'); pick(v) }} />}
     </div>
   )
 }
@@ -113,6 +123,9 @@ function GstHome() {
   const [from, setFrom] = useState(`${fyNow()}-04`)
   const [to, setTo] = useState(new Date().toISOString().slice(0, 7))
   const [err, setErr] = useState('')
+  const [src, setSrc] = useState(() => { try { const v = localStorage.getItem('books-source') ?? ''; localStorage.removeItem('books-source'); return v } catch { return '' } })
+  const books = useBooksFiles()
+  const reg = useGstin(org?.id)
   const runs = useQuery<RunT[]>({
     queryKey: ['audit-runs', client?.id], queryFn: () => api(`/api/clients/${client!.id}/audit-runs?area=gst`), enabled: !!client,
     refetchInterval: (q) => (q.state.data?.some((r) => r.status === 'running') ? 1500 : false),
@@ -122,7 +135,7 @@ function GstHome() {
       const body = mode === 'fy'
         ? { period_from: `${fy}-04-01`, period_to: `${fy + 1}-03-31` }
         : { period_from: `${from}-01`, period_to: lastDay(to) }
-      return api<RunT>(`/api/clients/${client!.id}/audit-runs`, { body: { org_id: org!.id, area: 'gst', ...body } })
+      return api<RunT>(`/api/clients/${client!.id}/audit-runs`, { body: { org_id: org!.id, area: 'gst', source: sourceOf(src, books.data), gstin: reg.gstin, ...body } })
     },
     onSuccess: (r) => nav(`/audit/runs/${r.id}`),
     onError: (e: Error) => setErr(e.message),
@@ -161,13 +174,17 @@ function GstHome() {
                 <div><Label>To</Label><Input type="month" value={to} onChange={(e) => setTo(e.target.value)} aria-label="To month" /></div>
               </>
             )}
+            <GstinSelect state={reg} allowAll />
+            <BooksSource value={src} onChange={setSrc} />
             <Button disabled={!org || !can('compliance:prepare') || start.isPending} onClick={() => { setErr(''); start.mutate() }}>
               <Play className="h-4 w-4" /> {start.isPending ? 'Starting…' : 'Run GST checks'}
             </Button>
           </div>
           {err && <p className="text-sm text-danger">{err}</p>}
           <p className="text-xs text-muted-foreground">
-            The first run of a year reads every bill, expense and invoice from Zoho, which can take a while. Later runs only read what changed.
+            {sourceOf(src, books.data) === 'upload'
+              ? 'The checks read the books files uploaded under Books files. Upload the bills from 18 months before the period, for Rule 37.'
+              : 'The first run of a year reads every bill, expense and invoice from Zoho, which can take a while. Later runs only read what changed.'}
             Rule 37 and Rule 96A are checked as on the period end, or today if that is earlier.
           </p>
         </CardContent>
@@ -189,7 +206,7 @@ function GstHome() {
             {runs.data?.map((r) => (
               <tr key={r.id} className="border-t border-border hover:bg-muted/40">
                 <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/audit/runs/${r.id}`}>{fmtDate(r.period_from)} to {fmtDate(r.period_to)}</Link>
-                  <div className="text-xs font-normal text-muted-foreground">{r.org_name}</div></td>
+                  <div className="text-xs font-normal text-muted-foreground">{r.org_name}{reg.several && ` · ${regLabel(reg.list, r.stats.gstin || (reg.list.find((x) => x.main)?.gstin ?? ''))}`}</div></td>
                 <td className="px-4 py-2.5"><StatusBadge r={r} /></td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{r.status === 'running' ? '' : total(r)}</td>
                 <td className="px-4 py-2.5 text-xs text-muted-foreground">{fmtDateTime(r.created_at)}</td>
@@ -354,7 +371,7 @@ export function AuditRunPage() {
     onError: (e: Error) => setErr(e.message),
   })
   const rerun = useMutation({
-    mutationFn: () => api<RunT>(`/api/clients/${r!.client_id}/audit-runs`, { body: { org_id: r!.org_id, area: 'gst', period_from: r!.period_from, period_to: r!.period_to } }),
+    mutationFn: () => api<RunT>(`/api/clients/${r!.client_id}/audit-runs`, { body: { org_id: r!.org_id, area: 'gst', period_from: r!.period_from, period_to: r!.period_to, source: r!.stats.source, gstin: r!.stats.gstin ?? '' } }),
     onSuccess: (n) => nav(`/audit/runs/${n.id}`),
     onError: (e: Error) => setErr(e.message),
   })
@@ -370,11 +387,11 @@ export function AuditRunPage() {
         <div>
           <Link to="/audit" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> Audit</Link>
           <h1 className="text-xl font-semibold">GST checks · {fmtDate(r.period_from)} to {fmtDate(r.period_to)}</h1>
-          <p className="text-sm text-muted-foreground">{r.client_name} · {r.org_name} · as on {fmtDate(r.as_of)} · read from Zoho {fmtDateTime(r.created_at)}</p>
+          <p className="text-sm text-muted-foreground">{r.client_name} · {r.org_name}{st.gstin ? ` · ${st.gstin === '*' ? 'All GSTINs added together' : `GSTIN ${st.gstin}`}` : ''} · as on {fmtDate(r.as_of)} · {st.source === 'upload' ? 'from the uploaded books files' : 'read from Zoho'} {fmtDateTime(r.created_at)}</p>
         </div>
         <div className="flex gap-2">
           {r.status !== 'running' && can('compliance:prepare') && <Button variant="outline" disabled={rerun.isPending} onClick={() => rerun.mutate()}><Play className="h-4 w-4" /> Run again</Button>}
-          {(r.status === 'ready' || r.status === 'partial') && <Button onClick={() => download(`/api/audit-runs/${r.id}/excel`, `GST audit ${r.period_from} to ${r.period_to}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Download Excel</Button>}
+          {(r.status === 'ready' || r.status === 'partial') && <Button onClick={() => download(`/api/audit-runs/${r.id}/excel`, `GST audit ${st.gstin && st.gstin !== '*' ? st.gstin + ' ' : ''}${r.period_from} to ${r.period_to}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Download Excel</Button>}
         </div>
       </div>
       {err && <p className="text-sm text-danger">{err}</p>}
@@ -385,6 +402,9 @@ export function AuditRunPage() {
           <div className="h-2 overflow-hidden rounded bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${r.job?.progress ?? 0}%` }} /></div>
         </CardContent></Card>
       )}
+      {(st.reg_notes ?? []).map((n) => (
+        <div key={n} className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div>{n}</div></div>
+      ))}
       {r.status === 'failed' && <Card><CardContent className="p-4 text-sm text-danger">The run failed: {st.error ?? r.job?.message}</CardContent></Card>}
       {r.status === 'partial' && (
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
@@ -410,8 +430,18 @@ export function AuditRunPage() {
           </div>
           <p className="text-xs text-muted-foreground">
             Read {(st.docs?.bills ?? 0)} bills, {(st.docs?.expenses ?? 0)} expenses and {(st.docs?.invoices ?? 0)} invoices
-            ({st.read ?? 0} from Zoho now, {st.cached ?? 0} unchanged since the last run).{st.carried ? ` ${st.carried} reviews carried over from the last run.` : ''}
+            {st.source === 'upload' ? `from ${st.upload?.files ?? 0} uploaded books files.` : `(${st.read ?? 0} from Zoho now, ${st.cached ?? 0} unchanged since the last run).`}
+            {st.carried ? ` ${st.carried} reviews carried over from the last run.` : ''}
           </p>
+          {st.source === 'upload' && ((st.upload?.coverage.length ?? 0) + (st.upload?.gaps.length ?? 0)) > 0 && (
+            <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-0.5">
+                <div className="font-medium">What the uploaded files can't show</div>
+                {[...(st.upload?.coverage ?? []), ...(st.upload?.gaps ?? [])].map((t) => <div key={t}>{t}</div>)}
+              </div>
+            </div>
+          )}
 
           <Card>
             <CardHeader className="flex-col items-start gap-1">
@@ -420,6 +450,7 @@ export function AuditRunPage() {
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" checked={hideReviewed} onChange={(e) => setHideReviewed(e.target.checked)} /> Hide reviewed</label>
               </div>
               <p className="text-xs font-normal text-muted-foreground">{check.about}</p>
+              {TREATED.has(tab) && r.treat_statuses && <BulkTreat r={r} check={tab} edit={can('compliance:prepare')} onErr={setErr} />}
               {tab === 'nil_exempt' && st.rule42 && st.rule42.exempt_turnover > 0 && (
                 <p className="text-xs font-normal">Nil-rated, exempt and non-GST sales are <b>{st.rule42.exempt_share}%</b> of sales in the period ({money(st.rule42.exempt_turnover)} of {money(st.rule42.turnover)}). Common credit needs reversing in that share under Rules 42 and 43.</p>
               )}
@@ -429,13 +460,14 @@ export function AuditRunPage() {
                 <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
                   <tr>
                     {check.columns.map((c) => <th key={c.key} className={cn('whitespace-nowrap px-3 py-2 font-medium', (c.type === 'money' || c.type === 'int') && 'text-right')}>{c.label}</th>)}
+                    {TREATED.has(tab) && <th className="px-3 py-2 font-medium">Treatment</th>}
                     <th className="px-3 py-2 font-medium">Reviewed</th>
                     <th className="px-3 py-2 font-medium">Remark</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {findings.length === 0 && <tr><td colSpan={check.columns.length + 2} className="px-3 py-6 text-muted-foreground">{hideReviewed && check.count ? 'All reviewed.' : 'No exceptions found.'}</td></tr>}
-                  {findings.map((f) => <FindingRow key={f.id} f={f} cols={check.columns} zohoUrl={st.zoho_url ?? null} runId={r.id} edit={can('compliance:prepare')} />)}
+                  {findings.length === 0 && <tr><td colSpan={check.columns.length + 3} className="px-3 py-6 text-muted-foreground">{hideReviewed && check.count ? 'All reviewed.' : 'No exceptions found.'}</td></tr>}
+                  {findings.map((f) => <FindingRow key={f.id} f={f} cols={check.columns} zohoUrl={st.zoho_url ?? null} runId={r.id} edit={can('compliance:prepare')} statuses={TREATED.has(tab) ? r.treat_statuses?.[tab] : undefined} />)}
                 </tbody>
               </table>
             </div>
@@ -451,7 +483,107 @@ export function AuditRunPage() {
   )
 }
 
-function FindingRow({ f, cols, zohoUrl, runId, edit }: { f: FindingT; cols: Col[]; zohoUrl: string | null; runId: number; edit: boolean }) {
+function BulkTreat({ r, check, edit, onErr }: { r: RunDetailT; check: string; edit: boolean; onErr: (m: string) => void }) {
+  const qc = useQueryClient()
+  const statuses = r.treat_statuses![check]
+  const [match, setMatch] = useState<'account' | 'vendor' | 'hsn'>(check === 'blocked' ? 'account' : 'vendor')
+  const [value, setValue] = useState('')
+  const [status, setStatus] = useState(Object.keys(statuses)[1])
+  const [reason, setReason] = useState('')
+  const [month, setMonth] = useState('')
+  const [remember, setRemember] = useState(true)
+  const rules = useQuery<{ rules: CheckRuleT[] }>({ queryKey: ['check-rules', r.org_id], queryFn: () => api(`/api/orgs/${r.org_id}/check-rules`) })
+  const values = useMemo(() => {
+    const out = new Map<string, number>()
+    for (const f of r.findings) {
+      if (f.check !== check) continue
+      const v = match === 'account' ? f.data.account : match === 'vendor' ? (f.data.gstin || f.data.party) : f.data.hsn
+      if (v) out.set(String(v), (out.get(String(v)) ?? 0) + 1)
+    }
+    return [...out.entries()].sort((a, b) => b[1] - a[1])
+  }, [r.findings, check, match])
+  const name = (v: string) => match === 'vendor' ? (r.findings.find((f) => f.data.gstin === v)?.data.party ?? v) : v
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['audit-run', String(r.id)] }); qc.invalidateQueries({ queryKey: ['check-rules', r.org_id] }); qc.invalidateQueries({ queryKey: ['gst-reco'] }); qc.invalidateQueries({ queryKey: ['gstr9'] }) }
+  const apply = useMutation({
+    mutationFn: () => api(`/api/audit-runs/${r.id}/treat`, { body: { check, match, value, status, reason, month: month || null, remember } }),
+    onSuccess: () => { refresh(); setValue(''); setReason(''); onErr('') }, onError: (e: Error) => onErr(e.message),
+  })
+  const drop = useMutation({ mutationFn: (id: string) => api(`/api/orgs/${r.org_id}/check-rules/${id}`, { method: 'DELETE' }), onSuccess: refresh, onError: (e: Error) => onErr(e.message) })
+  const mine = (rules.data?.rules ?? []).filter((x) => x.check === check)
+  return (
+    <div className="w-full space-y-2 rounded-md border border-border bg-muted/30 p-2 text-xs font-normal">
+      <div className="font-medium">Treat in bulk</div>
+      {edit && (
+        <div className="flex flex-wrap items-end gap-2">
+          <select className="h-8 rounded-md border border-border bg-card px-2" value={match} onChange={(e) => { setMatch(e.target.value as any); setValue('') }} aria-label="Match on">
+            {(['account', 'vendor', 'hsn'] as const).map((m) => <option key={m} value={m}>{MATCH_LABEL[m]}</option>)}
+          </select>
+          <select className="h-8 max-w-72 rounded-md border border-border bg-card px-2" value={value} onChange={(e) => setValue(e.target.value)} aria-label="Value">
+            <option value="">Pick a {MATCH_LABEL[match].toLowerCase()}…</option>
+            {values.map(([v, n]) => <option key={v} value={v}>{name(v)} ({n})</option>)}
+          </select>
+          <select className="h-8 rounded-md border border-border bg-card px-2" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Treatment">
+            {Object.entries(statuses).filter(([k]) => k !== 'partly').map(([k, lb]) => <option key={k} value={k}>{lb}</option>)}
+          </select>
+          {status === 'reversed_already' && <Input className="h-8 w-28 text-xs" placeholder="YYYY-MM" value={month} onChange={(e) => setMonth(e.target.value)} aria-label="Month reversed" />}
+          <Input className="h-8 min-w-56 flex-1 text-xs" placeholder="Reason, e.g. software subscriptions, not club membership" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Reason" />
+          <label className="flex items-center gap-1"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember for later runs</label>
+          <Button size="sm" disabled={!value || apply.isPending} onClick={() => apply.mutate()}>Apply</Button>
+        </div>
+      )}
+      {mine.length > 0 && (
+        <div className="space-y-0.5">
+          <div className="text-muted-foreground">Company rules (applied to lines with no choice of their own):</div>
+          {mine.map((x) => (
+            <div key={x.id} className="flex flex-wrap items-center gap-2">
+              <span>{MATCH_LABEL[x.match]} “{x.value}” → <b>{statuses[x.status] ?? x.status}</b>{x.reason ? `: ${x.reason}` : ''} <span className="text-muted-foreground">({x.by}, {x.at ? fmtDateTime(x.at) : ''})</span></span>
+              {edit && <button className="cursor-pointer text-muted-foreground hover:text-danger" onClick={() => drop.mutate(x.id)}>Remove</button>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TreatCell({ f, runId, edit, statuses }: { f: FindingT; runId: number; edit: boolean; statuses: Record<string, string> }) {
+  const qc = useQueryClient()
+  const def = Object.keys(statuses)[0]
+  const cur = f.treat?.status ?? def
+  const [st, setSt] = useState(cur)
+  const [reason, setReason] = useState(f.treat?.reason ?? '')
+  const [amount, setAmount] = useState(f.treat?.amount != null ? String(f.treat.amount) : '')
+  const [month, setMonth] = useState(f.treat?.month ?? '')
+  const [err, setErr] = useState('')
+  const save = useMutation({
+    mutationFn: (body: Record<string, any>) => api<FindingT>(`/api/audit-findings/${f.id}/treat`, { method: 'PUT', body }),
+    onSuccess: (n) => { setErr(''); qc.setQueryData<RunDetailT>(['audit-run', String(runId)], (d) => d && { ...d, findings: d.findings.map((x) => (x.id === n.id ? n : x)) }); qc.invalidateQueries({ queryKey: ['gst-reco'] }); qc.invalidateQueries({ queryKey: ['gstr9'] }) },
+    onError: (e: Error) => setErr(e.message),
+  })
+  const needs = st !== def && (st !== (f.treat?.status ?? def) || reason !== (f.treat?.reason ?? '') || amount !== (f.treat?.amount != null ? String(f.treat.amount) : '') || month !== (f.treat?.month ?? ''))
+  return (
+    <div className="min-w-56 space-y-1 text-xs">
+      <select className="h-8 w-full rounded-md border border-border bg-card px-2" disabled={!edit || save.isPending} value={st} aria-label={`Treatment ${f.doc_no ?? ''}`}
+        onChange={(e) => { setSt(e.target.value); if (e.target.value === def) save.mutate({ status: null }) }}>
+        {Object.entries(statuses).map(([k, lb]) => <option key={k} value={k}>{lb}</option>)}
+      </select>
+      {st !== def && (
+        <>
+          {st === 'partly' && <Input className="h-8 text-xs" type="number" step="0.01" placeholder="ITC to disallow / reverse" value={amount} disabled={!edit} onChange={(e) => setAmount(e.target.value)} />}
+          {st === 'reversed_already' && <Input className="h-8 text-xs" placeholder="3B month, YYYY-MM" value={month} disabled={!edit} onChange={(e) => setMonth(e.target.value)} />}
+          <Input className="h-8 text-xs" placeholder="Reason" value={reason} disabled={!edit} onChange={(e) => setReason(e.target.value)} />
+          {edit && needs && <Button size="sm" disabled={save.isPending} onClick={() => save.mutate({ status: st, reason, amount: amount === '' ? null : Number(amount), month: month || null })}>Save</Button>}
+        </>
+      )}
+      {f.treat_rule && !f.treat && <div className="text-muted-foreground">By company rule: {MATCH_LABEL[f.treat_rule.match]} “{f.treat_rule.value}”</div>}
+      {f.treat?.by && <div className="text-muted-foreground">{f.treat.by}{f.treat.bulk ? ` (bulk, ${f.treat.bulk})` : ''}</div>}
+      {f.effective != null && <div className="tabular-nums">Counts: {money(f.effective)}</div>}
+      {err && <div className="text-danger">{err}</div>}
+    </div>
+  )
+}
+
+export function FindingRow({ f, cols, zohoUrl, runId, edit, statuses }: { f: FindingT; cols: Col[]; zohoUrl: string | null; runId: number; edit: boolean; statuses?: Record<string, string> }) {
   const qc = useQueryClient()
   const [remark, setRemark] = useState(f.remark ?? '')
   const save = useMutation({
@@ -463,13 +595,14 @@ function FindingRow({ f, cols, zohoUrl, runId, edit }: { f: FindingT; cols: Col[
     <tr className={cn('border-t border-border align-top', f.reviewed && 'bg-muted/30 text-muted-foreground')}>
       {cols.map((c, i) => (
         <td key={c.key} className={cn('px-3 py-2', c.type !== 'text' || NOWRAP.has(c.key) ? 'whitespace-nowrap' : 'min-w-[9rem] max-w-[20rem]',
-          (c.type === 'money' || c.type === 'int') && 'text-right tabular-nums', c.key === 'note' && 'text-xs')}>
+          (c.type === 'money' || c.type === 'int') && 'text-right tabular-nums', c.key === 'note' && 'text-xs', c.key === 'problem' && 'min-w-[16rem]')}>
           {c.key === 'level' ? <Badge tone={f.level === 'blocked' ? 'low' : 'medium'}>{cell(f.data[c.key], c.type)}</Badge>
             : i === 0 && link ? <a href={link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:underline">{cell(f.data[c.key], c.type)} <ExternalLink className="h-3 w-3" /></a>
             : <span className={c.key === 'problem' || c.key === 'status' ? 'font-medium' : ''}>{cell(f.data[c.key], c.type)}</span>}
           {c.key === 'doc_no' && i !== 0 && link && <a href={link} target="_blank" rel="noreferrer" className="ml-1 inline-block align-middle text-muted-foreground hover:text-foreground" aria-label="Open in Zoho"><ExternalLink className="h-3 w-3" /></a>}
         </td>
       ))}
+      {statuses && <td className="px-3 py-2"><TreatCell key={`${f.id}:${f.treat?.status ?? ''}:${f.treat?.at ?? ''}`} f={f} runId={runId} edit={edit} statuses={statuses} /></td>}
       <td className="px-3 py-2"><input type="checkbox" checked={f.reviewed} disabled={!edit || save.isPending} onChange={(e) => save.mutate({ reviewed: e.target.checked })} aria-label={`Reviewed ${f.doc_no ?? ''}`} />
         {f.reviewed_by && <div className="mt-0.5 whitespace-nowrap text-[10px]">{f.reviewed_by}</div>}</td>
       <td className="min-w-48 px-3 py-2">

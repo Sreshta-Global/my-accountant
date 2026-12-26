@@ -43,6 +43,8 @@ class Firm(Base):
     slug: Mapped[str] = mapped_column(String(80), unique=True)
     logo_url: Mapped[str | None] = mapped_column(Text)
     primary_color: Mapped[str | None] = mapped_column(String(20))
+    tds_rates: Mapped[list | None] = mapped_column(JSON)  # the firm's own TDS limits and rates, over app.audit.tds_rules.BUILTIN
+    tracker_url: Mapped[str | None] = mapped_column(String(300))  # the firm's work tracker, opened from the menu
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -91,6 +93,18 @@ class Org(Base):
     provider: Mapped[str] = mapped_column(String(20), default="zoho")  # zoho | tally
     external_org_id: Mapped[str | None] = mapped_column(String(64))
     fy_start_month: Mapped[int] = mapped_column(Integer, default=4)
+    # Zoho Locations (one per GST registration where Zoho has several): [{"location_id", "name", "is_primary", "gstin"}], from Sync
+    locations: Mapped[list | None] = mapped_column(JSON)
+    gst_locations: Mapped[dict | None] = mapped_column(JSON)  # GSTIN -> Zoho location_id: documents of that GSTIN post there
+    # Zoho API allowance: {"limit": calls a day on the org's Zoho plan or None, "day": "YYYY-MM-DD", "used": calls that day}
+    zoho_calls: Mapped[dict | None] = mapped_column(JSON)
+    # Banking: {"salary_account_ids": [...], "history_months": 12, "history_read_at": iso, "history_from": "YYYY-MM-DD", "history_partial": bool}
+    banking_settings: Mapped[dict | None] = mapped_column(JSON)
+    # Tally: the company's name in Tally as the connector reports it (mapped under Connect > Tally); last Sync from Tally
+    tally_company: Mapped[str | None] = mapped_column(String(250))
+    tally_sync: Mapped[dict | None] = mapped_column(JSON)
+    tally_settings: Mapped[dict | None] = mapped_column(JSON)  # posting into Tally: voucher types and ledgers (app.tally.post)
+    tds_settings: Mapped[dict | None] = mapped_column(JSON)  # TDS check: ledger -> section, parties, who deducts, locks (app.audit.tds_setup)
 
     client: Mapped[Client] = relationship(back_populates="orgs")
 
@@ -375,7 +389,8 @@ class BankSession(Base):
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
     name: Mapped[str] = mapped_column(String(200))
     # The Zoho bank account this statement belongs to (Deposit To / Paid Through on every output).
-    bank_account_id: Mapped[int] = mapped_column(ForeignKey("deposit_accounts.id"))
+    # Empty for a session read from every bank account at once: then each line carries its own bank_account_id.
+    bank_account_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
     bank_account: Mapped[str] = mapped_column(String(200))
     source: Mapped[str] = mapped_column(String(10), default="file", server_default="file")  # file | zoho
     statement_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
@@ -453,6 +468,8 @@ class BankLine(Base):
     party: Mapped[str | None] = mapped_column(String(200))
     party_ref: Mapped[str | None] = mapped_column(String(120))  # UPI ID / UTR / RRN
     external_id: Mapped[str | None] = mapped_column(String(60))  # Zoho uncategorized transaction_id
+    # The bank account this line is in, when the session reads every account (else the session's account)
+    bank_account_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
     # Mapping (for lines not settled by a match)
     category: Mapped[str | None] = mapped_column(String(30))
     account_id: Mapped[int | None] = mapped_column(ForeignKey("ledger_accounts.id"))
@@ -482,6 +499,31 @@ class BankRule(Base):
     hits: Mapped[int] = mapped_column(Integer, default=0)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BankHistory(Base):
+    """How a payment in or out of the company's banks was booked in Zoho before (read back from Zoho, kept per org).
+
+    Banking learns from it: the same payee (UPI ID, account, name) booked to the same account before -> suggest that again."""
+
+    __tablename__ = "bank_history"
+    __table_args__ = (UniqueConstraint("org_id", "source", "external_id"), Index("ix_bank_history_org_key", "org_id", "party_key"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    source: Mapped[str] = mapped_column(String(20))  # bank_txn | expense
+    external_id: Mapped[str] = mapped_column(String(60))
+    date: Mapped[dt.date | None] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))  # always positive
+    direction: Mapped[str] = mapped_column(String(2))  # CR money in | DR money out
+    text: Mapped[str | None] = mapped_column(Text)  # description, payee, reference as Zoho has them
+    party_key: Mapped[str | None] = mapped_column(String(200))
+    party_ref: Mapped[str | None] = mapped_column(String(120))  # UPI ID when the text carries one
+    txn_type: Mapped[str | None] = mapped_column(String(40))  # Zoho transaction_type
+    category: Mapped[str | None] = mapped_column(String(30))  # the app's category it maps to
+    account_name: Mapped[str | None] = mapped_column(String(200))  # the other side: expense / ledger account
+    contact: Mapped[str | None] = mapped_column(String(200))
+    bank_external_id: Mapped[str | None] = mapped_column(String(60))
 
 
 class BankExport(Base):
@@ -556,8 +598,9 @@ class BillExport(Base):
 class Bill(Base):
     """One purchase document. With a vendor it goes to Zoho as a Bill; without one, as an Expense.
 
-    lines holds what is posted: [{"taxable": "1000.00", "rate": "18"}]; Zoho computes the tax from the rate,
-    and adjustment carries the bill's round-off. What was read from the file is kept in extracted."""
+    lines holds what is posted: [{"taxable": "1000.00", "rate": "18"}], plus optional "discount" (the line's discount
+    amount, taxable being the amount before it) and "itc" (eligible | ineligible_section17 | ineligible_others);
+    Zoho computes the tax from the rate, and adjustment carries the bill's round-off. What was read from the file is kept in extracted."""
 
     __tablename__ = "bills"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -586,6 +629,13 @@ class Bill(Base):
     lines: Mapped[list | None] = mapped_column(JSON)
     cess: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
     adjustment: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    # Zoho's bill-level discount: the amount, and the % when it was given as one; before tax it lowers the GST
+    discount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, server_default="0")
+    discount_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
+    discount_before_tax: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    reverse_charge_set: Mapped[bool | None] = mapped_column("reverse_charge", Boolean)  # None: as the GSTR-2B or the bill says
+    reference_no: Mapped[str | None] = mapped_column(String(100))  # Zoho's "Order Number" / reference#
+    location_id: Mapped[str | None] = mapped_column(String(40))  # Zoho location (branch); None = Zoho's default
     total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     notes: Mapped[str | None] = mapped_column(Text)
     suggestion: Mapped[dict | None] = mapped_column(JSON)
@@ -663,7 +713,7 @@ class SalesBatch(Base):
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"))
     name: Mapped[str] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(20), default="running")  # running | ready | failed
-    source: Mapped[str] = mapped_column(String(10), default="files", server_default="files")  # files | gstr1
+    source: Mapped[str] = mapped_column(String(10), default="files", server_default="files")  # files | gstr1 | eco
     source_upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))  # the GSTR-1 file
     stats: Mapped[dict | None] = mapped_column(JSON)
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
@@ -713,6 +763,67 @@ class SalesInvoice(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    # Marketplace sales (source eco): a credit note keeps its own number and points at the invoice it reduces.
+    doc_type: Mapped[str] = mapped_column(String(12), default="invoice", server_default="invoice")  # invoice | credit_note | debit_note
+    ref_invoice_no: Mapped[str | None] = mapped_column(String(60))
+    order_id: Mapped[str | None] = mapped_column(String(100), index=True)
+    marketplace: Mapped[str | None] = mapped_column(String(30))
+
+
+class EcoSettings(Base):
+    """Per org: how marketplace sales are billed (customer_mode marketplace | common | individual, and the B2C customer
+    names), the vendor each marketplace is in Zoho, the TCS / TDS receivable accounts. config holds all of it."""
+
+    __tablename__ = "eco_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), unique=True)
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class EcoSettlement(Base):
+    """A marketplace settlement report read into payouts, for one bank account."""
+
+    __tablename__ = "eco_settlements"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    marketplace: Mapped[str] = mapped_column(String(30))
+    format_key: Mapped[str | None] = mapped_column(String(60))
+    name: Mapped[str] = mapped_column(String(200))
+    bank_account_id: Mapped[int | None] = mapped_column(ForeignKey("deposit_accounts.id"))
+    upload_ids: Mapped[list | None] = mapped_column(JSON)
+    stats: Mapped[dict | None] = mapped_column(JSON)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EcoPayout(Base):
+    """One payout (one bank receipt): the sale value it settles, TCS, TDS, the marketplace's charges and what reached the bank.
+    orders: [{order_id, doc_no, value, tcs, tds, net}]; others: charges and credits not tied to an order."""
+
+    __tablename__ = "eco_payouts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    settlement_id: Mapped[int] = mapped_column(ForeignKey("eco_settlements.id", ondelete="CASCADE"), index=True)
+    ref: Mapped[str] = mapped_column(String(80), index=True)
+    date: Mapped[dt.date | None] = mapped_column(Date)
+    bank: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    sales: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    refunds: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    tcs: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    tds: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    charges: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    orders: Mapped[list | None] = mapped_column(JSON)
+    others: Mapped[list | None] = mapped_column(JSON)
+    problems: Mapped[list | None] = mapped_column(JSON)
+    duplicate_of: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | approved | skipped | posted
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class SalesMemory(Base):
@@ -743,7 +854,7 @@ class ZohoDoc(Base):
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
     kind: Mapped[str] = mapped_column(String(12))  # bill | invoice | expense
-    zoho_id: Mapped[str] = mapped_column(String(40))
+    zoho_id: Mapped[str] = mapped_column(String(120))
     number: Mapped[str | None] = mapped_column(String(80))
     date: Mapped[dt.date | None] = mapped_column(Date)
     modified: Mapped[str | None] = mapped_column(String(40))  # Zoho's last_modified_time when read
@@ -782,7 +893,7 @@ class AuditFinding(Base):
     key: Mapped[str] = mapped_column(String(160))  # the same document/line in a later run carries the review over
     level: Mapped[str | None] = mapped_column(String(20))  # blocked | restricted (credit check)
     doc_kind: Mapped[str] = mapped_column(String(12))
-    zoho_id: Mapped[str | None] = mapped_column(String(40))
+    zoho_id: Mapped[str | None] = mapped_column(String(120))
     doc_no: Mapped[str | None] = mapped_column(String(80))
     doc_date: Mapped[dt.date | None] = mapped_column(Date)
     party: Mapped[str | None] = mapped_column(String(200))
@@ -843,6 +954,93 @@ class AuditSetting(Base):
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), unique=True)
     luts: Mapped[list | None] = mapped_column(JSON)  # [{"fy": "2026-27", "lut": "AD290326001234X", "filed_on": "2026-03-28"}]
     lut_on_template: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class BooksFile(Base):
+    """A books file uploaded for the audit in place of reading Zoho through the API: a module export or register of invoices, credit
+    notes, bills, expenses, vendor credits or payments, as read (see app.audit.registers)."""
+
+    __tablename__ = "books_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # invoice | creditnote | customerpayment | bill | expense | vendorcredit | vendorpayment
+    filename: Mapped[str] = mapped_column(String(255))
+    upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"))
+    date_from: Mapped[dt.date | None] = mapped_column(Date)  # the period the file covers (its own title, else its first and last date)
+    date_to: Mapped[dt.date | None] = mapped_column(Date)
+    count: Mapped[int] = mapped_column(Integer, default=0)  # documents, or payments
+    data: Mapped[dict] = mapped_column(JSON)  # {"docs" | "payments": [...], "columns", "gaps", "skipped", "lines"}
+    warnings: Mapped[list | None] = mapped_column(JSON)
+    uploaded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ItcLine(Base):
+    """One document in the ITC review of a financial year: a GSTR-2A/2B document, a books purchase document, or both matched, or a line
+    brought forward from the previous year's review. Its status (claimed, carried forward, ...) is set by the user and kept across re-runs."""
+
+    __tablename__ = "itc_lines"
+    __table_args__ = (UniqueConstraint("org_id", "reg", "fy", "key", name="uq_itc_lines_org_reg_fy_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    reg: Mapped[str] = mapped_column(String(15), default="", server_default="")  # the GSTIN, "" for the main one (app.audit.regs)
+    fy: Mapped[str] = mapped_column(String(7))
+    key: Mapped[str] = mapped_column(String(120))  # GSTIN|I or C|normalised number
+    group: Mapped[str] = mapped_column(String(12))  # matched | differs | two_only | books_only | bf
+    doc_type: Mapped[str] = mapped_column(String(12))  # invoice | debit note | credit note
+    gstin: Mapped[str] = mapped_column(String(15), default="")
+    party: Mapped[str] = mapped_column(String(255), default="")
+    doc_no: Mapped[str] = mapped_column(String(80), default="")
+    doc_date: Mapped[dt.date | None] = mapped_column(Date)
+    two: Mapped[dict | None] = mapped_column(JSON)  # {"kind", "period", "taxable", "igst", "cgst", "sgst", "cess"} as in the return
+    books: Mapped[dict | None] = mapped_column(JSON)  # {"kind", "id", "number", "date", "taxable", "igst", "cgst", "sgst", "cess"}
+    suggested: Mapped[str | None] = mapped_column(String(20))
+    why: Mapped[str | None] = mapped_column(String(255))  # why that status is suggested
+    status: Mapped[str | None] = mapped_column(String(20))  # claimed | claimed_next | carried_forward | reversed | lapsed
+    note: Mapped[str | None] = mapped_column(String(500))
+    set_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bf_from_id: Mapped[int | None] = mapped_column(ForeignKey("itc_lines.id", ondelete="SET NULL"))
+    origin_fy: Mapped[str | None] = mapped_column(String(7))  # the year the document belongs to, for a brought-forward line
+    seen: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # still found by the latest run
+
+
+class GstApproval(Base):
+    """A financial year's reconciliation approved: area itc (the ITC review) or gstr1. While it stands the statuses are locked."""
+
+    __tablename__ = "gst_approvals"
+    __table_args__ = (UniqueConstraint("org_id", "reg", "fy", "area", name="uq_gst_approvals_org_reg_fy_area"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    reg: Mapped[str] = mapped_column(String(15), default="", server_default="")  # the GSTIN, "" for the main one (app.audit.regs)
+    fy: Mapped[str] = mapped_column(String(7))
+    area: Mapped[str] = mapped_column(String(10))
+    totals: Mapped[dict | None] = mapped_column(JSON)  # status -> heads, as approved
+    approved_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GstAnnual(Base):
+    """A year's GSTR-9 / GSTR-9C: the figures are worked out each time from the approved reconciliations; what is kept is the
+    figures typed in or changed by hand, each with its reason: {"gstr9": {"4E": {...heads, "note", "by", "at"}}, "gstr9c": {...}}."""
+
+    __tablename__ = "gst_annuals"
+    __table_args__ = (UniqueConstraint("org_id", "reg", "fy", name="uq_gst_annuals_org_reg_fy"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
+    reg: Mapped[str] = mapped_column(String(15), default="", server_default="")  # the GSTIN, "" for the main one (app.audit.regs)
+    fy: Mapped[str] = mapped_column(String(7))
+    overrides: Mapped[dict | None] = mapped_column(JSON)
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -1113,3 +1311,141 @@ RLS_TABLES = (
 )
 # Built-in rows (firm_id null) are readable by every firm.
 RLS_SHARED_TABLES = ("source_profiles", "rule_sets")
+
+
+# ---- Tally connector -------------------------------------------------------------------
+class TallyConnector(Base):
+    """A Tally connector program installed beside Tally (e.g. on the office server).
+
+    It calls the app over HTTPS with its key (only the key's hash is kept), reports what Tally has open,
+    and runs the XML requests queued for it against Tally's own HTTP port. One firm can have several."""
+
+    __tablename__ = "tally_connectors"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    key_prefix: Mapped[str] = mapped_column(String(16), unique=True)
+    key_hash: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # {"version": connector version, "tally_url": ..., "tally_ok": bool, "tally_error": str, "product": "TallyPrime 6.2" ...}
+    status: Mapped[dict | None] = mapped_column(JSON)
+    # [{"name", "guid", "books_from", "starting_from", "ending_at", "gstin"}], read from Tally
+    companies: Mapped[list | None] = mapped_column(JSON)
+    companies_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TallyJob(Base):
+    """One XML request for Tally, queued by the app and run by a connector: queued -> running -> done | failed."""
+
+    __tablename__ = "tally_jobs"
+    __table_args__ = (Index("ix_tally_jobs_queue", "connector_id", "status"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    connector_id: Mapped[int] = mapped_column(ForeignKey("tally_connectors.id"), index=True)
+    org_id: Mapped[int | None] = mapped_column(ForeignKey("orgs.id"))
+    kind: Mapped[str] = mapped_column(String(30))  # companies | groups | ledgers
+    request_xml: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(12), default="queued")
+    error: Mapped[str | None] = mapped_column(Text)
+    summary: Mapped[dict | None] = mapped_column(JSON)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# ---- the clients' own login (portal) ------------------------------------------------------------------------------
+# Portal users are not Users: they have their own table, token and API (app.api.portal), so nothing that staff can call
+# is ever open to them.
+class PortalUser(Base):
+    """A person at a client. A login works once they open their invite link and choose a password."""
+
+    __tablename__ = "portal_users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    password_hash: Mapped[str | None] = mapped_column(String(200))
+    totp_secret_enc: Mapped[str | None] = mapped_column(Text)
+    totp_pending_enc: Mapped[str | None] = mapped_column(Text)  # shown as a QR code, not yet confirmed with a code
+    invite_hash: Mapped[str | None] = mapped_column(String(64), index=True)  # sha256 of the one-time link's key
+    invite_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # raised to sign them out everywhere
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PortalAccess(Base):
+    """Which companies a portal user sees, and as what: admin | staff."""
+
+    __tablename__ = "portal_access"
+    __table_args__ = (UniqueConstraint("portal_user_id", "client_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    portal_user_id: Mapped[int] = mapped_column(ForeignKey("portal_users.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    level: Mapped[str] = mapped_column(String(10))
+
+
+class PortalRequest(Base):
+    """Documents asked of a client. open -> received (the client sent something) -> accepted; or back to open with a reply."""
+
+    __tablename__ = "portal_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(Text)
+    period: Mapped[str | None] = mapped_column(String(7))  # YYYY-MM
+    due_on: Mapped[dt.date | None] = mapped_column(Date)
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    status: Mapped[str] = mapped_column(String(10), default="open")
+    reply: Mapped[str | None] = mapped_column(Text)  # why it was sent back
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PortalDoc(Base):
+    """A file in the client's company folder (request_id empty) or sent against a request. Kept encrypted on disk."""
+
+    __tablename__ = "portal_docs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id"), index=True)
+    category: Mapped[str | None] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200))
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    expires_on: Mapped[dt.date | None] = mapped_column(Date)
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PortalBanner(Base):
+    """A banner the firm shows its clients. client_ids empty = every client."""
+
+    __tablename__ = "portal_banners"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    title: Mapped[str] = mapped_column(String(120))
+    text: Mapped[str | None] = mapped_column(String(300))
+    link_url: Mapped[str | None] = mapped_column(String(500))
+    storage_key: Mapped[str | None] = mapped_column(String(300))
+    client_ids: Mapped[list | None] = mapped_column(JSON)
+    starts_on: Mapped[dt.date | None] = mapped_column(Date)
+    ends_on: Mapped[dt.date | None] = mapped_column(Date)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

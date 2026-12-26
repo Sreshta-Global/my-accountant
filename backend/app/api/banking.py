@@ -49,7 +49,7 @@ def _line_out(l: BankLine) -> dict:
             "narration": l.narration, "reference": l.reference, "channel": l.channel, "party": l.party, "party_ref": l.party_ref,
             "category": l.category, "account_id": l.account_id, "contact": l.contact, "notes": l.notes,
             "suggestion": l.suggestion, "status": l.status, "exported": bool(l.export_id),
-            "zoho_id": l.external_id}
+            "zoho_id": l.external_id, "bank_account_id": l.bank_account_id}
 
 
 def _item_out(i: BankOpenItem) -> dict:
@@ -108,7 +108,7 @@ def create_session(client_id: int, body: SessionIn, ctx: Ctx = Depends(current_c
                 raise HTTPException(400, f"Layout {pid} cannot be used for this file")
     bank = ctx.db.get(DepositAccount, body.bank_account_id)
     if bank is None or bank.org_id != org.id or not bank.is_active:
-        raise HTTPException(400, "Pick the bank account from this org's list (Admin > Deposit To accounts)")
+        raise HTTPException(400, "Pick the bank account from this org's list (Connect › Zoho › Deposit To accounts)")
     rs = ctx.db.scalar(select(RuleSet).where(RuleSet.key == "bank_vs_open_items", RuleSet.firm_id.is_(None)))
     rules = dict(rs.config) if rs else {}
     job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="bank_run", created_by=ctx.user.id, message="Queued")
@@ -147,8 +147,17 @@ def review(sid: int, ctx: Ctx = Depends(current_ctx)):
     in_match = {i for m in live for i in m.line_ids}
     used_items = {i for m in live for i in m.item_ids}
     accounts = ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == s.org_id).order_by(LedgerAccount.account_type, LedgerAccount.name))
+    org = ctx.db.get(Org, s.org_id)
+    from app.banking import history as zh
+
+    banks = {d.id: d.name for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == s.org_id))}
+    st = zh.settings(org)
     return {
         "session": _session_out(s, ctx),
+        "banks": {str(k): v for k, v in banks.items()},
+        "history": {"read_at": st.get("history_read_at"), "from": st.get("history_from"), "partial": st.get("history_partial"),
+                    "note": st.get("history_note"), "months": zh.months(org)},
+        "salary_account_ids": sorted(zh.salary_account_ids(ctx.db, org)),
         "matches": [_match_out(m, lines, items) for m in live],
         "lines": [_line_out(l) for l in lines.values() if l.id not in in_match],
         "open_items": [_item_out(i) for i in items.values() if i.id not in used_items],
@@ -456,6 +465,9 @@ KINDS = ("customer_payments", "vendor_payments", "expenses", "journals")
 
 def _build(ctx: Ctx, s: BankSession, kind: str):
     lines = {l.id: l for l in ctx.db.scalars(select(BankLine).where(BankLine.session_id == s.id))}
+    names = {d.id: d.name for d in ctx.db.scalars(select(DepositAccount).where(DepositAccount.org_id == s.org_id))}
+    for l in lines.values():  # each line's own bank, in a session over every bank account
+        l.bank_name = names.get(l.bank_account_id) if l.bank_account_id else None
     if kind in ("customer_payments", "vendor_payments"):
         mk = "INV" if kind == "customer_payments" else "BILL"
         matches = list(ctx.db.scalars(select(BankMatch).where(BankMatch.session_id == s.id, BankMatch.kind == mk,
@@ -472,9 +484,11 @@ def _build(ctx: Ctx, s: BankSession, kind: str):
 
 
 def _check_bank(ctx: Ctx, s: BankSession) -> None:
+    if not s.bank_account_id:  # every bank account: each line names its own
+        return
     bank = ctx.db.get(DepositAccount, s.bank_account_id)
     if bank is None or not bank.is_active or bank.org_id != s.org_id:
-        raise HTTPException(400, "The bank account of this session is no longer active; check Admin > Deposit To accounts")
+        raise HTTPException(400, "The bank account of this session is no longer active; check Connect › Zoho › Deposit To accounts")
     s.bank_account = bank.name
 
 
@@ -550,3 +564,69 @@ def download(bid: int, ctx: Ctx = Depends(current_ctx)):
     media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if b.format == "xlsx" else "text/csv"
     return Response(storage.path(b.storage_key).read_bytes(), media_type=media,
                     headers={"Content-Disposition": f'attachment; filename="zoho_{b.kind}_{s.id}_{b.id}.{b.format}"'})
+
+
+# ---- banking settings: salary accounts and Zoho history --------------------------------
+def _org_for(ctx: Ctx, org_id: int, action: str) -> Org:
+    o = ctx.db.get(Org, org_id)
+    if not o:
+        raise HTTPException(404, "Org not found")
+    require(ctx, o.client_id, MOD, action)
+    return o
+
+
+@router.get("/orgs/{org_id}/banking-settings")
+def get_banking_settings(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    from app.banking import history as zh
+
+    o = _org_for(ctx, org_id, "view")
+    st = zh.settings(o)
+    accounts = ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == o.id).order_by(LedgerAccount.account_type, LedgerAccount.name)).all()
+    return {"salary_account_ids": sorted(zh.salary_account_ids(ctx.db, o, accounts)), "salary_chosen": st.get("salary_account_ids") is not None,
+            "history_months": zh.months(o), "history_read_at": st.get("history_read_at"), "history_from": st.get("history_from"),
+            "history_partial": bool(st.get("history_partial")), "history_note": st.get("history_note"),
+            "accounts": [{"id": a.id, "name": a.name, "account_type": a.account_type, "is_active": a.is_active} for a in accounts]}
+
+
+class BankingSettingsIn(BaseModel):
+    salary_account_ids: list[int] | None = None  # None: back to accounts named like salary / wages / payroll
+    history_months: int | None = None
+
+
+@router.put("/orgs/{org_id}/banking-settings")
+def put_banking_settings(org_id: int, body: BankingSettingsIn, ctx: Ctx = Depends(current_ctx)):
+    o = _org_for(ctx, org_id, "approve")
+    st = dict(o.banking_settings or {})
+    before = {k: st.get(k) for k in ("salary_account_ids", "history_months")}
+    if body.salary_account_ids is not None:
+        ok = {a.id for a in ctx.db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == o.id))}
+        if not set(body.salary_account_ids) <= ok:
+            raise HTTPException(400, "Pick the salary accounts from this company's chart of accounts")
+        st["salary_account_ids"] = sorted(set(body.salary_account_ids))
+    else:
+        st.pop("salary_account_ids", None)
+    if body.history_months is not None:
+        if not 1 <= body.history_months <= 36:
+            raise HTTPException(400, "History can go back 1 to 36 months")
+        st["history_months"] = body.history_months
+    o.banking_settings = st
+    audit(ctx.db, ctx.user, "bank.settings", "org", o.id, client_id=o.client_id, org_id=o.id, before=before,
+          after={k: st.get(k) for k in ("salary_account_ids", "history_months")})
+    # suggestions on open sessions follow the new salary accounts
+    for s in ctx.db.scalars(select(BankSession).where(BankSession.org_id == o.id, BankSession.status == "ready")):
+        service.suggest_all(ctx.db, s)
+        service.refresh_stats(ctx.db, s)
+    return get_banking_settings(org_id, ctx)
+
+
+@router.post("/orgs/{org_id}/banking-history/read")
+def read_history(org_id: int, ctx: Ctx = Depends(current_ctx)):
+    """Read again what Zoho booked before (the whole period), then redo the suggestions of open sessions."""
+    o = _org_for(ctx, org_id, "prepare")
+    job = Job(firm_id=ctx.user.firm_id, client_id=o.client_id, type="bank_history", created_by=ctx.user.id, message="Queued",
+              result={"org_id": o.id})
+    ctx.db.add(job)
+    ctx.db.commit()
+    set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
+    enqueue(job.id, ctx.user.firm_id)
+    return {"job_id": job.id}

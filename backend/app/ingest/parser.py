@@ -92,11 +92,14 @@ def read_table(path: Path, sheet: str | int | None = None) -> list[list[Any]]:
         return rows
     if suffix in (".csv", ".txt"):
         text = path.read_bytes().decode("utf-8-sig", errors="replace")
+        # the sniffer only picks the delimiter: its guess at the quoting (e.g. doublequote off when the first 4 KB has no
+        # doubled quote) would split a later field like "14"" Snare Wire, 30 Strands" and shift the rest of the row
         try:
-            dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
+            delim = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|").delimiter
         except csv.Error:
-            dialect = csv.excel
-        return [row for row in csv.reader(io.StringIO(text), dialect)]
+            delim = ","
+        return [row for row in csv.reader(io.StringIO(text), delimiter=delim, quotechar='"', doublequote=True,
+                                          skipinitialspace=False)]
     raise ProfileError(f"Unsupported file type {suffix}. Use .xlsx or .csv")
 
 

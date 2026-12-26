@@ -194,3 +194,4 @@ def create_ruleset(body: RuleSetIn, ctx: Ctx = Depends(current_ctx)):
     ctx.db.flush()
     audit(ctx.db, ctx.user, "ruleset.create", "rule_set", r.id, client_id=body.client_id, after=body.model_dump())
     return {"id": r.id}
+from app.api import layouts  # noqa: E402,F401  (registers its routes on this router)

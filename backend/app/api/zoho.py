@@ -25,6 +25,7 @@ from app.models import (BankLine, BankMatch, BankSession, Bill, BillBatch, Clien
 from app.zoho import client as zc
 from app.zoho import post as zp
 from app.zoho import sync
+from app.zoho import usage
 from app.zoho.connection import app_for, client_for, conn_for, login_of, logins_for, sees
 
 router = APIRouter(prefix="/api", tags=["zoho"])
@@ -50,9 +51,9 @@ def _conn_out(db, org: Org) -> dict:
     login = login_of(db, conn)
     status = "connected" if login and login.status == "connected" else "signin_needed"
     return {"status": status, "zoho_org_id": conn.zoho_org_id, "zoho_org_name": conn.zoho_org_name, "last_sync": conn.last_sync,
-            "login_label": _label(login) if login else None,
+            "login_label": _label(login) if login else None, "zoho_calls": usage.status(org),
             "last_error": None if status == "connected" else (login.last_error if login else
-                                                              "Sign in to the Zoho account that has this organization (Admin › Zoho Books)")}
+                                                              "Sign in to the Zoho account that has this organization (Connect › Zoho)")}
 
 
 # ---- firm API client ---------------------------------------------------------------
@@ -105,9 +106,13 @@ def _orgs_of(o: list[dict]) -> list[dict]:
 
 SCOPE_LABELS = {"ZohoBooks.contacts.CREATE": "create vendors and customers", "ZohoBooks.invoices.CREATE": "create sales invoices",
                 "ZohoBooks.creditnotes.READ": "read credit notes", "ZohoBooks.debitnotes.READ": "read vendor credits",
-                "ZohoBooks.reports.READ": "read reports (the trial balance)"}
+                "ZohoBooks.reports.READ": "read reports (the trial balance)", "ZohoBooks.creditnotes.CREATE": "create credit notes",
+                "ZohoBooks.creditnotes.UPDATE": "apply credit notes to invoices", "ZohoBooks.accountants.CREATE": "create journals",
+                "ZohoBooks.invoices.UPDATE": "update draft invoices", "ZohoBooks.debitnotes.CREATE": "create vendor credits",
+                "ZohoBooks.customerpayments.READ": "read customer payments"}
 LATER = {"ZohoBooks.contacts.CREATE", "ZohoBooks.invoices.CREATE", "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ",
-         "ZohoBooks.reports.READ"}
+         "ZohoBooks.reports.READ", "ZohoBooks.creditnotes.CREATE", "ZohoBooks.creditnotes.UPDATE", "ZohoBooks.accountants.CREATE",
+         "ZohoBooks.invoices.UPDATE", "ZohoBooks.debitnotes.CREATE", "ZohoBooks.customerpayments.READ"}
 
 
 def missing_scopes(login: ZohoLogin) -> list[str]:
@@ -142,12 +147,13 @@ def _overview(ctx: Ctx) -> dict:
     linked_org = {c.org_id: c.zoho_org_id for c in links.values()}
 
     def app_org(o: Org) -> dict:
-        return {"org_id": o.id, "org_name": o.name, "client_id": o.client_id, "client_name": clients[o.client_id].name if o.client_id in clients else None}
+        return {"org_id": o.id, "org_name": o.name, "client_id": o.client_id, "client_name": clients[o.client_id].name if o.client_id in clients else None,
+                "zoho_calls": usage.status(o)}
 
     def norm(t: str | None) -> str:
         return re.sub(r"[^a-z0-9]", "", (t or "").lower().replace("zoho books", ""))
 
-    free = [o for o in orgs if o.id not in linked_org]
+    free = [o for o in orgs if o.id not in linked_org and o.provider != "tally"]
     zoho, seen = [], set()
     # every organization any sign-in sees, once (a connected sign-in first)
     for login in sorted(logins, key=lambda lg: lg.status != "connected"):
@@ -173,7 +179,11 @@ def _overview(ctx: Ctx) -> dict:
     return {"logins": [_login_out(lg) for lg in logins],
             "login": _login_out(logins[0]) if logins else None,  # older screens
             "organizations": zoho,
-            "app_orgs": [{**app_org(o), "zoho_org_id": linked_org.get(o.id)} for o in orgs],
+            # companies that can be linked: Zoho orgs (Tally companies are listed under Connect › Tally instead)
+            "app_orgs": [{**app_org(o), "zoho_org_id": linked_org.get(o.id)} for o in orgs if o.provider != "tally"],
+            # companies with no books org at all yet; linking one adds its Zoho org
+            "app_clients_without_org": [{"client_id": c.id, "client_name": c.name} for c in sorted(clients.values(), key=lambda c: c.name.lower())
+                                        if not any(o.client_id == c.id for o in orgs)],
             "data_centers": [{"code": k, "name": DC_NAMES.get(k, k)} for k in zc.DCS]}
 
 
@@ -210,7 +220,7 @@ def connect(body: ConnectIn | None = None, ctx: Ctx = Depends(require_firm_admin
 
 
 def _back(**q) -> RedirectResponse:
-    return RedirectResponse(f"{get_settings().frontend_url.rstrip('/')}/admin?{urlencode({'tab': 'zoho', **q})}", status_code=303)
+    return RedirectResponse(f"{get_settings().frontend_url.rstrip('/')}/connect?{urlencode({'tab': 'zoho', **q})}", status_code=303)
 
 
 @router.get("/zoho/callback")
@@ -244,6 +254,16 @@ def callback(request: Request):
             if login is None:  # the same Zoho account signing in again is recognised by what it sees
                 same = login = next((lg for lg in existing if lg.accounts_domain == tok["accounts_domain"] and ids
                                      and {o["organization_id"] for o in lg.organizations or []} == ids), None)
+            if login is not None and not same:  # signing in again: it must be the account the links were made with
+                linked = {c.zoho_org_id: c for c in db.scalars(select(ZohoConnection).where(ZohoConnection.login_id == login.id))}
+                lost = [k for k in linked if k not in ids]
+                if lost:
+                    names = {o.get("organization_id"): o.get("name") for o in login.organizations or []}
+                    db.rollback()
+                    return _back(zoho="error", msg=(
+                        f"Zoho signed in an account ({tok['accounts_domain'].replace('https://', '')}) that doesn't see "
+                        f"{', '.join(names.get(k) or k for k in lost[:4])}{' and more' if len(lost) > 4 else ''}. Nothing was changed. "
+                        "Sign out of Zoho in this browser (or use a private window), then Sign in again as the account that owns them."))
             if login is None:
                 login = ZohoLogin(firm_id=st["firm"], connected_by=user.id, api_domain="", accounts_domain="", refresh_token_enc="")
                 db.add(login)
@@ -323,6 +343,7 @@ def rename_login(login_id: int, body: LoginIn, ctx: Ctx = Depends(require_firm_a
 class LinkIn(BaseModel):
     zoho_org_id: str
     org_id: int | None = None  # a company already in the app
+    client_id: int | None = None  # a client in the app with no books org yet: its Zoho org is added
     new_client: bool = False  # or: the admin chose to add this Zoho company as a new client (only ever on their click)
 
 
@@ -346,10 +367,21 @@ def link(body: LinkIn, ctx: Ctx = Depends(require_firm_admin)):
         ctx.db.add(o)
         ctx.db.flush()
         audit(ctx.db, ctx.user, "client.create", "client", c.id, client_id=c.id, after={"name": c.name, "gstin": c.gstin, "from_zoho": z["organization_id"]})
+    elif body.client_id and not body.org_id:
+        c = ctx.db.get(Client, body.client_id)
+        if not c or c.firm_id != fid:
+            raise HTTPException(400, "Pick the company in the app")
+        if c.orgs:
+            raise HTTPException(409, f"{c.name} already has a books company; pick that one instead")
+        o = Org(firm_id=fid, client_id=c.id, name=f"{c.name} (Zoho Books)", provider="zoho", external_org_id=z["organization_id"], fy_start_month=4)
+        ctx.db.add(o)
+        ctx.db.flush()
     else:
         o = ctx.db.get(Org, body.org_id) if body.org_id else None
         if not o or o.firm_id != fid:
             raise HTTPException(400, "Pick the company in the app")
+        if o.provider == "tally":
+            raise HTTPException(409, f"{o.name} is set as a Tally company; change it to Zoho in Connect › Tally first")
         if conn_for(ctx.db, o.id):
             raise HTTPException(409, f"{o.name} is already linked to a Zoho organization; unlink it first")
         o.external_org_id = z["organization_id"]
@@ -398,6 +430,26 @@ def disconnect(ctx: Ctx = Depends(require_firm_admin)):
 
 
 # ---- per org --------------------------------------------------------------------------
+class CallsIn(BaseModel):
+    limit: int | None = None  # API calls a day on the company's Zoho plan; None = not set (each run stops at 1,500)
+
+
+@router.put("/admin/zoho/orgs/{org_id}/calls")
+def set_calls(org_id: int, body: CallsIn, ctx: Ctx = Depends(require_firm_admin)):
+    o = _org(ctx, org_id)
+    lim = body.limit or None
+    if lim is not None and not 100 <= lim <= 1_000_000:
+        raise HTTPException(400, "Enter the API calls a day on this company's Zoho plan, e.g. 2000, 5000, 10000 or 20000")
+    before = usage.limit_of(o)
+    cur = dict(o.zoho_calls or {})
+    cur["limit"] = lim
+    o.zoho_calls = cur
+    audit(ctx.db, ctx.user, "zoho.calls_limit", "org", o.id, client_id=o.client_id, org_id=o.id,
+          before={"limit": before}, after={"limit": lim})
+    ctx.db.flush()
+    return usage.status(o)
+
+
 @router.get("/orgs/{org_id}/zoho")
 def status(org_id: int, ctx: Ctx = Depends(current_ctx)):
     o = _org(ctx, org_id)
@@ -445,7 +497,7 @@ def bank_accounts(org_id: int, ctx: Ctx = Depends(current_ctx)):
 # ---- banking straight from Zoho --------------------------------------------------------
 class ZohoSessionIn(BaseModel):
     org_id: int
-    bank_account_id: int
+    bank_account_id: int | None = None  # empty: every bank account of the company at once
     name: str | None = None
 
 
@@ -457,9 +509,14 @@ def create_zoho_session(client_id: int, body: ZohoSessionIn, ctx: Ctx = Depends(
     o = ctx.db.get(Org, body.org_id)
     if not o or o.client_id != client_id:
         raise HTTPException(400, "Org does not belong to this client")
-    bank = ctx.db.get(DepositAccount, body.bank_account_id)
-    if not bank or bank.org_id != o.id or not bank.is_active or not bank.external_account_id:
-        raise HTTPException(400, "Pick a bank account that came from Zoho (Sync from Zoho first)")
+    bank = None
+    if body.bank_account_id:
+        bank = ctx.db.get(DepositAccount, body.bank_account_id)
+        if not bank or bank.org_id != o.id or not bank.is_active or not bank.external_account_id:
+            raise HTTPException(400, "Pick a bank account that came from Zoho (Sync from Zoho first)")
+    elif not ctx.db.scalar(select(DepositAccount.id).where(DepositAccount.org_id == o.id, DepositAccount.is_active,
+                                                           DepositAccount.external_account_id.is_not(None)).limit(1)):
+        raise HTTPException(400, "No bank accounts from Zoho yet: run Sync from Zoho in Admin first")
     try:
         client_for(ctx.db, o.id)
     except zc.ZohoError as e:
@@ -468,12 +525,13 @@ def create_zoho_session(client_id: int, body: ZohoSessionIn, ctx: Ctx = Depends(
     job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="bank_run", created_by=ctx.user.id, message="Queued")
     ctx.db.add(job)
     ctx.db.flush()
+    label = bank.name if bank else "All bank accounts"
     s = BankSession(firm_id=ctx.user.firm_id, client_id=client_id, org_id=o.id, created_by=ctx.user.id, rules=dict(rs.config) if rs else {},
-                    status="running", job_id=job.id, source="zoho", bank_account_id=bank.id, bank_account=bank.name,
-                    name=body.name or f"{bank.name} · from Zoho {datetime.now():%d %b %Y}")
+                    status="running", job_id=job.id, source="zoho", bank_account_id=bank.id if bank else None, bank_account=label,
+                    name=body.name or f"{label} · from Zoho {datetime.now():%d %b %Y}")
     ctx.db.add(s)
     ctx.db.flush()
-    audit(ctx.db, ctx.user, "bank.create", "bank_session", s.id, client_id=client_id, org_id=o.id, after={"source": "zoho", "bank_account": bank.name})
+    audit(ctx.db, ctx.user, "bank.create", "bank_session", s.id, client_id=client_id, org_id=o.id, after={"source": "zoho", "bank_account": label})
     ctx.db.commit()
     set_tenant(ctx.db, ctx.user.firm_id, ctx.is_platform_admin)
     enqueue(job.id, ctx.user.firm_id)
@@ -591,7 +649,14 @@ def missing_vendors(bid: int, ctx: Ctx = Depends(current_ctx)):
     b = _batch(ctx, bid, "view")
     from app.zoho import vendors as zv
 
-    return {"vendors": zv.missing(ctx.db, b), "linked": conn_for(ctx.db, b.org_id) is not None}
+    org = ctx.db.get(Org, b.org_id)
+    if org is not None and org.provider == "tally":
+        from app.tally import service as ts
+
+        c = ts.connector_for(ctx.db, org) if org.tally_company else None
+        return {"vendors": zv.missing(ctx.db, b), "provider": "tally", "linked": c is not None,
+                "writes": (c.status or {}).get("writes") if c else None, "company": org.tally_company}
+    return {"vendors": zv.missing(ctx.db, b), "provider": "zoho", "linked": conn_for(ctx.db, b.org_id) is not None}
 
 
 class VendorAsk(BaseModel):
@@ -615,11 +680,24 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
     from app.bills import service
     from app.zoho import vendors as zv
 
+    org = ctx.db.get(Org, b.org_id)
+    if org is not None and org.provider == "tally":
+        from app.tally import service as ts
+
+        c = ts.connector_for(ctx.db, org) if org.tally_company else None
+        if not c:
+            raise HTTPException(409, "This company isn't linked to a Tally company with a connector yet (Connect › Tally).")
+        if (c.status or {}).get("writes") is False and ts.holder(ctx.db, org) is c:
+            raise HTTPException(409, ts.REFUSED_HELP + " Or create the ledger in Tally yourself and press Sync from Tally.")
+        results = ts.create_vendors(ctx.db, org, c, b, [v.model_dump() for v in body.vendors], ctx.user.id)
+        service.stats(ctx.db, b)
+        return {"results": results, "created": 0, "queued": sum(1 for r in results if r["result"] == "queued"),
+                "found": sum(1 for r in results if r["result"] == "found")}
     conn = conn_for(ctx.db, b.org_id)
     login = login_of(ctx.db, conn) if conn else None
     if login and "create vendors and customers" in missing_scopes(login):
         raise HTTPException(409, "Your Zoho sign-in doesn't allow creating vendors yet. A firm admin needs to sign in again once: "
-                                 "Admin › Zoho Books › Sign in again, then Accept. The org links stay as they are.")
+                                 "Connect › Zoho › Sign in again, then Accept. The org links stay as they are.")
     try:
         z = client_for(ctx.db, b.org_id)
         results = zv.create(ctx.db, z, b, [v.model_dump() for v in body.vendors], user=ctx.user, platform=ctx.is_platform_admin)
@@ -630,6 +708,35 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
     service.stats(ctx.db, b)
     return {"results": results, "created": sum(1 for r in results if r["result"] == "created"),
             "found": sum(1 for r in results if r["result"] == "found")}
+
+
+@router.post("/bill-batches/{bid}/refresh-vendors")
+def refresh_vendors(bid: int, ctx: Ctx = Depends(current_ctx)):
+    """Read Zoho's vendor list again (read only) and pick new vendors on the batch's bills that have none."""
+    b = _batch(ctx, bid, "prepare")
+    from app.bills import service
+
+    org = ctx.db.get(Org, b.org_id)
+    if org is not None and org.provider == "tally":  # Tally answers later: its suppliers are picked on the bills when the read comes back
+        from app.tally import service as ts
+
+        c = ts.connector_for(ctx.db, org) if org.tally_company else None
+        if not c:
+            raise HTTPException(409, "This company isn't linked to a Tally company with a connector yet (Connect › Tally).")
+        ts.start_sync(ctx.db, org, c, ctx.user.id)
+        return {"sync": {"tally": True}, "picked": 0}
+
+    try:
+        z = client_for(ctx.db, b.org_id)
+        res = sync.sync_vendors(ctx.db, ctx.db.get(Org, b.org_id), z)
+    except (zc.ZohoError, httpx.HTTPError) as e:
+        raise _zerr(e) from e
+    before = {x.id for x in ctx.db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft", Bill.vendor_id.is_not(None)))}
+    service.refresh(ctx.db, b)
+    service.mark_duplicates(ctx.db, b)
+    service.stats(ctx.db, b)
+    after = {x.id for x in ctx.db.scalars(select(Bill).where(Bill.batch_id == b.id, Bill.status == "draft", Bill.vendor_id.is_not(None)))}
+    return {"sync": res, "picked": len(after - before)}
 
 
 # ---- the write log ------------------------------------------------------------------------

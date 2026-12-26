@@ -118,10 +118,10 @@ def _detail_sheet(wb, d: dict, used: set) -> None:
     ws.freeze_panes = "A5"
 
 
-def _annual_sheet(wb, rec, client_name: str, gstin: str, used: set) -> None:
+def _annual_sheet(wb, rec, client_name: str, gstin: str, used: set, annual: dict | None = None) -> None:
     ws = wb.create_sheet(_name("Annual ITC reconciliation", used), 1)
     res = rec.result or {}
-    rows = annual_rows(res.get("annual") or {}, rec.overrides)
+    rows = annual_rows(annual if annual is not None else res.get("annual") or {}, rec.overrides)
     ws.append([f"GST – ITC Reconciliation for FY {rec.fy}"])
     ws["A1"].font = Font(bold=True, size=13)
     ws.merge_cells("A1:G1")
@@ -153,7 +153,7 @@ def _annual_sheet(wb, rec, client_name: str, gstin: str, used: set) -> None:
     ws.freeze_panes = "C5"
 
 
-def workbook(rec, client_name: str, org_name: str, gstin: str) -> bytes:
+def workbook(rec, client_name: str, org_name: str, gstin: str, annual: dict | None = None) -> bytes:
     res = rec.result or {}
     wb = Workbook()
     used = {"Summary"}
@@ -188,7 +188,7 @@ def workbook(rec, client_name: str, org_name: str, gstin: str) -> bytes:
         ws.append(["Warning", w])
     for col, w in zip("ABCDEF", (52, 18, 18, 18, 16, 16)):
         ws.column_dimensions[col].width = w
-    _annual_sheet(wb, rec, client_name, gstin, used)
+    _annual_sheet(wb, rec, client_name, gstin, used, annual)
     for t in res.get("tables") or []:
         _month_sheet(wb, t, used)
     for d in res.get("details") or []:

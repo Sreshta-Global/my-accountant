@@ -227,3 +227,30 @@ def test_rules_permissions_and_export(c, admin, staff, ctx, session):
     assert [(r["pattern"], r["hits"]) for r in rules] == [("SALARY", 1)]
     acts = {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 200}).json()["events"]}
     assert {"bank.create", "bank.run", "bank_rule.create", "bank_line.approve", "bank_match.accepted", "bank.export"} <= acts
+
+
+def test_tds_share_and_short_receipts():
+    from datetime import date
+    from decimal import Decimal as D
+    from types import SimpleNamespace as NS
+
+    from app.banking.service import tds_matches, tds_share
+
+    assert tds_share(D("1000"), D("11800")) == (D("0.10"), D("0.18"))  # 10% on 10,000 before 18% GST
+    assert tds_share(D("100"), D("10000")) == (D("0.01"), D(0))  # 1% on the whole value
+    assert tds_share(D("333"), D("10000")) is None
+    inv = lambda i, party, amt: NS(id=i, party=party, amount=D(amt), total=D(amt), date=date(2026, 11, 1))
+    line = lambda i, party, amt: NS(id=i, party=party, amount=D(amt), date=date(2026, 11, 20))
+    # one invoice fits: proposed; two fit, one is the same party: that one
+    (m,) = tds_matches([line(1, "Gamma Ltd", "10800")], [inv(1, "Gamma Ltd", "11800")])
+    assert m[2] == D("1000") and m[4]
+    (m,) = tds_matches([line(1, "Gamma Ltd", "10800")], [inv(1, "Delta", "11800"), inv(2, "Gamma Limited", "11800")])
+    assert m[1].id == 2
+    # two fit and neither is the party: nothing guessed
+    assert tds_matches([line(1, "Zeta", "10800")], [inv(1, "Delta", "11800"), inv(2, "Gamma", "11800")]) == []
+
+
+def test_rupees():
+    from app.banking.suggest import _money
+
+    assert (_money(123456.5), _money(45000), _money(999)) == ("₹1,23,456.50", "₹45,000", "₹999")

@@ -10,6 +10,7 @@ import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { CustomerT, LedgerT } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { EcoSalesNew } from './Marketplace'
 
 const EXT = ['.pdf', '.docx', '.doc', '.jpg', '.jpeg', '.png', '.tif', '.tiff', '.webp', '.bmp', '.xlsx', '.xlsm', '.csv', '.zip']
 const ok = (f: File) => EXT.some((e) => f.name.toLowerCase().endsWith(e)) && !f.name.startsWith('.')
@@ -20,7 +21,7 @@ export function NewSalesPage() {
   const { client, org, can, me } = useAuth()
   const nav = useNavigate()
   const folder = useRef<HTMLInputElement>(null)
-  const [mode, setMode] = useState<'gstr1' | 'files'>('gstr1')
+  const [mode, setMode] = useState<'gstr1' | 'files' | 'eco'>('gstr1')
   const [r1, setR1] = useState<File | null>(null)
   const [files, setFiles] = useState<File[]>([])
   const [skipped, setSkipped] = useState<string[]>([])
@@ -78,18 +79,18 @@ export function NewSalesPage() {
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            {customers.length === 0 && <div>No customer list yet, so invoices can't be matched to customers. <Link to="/sales" className="underline">Sync from Zoho on the Sales page</Link>.</div>}
-            {ledgers.length === 0 && <div>No chart of accounts yet, so income accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Sync it in Admin</Link> : 'Ask a firm admin.'}</div>}
+            {customers.length === 0 && <div>No customer list yet, so invoices can't be matched to customers. <Link to="/sales" className="underline">Sync from {org?.provider === 'tally' ? 'Tally' : 'Zoho'} on the Sales page</Link>.</div>}
+            {ledgers.length === 0 && <div>No chart of accounts yet, so income accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Sync it in Connect</Link> : 'Ask a firm admin.'}</div>}
           </div>
         </div>
       )}
       <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
-        {([['gstr1', 'From GSTR-1'], ['files', 'Invoice files']] as const).map(([v, l]) => (
+        {([['gstr1', 'From GSTR-1'], ['files', 'Invoice files'], ['eco', 'Marketplace / template']] as const).map(([v, l]) => (
           <button key={v} role="tab" aria-selected={mode === v} onClick={() => { setMode(v); setErr('') }}
             className={cn('cursor-pointer rounded px-3 py-1', mode === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
         ))}
       </div>
-      {mode === 'gstr1' ? (
+      {mode === 'eco' ? <EcoSalesNew /> : mode === 'gstr1' ? (
         <Card>
           <CardHeader><CardTitle>GSTR-1</CardTitle></CardHeader>
           <CardContent className="space-y-3">
@@ -150,11 +151,11 @@ export function NewSalesPage() {
         </Card>
       )}
       {err && <p className="text-sm text-danger">{err}</p>}
-      <div className="flex justify-end">
+      {mode !== 'eco' && <div className="flex justify-end">
         {mode === 'gstr1'
           ? <Button disabled={busy || !r1 || !can('sales:prepare')} onClick={submit}>{busy ? 'Uploading…' : 'Read the GSTR-1'}</Button>
           : <Button disabled={busy || !files.length || !can('sales:prepare')} onClick={submit}>{busy ? 'Uploading…' : `Read ${files.length || ''} invoice${files.length === 1 ? '' : 's'}`}</Button>}
-      </div>
+      </div>}
     </div>
   )
 }

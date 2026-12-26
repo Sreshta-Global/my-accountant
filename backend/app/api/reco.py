@@ -256,11 +256,12 @@ def detect(client_id: int, upload_id: int, ctx: Ctx = Depends(current_ctx)):
         if not rows:
             continue
         cfg = p.config or {}
-        # How specific the layout is: a billing sheet reads several mode columns, a statement one amount.
+        # A layout the user mapped from this client's own files comes first. Then how specific the layout is: a
+        # billing sheet reads several mode columns, a statement one amount.
         cols = cfg.get("columns") or {}
         specific = len(cols) + 2 * len(cfg.get("amount_columns") or {}) * (len({r.mode for r in rows}) > 1)
         fits.append({"profile_id": p.id, "name": p.name, "kind": p.kind, "client_specific": bool(p.client_id), "rows": len(rows),
-                     "total": str(sum((r.amount for r in rows), Decimal(0))), "_rows": rows, "_score": (len(rows) > 0, specific, bool(p.client_id), len(rows))})
+                     "total": str(sum((r.amount for r in rows), Decimal(0))), "_rows": rows, "_score": (len(rows) > 0, "mapping" in cfg, specific, bool(p.client_id), len(rows))})
     fits.sort(key=lambda f: f["_score"], reverse=True)
     best = fits[0] if fits else None
     role = {"ledger": "billing", "statement": "statement", "zoho_invoices": "zoho"}.get(best["kind"]) if best else None
@@ -769,6 +770,8 @@ def job_status(jid: int, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(404, "Job not found")
     if j.client_id:
         require_any(ctx, j.client_id, "view")
-    return {"id": j.id, "type": j.type, "status": j.status, "progress": j.progress, "message": j.message}
+    return {"id": j.id, "type": j.type, "status": j.status, "progress": j.progress, "message": j.message,
+            # what a Zoho history read found (Banking); other jobs report through their own session
+            **({"result": j.result} if j.type == "bank_history" and j.status == "done" else {})}
 
 from app.api import reco_files  # noqa: E402,F401  (registers its routes on this router)

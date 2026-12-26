@@ -184,3 +184,17 @@ def test_named_sheet_is_the_only_one_read(tmp_path):
     wb.save(f)
     assert [r.reference for r in parse_file(f, {**cfg("billing_sheet_modes"), "sheet": "B"})] == ["INV-B"]
     assert [r.reference for r in parse_file(f, cfg("billing_sheet_modes"))] == ["INV-A", "INV-B"]
+
+
+def test_csv_with_doubled_quote_after_first_4kb(tmp_path):
+    """Zoho CSV: an item name with an inch mark (14"") appears only after the
+    first 4 KB, so csv.Sniffer guessed doublequote=False and split the row."""
+    from app.ingest.parser import read_table
+    head = "Bill Number,Item Name,Item Tax Amount\n"
+    filler = "".join(f"B-{i},Plain item {i},10.00\n" for i in range(300))
+    tricky = 'B-X,"Evans S1430 14"" Puresound Snare Wire, 30 Strands",9146.82\n'
+    p = tmp_path / "Bill.csv"
+    p.write_text(head + filler + tricky, encoding="utf-8")
+    rows = read_table(p)
+    assert len(filler) > 4096
+    assert rows[-1] == ["B-X", 'Evans S1430 14" Puresound Snare Wire, 30 Strands', "9146.82"]

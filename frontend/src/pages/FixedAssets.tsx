@@ -558,7 +558,7 @@ function AssetLedgers({ f, edit, base, q, onDone }: { f: Far; edit: boolean; bas
                   </Select>) : (l.sub ? label[l.sub] : '–')}</td>
               </tr>
             ))}
-            {!f.ledgers.length && <tr><td colSpan={4} className="py-3 text-center text-muted-foreground">No fixed asset ledgers in the Chart of Accounts. Sync it from Zoho (Admin › Zoho Books).</td></tr>}
+            {!f.ledgers.length && <tr><td colSpan={4} className="py-3 text-center text-muted-foreground">No fixed asset ledgers in the Chart of Accounts. Sync it from Zoho (Connect › Zoho).</td></tr>}
           </tbody>
         </table>
       </CardContent>}

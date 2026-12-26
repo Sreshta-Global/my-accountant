@@ -253,7 +253,7 @@ def compare_with_zoho(oid: int, f: date, t: date, ctx: Ctx = Depends(current_ctx
     sc = _scope(ctx, oid, f, t, "prepare")
     org = ctx.db.get(Org, oid)
     if not conn_for(ctx.db, oid):
-        raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books)")
+        raise HTTPException(400, "Link this org to Zoho first (Connect › Zoho)")
     try:
         rows, _, _ = fs.pull_zoho(ctx.db, org, f, t)
     except ZohoError as e:
@@ -279,7 +279,7 @@ def compare_years_with_zoho(oid: int, f: date, t: date, ctx: Ctx = Depends(curre
     sc = _scope(ctx, oid, f, t, "prepare")
     org = ctx.db.get(Org, oid)
     if not conn_for(ctx.db, oid):
-        raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books)")
+        raise HTTPException(400, "Link this org to Zoho first (Connect › Zoho)")
     reg = fa.register_for_set(ctx.db, sc)
     years = [(y["from"], y["to"]) for y in reg["history"]["years"]][-10:] or [(f, t)]
     out = {}
@@ -400,7 +400,7 @@ def far_from_zoho(oid: int, f: date, t: date, start: date | None = None, end: da
     s = _draft(ctx, oid, f, t)
     org = ctx.db.get(Org, s.org_id)
     if not conn_for(ctx.db, org.id):
-        raise HTTPException(400, "Link this org to Zoho first (Admin › Zoho Books), or upload the register as Excel")
+        raise HTTPException(400, "Link this org to Zoho first (Connect › Zoho), or upload the register as Excel")
     lgs = [lg for lg in _ledger_choices(ctx, s, _lgs(ctx, s)[0]) if lg.get("sub") in CLASSES]
     if not lgs:
         raise HTTPException(400, "No ledger is set to an asset class yet. Pick the class of each fixed asset ledger under "

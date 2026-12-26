@@ -40,6 +40,11 @@ SCOPES = ",".join([
     "ZohoBooks.expenses.READ", "ZohoBooks.expenses.CREATE", "ZohoBooks.expenses.UPDATE",
     "ZohoBooks.creditnotes.READ", "ZohoBooks.debitnotes.READ",  # customer credit notes and vendor credits, for the GST reconciliation
     "ZohoBooks.reports.READ",  # the Trial Balance report, for the financial statements
+    "ZohoBooks.creditnotes.CREATE", "ZohoBooks.creditnotes.UPDATE",  # marketplace returns, and setting them against invoices
+    "ZohoBooks.accountants.CREATE",  # journals: TCS / TDS kept back from marketplace payouts
+    "ZohoBooks.invoices.UPDATE",  # items and descriptions on invoices still a draft
+    "ZohoBooks.debitnotes.CREATE",  # vendor credits: a marketplace refunding its own charges
+    "ZohoBooks.customerpayments.READ",  # a receipt's unused amount, to apply it to open invoices
 ])
 MAX_PAGES = 100
 
@@ -111,6 +116,7 @@ class ZohoClient:
             raise ZohoError("Stored Zoho domains are not Zoho's; connect again")
         self.conn, self.app, self.zoho_org_id = login, app, zoho_org_id
         self.calls = 0
+        self.org_id: int | None = None  # the app's org, when known: its calls count against the day's allowance
 
     # ---- tokens -------------------------------------------------------------------
     def token(self, force: bool = False) -> str:
@@ -124,7 +130,7 @@ class ZohoClient:
                 "client_secret": decrypt(self.app.client_secret_enc), "grant_type": "refresh_token"})
         d = _json(r)
         if "access_token" not in d:
-            c.status, c.last_error = "error", f"Zoho refused the saved sign-in ({d.get('error', r.status_code)}); sign in again in Admin › Zoho Books"
+            c.status, c.last_error = "error", f"Zoho refused the saved sign-in ({d.get('error', r.status_code)}); sign in again in Connect › Zoho"
             raise ZohoError(c.last_error, r.status_code)
         c.access_token_enc = encrypt(d["access_token"])
         c.access_expires_at = now + timedelta(seconds=int(d.get("expires_in", 3600)))
@@ -136,15 +142,25 @@ class ZohoClient:
         p = dict(params or {})
         if org:
             if not self.zoho_org_id:
-                raise ZohoError("Link this org to a Zoho organization first (Admin › Zoho Books)")
+                raise ZohoError("Link this org to a Zoho organization first (Connect › Zoho)")
             p["organization_id"] = self.zoho_org_id
         url = f"{self.conn.api_domain}/books/v3{path}"
         refreshed = False
         for attempt in range(4):
             headers = {"Authorization": f"Zoho-oauthtoken {self.token()}"}
-            with http() as h:
-                r = h.request(method, url, params=p, json=json, files=files, headers=headers)
+            try:
+                with http() as h:
+                    r = h.request(method, url, params=p, json=json, files=files, headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError):
+                # A read that timed out is safe to repeat; a write is not (Zoho may have saved it), so only reads retry.
+                if method.upper() != "GET" or attempt >= 3:
+                    raise
+                time.sleep(5 * (attempt + 1))
+                continue
             self.calls += 1
+            if self.org_id:
+                from app.zoho import usage
+                usage.add(self.org_id)
             if r.status_code == 401 and not refreshed:
                 self.token(force=True)
                 refreshed = True
@@ -168,10 +184,26 @@ class ZohoClient:
         out: list[dict] = []
         for page in range(1, max_pages + 1):
             d = self.get(path, page=page, per_page=200, **params)
-            out.extend(d.get(key) or [])
-            if not (d.get("page_context") or {}).get("has_more_page"):
+            rows = d.get(key) or []
+            if page > 1 and rows and rows == out[-len(rows):]:
+                return out  # the same page again: Zoho has no more
+            out.extend(rows)
+            # a full page that says it is the last isn't believed: the next one settles it
+            if not (d.get("page_context") or {}).get("has_more_page") and len(rows) < 200:
                 return out
         raise TooManyRows(f"More than {max_pages * 200} rows in {path}; narrow the period")
+
+    def accounts(self, max_pages: int = MAX_PAGES) -> list[dict]:
+        """The whole chart of accounts. For some organizations Zoho marks every page of it as the last and gives short pages in
+        the middle (200, 170, 62 rows; seen Dec-2026), so pages are read until one brings nothing new."""
+        out: dict[str, dict] = {}
+        for page in range(1, max_pages + 1):
+            rows = self.get("/chartofaccounts", page=page, per_page=200).get("chartofaccounts") or []
+            new = {str(r.get("account_id")): r for r in rows if str(r.get("account_id")) not in out}
+            if not new:
+                return list(out.values())
+            out.update(new)
+        raise TooManyRows(f"More than {max_pages * 200} ledgers in the chart of accounts")
 
     def organizations(self) -> list[dict]:
         return self.request("GET", "/organizations", org=False).get("organizations") or []

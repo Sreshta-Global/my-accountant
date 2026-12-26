@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Download, Link2, RotateCcw, Search, SkipForward, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { AlertTriangle, Check, Download, Link2, RefreshCw, RotateCcw, Search, SkipForward, X } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,13 +14,18 @@ import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { Stat } from './Review'
 import { PostToZoho } from '@/components/Zoho'
 
-type Tab = 'matches' | 'map' | 'done' | 'zoho' | 'export' | 'rules'
+type Tab = 'receipts' | 'payments' | 'expenses' | 'salary' | 'others' | 'done' | 'zoho' | 'export' | 'rules'
+type Bucket = 'expenses' | 'salary' | 'others'
+
+// Which tab an open line belongs on: a salary (booked to a salary account before), an expense, or anything else.
+export const bucketOf = (l: BankLineT): Bucket =>
+  l.suggestion?.salary ? 'salary' : l.direction === 'DR' && (l.category ?? l.suggestion?.category) === 'expense' ? 'expenses' : 'others'
 type Run = (path: string, body?: unknown, method?: string) => Promise<any>
 
 export function BankingReviewPage() {
   const { id } = useParams()
   const qc = useQueryClient()
-  const [tab, setTab] = useState<Tab>('map')
+  const [tab, setTab] = useState<Tab>('receipts')
   const [err, setErr] = useState('')
   const [msg, setMsg] = useState('')
   const { can } = useAuth()
@@ -61,13 +66,17 @@ export function BankingReviewPage() {
   const st = s.stats
   const open = data.lines.filter((l) => l.status === 'open')
   const done = data.lines.filter((l) => l.status !== 'open')
+  const inBucket = (b: Bucket) => open.filter((l) => bucketOf(l) === b)
+  const receipts = data.matches.filter((m) => m.kind === 'INV')
+  const payments = data.matches.filter((m) => m.kind === 'BILL')
 
   return (
     <div className="mx-auto max-w-7xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">{s.name}</h1>
         <p className="text-xs text-muted-foreground">
-          {s.org_name} · <span className="font-medium text-foreground">{s.bank_account}</span> · {s.source === 'zoho' ? 'read from Zoho Books' : s.files.statement}
+          {s.org_name} · <span className="font-medium text-foreground">{s.bank_account}</span>
+          {s.bank_account_id === null && st.load?.accounts ? ` (${Object.entries(st.load.accounts as Record<string, number>).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''} · {s.source === 'zoho' ? 'read from Zoho Books' : s.files.statement}
           {s.files.invoices ? ` · invoices: ${s.files.invoices}` : ''}{s.files.bills ? ` · bills: ${s.files.bills}` : ''}
         </p>
       </div>
@@ -84,18 +93,25 @@ export function BankingReviewPage() {
         <Stat label="Skipped" value={st.skipped ?? 0} />
         {s.source === 'zoho' ? <Stat label="Posted to Zoho" value={st.posted ?? 0} sub={st.exported ? `${st.exported} on sheets` : undefined} /> : <Stat label="Exported" value={st.exported ?? 0} />}
       </div>
+      {s.source === 'zoho' && data.history && <HistoryBar orgId={s.org_id} h={data.history} onDone={() => qc.invalidateQueries({ queryKey: ['bank-review', id] })} />}
       {err && <div className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
       {msg && <div className="rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">{msg}</div>}
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg('') }} items={[
-        { value: 'map', label: 'To map', count: open.length },
-        { value: 'matches', label: 'Invoices and bills', count: data.matches.length },
+        { value: 'receipts', label: 'Receipts → invoices', count: receipts.length },
+        { value: 'payments', label: 'Payments → bills', count: payments.length },
+        { value: 'expenses', label: 'Expenses', count: inBucket('expenses').length },
+        { value: 'salary', label: 'Salary', count: inBucket('salary').length },
+        { value: 'others', label: 'Others', count: inBucket('others').length },
         { value: 'done', label: 'Approved / skipped', count: done.length },
         ...(s.source === 'zoho' ? [{ value: 'zoho' as Tab, label: 'Post to Zoho' }] : []),
         { value: 'export', label: 'Zoho sheets' },
         { value: 'rules', label: 'Saved rules' },
       ]} />
-      {tab === 'map' && <MapTab sid={id!} lines={open} data={data} run={run} busy={act.isPending} onMsg={setMsg} />}
-      {tab === 'matches' && <MatchesTab sid={id!} matches={data.matches} run={run} busy={act.isPending} />}
+      {(tab === 'expenses' || tab === 'salary' || tab === 'others') && (
+        <MapTab key={tab} sid={id!} lines={inBucket(tab)} data={data} run={run} busy={act.isPending} onMsg={setMsg} bucket={tab} />
+      )}
+      {tab === 'receipts' && <MatchesTab sid={id!} matches={receipts} kind="INV" run={run} busy={act.isPending} />}
+      {tab === 'payments' && <MatchesTab sid={id!} matches={payments} kind="BILL" run={run} busy={act.isPending} />}
       {tab === 'done' && <DoneTab lines={done} data={data} run={run} />}
       {tab === 'zoho' && (
         <PostToZoho previewUrl={`/api/bank-sessions/${id}/zoho-preview`} postUrl={`/api/bank-sessions/${id}/zoho-post`} queryKey={['bank-zoho', id]}
@@ -142,7 +158,13 @@ function AccountSelect({ accounts, value, onChange }: { accounts: LedgerT[]; val
 }
 
 // ---- To map ---------------------------------------------------------------------------
-function MapTab({ sid, lines, data, run, busy, onMsg }: { sid: string; lines: BankLineT[]; data: BankReviewT; run: Run; busy: boolean; onMsg: (m: string) => void }) {
+const INTRO: Record<Bucket, string> = {
+  expenses: 'Payments out suggested as expenses: from how Zoho booked the same payee before, your saved rules and the narration. Lines that were always booked the same way at a similar amount are high confidence.',
+  salary: 'Payments to people whose earlier payments went to a salary account. A payment far from the person’s usual amount, or a second one in the same month, is flagged: check whether it is an advance or a bonus.',
+  others: 'Everything else: receipts no invoice explains, transfers, taxes, drawings and lines with no suggestion. Pair a line with an invoice or bill with the link button.',
+}
+
+function MapTab({ sid, lines, data, run, busy, onMsg, bucket }: { sid: string; lines: BankLineT[]; data: BankReviewT; run: Run; busy: boolean; onMsg: (m: string) => void; bucket: Bucket }) {
   const { can } = useAuth()
   const [dir, setDir] = useState<'all' | 'CR' | 'DR'>('all')
   const [conf, setConf] = useState<'all' | 'high' | 'medium' | 'low' | 'none'>('all')
@@ -150,7 +172,8 @@ function MapTab({ sid, lines, data, run, busy, onMsg }: { sid: string; lines: Ba
   const shown = lines.filter((l) => (dir === 'all' || l.direction === dir)
     && (conf === 'all' || (conf === 'none' ? !l.suggestion : l.suggestion?.confidence === conf))
     && (!q || `${l.narration} ${l.party} ${l.amount}`.toLowerCase().includes(q.toLowerCase())))
-  const high = lines.filter((l) => l.suggestion && l.suggestion.score >= 90 && l.account_id && l.suggestion.account_id === l.account_id && l.suggestion.category === l.category)
+  const high = lines.filter((l) => l.suggestion && l.suggestion.score >= 90 && !(l.suggestion.flags ?? []).length && l.account_id
+    && l.suggestion.account_id === l.account_id && l.suggestion.category === l.category)
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -165,12 +188,14 @@ function MapTab({ sid, lines, data, run, busy, onMsg }: { sid: string; lines: Ba
         <span className="flex-1" />
         {can('banking:approve') && (
           <Button size="sm" variant="success" disabled={!high.length || busy}
-            onClick={async () => { const r = await run(`/api/bank-sessions/${sid}/bulk-approve`, { min_score: 90 }); if (r) onMsg(`Approved ${r.approved} lines.`) }}>
+            onClick={async () => { const r = await run(`/api/bank-sessions/${sid}/bulk-approve`, { ids: high.map((l) => l.id) }); if (r) onMsg(`Approved ${r.approved} lines.`) }}>
             <Check className="h-3.5 w-3.5" /> Approve {high.length} high-confidence
           </Button>
         )}
       </div>
-      {data.accounts.length === 0 && <p className="text-xs text-warning">This org has no chart of accounts yet. A firm admin can upload Zoho's Chart of Accounts export in Admin › Deposit To accounts.</p>}
+      <p className="text-xs text-muted-foreground">{INTRO[bucket]}</p>
+      {bucket === 'salary' && <SalaryAccounts orgId={data.session.org_id} accounts={data.accounts} chosen={data.salary_account_ids ?? []} />}
+      {data.accounts.length === 0 && <p className="text-xs text-warning">This org has no chart of accounts yet. A firm admin can upload Zoho's Chart of Accounts export in Connect › Zoho › Deposit To accounts.</p>}
       <Card className="divide-y divide-border">
         {shown.length === 0 && <p className="p-6 text-sm text-muted-foreground">Nothing to map here.</p>}
         {shown.map((l) => <LineRow key={`${l.id}-${l.category}-${l.account_id}-${l.contact}-${l.suggestion?.score}`} l={l} data={data} sid={sid} run={run} busy={busy} />)}
@@ -196,7 +221,8 @@ function LineRow({ l, data, sid, run, busy }: { l: BankLineT; data: BankReviewT;
   return (
     <div className="space-y-2 px-4 py-3">
       <div className="grid items-center gap-3 md:grid-cols-[88px_minmax(0,1fr)_120px_190px_230px_150px_auto]">
-        <div className="text-xs text-muted-foreground">{fmtDate(l.date)}</div>
+        <div className="text-xs text-muted-foreground">{fmtDate(l.date)}
+          {l.bank_account_id && data.session.bank_account_id === null && <div className="truncate text-[11px]" title="Bank account">{data.banks?.[String(l.bank_account_id)]}</div>}</div>
         <LineText l={l} />
         <div className="text-right"><Amount v={l.amount} /></div>
         <Select className={cn('h-8 text-xs', !cat && 'border-warning')} value={cat} onChange={(e) => setCat(e.target.value)} aria-label="Type">
@@ -217,7 +243,8 @@ function LineRow({ l, data, sid, run, busy }: { l: BankLineT; data: BankReviewT;
       </div>
       <div className="flex flex-wrap items-center gap-2 text-xs md:pl-[100px]">
         {sg ? (
-          <span className="flex items-center gap-1.5"><Badge tone={confTone(sg.confidence)}>{sg.score}</Badge><span className="text-muted-foreground">{sg.reason}</span></span>
+          <span className="flex flex-wrap items-center gap-1.5"><Badge tone={confTone(sg.confidence)}>{sg.score}</Badge><span className="text-muted-foreground">{sg.reason}</span>
+            {(sg.flags ?? []).map((f) => <span key={f} className="flex items-center gap-1 text-warning"><AlertTriangle className="h-3.5 w-3.5" />{f}</span>)}</span>
         ) : <span className="text-muted-foreground">No suggestion. Pick the type and account.</span>}
         <span className="flex-1" />
         <label className="flex items-center gap-1.5 text-muted-foreground">
@@ -262,21 +289,24 @@ function PairPicker({ l, items, sid, run, onDone }: { l: BankLineT; items: BankI
 }
 
 // ---- Matches ---------------------------------------------------------------------------
-function MatchesTab({ sid, matches, run, busy }: { sid: string; matches: BankMatchT[]; run: Run; busy: boolean }) {
+function MatchesTab({ sid, matches, kind, run, busy }: { sid: string; matches: BankMatchT[]; kind: 'INV' | 'BILL'; run: Run; busy: boolean }) {
   const { can } = useAuth()
   const proposed = matches.filter((m) => m.status === 'proposed')
+  const high = proposed.filter((m) => m.score >= 90)
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <p className="text-xs text-muted-foreground">Credits matched to open invoices become Customer Payments; debits matched to open bills become Vendor Payments.</p>
+        <p className="text-xs text-muted-foreground">{kind === 'INV'
+          ? 'Money in matched to open invoices becomes Customer Payments (one receipt may clear several invoices). A receipt short by the TDS the customer deducted is recorded with that TDS as tax deducted.'
+          : 'Money out matched to open bills becomes Vendor Payments (one payment may clear several bills).'}</p>
         {can('banking:approve') && (
-          <Button size="sm" variant="success" disabled={!proposed.some((m) => m.score >= 90) || busy} onClick={() => run(`/api/bank-sessions/${sid}/bulk-accept`, { min_score: 90 })}>
+          <Button size="sm" variant="success" disabled={!high.length || busy} onClick={() => run(`/api/bank-sessions/${sid}/bulk-accept`, { ids: high.map((m) => m.id) })}>
             <Check className="h-3.5 w-3.5" /> Accept all high-confidence
           </Button>
         )}
       </div>
       <Card className="divide-y divide-border">
-        {matches.length === 0 && <p className="p-6 text-sm text-muted-foreground">No matches. Upload open invoices or bills with the session, or pair lines by hand from the To map tab.</p>}
+        {matches.length === 0 && <p className="p-6 text-sm text-muted-foreground">No {kind === 'INV' ? 'receipts matched to open invoices' : 'payments matched to open bills'}. Pair a line by hand with the link button on the Others or Expenses tab.</p>}
         {matches.map((m) => (
           <div key={m.id} className="grid items-center gap-3 px-4 py-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_200px_auto]">
             <div className="space-y-1">{m.lines.map((l) => (
@@ -289,7 +319,7 @@ function MatchesTab({ sid, matches, run, busy }: { sid: string; matches: BankMat
               </div>
             ))}</div>
             <div className="text-xs"><Badge tone={confTone(m.confidence)}>{m.score}</Badge> <span className="text-muted-foreground">{m.reason}</span>
-              {Number(m.difference) !== 0 && <div className="text-warning">Difference {money(m.difference)}</div>}</div>
+              {Number(m.difference) !== 0 && <div className="text-warning">{m.pass === 'tds' ? 'TDS deducted' : 'Difference'} {money(m.difference)}</div>}</div>
             <div className="flex justify-end gap-1">
               {m.status === 'posted' ? <Badge tone="high">In Zoho</Badge> : m.exported ? <Badge tone="neutral">Exported</Badge> : m.status === 'accepted' ? (
                 <><Badge tone="high">Accepted</Badge>{can('banking:approve') && <Button size="sm" variant="ghost" onClick={() => run(`/api/bank-matches/${m.id}/reject`)} title="Undo"><RotateCcw className="h-3.5 w-3.5" /></Button>}</>
@@ -425,5 +455,84 @@ function RulesTab({ clientId, orgId, accounts, categories }: { clientId: number;
         </tbody>
       </table>
     </Card>
+  )
+}
+
+// ---- What Zoho booked before ---------------------------------------------------------------
+function HistoryBar({ orgId, h, onDone }: { orgId: number; h: NonNullable<BankReviewT['history']>; onDone: () => void }) {
+  const { can } = useAuth()
+  const [job, setJob] = useState<number | null>(null)
+  const [err, setErr] = useState('')
+  const { data: j } = useQuery<any>({
+    queryKey: ['job', job], queryFn: () => api(`/api/jobs/${job}`), enabled: !!job,
+    refetchInterval: (q) => (q.state.data && ['done', 'failed'].includes(q.state.data.status) ? false : 1000),
+  })
+  const running = !!job && (!j || !['done', 'failed'].includes(j.status))
+  useEffect(() => {
+    if (!job || !j || !['done', 'failed'].includes(j.status)) return
+    setJob(null)
+    if (j.status === 'failed') setErr(j.message ?? 'Reading Zoho failed')
+    onDone()
+  }, [job, j, onDone])
+  return (
+    <div className={cn('flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs', h.partial ? 'border-warning/40 bg-warning/5' : 'border-border')}>
+      <span className="text-muted-foreground">
+        {h.read_at ? <>Suggestions learn from what Zoho booked since {fmtDate(h.from)} (read {fmtDateTime(h.read_at)}; read again each week).</> : 'Zoho’s history has not been read yet.'}
+        {h.partial && <span className="text-warning"> The last read stopped early: {h.note}</span>}
+      </span>
+      <span className="flex-1" />
+      {err && <span className="text-danger">{err}</span>}
+      {running && <span className="text-muted-foreground">{j?.message ?? 'Reading…'}</span>}
+      {can('banking:prepare') && (
+        <Button size="sm" variant="outline" disabled={running}
+          onClick={async () => { setErr(''); try { setJob((await api(`/api/orgs/${orgId}/banking-history/read`, { method: 'POST', body: {} })).job_id) } catch (e: any) { setErr(e.message) } }}>
+          <RefreshCw className={cn('h-3.5 w-3.5', running && 'animate-spin')} /> Read Zoho history again
+        </Button>
+      )}
+    </div>
+  )
+}
+
+function SalaryAccounts({ orgId, accounts, chosen }: { orgId: number; accounts: LedgerT[]; chosen: number[] }) {
+  const { can } = useAuth()
+  const qc = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [sel, setSel] = useState<number[]>(chosen)
+  const [err, setErr] = useState('')
+  const names = accounts.filter((a) => chosen.includes(a.id)).map((a) => a.name)
+  const save = async (ids: number[] | null) => {
+    setErr('')
+    try {
+      await api(`/api/orgs/${orgId}/banking-settings`, { method: 'PUT', body: { salary_account_ids: ids } })
+      setOpen(false)
+      qc.invalidateQueries({ queryKey: ['bank-review'] })
+    } catch (e: any) { setErr(e.message) }
+  }
+  return (
+    <div className="rounded-md border border-border px-3 py-2 text-xs">
+      <div className="flex items-center gap-2">
+        <span className="text-muted-foreground">Salary accounts:</span>
+        <span className="font-medium">{names.length ? names.join(', ') : 'none'}</span>
+        <span className="flex-1" />
+        {can('banking:approve') && <Button size="sm" variant="ghost" onClick={() => { setSel(chosen); setOpen(!open) }}>{open ? 'Close' : 'Change'}</Button>}
+      </div>
+      {open && (
+        <div className="mt-2 space-y-2">
+          <p className="text-muted-foreground">A payment is a salary when the same person was paid to one of these accounts before. Pick from this company’s chart of accounts.</p>
+          <div className="grid max-h-48 grid-cols-2 gap-x-4 overflow-y-auto md:grid-cols-3">
+            {accounts.filter((a) => a.is_active).map((a) => (
+              <label key={a.id} className="flex items-center gap-1.5 py-0.5">
+                <input type="checkbox" checked={sel.includes(a.id)} onChange={(e) => setSel(e.target.checked ? [...sel, a.id] : sel.filter((x) => x !== a.id))} />{a.name}
+              </label>
+            ))}
+          </div>
+          {err && <p className="text-danger">{err}</p>}
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => save(sel)}>Save</Button>
+            <Button size="sm" variant="outline" onClick={() => save(null)} title="Accounts named like salary, wages, payroll, stipend or staff advance">Use accounts named like salary</Button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
