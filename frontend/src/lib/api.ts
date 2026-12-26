@@ -60,7 +60,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     if (portal) setPortalToken(null)
     else setToken(null)
     if (!portal) rememberNext()
-    window.location.href = '/login'
+    window.location.href = portal ? '/client' : '/login'
   }
   if (!res.ok) {
     let msg = res.statusText

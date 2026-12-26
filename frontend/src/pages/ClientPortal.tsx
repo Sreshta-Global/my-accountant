@@ -256,7 +256,7 @@ function Logins({ c, d, edit }: P) {
       {note && <p className="text-sm">{note}</p>}
       {link && (
         <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-4 text-sm">
-          <p><b>Send this link to {link.who} yourself.</b> It works once, for 7 days, and is shown only now. They choose their own password.</p>
+          <p><b>Send this link to {link.who} yourself.</b> It works once, for 7 days, and is shown only now. They choose their own password. After that they sign in at <b>{window.location.origin}/client</b>.</p>
           <div className="flex gap-2"><Input aria-label="Login link" readOnly value={link.url} onFocus={(e) => e.target.select()} /><Button variant="outline" onClick={() => navigator.clipboard.writeText(link.url).then(() => setCopied(true))}><Copy className="h-3.5 w-3.5" /> {copied ? 'Copied' : 'Copy'}</Button></div>
         </div>
       )}

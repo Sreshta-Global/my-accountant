@@ -145,11 +145,11 @@ export function PortalPage() {
   const me = useQuery<PMe>({ queryKey: ['portal-me'], queryFn: () => api('/api/portal/me'), enabled: !!getPortalToken(), retry: false })
   const [picked, setPicked] = useState<number>()
   const [pw, setPw] = useState(false)
-  if (!getPortalToken()) return <Navigate to="/login" replace />
+  if (!getPortalToken()) return <Navigate to="/client" replace />
   if (!me.data) return <div className="p-8 text-sm text-muted-foreground">{me.error ? (me.error as Error).message : 'Loading…'}</div>
   const { companies, firm, user, needs_mfa } = me.data
   const co = companies.find((c) => c.id === picked) ?? companies[0]
-  const signOut = () => { setPortalToken(null); window.location.href = `/login${firm.slug ? `?firm=${firm.slug}` : ''}` }
+  const signOut = () => { setPortalToken(null); window.location.href = `/client${firm.slug ? `?firm=${firm.slug}` : ''}` }
   if (needs_mfa || pw || !co) {
     return (
       <Shell firm={firm} right={<Button size="sm" variant="ghost" onClick={signOut}><LogOut className="h-3.5 w-3.5" /> Sign out</Button>}>

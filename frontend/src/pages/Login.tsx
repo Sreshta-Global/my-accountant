@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { Eye, EyeOff } from 'lucide-react'
+import { CalendarCheck, Eye, EyeOff, FolderUp, Landmark, Share2 } from 'lucide-react'
 import { BankArt, ConnectArt, FsArt, GstArt, MarkArt, MarketArt, RecoArt } from '@/components/LoginArt'
 import { useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, setPortalToken, setToken } from '@/lib/api'
 import { takeNext } from '@/lib/next'
 
@@ -18,6 +18,14 @@ const FEATURES = [
   { art: ConnectArt, tint: 'from-[#818cf8]/35', title: 'Zoho and Tally', text: 'Read and post straight to the books you already keep.' },
 ]
 
+// What a client sees once signed in.
+const FOR_CLIENTS = [
+  { icon: CalendarCheck, title: 'Compliance', text: 'What is filed, what is due and what is needed from you.' },
+  { icon: FolderUp, title: 'Documents', text: 'Send bills, statements and photos in your own folders.' },
+  { icon: Landmark, title: 'Master Documents', text: 'Your certificates and registrations, always at hand.' },
+  { icon: Share2, title: 'Share', text: 'Pass on a document by WhatsApp or email in a moment.' },
+]
+
 function Tile({ f, i, light = false }: { f: (typeof FEATURES)[number]; i: number; light?: boolean }) {
   return (
     <div className={`ma-in group rounded-2xl p-3 transition duration-300 hover:-translate-y-1 ${light ? 'bg-gradient-to-br from-[#6d43d6] to-[#3a1d86] text-white shadow-lg shadow-[#472596]/25' : `bg-gradient-to-br ${f.tint} to-white/5 ring-1 ring-white/15 hover:ring-white/35 hover:shadow-xl hover:shadow-black/20`}`} style={{ animationDelay: `${0.15 + i * 0.12}s` }}>
@@ -28,7 +36,8 @@ function Tile({ f, i, light = false }: { f: (typeof FEATURES)[number]; i: number
   )
 }
 
-export function LoginPage() {
+/** One sign-in for everyone: the server knows who is staff and who is a client. /client is the page clients are sent to. */
+export function LoginPage({ client = false }: { client?: boolean }) {
   const [params] = useSearchParams()
   const firm = params.get('firm') ?? ''
   const { data: brand } = useQuery({ queryKey: ['branding', firm], queryFn: () => api(`/api/branding${firm ? `?firm=${encodeURIComponent(firm)}` : ''}`) })
@@ -84,12 +93,24 @@ export function LoginPage() {
 
         <div className="relative space-y-7">
           <div className="max-w-lg space-y-3">
-            <h2 className="ma-in text-4xl font-semibold leading-tight xl:text-[2.75rem]">Books, reconciled.<br /><span className="text-[#d9c8ff]">Compliance, on time.</span></h2>
-            <p className="ma-in text-base text-white/75" style={{ animationDelay: '.08s' }}>One workspace for your team to prepare, review and post every client's accounts.</p>
+            <h2 className="ma-in text-4xl font-semibold leading-tight xl:text-[2.75rem]">{client ? 'Your company,' : 'Books, reconciled.'}<br /><span className="text-[#d9c8ff]">{client ? 'all in one place.' : 'Compliance, on time.'}</span></h2>
+            <p className="ma-in text-base text-white/75" style={{ animationDelay: '.08s' }}>{client ? 'See where your filings stand, send documents and keep your certificates at hand.' : "One workspace for your team to prepare, review and post every client's accounts."}</p>
           </div>
-          <div className="grid grid-cols-3 gap-3">
-            {FEATURES.map((f, i) => <Tile key={f.title} f={f} i={i} />)}
-          </div>
+          {client ? (
+            <div className="grid max-w-xl grid-cols-2 gap-3">
+              {FOR_CLIENTS.map((f, i) => (
+                <div key={f.title} className="ma-in rounded-2xl bg-white/10 p-4 ring-1 ring-white/15" style={{ animationDelay: `${0.15 + i * 0.12}s` }}>
+                  <f.icon aria-hidden className="h-7 w-7 text-[#d9c8ff]" />
+                  <div className="mt-3 font-semibold">{f.title}</div>
+                  <div className="mt-0.5 text-sm leading-snug text-white/75">{f.text}</div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-3">
+              {FEATURES.map((f, i) => <Tile key={f.title} f={f} i={i} />)}
+            </div>
+          )}
         </div>
 
         <p className="relative text-xs text-white/55">© {new Date().getFullYear()} Sreshta Business Finance Advisory LLP</p>
@@ -104,17 +125,22 @@ export function LoginPage() {
             <span className="text-[1.7rem] font-bold tracking-tight text-[#2b1463]">My Accountant</span>
           </div>
           <div className="rounded-2xl bg-white p-7 shadow-[0_20px_60px_-20px_rgba(71,37,150,0.35)] ring-1 ring-[#ebe5f7] sm:p-9">
+            <nav aria-label="Who is signing in" className="mb-7 grid grid-cols-2 gap-1 rounded-xl bg-[#f1ecfb] p-1 text-sm font-semibold">
+              {[{ to: '/login', label: 'Staff login', on: !client }, { to: '/client', label: 'Client login', on: client }].map((t) => (
+                <Link key={t.to} to={{ pathname: t.to, search: params.toString() }} aria-current={t.on ? 'page' : undefined} className={`grid min-h-11 place-items-center rounded-lg transition focus-visible:outline-3 focus-visible:outline-[#a57efd] ${t.on ? 'bg-white text-[#472596] shadow-sm' : 'text-[#6b6283] hover:text-[#472596]'}`}>{t.label}</Link>
+              ))}
+            </nav>
             <div className="mb-7 flex flex-col items-center gap-4 text-center">
               <img src={logo} alt={name} className="h-14 w-auto max-w-[220px] object-contain sm:h-16" />
               <div>
                 <h1 className="text-xl font-semibold text-[#1f1235]">Welcome back</h1>
-                <p className="mt-1 text-sm text-[#6b6283]">Sign in to {name}</p>
+                <p className="mt-1 text-sm text-[#6b6283]">{client ? 'Sign in to see your company' : `Sign in to ${name}`}</p>
               </div>
             </div>
             <form onSubmit={submit} className="space-y-4">
               <label className="block space-y-1.5">
                 <span className="text-xs font-medium text-[#4a4160]">Email</span>
-                <input className={input} type="email" autoComplete="username" placeholder="you@firm.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
+                <input className={input} type="email" autoComplete="username" placeholder={client ? 'you@company.com' : 'you@firm.com'} value={email} onChange={(e) => setEmail(e.target.value)} required />
               </label>
               <label className="block space-y-1.5">
                 <span className="text-xs font-medium text-[#4a4160]">Password</span>
@@ -137,10 +163,10 @@ export function LoginPage() {
               </button>
             </form>
           </div>
-          <p className="mt-6 text-center text-xs text-[#8a81a0]">Trouble signing in? Staff: ask your firm admin. Clients: ask your accountant for a new link.</p>
-          <div className="ma-strip -mx-5 mt-8 flex snap-x snap-mandatory gap-3 overflow-x-auto px-5 pb-2 sm:-mx-8 sm:px-8 lg:hidden" aria-label="What My Accountant does">
+          <p className="mt-6 text-center text-xs text-[#8a81a0]">{client ? 'First time here, or forgot your password? Ask your accountant for a login link.' : 'Trouble signing in? Ask your firm admin.'}</p>
+          {!client && <div className="ma-strip -mx-5 mt-8 flex snap-x snap-mandatory gap-3 overflow-x-auto px-5 pb-2 sm:-mx-8 sm:px-8 lg:hidden" aria-label="What My Accountant does">
             {FEATURES.map((f, i) => <div key={f.title} className="w-44 shrink-0 snap-start"><Tile f={f} i={i} light /></div>)}
-          </div>
+          </div>}
           <p className="mt-4 text-center text-xs text-[#a59cba] lg:hidden">© {new Date().getFullYear()} Sreshta Business Finance Advisory LLP</p>
         </div>
       </main>

@@ -39,7 +39,8 @@ function Protected({ children }: { children: React.ReactNode }) {
 export default function App() {
   return (
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
+      <Route path="/login" element={<LoginPage key="staff" />} />
+      <Route path="/client" element={<LoginPage key="client" client />} />
       <Route path="/portal" element={<PortalPage />} />
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/shared" element={<SharedPage />} />
