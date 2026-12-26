@@ -5,7 +5,7 @@
 # Settings: config.json next to this file (written by install.ps1).
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.2.1'
+$Version = '1.3.0'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Cfg = Get-Content -Raw -Path (Join-Path $Here 'config.json') | ConvertFrom-Json
 $Server = $Cfg.server.TrimEnd('/')

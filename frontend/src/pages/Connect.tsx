@@ -15,7 +15,7 @@ type Tab = 'zoho' | 'tally' | 'none'
 type OrgRow = { id: number; name: string; provider: string; external_org_id: string | null; zoho_linked?: boolean; zoho_org_name?: string | null }
 type TallyCo = { name: string; guid?: string | null; books_from?: string | null; connector?: string }
 type TallyConnT = { id: number; name: string; key_prefix: string; last_seen_at: string | null; online: boolean; status: any; companies: TallyCo[]; companies_at: string | null; companies_job: { status: string; error: string | null; at: string } | null; copies?: number }
-type TallyOrgT = { org_id: number; tally_company: string | null; last_sync: any; pending: boolean }
+type TallyOrgT = { org_id: number; tally_company: string | null; last_sync: any; pending: boolean; open_on?: string | null; waiting?: number }
 type TallyOvT = { connectors: TallyConnT[]; companies: TallyCo[]; orgs: TallyOrgT[]; public_url: string }
 type ClientRow = { id: number; name: string; gstin: string | null; orgs: OrgRow[] }
 
@@ -77,7 +77,7 @@ function TallyConnect({ clients, unconnected, onMsg }: { clients: ClientRow[]; u
     <Card>
       <CardHeader>
         <CardTitle>Tally connect</CardTitle>
-        <span className="text-xs text-muted-foreground">Companies whose books are in Tally (Tally.ERP 9 or any TallyPrime). A small Tally connector on the office PC beside Tally reads from it over Tally's own XML link and calls this app over HTTPS. Nothing on your network is opened to the internet, and nothing is written into Tally.</span>
+        <span className="text-xs text-muted-foreground">Companies whose books are in Tally (Tally.ERP 9 or any TallyPrime). A small Tally connector beside Tally reads from it (on the office server, and on each staff PC that opens password-protected companies: their work goes only to the PC where the company is open) over Tally's own XML link and calls this app over HTTPS. Nothing on your network is opened to the internet, and nothing is written into Tally.</span>
       </CardHeader>
       <CardContent className="space-y-4">
         <TallyConnectors ov={ov} onMsg={onMsg} />
@@ -125,12 +125,12 @@ function TallyConnectors({ ov, onMsg }: { ov?: TallyOvT; onMsg: (m: string) => v
         <span className="ml-auto flex flex-wrap gap-2">
           <Button size="sm" variant="outline" onClick={() => download('/api/admin/tally/connector.zip', 'MyAccountantTallyConnector.zip').catch((e) => onMsg(e.message))}>Download connector</Button>
           {cs.length > 0 && <Button size="sm" variant="outline" disabled={reread.isPending} onClick={() => reread.mutate()}>Read Tally companies again</Button>}
-          <Button size="sm" onClick={() => { setAdding(true); setNewKey(null) }}>{cs.length ? 'Add another connector' : 'Add connector'}</Button>
+          <Button size="sm" onClick={() => { setAdding(true); setNewKey(null) }}>{cs.length ? 'Add another PC' : 'Add connector'}</Button>
         </span>
       </div>
       {adding && (
         <div className="flex flex-wrap items-end gap-2 rounded-md bg-muted/50 p-2 text-xs">
-          <div className="min-w-56 flex-1"><Label hint="where it runs, e.g. Office server">Name</Label><Input className="h-8 text-xs" value={name} onChange={(e) => setName(e.target.value)} /></div>
+          <div className="min-w-56 flex-1"><Label hint="where it runs, e.g. Office server or Ravi's PC: one key per PC">Name</Label><Input className="h-8 text-xs" value={name} onChange={(e) => setName(e.target.value)} /></div>
           <Button size="sm" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
           <Button size="sm" disabled={!name.trim() || add.isPending} onClick={() => add.mutate()}>Create key</Button>
         </div>
@@ -146,6 +146,7 @@ function TallyConnectors({ ov, onMsg }: { ov?: TallyOvT; onMsg: (m: string) => v
             {c.status?.host ? ` · on ${c.status.host}` : ''}{c.status?.product ? ` · ${c.status.product}` : ''}
             {` · ${c.companies.length} compan${c.companies.length === 1 ? 'y' : 'ies'} open`} · key {c.key_prefix}…
           </span>
+          {c.companies.length > 0 && <span className="basis-full text-xs text-muted-foreground">Open now: {c.companies.map((x) => x.name).join(', ')}</span>}
           {c.companies_job && ['queued', 'running'].includes(c.companies_job.status) && <span className="basis-full text-xs text-muted-foreground">Asking Tally for its open companies…</span>}
           {(c.copies ?? 0) > 1 && <span className="basis-full text-xs text-destructive">Two copies of this connector are checking in (an older one was left running). Restart the Tally PC, or run install.cmd from the latest download: it stops the old copy.</span>}
           {c.companies_job?.status === 'failed' && <span className="basis-full text-xs text-destructive">Reading the company list failed: {c.companies_job.error}</span>}
@@ -197,10 +198,13 @@ function TallyRow({ client, org, ov, onMsg }: { client: ClientRow; org: OrgRow; 
           </Select>
         </div>
         <span className="ml-auto flex items-center gap-2">
-          {t?.tally_company && <Button size="sm" disabled={sync.isPending || t.pending} onClick={() => sync.mutate()}>{t.pending ? 'Reading Tally…' : 'Sync from Tally'}</Button>}
+          {t?.tally_company && <Button size="sm" disabled={sync.isPending || t.pending} onClick={() => sync.mutate()}>{t.pending ? (t.open_on ? 'Reading Tally…' : 'Waiting for Tally…') : 'Sync from Tally'}</Button>}
           <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => save.mutate({ provider: 'zoho' })}>Move to Zoho</Button>
         </span>
       </div>
+      {t?.tally_company && (t.open_on
+        ? <p className="text-xs text-muted-foreground">Open in Tally on {t.open_on} ✓{t.waiting ? ` · ${t.waiting} waiting` : ''}</p>
+        : <p className="text-xs text-warning">Waiting: open {t.tally_company} in Tally (on the server or the PC of the person who works on it){t.waiting ? ` · ${t.waiting} waiting` : ''}.</p>)}
       {last?.error && <p className="text-xs text-warning">Last read failed: {last.error}</p>}
       {last?.at && <p className="text-xs text-muted-foreground">Synced {fmtDateTime(last.at)}: {last.accounts} ledgers ({last.added} new), {last.vendors ?? 0} suppliers, {last.deposit_accounts_added ?? 0} new bank/cash accounts.</p>}
       <button className="cursor-pointer text-xs text-primary hover:underline" onClick={() => setShowDeposits(!showDeposits)}>{showDeposits ? 'Hide' : 'Show'} Deposit To accounts</button>

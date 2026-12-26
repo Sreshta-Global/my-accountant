@@ -15,7 +15,8 @@ from app.models import Bill, BillBatch, BooksFile, Customer, DepositAccount, Led
 from app.tally import books, xmlio
 
 ONLINE = timedelta(minutes=3)     # a connector heard from within this is "online"
-COMPANIES_EVERY = timedelta(minutes=10)
+COMPANIES_EVERY = timedelta(minutes=1)   # how often a connector is asked which companies its Tally has open
+WRITES = ("post_bill", "post_sale", "post_eco", "create_ledger")
 STUCK = timedelta(minutes=15)     # a job running longer than this is given up
 
 
@@ -32,13 +33,42 @@ def connectors(db: Session, firm_id: int) -> list[TallyConnector]:
                            .order_by(TallyConnector.last_seen_at.desc().nulls_last())))
 
 
+def _key(name: str | None) -> str:
+    return " ".join((name or "").split()).casefold()
+
+
+def has_open(c: TallyConnector, company: str | None) -> bool:
+    """The connector's Tally had this company loaded at its latest company list."""
+    k = _key(company)
+    return bool(k) and any(_key(x.get("name")) == k for x in (c.companies or []))
+
+
+def holder(db: Session, org: Org) -> TallyConnector | None:
+    """An online connector whose Tally has the org's company open: the only kind that is given that company's work.
+
+    Each staff PC can run its own connector beside its own Tally, so a password-protected company is opened (with its
+    password) only on the PC of the person who works on it, and its work never goes to another PC or to the server."""
+    for c in connectors(db, org.firm_id):
+        if online(c) and has_open(c, org.tally_company):
+            return c
+    return None
+
+
 def connector_for(db: Session, org: Org) -> TallyConnector | None:
-    """The connector that has the org's Tally company open, else the one heard from most recently."""
+    """Where to queue the org's work: the connector that has its company open, else the one heard from most recently.
+    Queuing there is only a hint: next_job hands a company's job only to a connector that has that company open."""
+    h = holder(db, org)
+    if h:
+        return h
     cs = connectors(db, org.firm_id)
     for c in cs:
-        if org.tally_company and any(x.get("name") == org.tally_company for x in (c.companies or [])):
+        if has_open(c, org.tally_company):
             return c
     return cs[0] if cs else None
+
+
+def waiting(db: Session, org_id: int) -> int:
+    return len(list(db.scalars(select(TallyJob.id).where(TallyJob.org_id == org_id, TallyJob.status == "queued"))))
 
 
 def queue(db: Session, c: TallyConnector, kind: str, xml: str, org_id: int | None = None, user_id: int | None = None) -> TallyJob:
@@ -48,8 +78,11 @@ def queue(db: Session, c: TallyConnector, kind: str, xml: str, org_id: int | Non
     return j
 
 
-def pending(db: Session, connector_id: int, kind: str | None = None, org_id: int | None = None) -> list[TallyJob]:
-    q = select(TallyJob).where(TallyJob.connector_id == connector_id, TallyJob.status.in_(("queued", "running")))
+def pending(db: Session, connector_id: int | None, kind: str | None = None, org_id: int | None = None) -> list[TallyJob]:
+    """Unfinished jobs of a connector; for an org, its unfinished jobs on any connector (they move to whichever has it open)."""
+    q = select(TallyJob).where(TallyJob.status.in_(("queued", "running")))
+    if connector_id is not None and not org_id:
+        q = q.where(TallyJob.connector_id == connector_id)
     if kind:
         q = q.where(TallyJob.kind == kind)
     if org_id:
@@ -63,8 +96,8 @@ def ask_companies(db: Session, c: TallyConnector) -> None:
 
 
 def start_sync(db: Session, org: Org, c: TallyConnector, user_id: int | None) -> list[TallyJob]:
-    if pending(db, c.id, org_id=org.id):
-        return pending(db, c.id, org_id=org.id)
+    if pending(db, None, org_id=org.id):
+        return pending(db, None, org_id=org.id)
     return [queue(db, c, "groups", xmlio.groups_request(org.tally_company), org.id, user_id),
             queue(db, c, "ledgers", xmlio.ledgers_request(org.tally_company), org.id, user_id)]
 
@@ -80,8 +113,8 @@ def months(frm: date, to: date) -> list[tuple[date, date]]:
 
 def start_vouchers(db: Session, org: Org, c: TallyConnector, frm: date, to: date, user_id: int | None) -> list[TallyJob]:
     """Read the vouchers of frm..to, a month a job, after a Sync from Tally (which tells party, tax and line ledgers apart)."""
-    if pending(db, c.id, org_id=org.id):
-        return pending(db, c.id, org_id=org.id)
+    if pending(db, None, org_id=org.id):
+        return pending(db, None, org_id=org.id)
     jobs = start_sync(db, org, c, user_id)
     for a, b in months(frm, to):
         jobs.append(queue(db, c, "vouchers", xmlio.vouchers_request(org.tally_company, a.strftime("%Y%m%d"), b.strftime("%Y%m%d")),
@@ -138,10 +171,30 @@ def next_job(db: Session, c: TallyConnector) -> TallyJob | None:
             if j.kind in ("post_bill", "post_sale", "post_eco"):
                 _post_done(db, j, None, "No answer from the connector in time. Check the voucher in Tally; posting again is safe, "
                                         "since Tally takes a document only once.")
-    j = db.scalar(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "queued").order_by(TallyJob.id).limit(1))
+    j = take(db, c)
     if j:
-        j.status, j.started_at = "running", now()
+        j.connector_id, j.status, j.started_at = c.id, "running", now()
     return j
+
+
+def take(db: Session, c: TallyConnector) -> TallyJob | None:
+    """The next job this connector may run: its own company-list requests first, then the oldest queued job of a company
+    its Tally has open, whichever connector it was queued on. A company's job never goes to a connector without it open;
+    it waits until some connector's Tally has the company loaded."""
+    own = db.scalar(select(TallyJob).where(TallyJob.connector_id == c.id, TallyJob.status == "queued", TallyJob.org_id.is_(None))
+                    .order_by(TallyJob.id).limit(1))
+    if own:
+        return own
+    if not c.companies:
+        return None
+    for j in db.scalars(select(TallyJob).where(TallyJob.firm_id == c.firm_id, TallyJob.status == "queued", TallyJob.org_id.is_not(None))
+                        .order_by(TallyJob.id)):
+        if j.kind in WRITES and (c.status or {}).get("writes") is False:
+            continue  # posting waits for a connector installed with posting allowed
+        org = db.get(Org, j.org_id)
+        if org is not None and has_open(c, org.tally_company):
+            return j
+    return None
 
 
 def finish(db: Session, j: TallyJob, ok: bool, body_b64: str | None, error: str | None) -> None:

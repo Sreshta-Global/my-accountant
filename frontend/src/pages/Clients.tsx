@@ -100,7 +100,7 @@ function ClientRow({ c, o, onMsg }: { c: ClientT; o: Org | null; onMsg: (m: stri
   )
 }
 
-type TallyStT = { tally_company: string | null; last_sync: any; pending: boolean; connector: string | null; connector_online: boolean; tally_ok: boolean; company_open: boolean }
+type TallyStT = { tally_company: string | null; last_sync: any; pending: boolean; connector: string | null; connector_online: boolean; tally_ok: boolean; company_open: boolean; open_on?: string | null; waiting?: number }
 
 function useTally(o: Org) {
   return useQuery<TallyStT>({ queryKey: ['tally', o.id], queryFn: () => api(`/api/orgs/${o.id}/tally`), retry: false,
@@ -112,7 +112,7 @@ function TallyLine({ o }: { o: Org }) {
   if (!t) return <>Tally</>
   if (!t.tally_company) return <>Tally · not mapped to a Tally company yet (a firm admin maps it under Connect › Tally)</>
   const at = t.last_sync?.at
-  return <>Tally company {t.tally_company}{at ? ` · last synced ${fmtDateTime(at)}` : ' · never synced'}{t.connector ? (t.connector_online ? (t.company_open ? '' : ' · not open in Tally now') : ' · connector offline') : ''}{t.last_sync?.error ? ` · last read failed: ${t.last_sync.error}` : ''}</>
+  return <>Tally company {t.tally_company}{at ? ` · last synced ${fmtDateTime(at)}` : ' · never synced'}{t.connector ? (t.connector_online ? (t.company_open ? (t.open_on ? ` · open on ${t.open_on}` : '') : ` · waiting: open it in Tally${t.waiting ? ` (${t.waiting} waiting)` : ''}`) : ' · connector offline') : ''}{t.last_sync?.error ? ` · last read failed: ${t.last_sync.error}` : ''}</>
 }
 
 function TallySync({ c, o, onMsg }: { c: ClientT; o: Org; onMsg: (m: string) => void }) {

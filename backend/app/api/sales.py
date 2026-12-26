@@ -683,7 +683,7 @@ def create_customers(bid: int, body: CustomersIn, ctx: Ctx = Depends(current_ctx
         c = ts.connector_for(ctx.db, o)
         if not c or not o.tally_company:
             raise HTTPException(409, "This company is not mapped to a Tally company with a connector yet (Connect › Tally).")
-        if (c.status or {}).get("writes") is False:
+        if (c.status or {}).get("writes") is False and ts.holder(ctx.db, o) is c:
             raise HTTPException(409, ts.REFUSED_HELP)
         results = ts.create_customers(ctx.db, o, c, b, [x.model_dump() for x in body.customers], ctx.user.id)
         audit(ctx.db, ctx.user, "tally.create_customers", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id,

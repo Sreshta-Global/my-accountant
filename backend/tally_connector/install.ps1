@@ -9,7 +9,10 @@ param(
     [string]$TallyUrl = 'http://localhost:9000',
     [string]$Server = '__SERVER_URL__',
     # Off by default: the connector only passes on requests that read from Tally. Posting into Tally is a separate choice.
-    [switch]$AllowWrites
+    [switch]$AllowWrites,
+    # Block other PCs from Tally's XML port on this PC (Windows Firewall). Tally checks no company password on that port,
+    # so a company loaded here could otherwise be read from any office PC. The connector on this PC is not affected.
+    [switch]$LockPort
 )
 $ErrorActionPreference = 'Stop'
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -40,6 +43,15 @@ icacls $Dest /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(C
 
 try { Invoke-WebRequest -Uri $TallyUrl -UseBasicParsing -TimeoutSec 8 | Out-Null; Write-Host "Tally answered at $TallyUrl." -ForegroundColor Green }
 catch { Write-Host "Tally did not answer at $TallyUrl. Open Tally, then F1 Help > Settings > Connectivity: 'acts as' Both (or Server), port 9000." -ForegroundColor Yellow }
+
+$RuleName = 'My Accountant: Tally XML port, this PC only'
+Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
+$port = ([uri]$TallyUrl).Port
+if ($LockPort -and ([uri]$TallyUrl).Host -in @('localhost', '127.0.0.1')) {
+    # Windows Firewall does not filter this PC's own (loopback) connections, so Tally stays reachable for the connector
+    New-NetFirewallRule -DisplayName $RuleName -Direction Inbound -Protocol TCP -LocalPort $port -Action Block -Profile Any | Out-Null
+    Write-Host "Tally's port $port is now closed to other PCs (Windows Firewall rule '$RuleName')." -ForegroundColor Green
+}
 
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + (Join-Path $Dest 'connector.ps1') + '"')
 $trigger = New-ScheduledTaskTrigger -AtStartup

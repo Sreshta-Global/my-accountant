@@ -29,6 +29,14 @@ set /p "WRITES=Allow posting into Tally? (Y/N, Enter = N): "
 set "FLAG="
 if /i "%WRITES%"=="Y" set "FLAG=-AllowWrites"
 if /i "%WRITES%"=="YES" set "FLAG=-AllowWrites"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" -Key "%KEY%" -TallyUrl "%TALLYURL%" %FLAG%
+echo.
+echo Close Tally's port to other PCs? Tally asks no company password on that port, so without this any office PC
+echo could read the companies open in Tally here. The connector on this PC keeps working.
+set "LOCK="
+set /p "LOCK=Close Tally's port to other PCs? (Y/N, Enter = Y): "
+set "LOCKFLAG=-LockPort"
+if /i "%LOCK%"=="N" set "LOCKFLAG="
+if /i "%LOCK%"=="NO" set "LOCKFLAG="
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" -Key "%KEY%" -TallyUrl "%TALLYURL%" %FLAG% %LOCKFLAG%
 echo.
 pause

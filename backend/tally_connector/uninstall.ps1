@@ -11,5 +11,6 @@ try {
 } catch {}
 Start-Sleep -Seconds 1
 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName 'My Accountant: Tally XML port, this PC only' -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force -Path (Join-Path $env:ProgramData 'MyAccountantTally') -ErrorAction SilentlyContinue
 Write-Host 'Removed. Also withdraw its key under Connect > Tally in My Accountant.'

@@ -15,6 +15,15 @@ Posting into Tally (optional)
   Run install.cmd again and answer N to make it read only again.
   Try the first posts on a copy of the company (Tally: back up and restore under another name).
 
+Password-protected companies (one connector per staff PC)
+  Tally asks for a company's password only when it is loaded; after that it answers anyone who reaches
+  its port. So don't load protected companies on a shared PC. Install a connector on each staff PC
+  that opens them (Connect > Tally > Add another PC gives each PC its own key). The staff member opens
+  the company in Tally on their own PC with its password as usual; My Accountant sends that company's
+  work only to a PC where it is open right now, and otherwise it waits. No password ever reaches
+  My Accountant or the connector. Answer Y to "Close Tally's port to other PCs?" so other office PCs
+  can't read what is open in Tally there.
+
 Before you start (in Tally)
   1. Open Tally and load the companies you want to connect.
   2. TallyPrime: F1 (Help) > Settings > Connectivity > Client/Server configuration:

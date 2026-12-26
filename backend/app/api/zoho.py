@@ -687,7 +687,7 @@ def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
         c = ts.connector_for(ctx.db, org) if org.tally_company else None
         if not c:
             raise HTTPException(409, "This company isn't linked to a Tally company with a connector yet (Connect › Tally).")
-        if (c.status or {}).get("writes") is False:
+        if (c.status or {}).get("writes") is False and ts.holder(ctx.db, org) is c:
             raise HTTPException(409, ts.REFUSED_HELP + " Or create the ledger in Tally yourself and press Sync from Tally.")
         results = ts.create_vendors(ctx.db, org, c, b, [v.model_dump() for v in body.vendors], ctx.user.id)
         service.stats(ctx.db, b)

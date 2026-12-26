@@ -41,10 +41,22 @@ def _conn_out(c: TallyConnector, db: Session | None = None) -> dict:
     return out
 
 
+def _pc(c: TallyConnector) -> str:
+    host = (c.status or {}).get("host")
+    return f"{c.name} ({host})" if host and host.lower() not in c.name.lower() else c.name
+
+
+def _open_on(db: Session, o: Org) -> str | None:
+    h = service.holder(db, o)
+    return _pc(h) if h else None
+
+
 def _org_out(db: Session, o: Org) -> dict:
     jobs = list(db.scalars(select(TallyJob).where(TallyJob.org_id == o.id).order_by(TallyJob.id.desc()).limit(2)))
+    h = service.holder(db, o) if o.tally_company else None
     return {"org_id": o.id, "org_name": o.name, "client_id": o.client_id, "tally_company": o.tally_company, "last_sync": o.tally_sync,
-            "pending": any(j.status in ("queued", "running") for j in jobs)}
+            "pending": any(j.status in ("queued", "running") for j in jobs), "open_on": _pc(h) if h else None,
+            "waiting": service.waiting(db, o.id)}
 
 
 # ---- firm admin: connectors and company mapping ---------------------------------------
@@ -57,6 +69,9 @@ def overview(ctx: Ctx = Depends(require_firm_admin)):
     for c in cs:
         for x in c.companies or []:
             names.setdefault(x["name"], {**x, "connector": c.name})
+            names[x["name"]].setdefault("open_on", [])
+            if service.online(c):
+                names[x["name"]]["open_on"].append(_pc(c))
     return {"connectors": [_conn_out(c, ctx.db) for c in cs], "companies": sorted(names.values(), key=lambda x: x["name"].lower()),
             "orgs": [_org_out(ctx.db, o) for o in orgs], "public_url": get_settings().public_api_url}
 
@@ -82,6 +97,8 @@ def revoke_connector(cid: int, ctx: Ctx = Depends(require_firm_admin)):
         raise HTTPException(404, "Connector not found")
     c.revoked_at = service.now()
     for j in service.pending(ctx.db, c.id):
+        if j.org_id and j.status == "queued":
+            continue  # a company's work waits for another connector that has the company open
         j.status, j.error, j.finished_at = "failed", "Connector key withdrawn.", service.now()
     audit(ctx.db, ctx.user, "tally.connector.revoke", "tally_connector", c.id, before={"name": c.name})
     return {"ok": True}
@@ -146,9 +163,10 @@ def tally_status(org_id: int, ctx: Ctx = Depends(current_ctx)):
     o = _org(ctx, org_id)
     require_any(ctx, o.client_id, "view", ("reco", "banking", "bills", "sales", "compliance"))
     c = service.connector_for(ctx.db, o)
+    h = service.holder(ctx.db, o)
     return {**_org_out(ctx.db, o), "connector": c.name if c else None, "connector_online": bool(c and service.online(c)),
             "tally_ok": bool(c and (c.status or {}).get("tally_ok")),
-            "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or []))),
+            "company_open": bool(h), "open_on": _pc(h) if h else None,
             "vouchers": _vouchers_out(ctx.db, o.id)}
 
 
@@ -283,7 +301,7 @@ def tally_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
     return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
             "tally_ok": bool(st.get("tally_ok")), "writes": st.get("writes"), "connector_version": st.get("version"),
             "copies": len(st.get("copies") or {}),
-            "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or []))),
+            "company_open": bool(service.holder(ctx.db, o)), "open_on": _open_on(ctx.db, o), "queued": service.waiting(ctx.db, o.id),
             "items": [{**p.out(), "waiting": waiting.get(p.bill_id)} for p in plans],
             "ready": sum(1 for p in plans if not p.problem and not p.done), "posted": sum(1 for p in plans if p.done),
             "settings": tp.settings(ctx.db, o)}
@@ -304,7 +322,7 @@ def tally_post(bid: int, body: TallyPostIn, ctx: Ctx = Depends(current_ctx)):
     c = service.connector_for(ctx.db, o)
     if not c:
         raise HTTPException(409, "No Tally connector is set up yet. A firm admin adds one under Connect › Tally.")
-    if (c.status or {}).get("writes") is False:
+    if (c.status or {}).get("writes") is False and service.holder(ctx.db, o) is c:
         raise HTTPException(409, service.REFUSED_HELP)
     results = service.start_bill_posts(ctx.db, o, c, _batch_bills(ctx, b, body.bill_ids), ctx.user.id)
     audit(ctx.db, ctx.user, "tally.post_bills", "bill_batch", b.id, client_id=b.client_id, org_id=o.id,
@@ -405,7 +423,7 @@ def sales_tally_preview(bid: int, ctx: Ctx = Depends(current_ctx)):
     return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
             "tally_ok": bool(st.get("tally_ok")), "writes": st.get("writes"), "connector_version": st.get("version"),
             "copies": len(st.get("copies") or {}),
-            "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or []))),
+            "company_open": bool(service.holder(ctx.db, o)), "open_on": _open_on(ctx.db, o), "queued": service.waiting(ctx.db, o.id),
             "items": [{**p.out(), "waiting": waiting.get(p.bill_id)} for p in plans],
             "ready": sum(1 for p in plans if not p.problem and not p.done), "posted": sum(1 for p in plans if p.done),
             "settings": tp.settings(ctx.db, o)}
@@ -426,7 +444,7 @@ def sales_tally_post(bid: int, body: SalesTallyPostIn, ctx: Ctx = Depends(curren
     c = service.connector_for(ctx.db, o)
     if not c:
         raise HTTPException(409, "No Tally connector is set up yet. A firm admin adds one under Connect › Tally.")
-    if (c.status or {}).get("writes") is False:
+    if (c.status or {}).get("writes") is False and service.holder(ctx.db, o) is c:
         raise HTTPException(409, service.REFUSED_HELP)
     results = service.start_sale_posts(ctx.db, o, c, _batch_sales(ctx, b, body.ids), ctx.user.id)
     audit(ctx.db, ctx.user, "tally.post_sales", "sales_batch", b.id, client_id=b.client_id, org_id=o.id,
@@ -532,7 +550,7 @@ def eco_tally_preview(sid: int, ctx: Ctx = Depends(current_ctx)):
     return {"company": o.tally_company, "connector": c.name if c else None, "online": bool(c and service.online(c)),
             "tally_ok": bool(cs.get("tally_ok")), "writes": cs.get("writes"), "connector_version": cs.get("version"),
             "copies": len(cs.get("copies") or {}),
-            "company_open": bool(c and o.tally_company and any(x.get("name") == o.tally_company for x in (c.companies or []))),
+            "company_open": bool(service.holder(ctx.db, o)), "open_on": _open_on(ctx.db, o), "queued": service.waiting(ctx.db, o.id),
             "items": [{**i.out(), "waiting": waiting.get(i.id)} for i in items],
             "ready": sum(1 for i in items if not i.problem and not i.done and i.entries), "posted": sum(1 for i in items if i.done),
             "settings": tp.settings(ctx.db, o)}
@@ -553,7 +571,7 @@ def eco_tally_post(sid: int, body: EcoTallyPostIn, ctx: Ctx = Depends(current_ct
     c = service.connector_for(ctx.db, o)
     if not c:
         raise HTTPException(409, "No Tally connector is set up yet. A firm admin adds one under Connect › Tally.")
-    if (c.status or {}).get("writes") is False:
+    if (c.status or {}).get("writes") is False and service.holder(ctx.db, o) is c:
         raise HTTPException(409, service.REFUSED_HELP)
     want = set(body.ids)
     results = service.start_eco_posts(ctx.db, o, c, [i for i in _eco_items(ctx, st) if i.id in want], ctx.user.id)
@@ -650,7 +668,7 @@ def hello(body: HelloIn, request: Request, a=Depends(agent)):
     c.status = {**body.model_dump(), "ip": request.client.host if request.client else None, "copies": seen}
     if body.tally_ok and (not c.companies_at or service.now() - c.companies_at > service.COMPANIES_EVERY):
         service.ask_companies(db, c)
-    return {"poll_seconds": 5 if service.pending(db, c.id) else 15}
+    return {"poll_seconds": 5 if service.pending(db, c.id) or (c.companies and service.take(db, c)) else 15}
 
 
 @router.post("/api/tally-agent/next")

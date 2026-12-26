@@ -286,7 +286,7 @@ function TallyRead({ edit }: { edit: boolean }) {
         <span className="text-xs text-muted-foreground">{s?.tally_company ?? org?.name}: purchases, sales, credit and debit notes, payments, receipts and the input tax ledgers, read through the Tally connector a month at a time and kept below as books files. Read only: nothing changes in Tally.</span>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
-        {s && !ready && <p className="text-xs text-warning">{!s.connector_online ? 'The Tally connector is offline: check the office server is on.' : !s.tally_ok ? "The connector can't reach Tally: open TallyPrime on the office server." : `Open ${s.tally_company} in Tally (it must be loaded) before reading.`}</p>}
+        {s && !ready && <p className="text-xs text-warning">{!s.connector_online ? 'The Tally connector is offline: check the office server is on.' : !s.tally_ok ? "The connector can't reach Tally: open TallyPrime on the office server." : `Open ${s.tally_company} in Tally (on the server or the PC of the person who works on it) before reading.`}</p>}
         <div className="flex flex-wrap items-end gap-2">
           <div><Label>From</Label><input type="date" className="h-9 rounded-md border border-border bg-card px-2 text-sm" value={from} onChange={(e) => setRange([e.target.value, to])} /></div>
           <div><Label>To</Label><input type="date" className="h-9 rounded-md border border-border bg-card px-2 text-sm" value={to} onChange={(e) => setRange([from, e.target.value])} /></div>

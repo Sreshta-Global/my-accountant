@@ -16,7 +16,7 @@ type Item = {
 }
 type Preview = {
   company: string | null; connector: string | null; online: boolean; tally_ok: boolean; writes: boolean | null; connector_version: string | null
-  company_open: boolean; copies?: number; items: Item[]; ready: number; posted: number
+  company_open: boolean; open_on?: string | null; queued?: number; copies?: number; items: Item[]; ready: number; posted: number
 }
 const ROLE: Record<string, string> = {
   cgst: 'Input CGST', sgst: 'Input SGST / UTGST', igst: 'Input IGST', cess: 'Input Cess', tds: 'TDS deducted (payable)',
@@ -74,7 +74,7 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted, kind = 'b
         <CardContent className="space-y-2 p-4 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <span>Posts into Tally company</span><span className="font-semibold">{data.company ?? 'not linked'}</span>
-            {data.company_open ? <Badge tone="high">open in Tally</Badge> : <Badge tone="low">not open in Tally</Badge>}
+            {data.company_open ? <Badge tone="high">open in Tally{data.open_on ? ` on ${data.open_on}` : ''}</Badge> : <Badge tone="low">not open in Tally</Badge>}
             <span className="text-muted-foreground">· connector {data.connector ?? 'none'}</span>
             {data.online ? <Badge tone="high">online</Badge> : <Badge tone="low">offline</Badge>}
             {data.writes === true && <Badge tone="high">posting allowed</Badge>}
@@ -95,6 +95,7 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted, kind = 'b
             Input GST debited, TDS and round off as set below. Ledgers must already be in Tally (Sync from Tally): nothing is created there.
             A bill goes into Tally only once, whether posted from here or imported from the file.
           </p>}
+          {!data.company_open && <p className="text-xs text-warning">Waiting: open {data.company ?? 'the company'} in Tally (on the server or the PC of the person who works on it). Anything posted meanwhile waits and goes in once it is open{data.queued ? ` (${data.queued} waiting now)` : ''}.</p>}
           {(data.copies ?? 0) > 1 && (
             <p className="rounded-md border border-danger/30 bg-danger/5 px-2 py-1.5 text-xs text-danger">
               Two copies of the connector are running on the Tally PC (an older, read-only one was left running). Restart that PC, or run

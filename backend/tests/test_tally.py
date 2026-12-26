@@ -233,3 +233,55 @@ def test_vouchers_with_udf_fields_and_journal_purchases():
     assert b["vendorpayment"] == []  # the bill's own allocation is not a payment
     d = books.describe(vs, primary)
     assert d["by_base"] == {"journal": 2} and d["not_taken"][0]["number"] == "46"  # a provision without GST is not a document
+
+
+def test_jobs_go_only_to_a_pc_with_the_company_open(c):
+    """One connector per staff PC: a company's work goes only to a connector whose Tally has it open, else it waits."""
+    admin = login(c, "admin@sreshta.local")
+    one = c.post("/api/admin/tally/connectors", headers=admin, json={"name": "Server"}).json()
+    two = c.post("/api/admin/tally/connectors", headers=admin, json={"name": "Ravi PC"}).json()
+    h1, h2 = ({"Authorization": f"Bearer {x['key']}"} for x in (one, two))
+    secret = """<ENVELOPE><BODY><DATA><COLLECTION><COMPANY NAME="Locked Co  Pvt Ltd"><GUID>z-9</GUID></COMPANY></COLLECTION></DATA></BODY></ENVELOPE>"""
+    plain = """<ENVELOPE><BODY><DATA><COLLECTION><COMPANY NAME="Open Co"><GUID>z-8</GUID></COMPANY></COLLECTION></DATA></BODY></ENVELOPE>"""
+    empty = "<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>"
+    for h in (h1, h2):
+        c.post("/api/tally-agent/hello", headers=h, json={"tally_ok": True, "host": "PC"})
+    assert run_jobs(c, one["key"], {"companies": plain}) == [("companies", "done")]
+    assert run_jobs(c, two["key"], {"companies": secret}) == [("companies", "done")]
+
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Locked Co"}).json()["id"]
+    oid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "Locked Co", "provider": "tally"}).json()["id"]
+    assert c.put(f"/api/admin/orgs/{oid}/tally-company", headers=admin, json={"company": "Locked Co Pvt Ltd"}).status_code == 200
+    ov = c.get("/api/admin/tally", headers=admin).json()
+    assert next(o for o in ov["orgs"] if o["org_id"] == oid)["open_on"].startswith("Ravi PC")
+
+    st = c.post(f"/api/orgs/{oid}/tally/sync", headers=admin).json()
+    assert st["company_open"] and st["open_on"].startswith("Ravi PC")
+    assert c.post("/api/tally-agent/next", headers=h1).json()["job"] is None  # the server doesn't have it open
+    assert [k for k, _ in run_jobs(c, two["key"], {"groups": GROUPS, "ledgers": LEDGERS})] == ["groups", "ledgers"]
+
+    # Ravi closes the company: work waits, and is not handed to the server
+    from app.core.db import session_factory, set_tenant
+    from app.models import TallyConnector
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        db.get(TallyConnector, two["id"]).companies_at = None
+        db.commit()
+    c.post("/api/tally-agent/hello", headers=h2, json={"tally_ok": True})
+    assert run_jobs(c, two["key"], {"companies": empty}) == [("companies", "done")]
+    st = c.post(f"/api/orgs/{oid}/tally/sync", headers=admin).json()
+    assert not st["company_open"] and st["open_on"] is None
+    assert c.post("/api/tally-agent/next", headers=h1).json()["job"] is None
+    assert c.post("/api/tally-agent/next", headers=h2).json()["job"] is None
+    assert next(o for o in c.get("/api/admin/tally", headers=admin).json()["orgs"] if o["org_id"] == oid)["waiting"] == 2
+
+    # withdrawing Ravi's key leaves the company's work waiting; when it is opened on another PC, that PC takes it
+    assert c.delete(f"/api/admin/tally/connectors/{two['id']}", headers=admin).status_code == 200
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        db.get(TallyConnector, one["id"]).companies_at = None
+        db.commit()
+    c.post("/api/tally-agent/hello", headers=h1, json={"tally_ok": True})
+    both = secret.replace("</COLLECTION>", '<COMPANY NAME="Open Co"/></COLLECTION>')
+    assert [k for k, _ in run_jobs(c, one["key"], {"companies": both, "groups": GROUPS, "ledgers": LEDGERS})] == ["companies", "groups", "ledgers"]
+    c.delete(f"/api/admin/tally/connectors/{one['id']}", headers=admin)
