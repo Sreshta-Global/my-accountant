@@ -276,3 +276,14 @@ def test_firm_rates(c):
     assert [r["limit"] for r in rows if r["section"] == "194H" and r["own"]] == [25000]
     assert c.put("/api/tds-rates", headers=admin, json={"rows": [row, row]}).status_code == 400
     c.put("/api/tds-rates", headers=admin, json={"rows": []})
+
+
+def test_turnover_limit_is_only_for_individuals():
+    from app.audit import tds_setup as ts
+    for kind in ("company", "firm"):
+        for turnover in (None, 0, 10_00_000):
+            p = {"kind": kind, "turnover": turnover, "nature": "business"}
+            assert ts.missing(p) is None and ts.must_deduct(p)
+    p = {"kind": "individual", "turnover": None, "nature": "business"}
+    assert ts.missing(p)
+    assert not ts.must_deduct({**p, "turnover": 90_00_000}) and ts.must_deduct({**p, "turnover": 1_10_00_000})

@@ -401,7 +401,7 @@ class Check:
             self.judge(person, sec, evs)
         self.warnings()
         if "194Q" in skipped:
-            self.notes.append("Purchases of goods (194Q) were not checked: last year's turnover isn't entered" if self.payer["turnover"] is None
+            self.notes.append("Purchases of goods (194Q) were not checked: they apply only if last year's turnover was over 10 crore, and none is entered in Setup" if self.payer["turnover"] is None
                               else "194Q doesn't apply: last year's turnover was not over 10 crore")
         if "194T" in skipped:
             self.notes.append("194T was not checked: it applies only to a partnership firm or LLP")

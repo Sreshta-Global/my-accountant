@@ -186,11 +186,13 @@ function Setup({ orgId, fy }: { orgId: number; fy: string }) {
           <div className="flex flex-wrap items-end gap-3">
             <div><Label>The client is</Label><Select className="w-72" value={payer.kind ?? ''} disabled={!edit} onChange={(e) => { touch(); setPayer({ ...payer, kind: e.target.value || null }) }} aria-label="The client is">
               <option value="">Pick one</option>{Object.entries(s.payer.kinds).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select></div>
-            <div><Label>Turnover of the year before FY {fy}</Label><Input className="w-52" type="number" min={0} value={payer.turnover} disabled={!edit} onChange={(e) => { touch(); setPayer({ ...payer, turnover: e.target.value }) }} aria-label="Last year's turnover" /></div>
+            <div><Label>{payer.kind === 'company' || payer.kind === 'firm' ? 'Last year\'s turnover, for 194Q only (optional)' : `Turnover of the year before FY ${fy}`}</Label><Input className="w-72" type="number" min={0} value={payer.turnover} disabled={!edit} onChange={(e) => { touch(); setPayer({ ...payer, turnover: e.target.value }) }} aria-label="Last year's turnover" /></div>
             {payer.kind === 'individual' && <div><Label>From</Label><Select value={payer.nature} disabled={!edit} onChange={(e) => { touch(); setPayer({ ...payer, nature: e.target.value as 'business' | 'profession' }) }} aria-label="Business or profession">
               <option value="business">Business (limit 1 crore)</option><option value="profession">Profession (limit 50 lakh)</option></Select></div>}
           </div>
-          <p className="text-xs text-muted-foreground">The turnover decides whether an individual or HUF has to deduct, and whether purchases of goods come under 194Q (over 10 crore).</p>
+          <p className="text-xs text-muted-foreground">{payer.kind === 'company' || payer.kind === 'firm'
+            ? 'Companies, firms and LLPs deduct TDS whatever their turnover. It is used only for purchases of goods under 194Q, which apply when last year\'s turnover was over 10 crore. Leave it empty if 194Q doesn\'t apply.'
+            : 'An individual or HUF deducts only if last year\'s turnover was above the limit. Purchases of goods come under 194Q when it was over 10 crore.'}</p>
         </CardContent>
       </Card>
 
