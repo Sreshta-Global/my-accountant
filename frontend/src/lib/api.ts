@@ -1,3 +1,5 @@
+import { rememberNext } from './next'
+
 const TOKEN_KEY = 'ma_token'
 
 export function getToken() {
@@ -37,6 +39,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   const res = await fetch(path, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body })
   if (res.status === 401 && token) {
     setToken(null)
+    rememberNext()
     window.location.href = '/login'
   }
   if (!res.ok) {

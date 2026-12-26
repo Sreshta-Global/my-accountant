@@ -28,8 +28,8 @@ export function AdminPage() {
   const { data: clients = [] } = useQuery<any[]>({ queryKey: ['clients'], queryFn: () => api('/api/admin/clients') })
   const done = (m: string) => () => { setMsg(m); qc.invalidateQueries(); }
   const fail = (e: Error) => setMsg(e.message)
-  const [firm, setFirm] = useState({ name: me?.firm.name ?? '', logo_url: me?.firm.logo_url ?? '', primary_color: me?.firm.primary_color ?? '#1F4E79' })
-  const saveFirm = useMutation({ mutationFn: () => api('/api/admin/firm', { method: 'PATCH', body: firm }), onSuccess: done('Firm branding saved.'), onError: fail })
+  const [firm, setFirm] = useState({ name: me?.firm.name ?? '', logo_url: me?.firm.logo_url ?? '', primary_color: me?.firm.primary_color ?? '#1F4E79', tracker_url: me?.firm.tracker_url ?? '' })
+  const saveFirm = useMutation({ mutationFn: () => api('/api/admin/firm', { method: 'PATCH', body: firm }), onSuccess: done('Firm settings saved.'), onError: fail })
   const [nu, setNu] = useState({ name: '', email: '', password: '', role: 'member' })
   const addUser = useMutation({ mutationFn: () => api('/api/admin/users', { body: nu }), onSuccess: done('User added.'), onError: fail })
   const setGrants = useMutation({
@@ -49,6 +49,8 @@ export function AdminPage() {
           <div className="md:col-span-2"><Label>Firm name</Label><Input value={firm.name} onChange={(e) => setFirm({ ...firm, name: e.target.value })} /></div>
           <div><Label>Logo URL</Label><Input value={firm.logo_url} onChange={(e) => setFirm({ ...firm, logo_url: e.target.value })} /></div>
           <div><Label>Brand colour</Label><Input type="color" className="p-1" value={firm.primary_color} onChange={(e) => setFirm({ ...firm, primary_color: e.target.value })} /></div>
+          <div className="md:col-span-2"><Label>Work tracker address</Label><Input value={firm.tracker_url} placeholder="https://tracker.example.com" onChange={(e) => setFirm({ ...firm, tracker_url: e.target.value })} /></div>
+          <p className="text-xs text-muted-foreground md:col-span-2 md:self-end md:pb-2">Adds a Work Tracker button to everyone's menu. Leave it empty for no button.</p>
           <div className="md:col-span-4 flex items-center justify-between text-xs text-muted-foreground">
             <span>Login link for your team: {window.location.origin}/login?firm={me?.firm.slug}</span>
             <Button size="sm" onClick={() => saveFirm.mutate()}>Save</Button>

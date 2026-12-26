@@ -1,4 +1,4 @@
-import { BarChart3, Boxes, Building2, Users, ClipboardCheck, FileText, Landmark, LogOut, Plug, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
+import { BarChart3, Boxes, Building2, Users, ClipboardCheck, ExternalLink, FileText, Landmark, ListTodo, LogOut, Plug, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
@@ -46,6 +46,11 @@ export function Layout() {
             </NavLink>
           ))}
           <div className="my-2 border-t border-border" />
+          {me.firm.tracker_url && (
+            <a href={me.firm.tracker_url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">
+              <ListTodo className="h-4 w-4" /> <span className="flex-1">Work Tracker</span> <ExternalLink className="h-3.5 w-3.5 opacity-60" />
+            </a>
+          )}
           <NavLink to="/audit-log" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
             <ScrollText className="h-4 w-4" /> Audit log
           </NavLink>

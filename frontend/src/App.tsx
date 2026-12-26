@@ -4,6 +4,8 @@ import { getToken } from './lib/api'
 import { AdminPage } from './pages/Admin'
 import { ClientsPage } from '@/pages/Clients'
 import { useAuth } from '@/lib/auth'
+import { rememberNext } from '@/lib/next'
+import { OpenPage } from './pages/Open'
 import { ConnectPage } from './pages/Connect'
 import { AuditPage } from './pages/Audit'
 import { TdsRunPage } from './pages/TdsCheck'
@@ -27,7 +29,9 @@ import { StatementSetPage, StatementsPage } from './pages/Statements'
 import { FixedAssetsPage } from './pages/FixedAssets'
 
 function Protected({ children }: { children: React.ReactNode }) {
-  return getToken() ? <>{children}</> : <Navigate to="/login" replace />
+  if (getToken()) return <>{children}</>
+  rememberNext()
+  return <Navigate to="/login" replace />
 }
 
 export default function App() {
@@ -62,6 +66,7 @@ export default function App() {
         <Route path="/audit-log" element={<AuditPage />} />
         <Route path="/admin" element={<AdminOnly><AdminPage /></AdminOnly>} />
         <Route path="/connect" element={<AdminOnly><ConnectPage /></AdminOnly>} />
+        <Route path="/open" element={<OpenPage />} />
         <Route path="/clients" element={<ClientsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

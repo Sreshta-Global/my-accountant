@@ -2,6 +2,7 @@
 platform admins (Sreshta) can create firms."""
 
 import re
+from urllib.parse import urlsplit
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
@@ -57,15 +58,36 @@ class FirmSettingsIn(BaseModel):
     name: str | None = None
     logo_url: str | None = None
     primary_color: str | None = None
+    tracker_url: str | None = None
+
+
+def _tracker_url(v: str | None) -> str | None:
+    """The work tracker's address: https only, since staff sign in there. Its own path and query are dropped."""
+    v = (v or "").strip()
+    if not v:
+        return None
+    try:
+        u = urlsplit(v if "://" in v else f"https://{v}")
+        host, port = u.hostname, u.port
+    except ValueError:
+        host = None
+    if not host or "." not in host or u.username or not re.fullmatch(r"[a-z0-9.-]+", host):
+        raise HTTPException(400, "That doesn't look like a web address, such as https://tracker.example.com")
+    if u.scheme != "https":
+        raise HTTPException(400, "The work tracker's address must start with https://")
+    return f"https://{host}{f':{port}' if port else ''}"
 
 
 @router.patch("/firm")
 def update_firm(body: FirmSettingsIn, ctx: Ctx = Depends(require_firm_admin)):
     f = ctx.db.get(Firm, _firm_id(ctx))
-    before = {"name": f.name, "logo_url": f.logo_url, "primary_color": f.primary_color}
-    for k, v in body.model_dump(exclude_unset=True).items():
+    before = {"name": f.name, "logo_url": f.logo_url, "primary_color": f.primary_color, "tracker_url": f.tracker_url}
+    new = body.model_dump(exclude_unset=True)
+    if "tracker_url" in new:
+        new["tracker_url"] = _tracker_url(new["tracker_url"])
+    for k, v in new.items():
         setattr(f, k, v)
-    audit(ctx.db, ctx.user, "firm.update", "firm", f.id, before=before, after=body.model_dump(exclude_unset=True))
+    audit(ctx.db, ctx.user, "firm.update", "firm", f.id, before=before, after=new)
     return {"ok": True}
 
 

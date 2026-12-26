@@ -24,6 +24,13 @@ def firm_branding(firm: Firm | None) -> dict:
     return {"name": firm.name, "logo_url": firm.logo_url, "primary_color": firm.primary_color, "slug": firm.slug}
 
 
+def client_pan(c: Client) -> str | None:
+    """The client's PAN; where none is entered, the one inside its GSTIN (characters 3 to 12)."""
+    pan = (c.pan or "").strip().upper()
+    g = (c.gstin or "").strip().upper()
+    return pan or (g[2:12] if len(g) == 15 else None)
+
+
 @router.get("/branding")
 def branding(firm: str | None = None, db: Session = Depends(get_db)):
     """Public: the login page shows the firm's own name and logo (e.g. /login?firm=sreshta)."""
@@ -67,11 +74,12 @@ def me(ctx: Ctx = Depends(current_ctx)):
     all_perms = [f"{m}:{a}" for m in MODULES for a in ACTIONS]
     return {
         "user": {"id": u.id, "email": u.email, "name": u.name, "role": u.role, "mfa_enabled": bool(u.totp_secret)},
-        "firm": firm_branding(u.firm),
+        "firm": {**firm_branding(u.firm), "tracker_url": u.firm.tracker_url if u.firm else None},
         "clients": [
             {
                 "id": c.id,
                 "name": c.name,
+                "pan": client_pan(c),
                 "orgs": [{"id": o.id, "name": o.name, "external_org_id": o.external_org_id, "provider": o.provider} for o in c.orgs],
                 "permissions": all_perms if ctx.is_firm_admin else grants.get(c.id, []),
             }

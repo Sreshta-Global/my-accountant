@@ -44,6 +44,7 @@ class Firm(Base):
     logo_url: Mapped[str | None] = mapped_column(Text)
     primary_color: Mapped[str | None] = mapped_column(String(20))
     tds_rates: Mapped[list | None] = mapped_column(JSON)  # the firm's own TDS limits and rates, over app.audit.tds_rules.BUILTIN
+    tracker_url: Mapped[str | None] = mapped_column(String(300))  # the firm's work tracker, opened from the menu
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

@@ -4,6 +4,7 @@ import { BankArt, ConnectArt, FsArt, GstArt, MarkArt, MarketArt, RecoArt } from 
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, setToken } from '@/lib/api'
+import { takeNext } from '@/lib/next'
 
 // The firm's own logo when it has set one in Admin, otherwise Sreshta's (the product's maker).
 const DEFAULT_LOGO = '/brand/sreshta-logo.svg'
@@ -48,7 +49,7 @@ export function LoginPage() {
       if (r.mfa_required) setNeedMfa(true)
       else {
         setToken(r.token)
-        window.location.href = '/reco'
+        window.location.href = takeNext() ?? '/reco'
       }
     } catch (e: any) {
       setErr(e.message)
