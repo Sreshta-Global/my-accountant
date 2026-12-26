@@ -43,6 +43,8 @@ class Firm(Base):
     slug: Mapped[str] = mapped_column(String(80), unique=True)
     logo_url: Mapped[str | None] = mapped_column(Text)
     primary_color: Mapped[str | None] = mapped_column(String(20))
+    sister_name: Mapped[str | None] = mapped_column(String(200))  # a second firm shown beside this one on the login page
+    sister_logo_url: Mapped[str | None] = mapped_column(Text)
     tds_rates: Mapped[list | None] = mapped_column(JSON)  # the firm's own TDS limits and rates, over app.audit.tds_rules.BUILTIN
     tracker_url: Mapped[str | None] = mapped_column(String(300))  # the firm's work tracker, opened from the menu
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

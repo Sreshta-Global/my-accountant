@@ -2,7 +2,7 @@ export type Org = { id: number; name: string; external_org_id: string | null; pr
 export type ClientT = { id: number; name: string; pan: string | null; orgs: Org[]; permissions: string[] }
 export type Me = {
   user: { id: number; email: string; name: string; role: string; mfa_enabled: boolean }
-  firm: { name: string; logo_url: string | null; primary_color: string | null; slug: string | null; tracker_url: string | null }
+  firm: { name: string; logo_url: string | null; primary_color: string | null; slug: string | null; tracker_url: string | null; sister_name: string | null; sister_logo_url: string | null }
   clients: ClientT[]
 }
 export type Rec = {

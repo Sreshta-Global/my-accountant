@@ -33,9 +33,14 @@ def client_pan(c: Client) -> str | None:
 
 @router.get("/branding")
 def branding(firm: str | None = None, db: Session = Depends(get_db)):
-    """Public: the login page shows the firm's own name and logo (e.g. /login?firm=sreshta)."""
-    f = db.scalar(select(Firm).where(Firm.slug == firm)) if firm else None
-    return firm_branding(f)
+    """Public: the login page shows the firm's own name and logo (e.g. /login?firm=sreshta). With no firm named, the only firm there is."""
+    if firm:
+        f = db.scalar(select(Firm).where(Firm.slug == firm))
+    else:
+        firms = db.scalars(select(Firm).limit(2)).all()
+        f = firms[0] if len(firms) == 1 else None
+    sister = {"name": f.sister_name, "logo_url": f.sister_logo_url} if f and f.sister_name else None
+    return {**firm_branding(f), "sister": sister}
 
 
 @router.post("/auth/login")
@@ -80,7 +85,8 @@ def me(ctx: Ctx = Depends(current_ctx)):
     all_perms = [f"{m}:{a}" for m in MODULES for a in ACTIONS]
     return {
         "user": {"id": u.id, "email": u.email, "name": u.name, "role": u.role, "mfa_enabled": bool(u.totp_secret)},
-        "firm": {**firm_branding(u.firm), "tracker_url": u.firm.tracker_url if u.firm else None},
+        "firm": {**firm_branding(u.firm), "tracker_url": u.firm.tracker_url if u.firm else None,
+                 "sister_name": u.firm.sister_name if u.firm else None, "sister_logo_url": u.firm.sister_logo_url if u.firm else None},
         "clients": [
             {
                 "id": c.id,

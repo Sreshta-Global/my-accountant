@@ -58,6 +58,8 @@ class FirmSettingsIn(BaseModel):
     name: str | None = None
     logo_url: str | None = None
     primary_color: str | None = None
+    sister_name: str | None = None
+    sister_logo_url: str | None = None
     tracker_url: str | None = None
 
 
@@ -81,10 +83,14 @@ def _tracker_url(v: str | None) -> str | None:
 @router.patch("/firm")
 def update_firm(body: FirmSettingsIn, ctx: Ctx = Depends(require_firm_admin)):
     f = ctx.db.get(Firm, _firm_id(ctx))
-    before = {"name": f.name, "logo_url": f.logo_url, "primary_color": f.primary_color, "tracker_url": f.tracker_url}
+    before = {"name": f.name, "logo_url": f.logo_url, "primary_color": f.primary_color, "tracker_url": f.tracker_url,
+              "sister_name": f.sister_name, "sister_logo_url": f.sister_logo_url}
     new = body.model_dump(exclude_unset=True)
     if "tracker_url" in new:
         new["tracker_url"] = _tracker_url(new["tracker_url"])
+    for k in ("sister_name", "sister_logo_url"):
+        if k in new:
+            new[k] = (new[k] or "").strip() or None
     for k, v in new.items():
         setattr(f, k, v)
     audit(ctx.db, ctx.user, "firm.update", "firm", f.id, before=before, after=new)
