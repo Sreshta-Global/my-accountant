@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { useAuth } from '@/lib/auth'
 
-// Links from other apps, such as the work tracker: /open#pan=AAAAA0000A&screen=tds
+// Links from other apps, such as the work tracker: /open#pan=AAAAA0000A&screen=tds, or client=12 where the other app knows the number here.
 // The PAN sits after the # so that it is never sent to a server or written to its logs.
 const SCREENS: Record<string, { to: string; gst?: string }> = {
   clients: { to: '/clients' },
@@ -17,6 +17,7 @@ const SCREENS: Record<string, { to: string; gst?: string }> = {
   tds: { to: '/audit?area=income_tax' },
   statements: { to: '/statements' },
   'fixed-assets': { to: '/fixed-assets' },
+  'client-login': { to: '/client-portal' },
 }
 
 export function OpenPage() {
@@ -26,7 +27,8 @@ export function OpenPage() {
   const q = new URLSearchParams(hash.slice(1))
   const pan = (q.get('pan') ?? '').trim().toUpperCase()
   const screen = SCREENS[q.get('screen') ?? ''] ?? SCREENS.reco
-  const found = pan ? (me?.clients ?? []).filter((c) => c.pan === pan) : []
+  const id = Number(q.get('client')) || 0
+  const found = (me?.clients ?? []).filter((c) => (id ? c.id === id : !!pan && c.pan === pan))
 
   const go = (id: number) => {
     setClientOrg(id)
@@ -52,7 +54,7 @@ export function OpenPage() {
           </>
         ) : (
           <>
-            <p className="font-medium">{pan ? `No company with the PAN ${pan} is open to you here.` : 'This link does not say which client to open.'}</p>
+            <p className="font-medium">{pan ? `No company with the PAN ${pan} is open to you here.` : id ? 'This company is not open to you here.' : 'This link does not say which client to open.'}</p>
             <p className="text-muted-foreground">{pan && 'It may not be added yet, its GSTIN may be missing, or you may not have been given access. A firm admin can check. '}<Link className="text-primary underline" to="/clients">See your clients</Link></p>
           </>
         )}

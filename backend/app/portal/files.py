@@ -30,17 +30,21 @@ KINDS = {
 
 
 async def read(f: UploadFile) -> tuple[str, bytes]:
+    return check(f.filename, await f.read(get_settings().max_upload_mb * 1024 * 1024 + 1))
+
+
+def check(filename: str | None, data: bytes) -> tuple[str, bytes]:
+    """The file with a safe name, or why it can't be taken."""
     limit = get_settings().max_upload_mb
-    name = re.sub(r"[\x00-\x1f\x7f]", "", Path((f.filename or "file").replace("\\", "/")).name)[-200:] or "file"
-    data = await f.read(limit * 1024 * 1024 + 1)
+    name = re.sub(r"[\x00-\x1f\x7f]", "", Path((filename or "file").replace("\\", "/")).name)[-200:] or "file"
     if len(data) > limit * 1024 * 1024:
         raise HTTPException(413, f"{name} is larger than {limit} MB")
-    check = KINDS.get(Path(name).suffix.lower())
-    if check is None:
+    kind = KINDS.get(Path(name).suffix.lower())
+    if kind is None:
         raise HTTPException(400, f"{name}: send a PDF, photo (JPG, PNG, HEIC), Excel, Word, CSV or text file")
     if not data:
         raise HTTPException(400, f"{name} is empty")
-    if not check(data):
+    if not kind(data):
         raise HTTPException(400, f"{name} doesn't look like a {Path(name).suffix[1:].upper()} file. Open it, save it again and retry.")
     return name, data
 
@@ -50,14 +54,18 @@ def save(firm_id: int, name: str, data: bytes) -> dict:
     return {"filename": name, "storage_key": key, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
 
 
-def send(filename: str, storage_key: str) -> Response:
-    """Always as a download, never opened inside the app's own address."""
+def load(storage_key: str) -> bytes:
     try:
-        data = decrypt_bytes(storage.path(storage_key).read_bytes())
+        return decrypt_bytes(storage.path(storage_key).read_bytes())
     except FileNotFoundError as e:
-        raise HTTPException(404, "The file is missing on the server") from e
+        raise HTTPException(404, "This file is not on the server any more") from e
     except ValueError as e:
         raise HTTPException(500, str(e)) from e
+
+
+def send(filename: str, storage_key: str) -> Response:
+    """Always as a download, never opened inside the app's own address."""
+    data = load(storage_key)
     return Response(data, media_type="application/octet-stream",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}", "Cache-Control": "no-store"})
 

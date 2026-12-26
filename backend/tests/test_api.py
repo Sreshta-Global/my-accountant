@@ -222,6 +222,17 @@ def test_branding_public(c):
     assert c.get("/api/branding", params={"firm": "sreshta"}).json()["name"] == "Sreshta Business Finance Advisory LLP"
 
 
+def test_sister_firm_on_the_login_page(c, admin):
+    def set_to(name, logo):
+        assert c.patch("/api/admin/firm", headers=admin, json={"sister_name": name, "sister_logo_url": logo}).status_code == 200
+        return c.get("/api/branding", params={"firm": "sreshta"}).json()["sister"]
+
+    assert set_to(" Test & Co ", "/brand/x.png") == {"name": "Test & Co", "logo_url": "/brand/x.png"}
+    assert set_to("Test & Co", "") == {"name": "Test & Co", "logo_url": None}
+    assert set_to("", "") is None
+    assert c.get("/api/branding", params={"firm": "nobody"}).json()["sister"] is None
+
+
 def test_review_contents(c, admin, session):
     rv = c.get(f"/api/reco-sessions/{session}/review", headers=admin).json()
     by_ref = {}

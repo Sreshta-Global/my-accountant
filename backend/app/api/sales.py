@@ -6,6 +6,7 @@ import io
 import mimetypes
 import re
 import zipfile
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -218,12 +219,19 @@ async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form
         raise HTTPException(400, "No invoices found. Accepted: PDF, Word (.docx), JPG, PNG, TIFF, WEBP, XLSX, CSV, or a zip of them")
     if len(items) > MAX_FILES:
         raise HTTPException(400, f"At most {MAX_FILES} invoices in one batch")
+    return start_batch(ctx, client_id, org, name, items, ignored)
+
+
+def start_batch(ctx: Ctx, client_id: int, org: Org, name: str, items: Iterable[tuple[str, bytes]], ignored: list[str]) -> dict:
+    """A batch of invoice files, saved and then read in the background. The files may come one at a time."""
     job = _new_job(ctx, client_id)
     b = SalesBatch(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, name=name.strip() or f"Sales {date.today():%d %b %Y}",
                    status="running", job_id=job.id, created_by=ctx.user.id, stats={"ignored": ignored})
     ctx.db.add(b)
     ctx.db.flush()
+    names = []
     for fname, blob in items:
+        names.append(fname)
         key, sha = storage.save(ctx.user.firm_id or 0, fname, blob)
         u = Upload(firm_id=ctx.user.firm_id, client_id=client_id, filename=fname, storage_key=key, sha256=sha, size=len(blob),
                    scan_status=scan_for_viruses(blob), uploaded_by=ctx.user.id)
@@ -232,7 +240,7 @@ async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form
         ctx.db.add(SalesInvoice(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, batch_id=b.id, upload_id=u.id, filename=fname,
                                 file_sha256=sha, lines=[]))
     audit(ctx.db, ctx.user, "sales.create", "sales_batch", b.id, client_id=client_id, org_id=org.id,
-          after={"name": b.name, "files": [n for n, _ in items], "ignored": ignored})
+          after={"name": b.name, "files": names, "ignored": ignored})
     return _start(ctx, b, job)
 
 

@@ -5,15 +5,15 @@ import re
 from datetime import date
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, require_any, require_firm_admin
 from app.core.storage import storage
-from app.models import Client, PortalAccess, PortalBanner, PortalDoc, PortalRequest, PortalUser, User, utcnow
-from app.portal import files, view
+from app.models import Client, PortalAccess, PortalBanner, PortalDoc, PortalRequest, PortalUser, User
+from app.portal import compliance, files, folders, shares, view
 from app.portal.auth import new_invite
 
 router = APIRouter(prefix="/api", tags=["portal-admin"])
@@ -33,11 +33,10 @@ def _user_out(u: PortalUser, level: str) -> dict:
 @router.get("/clients/{client_id}/portal")
 def overview(client_id: int, ctx: Ctx = Depends(current_ctx)):
     c = _client(ctx, client_id, "view")
-    reqs, docs = view.requests_and_docs(ctx.db, c.id, "admin")
     users = ctx.db.execute(select(PortalUser, PortalAccess.level).join(PortalAccess, PortalAccess.portal_user_id == PortalUser.id)
                            .where(PortalAccess.client_id == c.id).order_by(PortalUser.name)).all()
-    return {"categories": view.CATEGORIES, "requests": [view.request_out(r, docs) for r in reqs],
-            "folder": [view.doc_out(d) for d in docs if d.request_id is None], "users": [_user_out(u, lv) for u, lv in users]}
+    return {"categories": view.CATEGORIES, "requests": view.requests_out(ctx.db, view.requests(ctx.db, c.id, "admin")),
+            "folder": view.company_folder(ctx.db, c.id, "admin"), "users": [_user_out(u, lv) for u, lv in users]}
 
 
 @router.get("/clients/{client_id}/portal/preview")
@@ -142,7 +141,7 @@ def reset_user(client_id: int, user_id: int, ctx: Ctx = Depends(require_firm_adm
 # ---- company folder -----------------------------------------------------------------------------------------------
 def _category(v: str) -> str:
     if v not in view.CATEGORIES:
-        raise HTTPException(400, "Pick a folder from the list")
+        raise HTTPException(400, "Pick a type from the list")
     return v
 
 
@@ -179,8 +178,8 @@ class DocPatch(BaseModel):
 @router.patch("/portal-docs/{doc_id}")
 def change_doc(doc_id: int, body: DocPatch, ctx: Ctx = Depends(current_ctx)):
     d = _doc(ctx, doc_id)
-    if d.request_id:
-        raise HTTPException(400, "Files the client sent stay with their request")
+    if d.from_client:
+        raise HTTPException(400, "This is the client's own file")
     before = view.doc_out(d)
     new = body.model_dump(exclude_unset=True)
     if new.get("category") is not None:
@@ -203,11 +202,28 @@ def download_doc(doc_id: int, ctx: Ctx = Depends(current_ctx)):
     return out
 
 
+@router.post("/portal-docs/{doc_id}/share")
+def share_doc(doc_id: int, ctx: Ctx = Depends(current_ctx)):
+    """A link to one master document, to send by WhatsApp or email."""
+    d = _doc(ctx, doc_id)
+    out = shares.make(ctx.db, d, created_by=ctx.user.id)
+    audit(ctx.db, ctx.user, "portal_doc.share", "portal_doc", d.id, client_id=d.client_id, after={"filename": d.filename, "until": out["until"]})
+    return out
+
+
+@router.delete("/portal-docs/{doc_id}/share")
+def stop_sharing(doc_id: int, ctx: Ctx = Depends(current_ctx)):
+    d = _doc(ctx, doc_id)
+    n = shares.stop(ctx.db, d)
+    audit(ctx.db, ctx.user, "portal_doc.share_stopped", "portal_doc", d.id, client_id=d.client_id, after={"filename": d.filename, "links": n})
+    return {"ok": True}
+
+
 @router.delete("/portal-docs/{doc_id}")
 def delete_doc(doc_id: int, ctx: Ctx = Depends(current_ctx)):
     d = _doc(ctx, doc_id)
-    if d.request_id:
-        raise HTTPException(400, "Files the client sent stay with their request")
+    if d.from_client:
+        raise HTTPException(400, "This is the client's own file")
     audit(ctx.db, ctx.user, "portal_doc.delete", "portal_doc", d.id, client_id=d.client_id, before=view.doc_out(d))
     key = d.storage_key
     ctx.db.delete(d)
@@ -240,8 +256,36 @@ def add_request(client_id: int, body: RequestIn, ctx: Ctx = Depends(current_ctx)
                       period=_period(body.period), due_on=body.due_on, admin_only=body.admin_only, created_by=ctx.user.id)
     ctx.db.add(r)
     ctx.db.flush()
+    f = folders.for_request(ctx.db, c, r)
     audit(ctx.db, ctx.user, "portal_request.add", "portal_request", r.id, client_id=c.id, after=body.model_dump())
-    return view.request_out(r, [])
+    return view.request_out(r, [], 0, f.id)
+
+
+class SetIn(BaseModel):
+    titles: list[str] = Field(min_length=1, max_length=30)
+    period: str | None = None
+    note: str | None = None
+    due_on: date | None = None
+    admin_only: bool = False
+
+
+@router.post("/clients/{client_id}/portal/requests/set")
+def add_set(client_id: int, body: SetIn, ctx: Ctx = Depends(current_ctx)):
+    """Several papers in one go, usually a month's. Each is a request with its own folder. What that month already has is not repeated."""
+    c = _client(ctx, client_id)
+    period = _period(body.period)
+    have = {t.lower() for t in ctx.db.scalars(select(PortalRequest.title).where(PortalRequest.client_id == c.id, PortalRequest.period == period))}
+    n = 0
+    for t in dict.fromkeys(x.strip()[:200] for x in body.titles):
+        if t and t.lower() not in have:
+            r = PortalRequest(firm_id=c.firm_id, client_id=c.id, title=t, note=(body.note or "").strip() or None, period=period,
+                              due_on=body.due_on, admin_only=body.admin_only, created_by=ctx.user.id)
+            ctx.db.add(r)
+            ctx.db.flush()
+            folders.for_request(ctx.db, c, r)
+            n += 1
+    audit(ctx.db, ctx.user, "portal_request.set", "client", c.id, client_id=c.id, after={**body.model_dump(mode="json"), "count": n})
+    return {"added": n}
 
 
 class CopyIn(BaseModel):
@@ -272,8 +316,11 @@ def copy_requests(client_id: int, body: CopyIn, ctx: Ctx = Depends(current_ctx))
     n = 0
     for r in rows:
         if r.period == a and r.title.lower() not in have:
-            ctx.db.add(PortalRequest(firm_id=c.firm_id, client_id=c.id, title=r.title, note=r.note, period=b, due_on=_shift(r.due_on, months),
-                                     admin_only=r.admin_only, created_by=ctx.user.id))
+            new = PortalRequest(firm_id=c.firm_id, client_id=c.id, title=r.title, note=r.note, period=b, due_on=_shift(r.due_on, months),
+                                admin_only=r.admin_only, created_by=ctx.user.id)
+            ctx.db.add(new)
+            ctx.db.flush()
+            folders.for_request(ctx.db, c, new)
             n += 1
     audit(ctx.db, ctx.user, "portal_request.copy", "client", c.id, client_id=c.id, after={"from": a, "to": b, "count": n})
     return {"added": n}
@@ -293,9 +340,10 @@ def change_request(request_id: int, body: RequestPatch, ctx: Ctx = Depends(curre
     if body.status not in ("accepted", "open"):
         raise HTTPException(400, "Status must be accepted or open")
     before = {"status": r.status}
-    r.status = body.status
-    r.reply = (body.reply or "").strip() or None if body.status == "open" else None
-    r.accepted_at = utcnow() if body.status == "accepted" else None
+    if body.status == "accepted":
+        compliance.accept(ctx.db, r)
+    else:
+        r.status, r.reply, r.accepted_at = "open", (body.reply or "").strip() or None, None
     audit(ctx.db, ctx.user, "portal_request.change", "portal_request", r.id, client_id=r.client_id, before=before,
           after={"status": r.status, "reply": r.reply})
     return {"ok": True}
@@ -310,6 +358,7 @@ def delete_request(request_id: int, ctx: Ctx = Depends(current_ctx)):
     if ctx.db.scalar(select(PortalDoc.id).where(PortalDoc.request_id == r.id).limit(1)):
         raise HTTPException(409, "The client has sent files for this request, so it stays")
     audit(ctx.db, ctx.user, "portal_request.delete", "portal_request", r.id, client_id=r.client_id, before={"title": r.title, "period": r.period})
+    folders.forget_request(ctx.db, r)
     ctx.db.delete(r)
     return {"ok": True}
 

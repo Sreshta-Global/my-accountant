@@ -1,12 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, LogOut, ShieldCheck } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Download, KeyRound, LogOut } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { PortalHome, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
+import { UploadTray } from '@/components/PortalFolders'
+import { PortalView, sizeText, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input, Label, Select } from '@/components/ui/input'
-import { api, download, getPortalToken, setPortalToken } from '@/lib/api'
+import { Input, Label } from '@/components/ui/input'
+import { api, download, saveBlob, getPortalToken, setPortalToken } from '@/lib/api'
+import { useUploads } from '@/lib/uploads'
+import { fmtDate } from '@/lib/utils'
 
 type FirmT = { name: string; logo_url: string | null; primary_color: string | null; slug: string | null }
 type PMe = { user: { name: string; email: string; mfa_enabled: boolean }; needs_mfa: boolean; firm: FirmT; companies: { id: number; name: string; level: 'admin' | 'staff' }[] }
@@ -75,6 +78,30 @@ export function WelcomePage() {
   )
 }
 
+/** A master document that someone shared: /shared#key. */
+export function SharedPage() {
+  const [key] = useState(() => window.location.hash.slice(1))
+  const [done, setDone] = useState(false)
+  const doc = useQuery({ queryKey: ['shared'], queryFn: () => api('/api/portal/shared', { body: { key } }), retry: false, staleTime: Infinity })
+  const get = useMutation({
+    mutationFn: () => api<Blob>('/api/portal/shared/file', { body: { key } }),
+    onSuccess: (b) => { saveBlob(b, doc.data.filename); setDone(true) },
+  })
+  return (
+    <Shell firm={doc.data?.firm}>
+      <Small title={doc.data ? doc.data.title : 'Shared document'}>
+        <Err e={doc.error ?? get.error} />
+        {doc.data && (
+          <>
+            <p>From <b>{doc.data.company}</b>.<br /><span className="text-muted-foreground">{doc.data.filename}, {sizeText(doc.data.size)}. The link works till {fmtDate(doc.data.until)}.</span></p>
+            <Button className="h-11 w-full" disabled={get.isPending} onClick={() => get.mutate()}><Download className="h-4 w-4" /> {get.isPending ? 'Downloading…' : done ? 'Download again' : 'Download'}</Button>
+          </>
+        )}
+      </Small>
+    </Shell>
+  )
+}
+
 function Authenticator() {
   const qc = useQueryClient()
   const [code, setCode] = useState('')
@@ -118,27 +145,48 @@ export function PortalPage() {
   const me = useQuery<PMe>({ queryKey: ['portal-me'], queryFn: () => api('/api/portal/me'), enabled: !!getPortalToken(), retry: false })
   const [picked, setPicked] = useState<number>()
   const [pw, setPw] = useState(false)
-  if (!getPortalToken()) return <Navigate to="/login" replace />
+  if (!getPortalToken()) return <Navigate to="/client" replace />
   if (!me.data) return <div className="p-8 text-sm text-muted-foreground">{me.error ? (me.error as Error).message : 'Loading…'}</div>
   const { companies, firm, user, needs_mfa } = me.data
   const co = companies.find((c) => c.id === picked) ?? companies[0]
+  const signOut = () => { setPortalToken(null); window.location.href = `/client${firm.slug ? `?firm=${firm.slug}` : ''}` }
+  if (needs_mfa || pw || !co) {
+    return (
+      <Shell firm={firm} right={<Button size="sm" variant="ghost" onClick={signOut}><LogOut className="h-3.5 w-3.5" /> Sign out</Button>}>
+        {needs_mfa ? <Authenticator /> : pw ? <ChangePassword onDone={() => setPw(false)} /> : <p className="text-sm">No company is linked to your login now. Please ask your accountant.</p>}
+      </Shell>
+    )
+  }
+  return <Company key={co.id} id={co.id} firm={firm} menu={<Menu name={user.name} email={user.email} companies={companies} at={co.id} onPick={setPicked} onPassword={() => setPw(true)} onSignOut={signOut} />} />
+}
+
+function Menu({ name, email, companies, at, onPick, onPassword, onSignOut }: { name: string; email: string; companies: PMe['companies']; at: number; onPick: (id: number) => void; onPassword: () => void; onSignOut: () => void }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const out = (e: Event) => { if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) setOpen(false) }
+    document.addEventListener('pointerdown', out)
+    document.addEventListener('keydown', out)
+    return () => { document.removeEventListener('pointerdown', out); document.removeEventListener('keydown', out) }
+  }, [open])
+  const row = 'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 text-left font-medium hover:bg-tint focus-visible:outline-2 focus-visible:outline-violet'
   return (
-    <Shell firm={firm} right={
-      <>
-        {companies.length > 1 && !needs_mfa && (
-          <Select aria-label="Company" className="w-auto max-w-56" value={co.id} onChange={(e) => setPicked(Number(e.target.value))}>{companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
-        )}
-        {!needs_mfa && <Button size="sm" variant="ghost" onClick={() => setPw(true)}><KeyRound className="h-3.5 w-3.5" /> Password</Button>}
-        <Button size="sm" variant="ghost" onClick={() => { setPortalToken(null); window.location.href = `/login${firm.slug ? `?firm=${firm.slug}` : ''}` }}><LogOut className="h-3.5 w-3.5" /> Sign out</Button>
-      </>
-    }>
-      {needs_mfa ? <Authenticator /> : pw ? <ChangePassword onDone={() => setPw(false)} /> : co ? <Company key={co.id} id={co.id} name={co.name} user={user.name} /> : <p className="text-sm">No company is linked to your login now. Please ask your accountant.</p>}
-      <p className="mt-6 flex items-center gap-1.5 text-xs text-muted-foreground"><ShieldCheck className="h-3.5 w-3.5" /> Your files are kept encrypted, and every sign-in and download is recorded.</p>
-    </Shell>
+    <div ref={box} className="relative">
+      <button aria-label="Your account" aria-expanded={open} onClick={() => setOpen(!open)} className="grid h-11 w-11 cursor-pointer place-items-center rounded-full bg-tint font-bold text-violet hover:bg-[#e9e1fa] focus-visible:outline-3 focus-visible:outline-[#a57efd]">{name.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase()}</button>
+      {open && (
+        <div className="absolute right-0 top-13 z-20 w-72 rounded-2xl border border-hair bg-white p-2 shadow-xl">
+          <div className="border-b border-hair px-3 pb-2.5 pt-1.5"><b className="block font-semibold">{name}</b><span className="break-all text-[13.5px] text-dim">{email}</span></div>
+          {companies.length > 1 && <div className="max-h-60 overflow-y-auto border-b border-hair py-1.5">{companies.map((c) => <button key={c.id} aria-current={c.id === at} className={`${row} ${c.id === at ? 'text-violet' : ''}`} onClick={() => { onPick(c.id); setOpen(false) }}>{c.name}</button>)}</div>}
+          <div className="pt-1.5"><button className={row} onClick={onPassword}><KeyRound className="h-4 w-4" /> Change password</button><button className={row} onClick={onSignOut}><LogOut className="h-4 w-4" /> Sign out</button></div>
+        </div>
+      )}
+    </div>
   )
 }
 
-function Company({ id, name, user }: { id: number; name: string; user: string }) {
+function Company({ id, firm, menu }: { id: number; firm: FirmT; menu: React.ReactNode }) {
+  useFirm(firm)
   const qc = useQueryClient()
   const [err, setErr] = useState<Error | null>(null)
   const home = useQuery<PHome>({ queryKey: ['portal-home', id], queryFn: () => api(`/api/portal/companies/${id}/home`) })
@@ -150,16 +198,32 @@ function Company({ id, name, user }: { id: number; name: string; user: string })
       return api(`/api/portal/requests/${r.id}/files`, { form })
     }, ...done,
   })
+  const up = useUploads(id)
+  const change = async <T,>(p: Promise<T>) => { const r = await p; setErr(null); await qc.invalidateQueries({ queryKey: ['portal-home', id] }); return r }
   const remove = useMutation({ mutationFn: (d: PDoc) => api(`/api/portal/docs/${d.id}`, { method: 'DELETE' }), ...done })
+  if (!home.data) return <div className="p-8 text-sm text-muted-foreground">{home.error ? home.error.message : 'Loading…'}</div>
   return (
-    <div className="space-y-4">
-      <div><h1 className="text-xl font-semibold">{name}</h1><p className="text-sm text-muted-foreground">Signed in as {user}</p></div>
-      <Err e={err ?? home.error} />
-      {home.data && (
-        <PortalHome data={home.data} busy={send.isPending ? send.variables.r.id : null} imagePath={(b) => `/api/portal/companies/${id}/banners/${b}/image`}
-          onDownload={(d) => download(`/api/portal/docs/${d.id}/file`, d.filename).catch(setErr)}
-          onSend={(r, files) => send.mutate({ r, files })} onRemove={(d) => remove.mutate(d)} />
-      )}
-    </div>
+    <><PortalView data={home.data} firm={firm} menu={menu} notice={err && <div className="mb-4"><Err e={err} /></div>}
+      busy={send.isPending ? send.variables.r.id : null} imagePath={(b) => `/api/portal/companies/${id}/banners/${b}/image`}
+      onDownload={(d) => download(`/api/portal/docs/${d.id}/file`, d.filename).catch(setErr)}
+      onSend={(r, files) => (r.folder_id ? up.add(r.folder_id, files) : send.mutate({ r, files }))} onRemove={(d) => remove.mutate(d)}
+      share={{
+        link: (d) => change(api(`/api/portal/docs/${d.id}/share`, { method: 'POST' })),
+        stop: (d) => change(api(`/api/portal/docs/${d.id}/share`, { method: 'DELETE' })),
+        file: (d) => api<Blob>(`/api/portal/docs/${d.id}/file`),
+      }}
+      folders={{
+        scope: `own-${id}`,
+        load: (f) => api(`/api/portal/folders/${f}/files`),
+        edit: {
+          make: (name, parent_id) => change(api(`/api/portal/companies/${id}/folders`, { body: { name, parent_id } }).then((r) => r.id as number)),
+          change: (f, body) => change(api(`/api/portal/folders/${f}`, { method: 'PATCH', body })),
+          drop: (f) => change(api(`/api/portal/folders/${f}`, { method: 'DELETE' })),
+          dropFile: (f) => change(api(`/api/portal/docs/${f}`, { method: 'DELETE' })),
+          upload: up.add,
+          fail: setErr,
+        },
+      }} />
+      <UploadTray {...up} /></>
   )
 }

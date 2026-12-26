@@ -23,11 +23,14 @@ from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import create_engine, text
 
 from app.core.config import get_settings
+from app.core.crypto import decrypt_bytes, encrypt_bytes
 
 COLUMNS = {
     "zoho_apps": ["client_secret_enc"],
     "zoho_logins": ["refresh_token_enc", "access_token_enc"],
     "portal_users": ["totp_secret_enc", "totp_pending_enc"],
+    "mailboxes": ["password_enc"],
+    "wa_accounts": ["authkey_enc"],
 }
 
 
@@ -66,28 +69,29 @@ def main() -> int:
                                  {"v": new.encrypt(plain).decode(), "id": rid})
                     changed += 1
         # Client documents are kept encrypted on disk with the same key.
-        for did, key in conn.execute(text("SELECT id, storage_key FROM portal_docs")).all():
+        for did, key in conn.execute(text("SELECT id, storage_key FROM portal_docs WHERE cleared_at IS NULL "
+                                          "UNION ALL SELECT id, storage_key FROM inbound_files")).all():
             p = s.storage_dir / key
             try:
                 blob = p.read_bytes()
             except FileNotFoundError:
                 unreadable += 1
-                print(f"portal_docs id {did}: its file is missing")
+                print(f"client file id {did}: its file is missing")
                 continue
             try:
-                new.decrypt(blob)
+                decrypt_bytes(blob)
                 kept += 1
                 continue
-            except InvalidToken:
+            except ValueError:
                 pass
             try:
-                plain = old.decrypt(blob)
-            except InvalidToken:
+                plain = decrypt_bytes(blob, old_raw)
+            except ValueError:
                 unreadable += 1
-                print(f"portal_docs id {did}: opens with neither key, left as is")
+                print(f"client file id {did}: opens with neither key, left as is")
                 continue
             tmp = p.with_suffix(".rekey")
-            tmp.write_bytes(new.encrypt(plain))
+            tmp.write_bytes(encrypt_bytes(plain))
             tmp.replace(p)
             changed += 1
         redirect = s.public_api_url.rstrip("/") + "/api/zoho/callback"

@@ -9,7 +9,7 @@ One small Linux server (tested target: AWS Lightsail, Mumbai, Ubuntu 24.04, 2 GB
 | `worker` | Celery: long jobs (Zoho reads, GST audits, reconciliations), 2 at a time |
 | `db` | PostgreSQL 16, tuned for 2 GB |
 | `redis` | job queue |
-| `backup` | nightly database dump + uploaded files into `./backups`, kept 14 days |
+| `backup` | nightly database dump (kept 14 days) + a copy of the uploaded files, in `./backups` |
 
 ## 1. First deploy
 
@@ -88,9 +88,13 @@ $C stop api worker
 $C exec -T db dropdb -U postgres my_accountant
 $C run --rm --no-deps api scripts/create_db.sh
 $C exec -T db pg_restore -U postgres --no-owner --role=myacc_owner --exit-on-error -d my_accountant < backups/my_accountant-YYYYMMDD-HHMM.dump
-$C run --rm --no-deps -v $PWD/backups/uploads-YYYYMMDD-HHMM.tgz:/tmp/u.tgz:ro api sh -c "rm -rf /data/uploads/* && tar -xzf /tmp/u.tgz -C /data"
+$C run --rm --no-deps --user root -v $PWD/backups/uploads:/b:ro api sh -c "rm -rf /data/uploads/* && cp -a /b/. /data/uploads/ \
+  && find /data/uploads -name '*.gone' | while read -r f; do mv \"\$f\" \"\${f%.gone}\"; done"
 $C up -d
 ```
+
+`backups/uploads` holds each uploaded file once. A file deleted in the app stays there as `NAME.gone` for 14 days, so any
+kept database backup can be restored with its files. (Backups before 27-Dec-2026 are `uploads-*.tgz`: `tar -xzf` them into `/data`.)
 
 Backups in `./backups` live on the same disk. Also turn on Lightsail **automatic snapshots**, and copy `./backups`
 off the server now and then (e.g. `scp`, or `aws s3 sync` to a bucket in ap-south-1).
