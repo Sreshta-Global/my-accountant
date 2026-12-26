@@ -22,7 +22,7 @@ from app.models import AuditRun, Firm, LedgerAccount, Org
 from app.tally.books import gst_head
 
 AREA = "income_tax"
-TOL = 2.0  # rupees: TDS is often rounded
+TOL = 5.0  # rupees: TDS is often rounded
 GST_RATES = (5, 12, 18, 28, 40)
 DISALLOW = 0.30  # 40(a)(ia) / 35(b)(i): the share of the expense disallowed
 
@@ -105,7 +105,7 @@ class Check:
         self.salary: dict[str, dict] = {}
         self.overseas: dict[str, dict] = {}
         self.summary: dict[str, dict] = {}
-        self.loose = 0  # TDS on entries whose expense ledger has no section
+        self.loose: list[str] = []  # TDS on entries whose expense ledger has no section
 
     # ---- who -----------------------------------------------------------------------------------------------------
     def info(self, name: str) -> dict:
@@ -162,7 +162,7 @@ class Check:
                 if tds:
                     who = self.payees(v, 1) or self.payees(v, -1)
                     if other_spend:
-                        self.loose += 1
+                        self.loose.append(f"{v['number'] or v['date']} ({', '.join(dict.fromkeys(ln['ledger'] for ln in v['lines'] if ln['group'] in ts.SPEND))})")
                     elif who:
                         total = sum(who.values())
                         for name, a in who.items():
@@ -406,7 +406,8 @@ class Check:
         if "194T" in skipped:
             self.notes.append("194T was not checked: it applies only to a partnership firm or LLP")
         if self.loose:
-            self.notes.append(f"{self.loose} entries carry TDS but their expense ledger has no section in the mapping, so they were not checked")
+            self.notes.append(f"{len(self.loose)} entries carry TDS but their expense ledger has no section in Setup, so they were not checked: {', '.join(self.loose[:5])}"
+                              + (" and others" if len(self.loose) > 5 else ""))
         order = {c: i for i, c in enumerate(CODES)}
         weight: dict[tuple, float] = defaultdict(float)
         for f in self.found:
@@ -474,7 +475,7 @@ def run(db: Session, run: AuditRun, progress) -> dict:
     unknown = sorted({ln["ledger"] for v in vs for ln in v["lines"] if ln["ledger"] and ln["ledger"] not in known})
     if unknown:
         notes.append(f"{len(unknown)} ledger(s) with entries this year aren't in the app, so they were not checked: {', '.join(unknown[:5])}"
-                     + (" and others" if len(unknown) > 5 else "") + ". Sync the ledgers, then run again.")
+                     + (" and others" if len(unknown) > 5 else "") + ". Sync the ledgers and run again; one that stays missing is inactive or deleted in the books.")
     if not vs:
         notes.append("No purchase, expense or journal entries were found for this year, so nothing was checked.")
     elif not sections:

@@ -308,3 +308,8 @@ def test_zoho_pages_wrongly_called_the_last():
     pages["/reports/accounttransaction"] = lambda p: {"account_transactions": [{"account_transactions": rows[(p - 1) * 200:p * 200]}],
                                                       "page_context": {"has_more_page": False, "total": 230}}
     assert len(ledger.report_rows(z.get, date(2025, 5, 1), date(2025, 5, 31))) == 230
+
+
+def test_section_suggested_from_real_ledger_names():
+    assert tr.guess("Hiring Cost") == "194J-P" and tr.guess("Employee Salary_v1") == "192"
+    assert tr.guess("Contract Assets") == "" and tr.guess("Contract Charges") == "194C"

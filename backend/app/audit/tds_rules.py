@@ -82,12 +82,12 @@ def family(section: str) -> str:
 GUESS: list[tuple[str, str]] = [
     (r"\b(gst|cgst|sgst|igst|tds|tcs|cess)\b|income\s*tax|deprecia|amorti|provision for tax|bad debt|round|exchange|forex|donation|"
      r"\bbank (fees?|charges?)|penalt|late fees?|insurance|\bpf\b|provident|\besic?\b|gratuity|bonus payable|electricity|power and fuel|"
-     r"telephone|internet|postage|stationery|staff welfare|conveyance|travel|membership|subscription", ""),
+     r"telephone|internet|postage|stationery|staff welfare|conveyance|travel|membership|subscription|contract (asset|liabilit)", ""),
     (r"director'?s?\b.*(fee|sitting|remuneration|commission)|sitting fee", "194J-D"),
     (r"partner'?s?\b.*(remuneration|salary|interest|commission|bonus)|(remuneration|salary|interest)\b.*\bpartner", "194T"),
     (r"\b(salar(y|ies)|wages|payroll|stipend|bonus|staff cost)\b", "192"),
     (r"technical (service|fee|support)|call cent(re|er)", "194J-T"),
-    (r"professional|consult|legal|audit fee|auditor|advis(o|e)ry|retainer|architect|royalt|recruit|accounting (fee|charge|service)", "194J-P"),
+    (r"professional|consult|legal|audit fee|auditor|advis(o|e)ry|retainer|architect|royalt|recruit|hiring (cost|charge|fee|expense)|accounting (fee|charge|service)", "194J-P"),
     (r"(hire|rent|lease)\b.*(machin|equipment|vehicle|plant|computer|laptop|generator)|(machin|equipment|vehicle|plant|computer|laptop|generator)"
      r"\w*\b.*\b(hire|rent|rental|lease)", "194I-P"),
     (r"\b(rent|rental|rentals|lease|godown|warehouse charges|co-?working)\b", "194I-B"),
@@ -100,7 +100,7 @@ GUESS: list[tuple[str, str]] = [
 
 def guess(name: str) -> str:
     """The section a ledger's name suggests, or "" for none."""
-    low = name.lower()
+    low = name.lower().replace("_", " ")
     for rx, sec in GUESS:
         if re.search(rx, low):
             return sec
