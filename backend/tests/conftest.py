@@ -2,7 +2,7 @@ import os
 import subprocess
 from pathlib import Path
 
-TEST_DB = "my_accountant_test"
+TEST_DB = os.environ.get("MA_TEST_DB", "my_accountant_test")  # another name lets two runs go side by side
 os.environ["MA_DATABASE_URL"] = f"postgresql+psycopg://myacc_app:myacc_app@localhost:5432/{TEST_DB}"
 os.environ["MA_DATABASE_ADMIN_URL"] = f"postgresql+psycopg://myacc_owner:myacc_owner@localhost:5432/{TEST_DB}"
 os.environ["MA_STORAGE_DIR"] = str(Path(__file__).parent / ".storage")

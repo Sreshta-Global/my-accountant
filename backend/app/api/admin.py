@@ -17,7 +17,7 @@ from app.core.security import hash_password
 from app.core.storage import scan_for_viruses, storage
 from app.ingest.chart_of_accounts import parse_all_accounts, parse_chart_of_accounts
 from app.ingest.parser import ProfileError
-from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, Upload, User
+from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, PortalUser, Upload, User
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -120,6 +120,8 @@ def create_user(body: UserIn, ctx: Ctx = Depends(require_firm_admin)):
         raise HTTPException(400, "Role must be member or firm_admin")
     if ctx.db.scalar(select(User).where(User.email == body.email.lower())):
         raise HTTPException(409, "A user with this email exists")
+    if ctx.db.scalar(select(PortalUser.id).where(PortalUser.email == body.email.lower())):
+        raise HTTPException(409, "This email is a client's login")
     u = User(firm_id=_firm_id(ctx), email=body.email.lower(), name=body.name, password_hash=hash_password(body.password), role=body.role)
     ctx.db.add(u)
     ctx.db.flush()

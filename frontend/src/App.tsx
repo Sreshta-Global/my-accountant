@@ -5,6 +5,8 @@ import { AdminPage } from './pages/Admin'
 import { ClientsPage } from '@/pages/Clients'
 import { useAuth } from '@/lib/auth'
 import { rememberNext } from '@/lib/next'
+import { ClientPortalPage } from './pages/ClientPortal'
+import { PortalPage, WelcomePage } from './pages/Portal'
 import { OpenPage } from './pages/Open'
 import { ConnectPage } from './pages/Connect'
 import { AuditPage } from './pages/Audit'
@@ -38,6 +40,8 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/portal" element={<PortalPage />} />
+      <Route path="/welcome" element={<WelcomePage />} />
       <Route element={<Protected><Layout /></Protected>}>
         <Route index element={<Navigate to="/reco" replace />} />
         <Route path="/reco" element={<RecoListPage />} />
@@ -67,6 +71,7 @@ export default function App() {
         <Route path="/admin" element={<AdminOnly><AdminPage /></AdminOnly>} />
         <Route path="/connect" element={<AdminOnly><ConnectPage /></AdminOnly>} />
         <Route path="/open" element={<OpenPage />} />
+        <Route path="/client-portal" element={<ClientPortalPage />} />
         <Route path="/clients" element={<ClientsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

@@ -3,7 +3,7 @@ import { Eye, EyeOff } from 'lucide-react'
 import { BankArt, ConnectArt, FsArt, GstArt, MarkArt, MarketArt, RecoArt } from '@/components/LoginArt'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { api, setToken } from '@/lib/api'
+import { api, setPortalToken, setToken } from '@/lib/api'
 import { takeNext } from '@/lib/next'
 
 // The firm's own logo when it has set one in Admin, otherwise Sreshta's (the product's maker).
@@ -47,7 +47,10 @@ export function LoginPage() {
     try {
       const r = await api('/api/auth/login', { body: { email, password, totp: totp || undefined } })
       if (r.mfa_required) setNeedMfa(true)
-      else {
+      else if (r.portal) {
+        setPortalToken(r.token)
+        window.location.href = '/portal'
+      } else {
         setToken(r.token)
         window.location.href = takeNext() ?? '/reco'
       }
@@ -134,7 +137,7 @@ export function LoginPage() {
               </button>
             </form>
           </div>
-          <p className="mt-6 text-center text-xs text-[#8a81a0]">Trouble signing in? Ask your firm admin to reset your password.</p>
+          <p className="mt-6 text-center text-xs text-[#8a81a0]">Trouble signing in? Staff: ask your firm admin. Clients: ask your accountant for a new link.</p>
           <div className="ma-strip -mx-5 mt-8 flex snap-x snap-mandatory gap-3 overflow-x-auto px-5 pb-2 sm:-mx-8 sm:px-8 lg:hidden" aria-label="What My Accountant does">
             {FEATURES.map((f, i) => <div key={f.title} className="w-44 shrink-0 snap-start"><Tile f={f} i={i} light /></div>)}
           </div>

@@ -23,3 +23,14 @@ def decrypt(token: str) -> str:
         return _fernet().decrypt(token.encode()).decode()
     except InvalidToken as e:
         raise ValueError("Stored secret can't be read: the encryption key changed. Connect again.") from e
+
+
+def encrypt_bytes(data: bytes) -> bytes:
+    return _fernet().encrypt(data)
+
+
+def decrypt_bytes(data: bytes) -> bytes:
+    try:
+        return _fernet().decrypt(data)
+    except InvalidToken as e:
+        raise ValueError("This file can't be read: the server's encryption key changed.") from e

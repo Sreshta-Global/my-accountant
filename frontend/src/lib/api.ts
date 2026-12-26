@@ -18,6 +18,24 @@ export function setToken(t: string | null) {
   }
 }
 
+// Clients have their own sign-in, kept apart from the staff's and gone when the tab is closed.
+const PORTAL_KEY = 'ma_portal_token'
+export function getPortalToken() {
+  try {
+    return sessionStorage.getItem(PORTAL_KEY)
+  } catch {
+    return null
+  }
+}
+export function setPortalToken(t: string | null) {
+  try {
+    if (t) sessionStorage.setItem(PORTAL_KEY, t)
+    else sessionStorage.removeItem(PORTAL_KEY)
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -28,7 +46,8 @@ export class ApiError extends Error {
 
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; form?: FormData } = {}): Promise<T> {
   const headers: Record<string, string> = {}
-  const token = getToken()
+  const portal = path.startsWith('/api/portal/')
+  const token = portal ? getPortalToken() : getToken()
   if (token) headers.Authorization = `Bearer ${token}`
   let body: BodyInit | undefined
   if (opts.form) body = opts.form
@@ -38,8 +57,9 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   }
   const res = await fetch(path, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body })
   if (res.status === 401 && token) {
-    setToken(null)
-    rememberNext()
+    if (portal) setPortalToken(null)
+    else setToken(null)
+    if (!portal) rememberNext()
     window.location.href = '/login'
   }
   if (!res.ok) {

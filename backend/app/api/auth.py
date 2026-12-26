@@ -42,6 +42,12 @@ def branding(firm: str | None = None, db: Session = Depends(get_db)):
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(func.lower(User.email) == body.email.strip().lower()))
     ip = request.client.host if request.client else None
+    if not user:  # perhaps a client: they sign in on the same page, to their own screens
+        from app.portal.auth import login as portal_login
+
+        found = portal_login(db, body.email, body.password, body.totp, ip)
+        if found:
+            return found
     if not user or not user.is_active or not verify_password(body.password, user.password_hash):
         if user:
             set_tenant(db, user.firm_id, user.role == "platform_admin")

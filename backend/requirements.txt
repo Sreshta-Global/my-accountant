@@ -8,6 +8,7 @@ pydantic-settings>=2.3
 bcrypt>=4.1
 pyjwt>=2.8
 pyotp>=2.9
+segno>=1.6
 cryptography>=42
 openpyxl>=3.1
 rapidfuzz>=3.9

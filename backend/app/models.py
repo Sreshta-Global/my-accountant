@@ -1354,3 +1354,98 @@ class TallyJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# ---- the clients' own login (portal) ------------------------------------------------------------------------------
+# Portal users are not Users: they have their own table, token and API (app.api.portal), so nothing that staff can call
+# is ever open to them.
+class PortalUser(Base):
+    """A person at a client. A login works once they open their invite link and choose a password."""
+
+    __tablename__ = "portal_users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    password_hash: Mapped[str | None] = mapped_column(String(200))
+    totp_secret_enc: Mapped[str | None] = mapped_column(Text)
+    totp_pending_enc: Mapped[str | None] = mapped_column(Text)  # shown as a QR code, not yet confirmed with a code
+    invite_hash: Mapped[str | None] = mapped_column(String(64), index=True)  # sha256 of the one-time link's key
+    invite_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # raised to sign them out everywhere
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PortalAccess(Base):
+    """Which companies a portal user sees, and as what: admin | staff."""
+
+    __tablename__ = "portal_access"
+    __table_args__ = (UniqueConstraint("portal_user_id", "client_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    portal_user_id: Mapped[int] = mapped_column(ForeignKey("portal_users.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    level: Mapped[str] = mapped_column(String(10))
+
+
+class PortalRequest(Base):
+    """Documents asked of a client. open -> received (the client sent something) -> accepted; or back to open with a reply."""
+
+    __tablename__ = "portal_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(Text)
+    period: Mapped[str | None] = mapped_column(String(7))  # YYYY-MM
+    due_on: Mapped[dt.date | None] = mapped_column(Date)
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    status: Mapped[str] = mapped_column(String(10), default="open")
+    reply: Mapped[str | None] = mapped_column(Text)  # why it was sent back
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PortalDoc(Base):
+    """A file in the client's company folder (request_id empty) or sent against a request. Kept encrypted on disk."""
+
+    __tablename__ = "portal_docs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id"), index=True)
+    category: Mapped[str | None] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200))
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    expires_on: Mapped[dt.date | None] = mapped_column(Date)
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PortalBanner(Base):
+    """A banner the firm shows its clients. client_ids empty = every client."""
+
+    __tablename__ = "portal_banners"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    title: Mapped[str] = mapped_column(String(120))
+    text: Mapped[str | None] = mapped_column(String(300))
+    link_url: Mapped[str | None] = mapped_column(String(500))
+    storage_key: Mapped[str | None] = mapped_column(String(300))
+    client_ids: Mapped[list | None] = mapped_column(JSON)
+    starts_on: Mapped[dt.date | None] = mapped_column(Date)
+    ends_on: Mapped[dt.date | None] = mapped_column(Date)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
