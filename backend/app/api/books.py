@@ -156,7 +156,7 @@ def list_files(org_id: int, ctx: Ctx = Depends(current_ctx)):
               "date_to": f.date_to.isoformat() if f.date_to else None} for f in fs]
     from app.zoho.connection import conn_for
 
-    return {"files": [_out(f) for f in fs], "zoho_linked": bool(conn_for(ctx.db, o.id)),
+    return {"files": [_out(f) for f in fs], "zoho_linked": bool(conn_for(ctx.db, o.id)), "tally": o.provider == "tally" and bool(o.tally_company),
             "covered": {k: [{"from": a, "to": b} for a, b in reg.covered(plain, k)] for k in reg.KINDS}}
 
 

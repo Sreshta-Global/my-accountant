@@ -618,6 +618,9 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
     from app.zoho.client import ZohoError
     from app.zoho.connection import client_for
 
+    org = db.get(Org, b.org_id) if hasattr(db, "get") else None  # (tests pass a stand-in session)
+    if org is not None and org.provider == "tally":
+        return tally_check(db, b, made, marketplace, org)
     try:
         z = client_for(db, b.org_id)
     except ZohoError:
@@ -775,6 +778,114 @@ def zoho_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace
 ZOHO_TO_GST = {v: k for k, v in STATES.items()}
 
 
+def tally_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace: str, org: Org) -> None:
+    """zoho_check for a company kept in Tally: the same rules, against the sales and credit-note vouchers read from Tally
+    (Audit › GST › Books files › Read from Tally). Months not read yet are asked of the connector now; "Check again" then
+    checks them too."""
+    from app.models import BooksFile
+    from app.sales import eco_rules
+
+    invs = [x for x in made if x.doc_type == "invoice" and x.invoice_no and x.status == "draft"]
+    cns = [x for x in made if x.doc_type == "credit_note" and x.status == "draft"]
+    dates = [x.invoice_date for x in invs + cns if x.invoice_date]
+    known: dict[str, list[dict]] = defaultdict(list)  # Tally sales vouchers by number
+    cn_known: dict[str, list[dict]] = defaultdict(list)
+    months: set[str] = set()
+    for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org.id, BooksFile.kind.in_(("invoice", "creditnote")))):
+        if (f.data or {}).get("source") != "tally":
+            continue
+        if f.date_from:
+            months.add(f.date_from.strftime("%Y-%m"))
+        for d in (f.data or {}).get("docs") or []:
+            r = {"invoice_id": d.get("guid"), "invoice_number": d.get("number"), "date": d.get("date"), "total": d.get("total"),
+                 "balance": d.get("balance"), "customer_name": d.get("party"), "gstin": d.get("gstin"),
+                 "voucher_type": d.get("voucher_type"), "applied": d.get("applied_to")}
+            (cn_known if d.get("kind") == "creditnote" else known)[norm_no(d.get("number"))].append(r)
+    want = {x.strftime("%Y-%m") for x in dates}
+    unread = sorted(want - months)
+    asked = ""
+    if unread:
+        from app.tally import service as ts
+
+        c = ts.connector_for(db, org)
+        if c is not None and org.tally_company:
+            frm = date.fromisoformat(unread[0] + "-01")
+            last = date.fromisoformat(unread[-1] + "-01")
+            to = (last.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+            ts.start_vouchers(db, org, c, frm, to, None)
+            asked = (f"; {len(unread)} month{'s' if len(unread) != 1 else ''} not read from Tally yet: asked the connector to read "
+                     "them (keep Tally open with this company), then press Check again")
+        else:
+            asked = f"; {len(unread)} month{'s' if len(unread) != 1 else ''} not read from Tally yet (Audit › GST › Books files › Read from Tally)"
+
+    def same(r: dict, inv: SalesInvoice) -> bool:
+        g = (r.get("gstin") or "").upper()
+        if g and inv.customer_gstin:
+            return g == inv.customer_gstin.upper()
+        return _same_customer(r, inv)
+
+    def info(r: dict) -> dict:
+        return {**{k: r.get(k) for k in ("invoice_id", "invoice_number", "date", "total", "balance")}, "customer": r.get("customer_name"),
+                "where": "Tally"}
+
+    cfg = settings(db, b.org_id)
+    renames: dict[str, str] = {}
+    n_in = n_clash = n_cn = n_renamed = 0
+    for inv in invs:
+        hits = known.get(norm_no(inv.invoice_no), [])
+        hit_same = [r for r in hits if same(r, inv) and _zday(r.get("date")) == inv.invoice_date]
+        if hit_same:
+            r = hit_same[0]
+            inv.status = "skipped"
+            inv.extracted = {**(inv.extracted or {}), "in_zoho": info(r)}
+            inv.warnings = (inv.warnings or []) + [f"Already in Tally as {r.get('voucher_type') or 'voucher'} {r.get('invoice_number')} "
+                                                   f"({r.get('customer_name')}, {r.get('date')}, {r.get('total')}); set aside"]
+            n_in += 1
+        elif hits:
+            r = hits[0]
+            new = eco_rules.renamed(cfg, marketplace, inv.invoice_no) if not (inv.extracted or {}).get("report_no") else None
+            hits2 = known.get(norm_no(new), []) if new else []
+            same2 = [h for h in hits2 if same(h, inv) and _zday(h.get("date")) == inv.invoice_date]
+            if new and same2:
+                h = same2[0]
+                inv.status = "skipped"
+                inv.extracted = {**(inv.extracted or {}), "in_zoho": info(h), "report_no": inv.invoice_no}
+                inv.warnings = (inv.warnings or []) + [f"Already in Tally as {h.get('invoice_number')} ({h.get('date')}, {h.get('total')}); set aside"]
+                renames[norm_no(inv.invoice_no)] = new
+                inv.invoice_no = new
+                n_in += 1
+            elif new and not hits2:
+                inv.warnings = (inv.warnings or []) + [
+                    f"Tally already has {inv.invoice_no} ({r.get('customer_name')}, {r.get('date')}, {r.get('total')}): "
+                    f"this one will be posted as {new} (numbering in Marketplace settings)"]
+                inv.extracted = {**(inv.extracted or {}), "report_no": inv.invoice_no, "renamed_for": info(r)}
+                renames[norm_no(inv.invoice_no)] = new
+                inv.invoice_no = new
+                n_renamed += 1
+            else:
+                inv.extracted = {**(inv.extracted or {}), "clash": info(r)}
+                n_clash += 1
+    for cn in cns:
+        if cn.ref_invoice_no and norm_no(cn.ref_invoice_no) in renames:
+            cn.ref_invoice_no = renames[norm_no(cn.ref_invoice_no)]
+        hits = cn_known.get(norm_no(cn.invoice_no), [])
+        match = [h for h in hits if same(h, cn) and abs(Decimal(str(h.get("total") or 0)) - (cn.total or ZERO)) <= Decimal("1.00")]
+        if match:
+            h = match[0]
+            cn.status = "skipped"
+            cn.extracted = {**(cn.extracted or {}), "in_zoho": info(h)}
+            cn.warnings = (cn.warnings or []) + [f"Already in Tally as credit note {h.get('invoice_number')} ({h.get('date')}, {h.get('total')}); set aside"]
+            n_cn += 1
+        elif hits:
+            h = hits[0]
+            cn.extracted = {**(cn.extracted or {}), "cn_clash": {"creditnote_number": h.get("invoice_number"), "total": h.get("total"),
+                                                                  "customer": h.get("customer_name")}}
+    b.stats = {**(b.stats or {}), "zoho_check": "Checked against the sales and credit-note vouchers read from Tally" + asked,
+               "in_zoho": n_in, "number_clash": n_clash, "renumbered": n_renamed, "credit_notes_in_zoho": n_cn, "original_paid": 0,
+               "released_elsewhere": 0, "books": "Tally"}
+    db.flush()
+
+
 def align_to_original(db: Session, cn: SalesInvoice, code: str | None, invoice_no: str | None) -> bool:
     """A credit note takes its original invoice's place of supply (and so its IGST / CGST + SGST), whatever state the
     return row gives: Zoho applies it to that invoice only then. True when it changed."""
@@ -837,9 +948,9 @@ def recheck(db: Session, b: SalesBatch, user=None) -> dict:
     is checked again (already in Zoho, number clashes, credit notes, paid originals); then the in-app duplicates."""
     from app.zoho.connection import client_for
 
-    z = client_for(db, b.org_id)
     invs = db.scalars(select(SalesInvoice).where(SalesInvoice.batch_id == b.id)).all()
-    released = release_deleted(db, z, invs, user)
+    org = db.get(Org, b.org_id) if hasattr(db, "get") else None
+    released = 0 if org is not None and org.provider == "tally" else release_deleted(db, client_for(db, b.org_id), invs, user)
     keys = ("in_zoho", "clash", "cn_clash", "original_zoho", "original_paid", "pos_mismatch")
     for x in invs:
         ex = x.extracted or {}
@@ -847,7 +958,7 @@ def recheck(db: Session, b: SalesBatch, user=None) -> dict:
             if x.status == "skipped":
                 x.status = "draft"
             x.extracted = {k: v for k, v in ex.items() if k not in keys}
-            x.warnings = [w for w in (x.warnings or []) if not w.startswith("Already in Zoho")]
+            x.warnings = [w for w in (x.warnings or []) if not w.startswith(("Already in Zoho", "Already in Tally", "Tally already has"))]
     db.flush()
     zoho_check(db, b, invs, (b.stats or {}).get("marketplace") or "Marketplace")
     mark_duplicates(db, b)
@@ -880,9 +991,9 @@ def zoho_problems(inv: SalesInvoice, b: SalesBatch | None = None) -> list[str]:
     ex = inv.extracted or {}
     out = []
     if b is not None and not compared(b):
-        out.append("Compare with Zoho first (step 2): nothing is approved or posted before it")
+        out.append("Press Compare (step 2, at the top of the batch) first: nothing is approved or posted before it")
     if c := ex.get("clash"):
-        out.append(f"Number clash: Zoho invoice {c.get('invoice_number')} dated {c.get('date')} for {c.get('customer')}")
+        out.append(f"Number clash: {c.get('where') or 'Zoho'} invoice {c.get('invoice_number')} dated {c.get('date')} for {c.get('customer')}")
     if c := ex.get("cn_clash"):
         out.append(f"Zoho credit note {c.get('creditnote_number')} has this reference but another customer, total or invoice "
                    f"({c.get('customer')}, {c.get('total')}, against {c.get('applied') or 'no invoice'}): check it")

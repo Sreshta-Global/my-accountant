@@ -40,7 +40,7 @@ def _amt(v) -> Decimal:
 
 
 def sync_accounts(db: Session, org: Org, z: ZohoClient) -> dict:
-    rows = z.get_all("/chartofaccounts", "chartofaccounts")
+    rows = z.accounts()
     have = {a.external_account_id: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == org.id)) if a.external_account_id}
     by_name = {a.name: a for a in db.scalars(select(LedgerAccount).where(LedgerAccount.org_id == org.id))}
     added = updated = 0

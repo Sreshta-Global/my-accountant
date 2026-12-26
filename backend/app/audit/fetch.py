@@ -167,7 +167,7 @@ class Reader:
                 raise OutOfCalls(f"stopped after {self.z.calls} Zoho calls: today's Zoho allowance for this company is used up "
                                  f"(keeping 10% back); run again tomorrow")
             raise OutOfCalls(f"stopped after {self.z.calls} Zoho calls, this run's limit. Set this company's Zoho calls a day "
-                             f"in Admin › Zoho Books to read more in one run")
+                             f"in Connect › Zoho to read more in one run")
         self._pace()
         try:
             return fn(*a, **kw)
@@ -207,7 +207,7 @@ class Reader:
             self.pending += 1
             return None
         try:
-            return self._call(self.z.get_all, "/chartofaccounts", "chartofaccounts")
+            return self._call(self.z.accounts)
         except OutOfCalls as e:
             self.stopped = str(e)
             self.pending += 1

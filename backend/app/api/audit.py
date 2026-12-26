@@ -22,7 +22,7 @@ from app.zoho.connection import conn_for
 
 router = APIRouter(prefix="/api", tags=["audit"])
 MOD = "compliance"  # shown as Audit; the permission keeps its stored name
-AREAS = ("gst",)
+AREAS = ("gst", "income_tax")
 LUT_RE = re.compile(r"^AD\d{2}[0-9A-Z]{11}$")  # 15 characters: AD, state code, MMYY, number, check
 
 
@@ -83,6 +83,17 @@ def _treat_locked(ctx: Ctx, run: AuditRun, fys: set[str]) -> None:
             raise HTTPException(409, f"The annual working for FY {fy} is locked: a firm admin must unlock it first")
 
 
+def _tds_open(ctx: Ctx, r: AuditRun) -> None:
+    """A TDS run the year was finalised on can't be changed."""
+    from app.audit import tds_setup
+
+    if r.area != "income_tax":
+        return
+    lk = tds_setup.lock_of(ctx.db.get(Org, r.org_id), fy_of(r.period_from.isoformat()))
+    if lk and lk["run_id"] == r.id:
+        raise HTTPException(409, "The year's TDS check is finalised on this run: a firm admin must unlock it first")
+
+
 def _users(ctx: Ctx, findings) -> dict[int, str]:
     ids = {f.reviewed_by for f in findings if f.reviewed_by}
     return {u.id: u.name for u in ctx.db.scalars(select(User).where(User.id.in_(ids or {0})))}
@@ -109,7 +120,7 @@ def _source(ctx: Ctx, org: Org, asked: str | None) -> str:
         raise HTTPException(400, "Read the books from zoho or upload")
     if src == "zoho" and not linked:
         raise HTTPException(400, "This org isn't linked to Zoho. Upload its books files (Audit › GST › Books files), or link it in "
-                            "Admin › Zoho Books")
+                            "Connect › Zoho")
     if src == "upload" and not has_files:
         raise HTTPException(400, "No books files are uploaded for this org yet. Upload Zoho's exports under Audit › GST › Books files")
     return src
@@ -129,13 +140,18 @@ def start_run(client_id: int, body: RunIn, ctx: Ctx = Depends(current_ctx)):
     if not org or org.client_id != client_id:
         raise HTTPException(400, "Org does not belong to this client")
     if body.area not in AREAS:
-        raise HTTPException(400, "Only the GST checks are ready so far")
+        raise HTTPException(400, "Only the GST and Income Tax checks are ready so far")
     if body.period_to < body.period_from:
         raise HTTPException(400, "The period ends before it starts")
     if (body.period_to - body.period_from).days > 400:
         raise HTTPException(400, "Pick a period of one financial year or less")
-    src = _source(ctx, org, body.source)
-    g, _ = _reg(ctx, org, body.gstin, allow_all=True)
+    if body.area == "income_tax":
+        from app.api.tds import ready_to_run
+
+        src, g = ready_to_run(ctx, org, body.period_from, body.period_to), ""
+    else:
+        src = _source(ctx, org, body.source)
+        g, _ = _reg(ctx, org, body.gstin, allow_all=True)
     busy = ctx.db.scalar(select(AuditRun).where(AuditRun.org_id == org.id, AuditRun.status == "running"))
     if busy:
         raise HTTPException(409, "A check is already running for this org; wait for it to finish")
@@ -166,9 +182,16 @@ def get_run(rid: int, ctx: Ctx = Depends(current_ctx)):
     from app.audit import treat
 
     rules = treat.rules(ctx.db.get(Org, r.org_id))
-    return {**_run_out(ctx, r), "client_name": client.name if client else None,
+    extra = {}
+    if r.area == "income_tax":
+        from app.audit import tds, tds_setup
+
+        lk = tds_setup.lock_of(ctx.db.get(Org, r.org_id), fy_of(r.period_from.isoformat()))
+        extra = {"lock": lk if lk and lk["run_id"] == r.id else None, "locked_run": lk["run_id"] if lk else None}
+    checks = tds.CHECKS if extra else CHECKS
+    return {**_run_out(ctx, r), **extra, "client_name": client.name if client else None,
             "checks": [{"code": c, "title": t, "about": a, "columns": [{"key": k, "label": lb, "type": ty} for k, lb, ty in cols],
-                        "count": sum(1 for f in fs if f.check == c)} for c, t, a, cols in CHECKS],
+                        "count": sum(1 for f in fs if f.check == c)} for c, t, a, cols in checks],
             "findings": [_finding_out(f, users, rules) for f in fs], "treat_statuses": treat.STATUSES}
 
 
@@ -279,6 +302,7 @@ def review_finding(fid: int, body: FindingIn, ctx: Ctx = Depends(current_ctx)):
     if not f:
         raise HTTPException(404, "Exception not found")
     r = _run(ctx, f.run_id, "prepare")
+    _tds_open(ctx, r)
     if body.reviewed is not None:
         f.reviewed = body.reviewed
     if body.remark is not None:
@@ -297,8 +321,18 @@ def run_excel(rid: int, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(409, f"The run is {r.status}")
     fs = list(ctx.db.scalars(select(AuditFinding).where(AuditFinding.run_id == r.id).order_by(AuditFinding.id)))
     client, org = ctx.db.get(Client, r.client_id), ctx.db.get(Org, r.org_id)
-    data = excel.workbook(r, client.name if client else "", org.name if org else "", fs, _users(ctx, fs))
-    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"GST_audit_{client.name if client else ''}_{r.period_from:%b%Y}_{r.period_to:%b%Y}").strip("_")
+    if r.area == "income_tax":
+        from app.audit import tds_excel, tds_setup
+
+        fy = fy_of(r.period_from.isoformat())
+        lk = tds_setup.lock_of(org, fy)
+        lk = lk if lk and lk["run_id"] == r.id else None
+        data = tds_excel.workbook(ctx.db, r, client.name if client else "", org, fs, _users(ctx, fs), lk)
+        kind = f"TDS_check_{'FINAL' if lk else 'DRAFT'}"
+    else:
+        data = excel.workbook(r, client.name if client else "", org.name if org else "", fs, _users(ctx, fs))
+        kind = "GST_audit"
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"{kind}_{client.name if client else ''}_{r.period_from:%b%Y}_{r.period_to:%b%Y}").strip("_")
     audit(ctx.db, ctx.user, "audit.excel", "audit_run", r.id, client_id=r.client_id, org_id=r.org_id)
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})
@@ -309,6 +343,7 @@ def delete_run(rid: int, ctx: Ctx = Depends(current_ctx)):
     r = _run(ctx, rid, "prepare")
     if r.status == "running":
         raise HTTPException(409, "The run is still going")
+    _tds_open(ctx, r)
     ctx.db.execute(delete(AuditFinding).where(AuditFinding.run_id == r.id))
     audit(ctx.db, ctx.user, "audit.delete", "audit_run", r.id, client_id=r.client_id, org_id=r.org_id,
           before={"from": r.period_from, "to": r.period_to, "stats": (r.stats or {}).get("checks")})

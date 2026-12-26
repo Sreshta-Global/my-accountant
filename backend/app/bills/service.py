@@ -198,6 +198,9 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
 
     if not bills:
         return
+    org = db.get(Org, b.org_id)
+    if org is not None and org.provider == "tally":
+        return in_tally_check(db, b, bills, org)
     try:
         zc = client_for(db, b.org_id)
     except ZohoError:
@@ -241,6 +244,51 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
                 n += 1
                 break
     b.stats = {**b.stats, "zoho_check": f"Checked against {len(zbills)} bills in Zoho", "in_zoho": n}
+    db.flush()
+
+
+def in_tally_check(db: Session, b: BillBatch, bills: list[Bill], org: Org) -> None:
+    """For a company kept in Tally: set aside bills already among the purchase vouchers read from Tally (Audit › GST › Books
+    files › Read from Tally), by supplier GSTIN (else name) and bill number. Only the months read so far can be checked."""
+    from app.models import BooksFile
+
+    have: dict[str, list[dict]] = {}
+    months = set()
+    for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org.id, BooksFile.kind == "bill")):
+        if (f.data or {}).get("source") != "tally":
+            continue
+        if f.date_from:
+            months.add(f.date_from.strftime("%Y-%m"))
+        for d in (f.data or {}).get("docs") or []:
+            for no in {norm_no(d.get("number")), norm_no(d.get("id"))} - {""}:
+                have.setdefault(no, []).append(d)
+    if not months:
+        b.stats = {**b.stats, "zoho_check": "No vouchers read from Tally yet (Audit › GST › Books files › Read from Tally), so the "
+                                            "bills weren't checked against Tally's purchases"}
+        return
+    n = 0
+    unchecked = 0
+    for bill in bills:
+        if bill.bill_date and bill.bill_date.strftime("%Y-%m") not in months:
+            unchecked += 1
+        for d in have.get(norm_no(bill.bill_no), []) if norm_no(bill.bill_no) else []:
+            g = (d.get("gstin") or "").upper()
+            same = (g == (bill.vendor_gstin or "").upper()) if g and bill.vendor_gstin else \
+                fuzz.token_sort_ratio(party_key(bill.supplier_name), party_key(d.get("party") or "")) >= 85
+            if same:
+                bill.status = "skipped"
+                bill.extracted = {**(bill.extracted or {}), "in_zoho": {"bill_id": d.get("guid"), "bill_number": d.get("number"),
+                                                                         "date": d.get("date"), "total": d.get("total"),
+                                                                         "vendor": d.get("party"), "where": "Tally"}}
+                bill.warnings = (bill.warnings or []) + [
+                    f"Already in {org.name}'s Tally as {d.get('voucher_type') or 'voucher'} {d.get('voucher') or ''} "
+                    f"({d.get('party')}, {d.get('date')}, bill {d.get('number')}); set aside"]
+                n += 1
+                break
+    note = f"Checked against the purchases read from Tally ({len(months)} month{'s' if len(months) != 1 else ''})"
+    if unchecked:
+        note += f"; {unchecked} bill{'s' if unchecked != 1 else ''} fall in months not read from Tally yet"
+    b.stats = {**b.stats, "zoho_check": note, "in_zoho": n}
     db.flush()
 
 
@@ -376,7 +424,9 @@ def set_company_check(bill: Bill, own: set[str], others: dict, own_names: list[s
     text = (bill.raw_text or "")[:6000]
     mine_named = bool(text) and names_on(text, own_names or [])
     cc = None
-    if own and rest and not (set(gstins) & own):
+    if own and _own_invoice(bill, gstins, own, text, own_names or []):
+        cc = {"own_invoice": True, "buyer_gstin": next((g for g in gstins if g not in own), None), "client_id": None, "client_name": None}
+    elif own and rest and not (set(gstins) & own):
         g = next((x for x in rest if x in others), rest[0])
         o = others.get(g)
         cc = {"buyer_gstin": g, "client_id": o[0] if o else None, "client_name": o[1] if o else None}
@@ -400,6 +450,22 @@ def set_company_check(bill: Bill, own: set[str], others: dict, own_names: list[s
         ext["company_note"] = (f"{(own_names or ['This company'])[0]}'s name isn't seen on this bill; check it is made out to "
                                "this company before approving")
     bill.extracted = ext
+
+
+_BUYER_LABEL = re.compile(r"bill(?:ed)?\s*to|buyer|ship(?:ped)?\s*to|consignee|customer|recipient|billing\s+address|"
+                          r"invoice\s+to|sold\s+to|deliver(?:y|ed)\s+to|place\s+of\s+supply", re.I)
+
+
+def _own_invoice(bill: Bill, gstins: list[str], own: set[str], text: str, own_names: list[str]) -> bool:
+    """Is this the company's OWN sales invoice (it is the seller), uploaded as a bill? Either the supplier name read is the
+    company's own name, or the company's GSTIN is the first one on the document with no buyer heading ("Bill to", "Buyer",
+    "Ship to", ...) above it, and another party's GSTIN follows: the seller's details come first on an Indian tax invoice."""
+    if bill.supplier_name and own_names and names_on(bill.supplier_name, own_names):
+        return True
+    if not gstins or gstins[0] not in own or not any(g not in own for g in gstins[1:]):
+        return False
+    at = text.upper().find(gstins[0])
+    return at >= 0 and not _BUYER_LABEL.search(text[:at])
 
 
 def company_ctx(db: Session, client_id: int, org: Org | None) -> tuple:
@@ -861,7 +927,10 @@ def problems(db: Session, bill: Bill) -> list[str]:
     org = db.get(Org, bill.org_id)
     here = company_name(org.name) if org else "this company"
     if cc:
-        if cc.get("unregistered"):
+        if cc.get("own_invoice"):
+            out.append(f"This looks like {here}'s own sales invoice (it is the seller), not a purchase bill: skip it and upload it "
+                       "under Sales, or keep it here if it really is a bill to this company")
+        elif cc.get("unregistered"):
             who = f" ({cc['client_name']})" if cc.get("client_name") else ""
             out.append(f"This bill is made out to GSTIN {cc['buyer_gstin']}{who}, but {here} is not registered under GST and its name "
                        "isn't on the bill: move it to the right company, keep it here, or skip it")

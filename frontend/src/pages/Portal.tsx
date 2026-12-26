@@ -1,0 +1,165 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { KeyRound, LogOut, ShieldCheck } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Navigate } from 'react-router-dom'
+import { PortalHome, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input, Label, Select } from '@/components/ui/input'
+import { api, download, getPortalToken, setPortalToken } from '@/lib/api'
+
+type FirmT = { name: string; logo_url: string | null; primary_color: string | null; slug: string | null }
+type PMe = { user: { name: string; email: string; mfa_enabled: boolean }; needs_mfa: boolean; firm: FirmT; companies: { id: number; name: string; level: 'admin' | 'staff' }[] }
+
+function useFirm(firm?: FirmT) {
+  useEffect(() => {
+    if (!firm) return
+    if (firm.primary_color) document.documentElement.style.setProperty('--brand', firm.primary_color)
+    document.title = firm.name
+  }, [firm])
+}
+
+function Shell({ firm, right, children }: { firm?: FirmT; right?: React.ReactNode; children: React.ReactNode }) {
+  useFirm(firm)
+  return (
+    <div className="min-h-screen">
+      <header className="border-b border-border bg-card">
+        <div className="mx-auto flex min-h-16 max-w-5xl flex-wrap items-center gap-3 px-4 py-2">
+          <img src={firm?.logo_url || '/brand/sreshta-logo.svg'} alt="" className="h-9 max-w-32 object-contain" />
+          <span className="font-semibold">{firm?.name}</span>
+          <div className="ml-auto flex flex-wrap items-center gap-2">{right}</div>
+        </div>
+      </header>
+      <main className="mx-auto max-w-5xl p-4 md:py-6">{children}</main>
+    </div>
+  )
+}
+
+function Small({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <Card className="mx-auto mt-6 max-w-md">
+      <CardHeader><CardTitle>{title}</CardTitle></CardHeader>
+      <CardContent className="space-y-4 text-sm">{children}</CardContent>
+    </Card>
+  )
+}
+
+const Err = ({ e }: { e: unknown }) => (e ? <p role="alert" className="rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">{(e as Error).message}</p> : null)
+
+/** The one-time link from the firm: /welcome#key. The key sits after the #, so it isn't sent to the server or kept in its logs. */
+export function WelcomePage() {
+  const [key] = useState(() => window.location.hash.slice(1))
+  const [pw, setPw] = useState('')
+  const [again, setAgain] = useState('')
+  const who = useQuery({ queryKey: ['welcome'], queryFn: () => api('/api/portal/welcome/check', { body: { key } }), retry: false, staleTime: Infinity })
+  const go = useMutation({
+    mutationFn: () => api('/api/portal/welcome', { body: { key, password: pw } }),
+    onSuccess: (r) => { setPortalToken(r.token); window.location.replace('/portal') },
+  })
+  return (
+    <Shell firm={who.data?.firm}>
+      <Small title={who.data ? `Welcome, ${who.data.name}` : 'Your login'}>
+        <Err e={who.error ?? go.error} />
+        {who.data && (
+          <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); go.mutate() }}>
+            <p>Choose a password. You will sign in with it and <b>{who.data.email}</b>.</p>
+            <input type="email" autoComplete="username" value={who.data.email} readOnly hidden />
+            <div><Label hint="at least 10 characters">Password</Label><Input aria-label="Password" type="password" autoComplete="new-password" minLength={10} required value={pw} onChange={(e) => setPw(e.target.value)} /></div>
+            <div><Label>Type it again</Label><Input aria-label="Type it again" type="password" autoComplete="new-password" required value={again} onChange={(e) => setAgain(e.target.value)} /></div>
+            {again && pw !== again && <p className="text-xs text-danger">The two don't match yet.</p>}
+            <Button className="w-full" disabled={pw.length < 10 || pw !== again || go.isPending}>Continue</Button>
+          </form>
+        )}
+      </Small>
+    </Shell>
+  )
+}
+
+function Authenticator() {
+  const qc = useQueryClient()
+  const [code, setCode] = useState('')
+  const setup = useQuery<{ secret: string; qr: string }>({ queryKey: ['mfa'], queryFn: () => api('/api/portal/mfa/setup', { method: 'POST' }), retry: false, staleTime: Infinity, gcTime: 0 })
+  const on = useMutation({ mutationFn: () => api('/api/portal/mfa/enable', { body: { code } }), onSuccess: () => qc.invalidateQueries({ queryKey: ['portal-me'] }) })
+  return (
+    <Small title="One more step to protect your documents">
+      <p>Install Google Authenticator or Microsoft Authenticator on your phone, tap +, and scan this picture. From now on you sign in with your password and the 6-digit code it shows.</p>
+      <Err e={setup.error ?? on.error} />
+      {setup.data && (
+        <>
+          <img src={setup.data.qr} alt="QR code for the authenticator app" className="mx-auto h-48 w-48" />
+          <p className="text-center text-xs text-muted-foreground">Can't scan? Type this key in the app:<br /><code className="break-all text-foreground">{setup.data.secret}</code></p>
+          <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); on.mutate() }}>
+            <div><Label>6-digit code from the app</Label><Input aria-label="6-digit code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} /></div>
+            <Button className="w-full" disabled={code.length !== 6 || on.isPending}>Turn on and continue</Button>
+          </form>
+        </>
+      )}
+    </Small>
+  )
+}
+
+function ChangePassword({ onDone }: { onDone: () => void }) {
+  const [cur, setCur] = useState('')
+  const [pw, setPw] = useState('')
+  const go = useMutation({ mutationFn: () => api('/api/portal/change-password', { body: { current_password: cur, new_password: pw } }), onSuccess: (r) => { setPortalToken(r.token); onDone() } })
+  return (
+    <Small title="Change password">
+      <Err e={go.error} />
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); go.mutate() }}>
+        <div><Label>Current password</Label><Input aria-label="Current password" type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} /></div>
+        <div><Label hint="at least 10 characters">New password</Label><Input aria-label="New password" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} /></div>
+        <div className="flex gap-2"><Button disabled={!cur || pw.length < 10 || go.isPending}>Save</Button><Button type="button" variant="outline" onClick={onDone}>Cancel</Button></div>
+      </form>
+    </Small>
+  )
+}
+
+export function PortalPage() {
+  const me = useQuery<PMe>({ queryKey: ['portal-me'], queryFn: () => api('/api/portal/me'), enabled: !!getPortalToken(), retry: false })
+  const [picked, setPicked] = useState<number>()
+  const [pw, setPw] = useState(false)
+  if (!getPortalToken()) return <Navigate to="/login" replace />
+  if (!me.data) return <div className="p-8 text-sm text-muted-foreground">{me.error ? (me.error as Error).message : 'Loading…'}</div>
+  const { companies, firm, user, needs_mfa } = me.data
+  const co = companies.find((c) => c.id === picked) ?? companies[0]
+  return (
+    <Shell firm={firm} right={
+      <>
+        {companies.length > 1 && !needs_mfa && (
+          <Select aria-label="Company" className="w-auto max-w-56" value={co.id} onChange={(e) => setPicked(Number(e.target.value))}>{companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
+        )}
+        {!needs_mfa && <Button size="sm" variant="ghost" onClick={() => setPw(true)}><KeyRound className="h-3.5 w-3.5" /> Password</Button>}
+        <Button size="sm" variant="ghost" onClick={() => { setPortalToken(null); window.location.href = `/login${firm.slug ? `?firm=${firm.slug}` : ''}` }}><LogOut className="h-3.5 w-3.5" /> Sign out</Button>
+      </>
+    }>
+      {needs_mfa ? <Authenticator /> : pw ? <ChangePassword onDone={() => setPw(false)} /> : co ? <Company key={co.id} id={co.id} name={co.name} user={user.name} /> : <p className="text-sm">No company is linked to your login now. Please ask your accountant.</p>}
+      <p className="mt-6 flex items-center gap-1.5 text-xs text-muted-foreground"><ShieldCheck className="h-3.5 w-3.5" /> Your files are kept encrypted, and every sign-in and download is recorded.</p>
+    </Shell>
+  )
+}
+
+function Company({ id, name, user }: { id: number; name: string; user: string }) {
+  const qc = useQueryClient()
+  const [err, setErr] = useState<Error | null>(null)
+  const home = useQuery<PHome>({ queryKey: ['portal-home', id], queryFn: () => api(`/api/portal/companies/${id}/home`) })
+  const done = { onError: (e: Error) => setErr(e), onSuccess: () => setErr(null), onSettled: () => qc.invalidateQueries({ queryKey: ['portal-home', id] }) }
+  const send = useMutation({
+    mutationFn: ({ r, files }: { r: PRequest; files: File[] }) => {
+      const form = new FormData()
+      files.forEach((f) => form.append('files', f))
+      return api(`/api/portal/requests/${r.id}/files`, { form })
+    }, ...done,
+  })
+  const remove = useMutation({ mutationFn: (d: PDoc) => api(`/api/portal/docs/${d.id}`, { method: 'DELETE' }), ...done })
+  return (
+    <div className="space-y-4">
+      <div><h1 className="text-xl font-semibold">{name}</h1><p className="text-sm text-muted-foreground">Signed in as {user}</p></div>
+      <Err e={err ?? home.error} />
+      {home.data && (
+        <PortalHome data={home.data} busy={send.isPending ? send.variables.r.id : null} imagePath={(b) => `/api/portal/companies/${id}/banners/${b}/image`}
+          onDownload={(d) => download(`/api/portal/docs/${d.id}/file`, d.filename).catch(setErr)}
+          onSend={(r, files) => send.mutate({ r, files })} onRemove={(d) => remove.mutate(d)} />
+      )}
+    </div>
+  )
+}

@@ -108,7 +108,7 @@ def create_session(client_id: int, body: SessionIn, ctx: Ctx = Depends(current_c
                 raise HTTPException(400, f"Layout {pid} cannot be used for this file")
     bank = ctx.db.get(DepositAccount, body.bank_account_id)
     if bank is None or bank.org_id != org.id or not bank.is_active:
-        raise HTTPException(400, "Pick the bank account from this org's list (Admin > Deposit To accounts)")
+        raise HTTPException(400, "Pick the bank account from this org's list (Connect › Zoho › Deposit To accounts)")
     rs = ctx.db.scalar(select(RuleSet).where(RuleSet.key == "bank_vs_open_items", RuleSet.firm_id.is_(None)))
     rules = dict(rs.config) if rs else {}
     job = Job(firm_id=ctx.user.firm_id, client_id=client_id, type="bank_run", created_by=ctx.user.id, message="Queued")
@@ -488,7 +488,7 @@ def _check_bank(ctx: Ctx, s: BankSession) -> None:
         return
     bank = ctx.db.get(DepositAccount, s.bank_account_id)
     if bank is None or not bank.is_active or bank.org_id != s.org_id:
-        raise HTTPException(400, "The bank account of this session is no longer active; check Admin > Deposit To accounts")
+        raise HTTPException(400, "The bank account of this session is no longer active; check Connect › Zoho › Deposit To accounts")
     s.bank_account = bank.name
 
 

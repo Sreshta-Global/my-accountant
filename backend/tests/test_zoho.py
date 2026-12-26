@@ -60,6 +60,7 @@ class FakeZoho:
         self.extra_accounts: list[dict] = []  # more chart of accounts rows
         self.uncat: dict[str, list[dict]] = {}  # more uncategorized lines per bank account id
         self.more_invoices: list[dict] = []  # more open invoices
+        self.ledger_rows: list[dict] | None = None  # the Account Transactions report's rows, in place of the usual ones
         self.report_down = False  # the Account Transactions report answers with an empty body
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -127,8 +128,9 @@ class FakeZoho:
                     acc("A6", "Rent Expense", "expense"), acc("A7", "Sales", "income")]
             rows += [acc(i, name, "other_current_asset") for i, name in self.itc_ledgers]
             rows += [acc(b["account_id"], b["account_name"], "bank") for b in self.extra_banks] + self.extra_accounts
-            # two pages, to prove paging
-            return ok(chartofaccounts=rows[:4] if page == 1 else rows[4:], page_context={"has_more_page": page == 1})
+            # short pages, each called the last, as Zoho does for some organizations: read until an empty one
+            cut = [rows[:4], rows[4:6], rows[6:]]
+            return ok(chartofaccounts=cut[page - 1] if page <= 3 else [], page_context={"has_more_page": False})
         if p == "/chartofaccounts/transactions":  # some organizations get an empty body here (Neuron, Dec-2026)
             return httpx.Response(200, content=b"", headers={"content-type": "application/json"})
         if p == "/reports/accounttransaction" and self.report_down:
@@ -139,6 +141,9 @@ class FakeZoho:
                      "entity_number": x.get("entry_number", ""), "transaction_id": x.get("transaction_id", ""), "description": x.get("description", ""),
                      "debit": x.get("debit_amount", 0), "credit": x.get("credit_amount", 0)}
                     for (i, name), xs in self.itc_ledgers.items() for x in xs]
+            if self.ledger_rows is not None:
+                rows = [x for x in self.ledger_rows if q["from_date"] <= x["date"] <= q["to_date"]]
+                return ok(account_transactions=[{"account_transactions": rows}], page_context={"has_more_page": False})
             rows.append({"date": "2025-10-01", "account_id": "A6", "account_name": "Rent Expense", "transaction_type": "bill", "debit": 50000})
             half = len(rows) // 2
             return ok(account_transactions=[{"account_transactions": rows[:half] if page == 1 else rows[half:]}],
@@ -373,6 +378,39 @@ def test_app_settings_and_connect(c, admin, staff, org, zoho):
     assert (st["status"], st["zoho_org_id"], st["zoho_org_name"]) == ("connected", ZORG, "Zoho Test Co")
     acts = {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
     assert {"zoho.connect", "zoho.link", "zoho.unlink", "client.create"} <= acts
+
+
+def test_connect_zoho_and_tally_companies(c, admin, staff, org, zoho):
+    """Connect: a company is on Zoho (linked) or on Tally; one with no books company can be linked straight to Zoho."""
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Tally Traders"}).json()["id"]
+    ov = c.get("/api/admin/zoho", headers=admin).json()
+    assert cid in {x["client_id"] for x in ov["app_clients_without_org"]}
+    # set as Tally: it leaves the Zoho dropdowns
+    tid = c.post(f"/api/admin/clients/{cid}/orgs", headers=admin, json={"name": "TALLY TRADERS FY", "provider": "tally"}).json()["id"]
+    ov = c.get("/api/admin/zoho", headers=admin).json()
+    assert tid not in {x["org_id"] for x in ov["app_orgs"]} and cid not in {x["client_id"] for x in ov["app_clients_without_org"]}
+    assert c.put(f"/api/admin/orgs/{tid}/books", headers=staff, json={"name": "x"}).status_code == 403
+    assert c.put(f"/api/admin/orgs/{tid}/books", headers=admin, json={"provider": "sap"}).status_code == 400
+    assert c.put(f"/api/admin/orgs/{tid}/books", headers=admin, json={"name": "Tally Traders 2025-26"}).status_code == 200
+    cl = next(x for x in c.get("/api/admin/clients", headers=admin).json() if x["id"] == cid)
+    assert (cl["orgs"][0]["name"], cl["orgs"][0]["provider"], cl["orgs"][0]["zoho_linked"]) == ("Tally Traders 2025-26", "tally", False)
+    # a Tally company can't be linked to Zoho until it is moved back
+    c.delete(f"/api/admin/zoho/links/{next(x['org_id'] for x in ov['app_orgs'] if x['zoho_org_id'] == '900002')}", headers=admin)
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "900002", "org_id": tid}).status_code == 409
+    # a linked company can't be set as Tally
+    assert c.put(f"/api/admin/orgs/{org['org']}/books", headers=admin, json={"provider": "tally"}).status_code == 409
+    # a client with no books company is linked straight to a Zoho organization
+    nid = c.post("/api/admin/clients", headers=admin, json={"name": "Fresh Co"}).json()["id"]
+    r = c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "900002", "client_id": nid})
+    assert r.status_code == 200, r.text
+    linked = {z["organization_id"]: z for z in r.json()["organizations"]}["900002"]["linked"]
+    assert linked["client_id"] == nid
+    fresh = next(x for x in c.get("/api/admin/clients", headers=admin).json() if x["id"] == nid)
+    assert (fresh["orgs"][0]["provider"], fresh["orgs"][0]["external_org_id"], fresh["orgs"][0]["zoho_linked"]) == ("zoho", "900002", True)
+    assert c.post("/api/admin/zoho/links", headers=admin, json={"zoho_org_id": "900002", "client_id": cid}).status_code == 409
+    # back to Zoho
+    assert c.put(f"/api/admin/orgs/{tid}/books", headers=admin, json={"provider": "zoho"}).status_code == 200
+    assert "org.books" in {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
 
 
 def test_sync_masters(c, admin, staff, org, zoho):
@@ -1138,6 +1176,53 @@ def test_gst_audit_from_zoho(c, admin, staff, org, zoho):
     zoho.books = None
 
 
+def test_tds_check_from_zoho(c, admin, staff, org, zoho):
+    """The ledgers' entries are put back together by transaction; the vendor comes from the bill list, the section from the bill's TDS."""
+    o, cid = org["org"], org["client"]
+    zoho.extra_accounts = [acc("P1", "Professional Fees", "expense"), acc("T1", "TDS Payable", "other_current_liability"),
+                           acc("AP", "Accounts Payable", "accounts_payable"), acc("AR", "Accounts Receivable", "accounts_receivable")]
+
+    def rows(tid, kind, d, no, *ls):
+        names = {"P1": "Professional Fees", "T1": "TDS Payable", "AP": "Accounts Payable", "B1": "HDFC Bank", "AR": "Accounts Receivable", "A7": "Sales"}
+        return [{"date": d, "account_id": a, "account_name": names[a], "transaction_type": kind, "entity_number": no, "transaction_id": tid,
+                 "debit": max(x, 0), "credit": max(-x, 0)} for a, x in ls]
+
+    zoho.ledger_rows = [*rows("TB1", "bill", "2025-05-10", "PF-1", ("P1", 40000), ("AP", -40000)),
+                        *rows("TB2", "bill", "2025-06-10", "PF-2", ("P1", 60000), ("AP", -58800), ("T1", -1200)),
+                        *rows("TE1", "expense", "2025-06-12", "", ("P1", 7000), ("B1", -7000)),
+                        *rows("TI1", "invoice", "2025-06-13", "S-1", ("AR", 90000), ("A7", -90000))]
+    old = zoho.books
+    zoho.books = {"bill": {"TB1": _bk("bill", "TB1", "PF-1", "2025-05-10", 40000, 0, [], "V1", vendor_name="Cloud Hosting Co"),
+                           "TB2": {**_bk("bill", "TB2", "PF-2", "2025-06-10", 60000, 0, [], "V1", vendor_name="Cloud Hosting Co"), "tds_tax_id": "TDSC"}}, "expense": {}, "vendorcredit": {}}
+    try:
+        r = c.post(f"/api/orgs/{o}/zoho/sync", headers=admin)
+        assert r.status_code == 200, r.text
+        from app.core.db import session_factory, set_tenant
+        from app.models import Org, TdsTax
+        with session_factory()() as db:
+            set_tenant(db, None, True)
+            db.add(TdsTax(firm_id=db.get(Org, o).firm_id, org_id=o, external_id="TDSC", name="Payment of contractors for Others", rate=2,
+                          section="contract_payments_other_individual_or_huf"))
+            db.commit()
+        body = {"org_id": o, "area": "income_tax", "period_from": "2025-04-01", "period_to": "2026-03-31"}
+        assert c.post(f"/api/clients/{cid}/audit-runs", headers=admin, json={**body, "period_from": "2025-05-01"}).status_code == 400
+        c.put(f"/api/orgs/{o}/tds-setup", headers=admin, json={"fy": "2025-26", "payer": {"kind": "company"}})
+        r = c.post(f"/api/clients/{cid}/audit-runs", headers=admin, json=body)
+        assert r.status_code == 200, r.text
+        run = wait(c, admin, f"/api/audit-runs/{r.json()['id']}")
+        assert run["status"] == "ready", run["stats"]
+        got = {f["check"]: f for f in run["findings"] if f["zoho_id"] in ("TB1", "TB2", "TE1")}
+        assert set(got) == {"not_deducted", "section", "direct"}, run["findings"]
+        assert got["not_deducted"]["party"] == "Cloud Hosting Co" and got["not_deducted"]["data"]["due"] == 4000
+        assert got["section"]["data"]["used"] == "194C" and got["section"]["data"]["shortfall"] == 4800
+        # a second run opens no bill again
+        before = sum(1 for m in zoho.calls if m[1].endswith("/bills/TB2"))
+        run = wait(c, admin, f"/api/audit-runs/{c.post(f'/api/clients/{cid}/audit-runs', headers=admin, json=body).json()['id']}")
+        assert run["status"] == "ready" and sum(1 for m in zoho.calls if m[1].endswith("/bills/TB2")) == before
+    finally:
+        zoho.books, zoho.ledger_rows, zoho.extra_accounts = old, None, []
+
+
 def _pdf(lines: list[str]) -> bytes:
     import io
 
@@ -1470,7 +1555,8 @@ def test_banking_every_account_history_salary_tds(c, admin, staff, org, zoho):
                       "vendor_name": "Shree Rentals", "description": "NEFT DR-SBIN0001234-SHREE RENTALS-N12121212 OCT RENT"},
                      {"expense_id": "X1", "date": "2026-10-09", "total": 100, "account_name": "Staff Welfare", "paid_through_account_id": "ZZ"}]
     try:
-        assert c.post(f"/api/orgs/{o}/zoho/sync", headers=admin).status_code == 200
+        r = c.post(f"/api/orgs/{o}/zoho/sync", headers=admin)
+        assert r.status_code == 200, r.text
         # an earlier session this week read (an empty) history: read it again on request
         job = wait_job(c, admin, c.post(f"/api/orgs/{o}/banking-history/read", headers=staff).json()["job_id"])
         assert job["status"] == "done", job
@@ -1593,3 +1679,18 @@ def test_zoho_bank_direction():
     assert is_deposit({"debit_or_credit": "debit"}) and not is_deposit({"debit_or_credit": "credit"})
     assert is_deposit({"transaction_type": "deposit", "debit_or_credit": "credit"})  # the type wins when Zoho gives one
     assert not is_deposit({"transaction_type": "withdrawal", "debit_or_credit": "debit"})
+
+
+def test_staff_cannot_link_unlink_or_change_books(c, staff, org):
+    # Linking, unlinking and moving books are firm-admin only (Connect); staff sync from the Clients page.
+    o = org["org"]
+    assert c.post("/api/admin/zoho/links", headers=staff, json={"zoho_org_id": "1", "org_id": o}).status_code == 403
+    assert c.delete(f"/api/admin/zoho/links/{o}", headers=staff).status_code == 403
+    assert c.put(f"/api/admin/orgs/{o}/books", headers=staff, json={"provider": "tally"}).status_code == 403
+    assert c.get("/api/admin/clients", headers=staff).status_code == 403
+    assert c.get("/api/admin/users", headers=staff).status_code == 403
+    cid = org["client"]
+    assert c.post("/api/admin/clients", headers=staff, json={"name": "X"}).status_code == 403
+    assert c.put(f"/api/clients/{cid}/gstin", headers=staff, json={"gstin": "29AAAAA0000A1Z5"}).status_code == 403
+    assert c.post(f"/api/admin/clients/{cid}/delete", headers=staff, json={"confirm_name": "Test Co (app)"}).status_code == 403
+    assert c.get(f"/api/orgs/{o}/zoho", headers=staff).status_code == 200

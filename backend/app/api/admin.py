@@ -2,6 +2,7 @@
 platform admins (Sreshta) can create firms."""
 
 import re
+from urllib.parse import urlsplit
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
@@ -16,7 +17,7 @@ from app.core.security import hash_password
 from app.core.storage import scan_for_viruses, storage
 from app.ingest.chart_of_accounts import parse_all_accounts, parse_chart_of_accounts
 from app.ingest.parser import ProfileError
-from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, Upload, User
+from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, PortalUser, Upload, User
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -57,15 +58,36 @@ class FirmSettingsIn(BaseModel):
     name: str | None = None
     logo_url: str | None = None
     primary_color: str | None = None
+    tracker_url: str | None = None
+
+
+def _tracker_url(v: str | None) -> str | None:
+    """The work tracker's address: https only, since staff sign in there. Its own path and query are dropped."""
+    v = (v or "").strip()
+    if not v:
+        return None
+    try:
+        u = urlsplit(v if "://" in v else f"https://{v}")
+        host, port = u.hostname, u.port
+    except ValueError:
+        host = None
+    if not host or "." not in host or u.username or not re.fullmatch(r"[a-z0-9.-]+", host):
+        raise HTTPException(400, "That doesn't look like a web address, such as https://tracker.example.com")
+    if u.scheme != "https":
+        raise HTTPException(400, "The work tracker's address must start with https://")
+    return f"https://{host}{f':{port}' if port else ''}"
 
 
 @router.patch("/firm")
 def update_firm(body: FirmSettingsIn, ctx: Ctx = Depends(require_firm_admin)):
     f = ctx.db.get(Firm, _firm_id(ctx))
-    before = {"name": f.name, "logo_url": f.logo_url, "primary_color": f.primary_color}
-    for k, v in body.model_dump(exclude_unset=True).items():
+    before = {"name": f.name, "logo_url": f.logo_url, "primary_color": f.primary_color, "tracker_url": f.tracker_url}
+    new = body.model_dump(exclude_unset=True)
+    if "tracker_url" in new:
+        new["tracker_url"] = _tracker_url(new["tracker_url"])
+    for k, v in new.items():
         setattr(f, k, v)
-    audit(ctx.db, ctx.user, "firm.update", "firm", f.id, before=before, after=body.model_dump(exclude_unset=True))
+    audit(ctx.db, ctx.user, "firm.update", "firm", f.id, before=before, after=new)
     return {"ok": True}
 
 
@@ -98,6 +120,8 @@ def create_user(body: UserIn, ctx: Ctx = Depends(require_firm_admin)):
         raise HTTPException(400, "Role must be member or firm_admin")
     if ctx.db.scalar(select(User).where(User.email == body.email.lower())):
         raise HTTPException(409, "A user with this email exists")
+    if ctx.db.scalar(select(PortalUser.id).where(PortalUser.email == body.email.lower())):
+        raise HTTPException(409, "This email is a client's login")
     u = User(firm_id=_firm_id(ctx), email=body.email.lower(), name=body.name, password_hash=hash_password(body.password), role=body.role)
     ctx.db.add(u)
     ctx.db.flush()
@@ -167,10 +191,14 @@ class ClientIn(BaseModel):
 
 @router.get("/clients")
 def list_clients(ctx: Ctx = Depends(require_firm_admin)):
+    from app.models import ZohoConnection
+
     cs = ctx.db.scalars(select(Client).where(Client.firm_id == _firm_id(ctx)).order_by(Client.name))
+    linked = {c.org_id: c.zoho_org_name for c in ctx.db.scalars(select(ZohoConnection).where(ZohoConnection.firm_id == _firm_id(ctx)))}
     return [
         {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state, "entity_type": c.entity_type,
-         "orgs": [{"id": o.id, "name": o.name, "provider": o.provider, "external_org_id": o.external_org_id, "fy_start_month": o.fy_start_month} for o in c.orgs]}
+         "orgs": [{"id": o.id, "name": o.name, "provider": o.provider, "external_org_id": o.external_org_id, "fy_start_month": o.fy_start_month,
+                   "zoho_linked": o.id in linked, "zoho_org_name": linked.get(o.id)} for o in c.orgs]}
         for c in cs
     ]
 
@@ -201,6 +229,35 @@ def create_org(client_id: int, body: OrgIn, ctx: Ctx = Depends(require_firm_admi
     ctx.db.flush()
     audit(ctx.db, ctx.user, "org.create", "org", o.id, client_id=c.id, org_id=o.id, after=body.model_dump())
     return {"id": o.id}
+
+
+class OrgBooksIn(BaseModel):
+    provider: str | None = None  # zoho | tally
+    name: str | None = None  # e.g. the company's name in Tally
+
+
+@router.put("/orgs/{org_id}/books")
+def set_org_books(org_id: int, body: OrgBooksIn, ctx: Ctx = Depends(require_firm_admin)):
+    """Which books system a company keeps its accounts in (Connect › Zoho / Tally), and its name there."""
+    from app.models import ZohoConnection
+
+    o = ctx.db.get(Org, org_id)
+    if not o or o.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "Company not found")
+    before = {"provider": o.provider, "name": o.name}
+    if body.provider is not None:
+        if body.provider not in ("zoho", "tally"):
+            raise HTTPException(400, "Books system must be zoho or tally")
+        if body.provider == "tally" and ctx.db.scalar(select(ZohoConnection.id).where(ZohoConnection.org_id == o.id)):
+            raise HTTPException(409, "It is linked to a Zoho organization. Unlink it in Connect › Zoho first.")
+        o.provider = body.provider
+    if body.name is not None:
+        if not body.name.strip():
+            raise HTTPException(400, "Name is required")
+        o.name = body.name.strip()[:200]
+    audit(ctx.db, ctx.user, "org.books", "org", o.id, client_id=o.client_id, org_id=o.id, before=before,
+          after={"provider": o.provider, "name": o.name})
+    return {"ok": True}
 
 
 # ---- deleting a client (app data only; nothing in Zoho changes) ----------------
@@ -241,7 +298,7 @@ def _delete_blockers(ctx: Ctx, cid: int, org_ids: list[int]) -> list[str]:
 
     out = []
     if org_ids and ctx.db.scalar(select(ZohoConnection.id).where(ZohoConnection.org_id.in_(org_ids)).limit(1)):
-        out.append("It is linked to a Zoho organization. Unlink it in Admin › Zoho Books first.")
+        out.append("It is linked to a Zoho organization. Unlink it in Connect › Zoho first.")
     posted = ctx.db.scalar(select(func.count()).select_from(ZohoPost).where(ZohoPost.client_id == cid, ZohoPost.status.in_(("posting", "posted"))))
     if posted:
         out.append(f"{posted} entr{'ies were' if posted != 1 else 'y was'} posted to Zoho from it; the record of those posts must stay.")

@@ -1,0 +1,125 @@
+# Production stack for one server (e.g. AWS Lightsail 2 GB). See DEPLOY.md.
+#   cp .env.example .env   (fill it in)   then:   docker compose -f docker-compose.prod.yml up -d --build
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+x-app-env: &app-env
+  MA_DATABASE_URL: postgresql+psycopg://myacc_app:${MYACC_APP_PASSWORD:?set in .env}@db:5432/my_accountant
+  MA_DATABASE_ADMIN_URL: postgresql+psycopg://myacc_owner:${MYACC_OWNER_PASSWORD:?set in .env}@db:5432/my_accountant
+  MA_REDIS_URL: redis://redis:6379/0
+  MA_JOBS_EAGER: "false"
+  MA_STORAGE_DIR: /data/uploads
+  MA_JWT_SECRET: ${MA_JWT_SECRET:?set in .env}
+  MA_ENCRYPTION_KEY: ${MA_ENCRYPTION_KEY:-}
+  MA_PUBLIC_API_URL: ${PUBLIC_URL:?set in .env}
+  MA_FRONTEND_URL: ${PUBLIC_URL}
+  MA_CORS_ORIGINS: '["${PUBLIC_URL}"]'
+  TZ: Asia/Kolkata
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      TZ: Asia/Kolkata
+    # Sized for a 2 GB server shared with the app.
+    command: >
+      postgres -c shared_buffers=256MB -c effective_cache_size=768MB -c work_mem=8MB
+               -c maintenance_work_mem=64MB -c max_connections=60 -c timezone=Asia/Kolkata
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      retries: 30
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    logging: *logging
+    command: redis-server --save "" --appendonly no --maxmemory 64mb --maxmemory-policy noeviction
+
+  # Gives the uploads volume to the app's own user (files written earlier by root included), then exits.
+  init-perms:
+    build: ./backend
+    user: root
+    command: chown -R app:app /data/uploads
+    volumes: [uploads:/data/uploads]
+    restart: "no"
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      <<: *app-env
+      PG_SUPER_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432
+      MYACC_OWNER_PASSWORD: ${MYACC_OWNER_PASSWORD}
+      MYACC_APP_PASSWORD: ${MYACC_APP_PASSWORD}
+      API_WORKERS: ${API_WORKERS:-2}
+    command: scripts/prod_start.sh
+    volumes: [uploads:/data/uploads]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+      init-perms: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 120s
+      retries: 3
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    logging: *logging
+    environment: *app-env
+    # Long Zoho/GST jobs run here, one or two at a time, so the screens stay quick.
+    command: celery -A app.jobs.celery_app worker --loglevel=info --concurrency=${WORKER_CONCURRENCY:-2} --max-tasks-per-child=20
+    volumes: [uploads:/data/uploads]
+    depends_on:
+      api: { condition: service_healthy }
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-:80}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    # Other apps on this server add their address in CADDY_SITES (kept outside this folder, so updates here don't touch it)
+    # and join "edge". Nothing else of My Accountant is on that network.
+    volumes: [caddy_data:/data, caddy_config:/config, "${CADDY_SITES:-../caddy-sites}:/etc/caddy/sites:ro"]
+    networks: [default, edge]
+    depends_on: [api]
+
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      TZ: Asia/Kolkata
+      BACKUP_AT: ${BACKUP_AT:-23:30}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+      - ./deploy/backup.sh:/backup.sh:ro
+      - uploads:/data/uploads:ro
+    entrypoint: ["bash", "/backup.sh"]
+    depends_on:
+      db: { condition: service_healthy }
+
+networks:
+  edge:
+    name: edge
+
+volumes:
+  pgdata:
+  uploads:
+  caddy_data:
+  caddy_config:

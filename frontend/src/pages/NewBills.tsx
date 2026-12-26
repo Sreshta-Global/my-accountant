@@ -51,7 +51,9 @@ export function NewBillsPage() {
   const dz2b = useDropzone({ multiple: false, onDrop: pick2b })
 
   async function submit() {
-    if (!client || !org || (mode === 'files' ? !files.length : !twob)) return
+    if (!client) { setErr('Pick the company in the top bar first.'); return }
+    if (!org) { setErr(`${client.name} isn't connected to Zoho or Tally yet (Connect). If it was just connected, reload the page.`); return }
+    if (mode === 'files' ? !files.length : !twob) { setErr(mode === 'files' ? 'Add the bill files first.' : 'Attach the GSTR-2B first.'); return }
     setErr('')
     setBusy(true)
     try {
@@ -81,7 +83,7 @@ export function NewBillsPage() {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
             {vendors.length === 0 && <div>No vendor list yet, so bills can't be matched to vendors. <Link to="/bills" className="underline">Upload it on the Bills page</Link>.</div>}
-            {ledgers.length === 0 && <div>No chart of accounts yet, so accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/admin" className="underline">Upload it in Admin</Link> : 'Ask a firm admin.'}</div>}
+            {ledgers.length === 0 && <div>No chart of accounts yet, so accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Upload it in Connect</Link> : 'Ask a firm admin.'}</div>}
           </div>
         </div>
       )}

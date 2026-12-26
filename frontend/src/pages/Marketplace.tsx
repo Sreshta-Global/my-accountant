@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { PostToZoho } from '@/components/Zoho'
+import { TallyPost } from '@/components/TallyPost'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -284,6 +285,7 @@ function MapReport({ kind, ins, marketplace, onSaved }: { kind: Kind; ins: Inspe
 // ---- the marketplace tab of New sales batch -------------------------------------------------------------
 export function EcoSalesNew() {
   const { client, org } = useAuth()
+  const books = org?.provider === 'tally' ? 'Tally' : 'Zoho'
   const nav = useNavigate()
   const [name, setName] = useState('')
   const [err, setErr] = useState('')
@@ -312,8 +314,8 @@ export function EcoSalesNew() {
         <div className="max-w-sm"><Label>Batch name</Label><Input value={name} placeholder="e.g. Amazon April 2026" onChange={(e) => setName(e.target.value)} /></div>
         {err && <p className="text-sm text-danger">{err}</p>}
         <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
-          <li>Invoices and credit notes (returns, refunds, cash back) are read together and reviewed like other sales, then posted to Zoho as invoices and credit notes.</li>
-          <li>A cancelled order whose invoice is in the same report is dropped with it. Invoices Zoho already has are set aside.</li>
+          <li>Invoices and credit notes (returns, refunds, cash back) are read together and reviewed like other sales, then posted to {books} as invoices and credit notes.</li>
+          <li>A cancelled order whose invoice is in the same report is dropped with it. Invoices {books} already has are set aside.</li>
           <li>Payments come from the settlement report: <Link to="/sales/settlements" className="text-primary hover:underline">Settlements</Link>.</li>
         </ul>
       </CardContent>
@@ -324,6 +326,7 @@ export function EcoSalesNew() {
 // ---- settings -------------------------------------------------------------------------------------------
 export function MarketplaceSettingsPage() {
   const { org, can } = useAuth()
+  const books = org?.provider === 'tally' ? 'Tally' : 'Zoho'
   const qc = useQueryClient()
   const { data } = useQuery<any>({ queryKey: ['eco-settings', org?.id], queryFn: () => api(`/api/orgs/${org!.id}/eco-settings`), enabled: !!org })
   const [f, setF] = useState<any>(null)
@@ -374,10 +377,10 @@ export function MarketplaceSettingsPage() {
               <span><span className="font-medium">{l}</span><span className="block text-xs text-muted-foreground">{h}</span></span></label>
           ))}
           {f.customer_mode === 'common'
-            ? <div className="max-w-sm"><Label>Customer name in Zoho</Label><Input value={f.common_name} onChange={(e) => setF({ ...f, common_name: e.target.value })} /></div>
+            ? <div className="max-w-sm"><Label>Customer name in {books}</Label><Input value={f.common_name} onChange={(e) => setF({ ...f, common_name: e.target.value })} /></div>
             : <div className="grid gap-2 sm:grid-cols-3">{data.marketplaces.map((m: string) => (
               <div key={m}><Label>{m}</Label><Input value={f.names?.[m] ?? ''} onChange={(e) => setF({ ...f, names: { ...f.names, [m]: e.target.value } })} aria-label={`${m} B2C customer`} /></div>))}</div>}
-          <p className="text-xs text-muted-foreground">Sales with the buyer's GSTIN (B2B) always go to that buyer's own customer. Status in Zoho: {data.marketplaces.map((m: string) => `${data.b2c[m].name} ${data.b2c[m].in_zoho ? '✓' : '(not in Zoho yet)'}`).join(' · ')}. A missing one can be created from the sales review.</p>
+          <p className="text-xs text-muted-foreground">Sales with the buyer's GSTIN (B2B) always go to that buyer's own customer. Status in {books}: {data.marketplaces.map((m: string) => `${data.b2c[m].name} ${data.b2c[m].in_zoho ? '✓' : `(not in ${books} yet)`}`).join(' · ')}. A missing one can be created from the sales review.</p>
         </CardContent>
       </Card>
       <Card>
@@ -429,6 +432,8 @@ function parseLines(t: string) {
 
 /** Numbering, TDS/TCS rates, settlement accounts, warehouses, state spellings, books-locked date, and the settings file. */
 function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF: (x: any) => void; data: any; orgId: number; onLoaded: () => void; onMsg: (m: string) => void }) {
+  const { org } = useAuth()
+  const books = org?.provider === 'tally' ? 'Tally' : 'Zoho'
   const num = (m: string) => f.numbering?.[m] ?? {}
   const setNum = (m: string, k: string, v: string) => setF({ ...f, numbering: { ...(f.numbering ?? {}), [m]: { when: 'clash', ...num(m), [k]: v } } })
   const rate = (m: string, k: string) => f.rates?.[m]?.[k] ?? ''
@@ -462,7 +467,7 @@ function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF:
                 <td className="pr-2"><Input className="h-7 w-20 text-xs" value={num(m).prefix ?? ''} onChange={(e) => setNum(m, 'prefix', e.target.value)} placeholder="AMZ-" aria-label={`${m} prefix`} /></td>
                 <td className="pr-2"><Input className="h-7 w-20 text-xs" value={num(m).suffix ?? ''} onChange={(e) => setNum(m, 'suffix', e.target.value)} placeholder="/26-27" aria-label={`${m} suffix`} /></td>
                 <td className="pr-2"><Select className="h-7 text-xs" value={num(m).when ?? 'clash'} onChange={(e) => setNum(m, 'when', e.target.value)} aria-label={`${m} apply prefix`}>
-                  <option value="clash">Only if Zoho has the number</option><option value="always">Always</option><option value="sequence">Own running number</option></Select></td>
+                  <option value="clash">Only if {books} has the number</option><option value="always">Always</option><option value="sequence">Own running number</option></Select></td>
                 <td className="pr-2 font-mono text-muted-foreground">{preview(m)}</td>
                 <td className="pr-2"><Input className="h-7 w-16 text-xs" inputMode="decimal" value={rate(m, 'tds')} placeholder="0.1" onChange={(e) => setRate(m, 'tds', e.target.value)} aria-label={`${m} TDS rate`} /></td>
                 <td className="pr-2"><Input className="h-7 w-16 text-xs" inputMode="decimal" value={rate(m, 'tcs')} placeholder="0.5" onChange={(e) => setRate(m, 'tcs', e.target.value)} aria-label={`${m} TCS rate`} /></td>
@@ -550,7 +555,7 @@ function RuleSettings({ f, setF, data, orgId, onLoaded, onMsg }: { f: any; setF:
               </tr>) })}</tbody>
           </table>
           <p className="mt-1 text-xs text-muted-foreground">All off unless you switch them on, so nothing you already book by hand is doubled. Receipts always go into the settlement account picked for the upload. Transfers move each payout from it to the bank. Bills: the marketplace's open bills dated up to the settlement's last payout are paid from it on each bill's date. TDS / TCS: each ended month at the rates above on net taxable value (sales less credit notes), per GSTIN, with the report's own figures beside them to check against 26AS and GSTR-2B. If Zoho refuses a transfer into a receivable account, choose journals.</p>
-          <p className="mt-1 text-xs text-muted-foreground">Marketplaces restart their invoice numbers each year. An invoice whose number Zoho already has for another order is posted with the prefix / suffix (or every invoice, with "Always"); the review shows the number it goes in under. TDS and TCS rates are a percent of net taxable value (sales less credit notes), shown beside the report's own figures.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Marketplaces restart their invoice numbers each year. An invoice whose number {books} already has for another order is posted with the prefix / suffix (or every invoice, with "Always"); the review shows the number it goes in under. TDS and TCS rates are a percent of net taxable value (sales less credit notes), shown beside the report's own figures.</p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div><Label>Warehouses: code = seller GSTIN, one per line</Label>
@@ -690,7 +695,7 @@ export function SettlementReviewPage() {
       {(s.stats.not_paid_out ?? []).length > 0 && <p className="text-xs text-muted-foreground">Not paid out in this file (they will be in a later one): {s.stats.not_paid_out.length} settlement group(s).</p>}
       <div className="flex items-center gap-2">
         <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
-          {([['payouts', `Payouts (${data.payouts.length})`], ['zoho', 'Post to Zoho']] as const).map(([v, l]) => (
+          {([['payouts', `Payouts (${data.payouts.length})`], ['zoho', s.provider === 'tally' ? 'Post to Tally' : 'Post to Zoho']] as const).map(([v, l]) => (
             <button key={v} role="tab" aria-selected={tab === v} onClick={() => setTab(v)}
               className={cn('cursor-pointer rounded px-3 py-1', tab === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>))}
         </div>
@@ -740,6 +745,8 @@ export function SettlementReviewPage() {
             </tbody>
           </table>
         </Card>
+      ) : s.provider === 'tally' ? (
+        <TallyPost kind="settlement" bid={id!} orgId={s.org_id} canPost={can('sales:post')} canPrepare={can('sales:prepare')} onPosted={refresh} />
       ) : (
         <PostToZoho previewUrl={`/api/eco-settlements/${id}/zoho-preview`} postUrl={`/api/eco-settlements/${id}/zoho-post`} queryKey={['eco-zoho', id]}
           canPost={can('sales:post')} onPosted={refresh}

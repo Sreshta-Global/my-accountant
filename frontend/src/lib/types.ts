@@ -1,8 +1,8 @@
 export type Org = { id: number; name: string; external_org_id: string | null; provider: string }
-export type ClientT = { id: number; name: string; orgs: Org[]; permissions: string[] }
+export type ClientT = { id: number; name: string; pan: string | null; orgs: Org[]; permissions: string[] }
 export type Me = {
   user: { id: number; email: string; name: string; role: string; mfa_enabled: boolean }
-  firm: { name: string; logo_url: string | null; primary_color: string | null; slug: string | null }
+  firm: { name: string; logo_url: string | null; primary_color: string | null; slug: string | null; tracker_url: string | null }
   clients: ClientT[]
 }
 export type Rec = {
@@ -113,7 +113,7 @@ export type BankReviewT = {
 // ---- Bills ----
 export type VendorT = { id: number; name: string; company_name: string | null; gstin: string | null; is_active: boolean }
 export type BillBatchT = {
-  id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr2b'
+  id: number; name: string; client_id: number; org_id: number; org_name: string | null; provider?: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr2b'
   stats: Record<string, any>; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
 }
 export type BillLineT = {
@@ -123,7 +123,7 @@ export type BillLineT = {
 }
 export type TdsTaxT = { id: number; name: string; rate: string; section: string | null; is_active: boolean }
 export type CompanyCheckT = {
-  buyer_gstin: string | null; own_gstin: string | null; client_id: number | null; client_name: string | null; by_name?: boolean
+  buyer_gstin: string | null; own_gstin: string | null; client_id: number | null; client_name: string | null; by_name?: boolean; own_invoice?: boolean
   move_to: { org_id: number; name: string; client_name: string | null; match: boolean }[]
 }
 export type BillSuggestT = { id: number; score: number; reason: string } | null
@@ -163,6 +163,7 @@ export type ZohoLoginT = {
 export type ZohoOverviewT = {
   login: ZohoLoginT | null; logins: ZohoLoginT[]; data_centers: { code: string; name: string }[]
   organizations: ZohoOrgT[]; app_orgs: ZohoAppOrgT[]
+  app_clients_without_org?: { client_id: number; client_name: string }[]
 }
 export type ZohoAppT = { data_center: string; client_id: string; has_secret: boolean; redirect_uri: string; data_centers: string[]; homepage: string }
 export type ZohoBankT = { zoho_account_id: string; name: string; account_type: string; uncategorized: number | null; balance: number | null; bank_account_id: number | null }
@@ -173,7 +174,7 @@ export type ZohoResultT = ZohoItemT & { result: 'posted' | 'failed' | 'unknown' 
 // ---- Sales ----
 export type CustomerT = { id: number; name: string; company_name: string | null; gstin: string | null; gst_treatment: string | null; is_active: boolean }
 export type SalesBatchT = {
-  id: number; name: string; client_id: number; org_id: number; org_name: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr1' | 'eco'
+  id: number; name: string; client_id: number; org_id: number; org_name: string | null; provider?: string | null; status: 'running' | 'ready' | 'failed'; source: 'files' | 'gstr1' | 'eco'
   locked?: { by: string; at: string } | null
   stats: Record<string, any>; created_at: string; job: { id: number; status: string; progress: number; message: string | null } | null
 }

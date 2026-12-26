@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Download, ExternalLink, Play, Plus, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -12,10 +12,11 @@ import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { BooksFilesHome, BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
 import { GstReturnsHome } from './GstReturns'
+import { IncomeTaxArea } from './TdsCheck'
 import { GstinSelect, regLabel, useGstin } from '@/components/GstinPicker'
 
 type CheckStat = { count: number; amount: number; tax: number }
-type RunT = {
+export type RunT = {
   id: number; client_id: number; org_id: number; org_name: string | null; area: string; period_from: string; period_to: string; as_of: string
   status: 'running' | 'ready' | 'partial' | 'failed'; created_at: string
   stats: { checks?: Record<string, CheckStat>; read?: number; cached?: number; pending?: number; stopped?: string | null; error?: string
@@ -24,8 +25,8 @@ type RunT = {
   job: { status: string; progress: number; message: string | null } | null
 }
 type Col = { key: string; label: string; type: 'text' | 'date' | 'money' | 'int' }
-type CheckT = { code: string; title: string; about: string; columns: Col[]; count: number }
-type FindingT = { id: number; check: string; level: string | null; doc_kind: string; zoho_id: string | null; doc_no: string | null
+export type CheckT = { code: string; title: string; about: string; columns: Col[]; count: number }
+export type FindingT = { id: number; check: string; level: string | null; doc_kind: string; zoho_id: string | null; doc_no: string | null
   amount: string; tax: string; data: Record<string, any>; reviewed: boolean; remark: string | null; reviewed_by: string | null
   treat?: TreatT | null; treat_rule?: CheckRuleT | null; effective?: number | null }
 type TreatT = { status: string; reason?: string; amount?: number; month?: string; by?: string; at?: string; bulk?: string }
@@ -45,25 +46,24 @@ const AREAS = [
 ] as const
 type Area = (typeof AREAS)[number]['value']
 const SOON: Record<string, string> = {
-  income_tax: 'TDS deducted and paid on time, cash payments over the limit (40A(3)), disallowances and 43B dues.',
   labour: 'PF, ESI and professional tax worked out against payroll, and paid on time.',
   accounting: 'Ledger hygiene: suspense balances, negative cash, unreconciled bank and duplicate entries.',
 }
-const NOWRAP = new Set(['doc_no', 'gstin', 'hsn', 'sac', 'section', 'currency', 'fy', 'level', 'doc_type', 'lut_found', 'lut_expected', 'treatment'])
+const NOWRAP = new Set(['doc_no', 'gstin', 'hsn', 'sac', 'section', 'currency', 'fy', 'level', 'doc_type', 'lut_found', 'lut_expected', 'treatment', 'pan', 'rate'])
 const ZOHO_PATH: Record<string, string> = { bill: 'bills', invoice: 'invoices', expense: 'expenses' }
 
-function fyNow() {
+export function fyNow() {
   const d = new Date()
   return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
 }
-const fyLabel = (y: number) => `${y}-${String(y + 1).slice(2)}`
+export const fyLabel = (y: number) => `${y}-${String(y + 1).slice(2)}`
 const lastDay = (ym: string) => { const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10) }
 
 function total(r: RunT) {
   return Object.values(r.stats.checks ?? {}).reduce((s, c) => s + c.count, 0)
 }
 
-function StatusBadge({ r }: { r: RunT }) {
+export function StatusBadge({ r }: { r: RunT }) {
   if (r.status === 'running') return <Badge tone="info">Reading {r.job?.progress ?? 0}%</Badge>
   if (r.status === 'failed') return <Badge tone="low">Failed</Badge>
   if (r.status === 'partial') return <Badge tone="medium">Part read</Badge>
@@ -73,17 +73,19 @@ function StatusBadge({ r }: { r: RunT }) {
 // ---- the Audit home: areas, GST run form, runs, LUT numbers, credit rules -------------------------
 export function AuditChecksPage() {
   const { client, can } = useAuth()
-  const [area, setArea] = useState<Area>('gst')
+  const [params, setParams] = useSearchParams()
+  const area: Area = AREAS.find((a) => a.value === params.get('area'))?.value ?? 'gst'
+  const setArea = (a: Area) => setParams(a === 'gst' ? {} : { area: a }, { replace: true })
   if (!client) return <p className="text-sm text-muted-foreground">Pick a client in the top bar.</p>
   if (!can('compliance:view')) return <p className="text-sm text-muted-foreground">You do not have Audit access for {client.name}. Ask a firm admin.</p>
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">Audit</h1>
-        <p className="text-sm text-muted-foreground">Checks run on {client.name}'s books, read from Zoho or from files exported from it. Nothing in Zoho is changed.</p>
+        <p className="text-sm text-muted-foreground">Checks run on {client.name}'s books, read from Zoho, from Tally or from exported files. Nothing in the books is changed.</p>
       </div>
-      <Tabs value={area} onChange={setArea} items={AREAS.map((a) => ({ value: a.value, label: a.value === 'gst' ? a.label : `${a.label} · soon` }))} />
-      {area === 'gst' ? <GstArea /> : (
+      <Tabs value={area} onChange={setArea} items={AREAS.map((a) => ({ value: a.value, label: a.value in SOON ? `${a.label} · soon` : a.label }))} />
+      {area === 'gst' ? <GstArea /> : area === 'income_tax' ? <IncomeTaxArea /> : (
         <Card><CardContent className="p-6 text-sm text-muted-foreground">
           <div className="mb-1 font-medium text-foreground">{AREAS.find((a) => a.value === area)?.label} checks are coming next.</div>
           {SOON[area]}
@@ -581,7 +583,7 @@ function TreatCell({ f, runId, edit, statuses }: { f: FindingT; runId: number; e
   )
 }
 
-function FindingRow({ f, cols, zohoUrl, runId, edit, statuses }: { f: FindingT; cols: Col[]; zohoUrl: string | null; runId: number; edit: boolean; statuses?: Record<string, string> }) {
+export function FindingRow({ f, cols, zohoUrl, runId, edit, statuses }: { f: FindingT; cols: Col[]; zohoUrl: string | null; runId: number; edit: boolean; statuses?: Record<string, string> }) {
   const qc = useQueryClient()
   const [remark, setRemark] = useState(f.remark ?? '')
   const save = useMutation({
@@ -593,7 +595,7 @@ function FindingRow({ f, cols, zohoUrl, runId, edit, statuses }: { f: FindingT; 
     <tr className={cn('border-t border-border align-top', f.reviewed && 'bg-muted/30 text-muted-foreground')}>
       {cols.map((c, i) => (
         <td key={c.key} className={cn('px-3 py-2', c.type !== 'text' || NOWRAP.has(c.key) ? 'whitespace-nowrap' : 'min-w-[9rem] max-w-[20rem]',
-          (c.type === 'money' || c.type === 'int') && 'text-right tabular-nums', c.key === 'note' && 'text-xs')}>
+          (c.type === 'money' || c.type === 'int') && 'text-right tabular-nums', c.key === 'note' && 'text-xs', c.key === 'problem' && 'min-w-[16rem]')}>
           {c.key === 'level' ? <Badge tone={f.level === 'blocked' ? 'low' : 'medium'}>{cell(f.data[c.key], c.type)}</Badge>
             : i === 0 && link ? <a href={link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:underline">{cell(f.data[c.key], c.type)} <ExternalLink className="h-3 w-3" /></a>
             : <span className={c.key === 'problem' || c.key === 'status' ? 'font-medium' : ''}>{cell(f.data[c.key], c.type)}</span>}

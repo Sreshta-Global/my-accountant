@@ -9,6 +9,8 @@ import { Input, Label, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { TallyPost } from '@/components/TallyPost'
+import { DocFrame, LayoutSwitch, useDocLayout } from '@/components/DocView'
 import type { BillLineT, CustomerT, SalesBatchT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
 import { cn, money } from '@/lib/utils'
 import { Stat } from './Review'
@@ -16,7 +18,11 @@ import { PostToZoho } from '@/components/Zoho'
 
 type Tab = 'review' | 'done' | 'zoho'
 
+/** The books this company keeps: Zoho or Tally (the current company's). */
+function useBooks() { const { org } = useAuth(); return org?.provider === 'tally' ? 'Tally' : 'Zoho' }
+
 function BatchLock({ b, onErr }: { b: SalesBatchT; onErr: (m: string) => void }) {
+  const bk = useBooks()
   const { can } = useAuth()
   const qc = useQueryClient()
   const nav = useNavigate()
@@ -35,14 +41,14 @@ function BatchLock({ b, onErr }: { b: SalesBatchT; onErr: (m: string) => void })
       const r = await api<any>(`/api/sales-batches/${b.id}/zoho-recheck`, { body: {} })
       const gone = (r.released ?? 0) + (r.released_elsewhere ?? 0)
       onErr('')
-      alert(`Checked against Zoho: ${r.stats.in_zoho ?? 0} already in Zoho, ${r.stats.number_clash ?? 0} number clashes, ${r.stats.credit_notes_in_zoho ?? 0} credit notes already in Zoho, ${r.stats.original_paid ?? 0} on paid invoices${gone ? `; ${gone} posted earlier were deleted in Zoho and let go` : ''}.`)
+      alert(`Checked against ${bk}: ${r.stats.in_zoho ?? 0} already in ${bk}, ${r.stats.number_clash ?? 0} number clashes, ${r.stats.credit_notes_in_zoho ?? 0} credit notes already in ${bk}, ${r.stats.original_paid ?? 0} on paid invoices${gone ? `; ${gone} posted earlier were deleted in Zoho and let go` : ''}.`)
       qc.invalidateQueries()
     } catch (e: any) { onErr(e.message) } finally { setChecking(false) }
   }
   return (
     <>
       {b.source === 'eco' && !b.locked && can('sales:prepare') && <Button size="sm" variant="outline" disabled={checking} onClick={recheck}
-        title="Step 2: compares the documents with Zoho (already there, number clashes, paid originals) without uploading the file again">{checking ? 'Comparing…' : b.stats?.compared ? 'Compare with Zoho again' : 'Compare with Zoho'}</Button>}
+        title="Step 2: compares the documents with the books (already there, number clashes, paid originals) without uploading the file again">{checking ? 'Comparing…' : b.stats?.compared ? `Compare with ${bk} again` : `Compare with ${bk}`}</Button>}
       {b.source === 'eco' && !b.locked && can('sales:prepare') && <Button size="sm" variant="outline" disabled={checking}
         onClick={async () => { if (!confirm('Read the uploaded files again? The documents are made again from them (approvals are cleared). Only possible while nothing in the batch is in Zoho.')) return
           try { await api(`/api/eco/sales-batches/${b.id}/read-again`, { body: {} }); onErr(''); qc.invalidateQueries() } catch (e: any) { onErr(e.message) } }}
@@ -62,6 +68,7 @@ function BatchLock({ b, onErr }: { b: SalesBatchT; onErr: (m: string) => void })
 }
 
 export function SalesReviewPage() {
+  const bk = useBooks()
   const { id } = useParams()
   const qc = useQueryClient()
   const { can } = useAuth()
@@ -118,7 +125,7 @@ export function SalesReviewPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">{b.name}</h1>
-          <p className="text-xs text-muted-foreground">{b.org_name} · each invoice goes to Zoho as a sales invoice with its own number</p>
+          <p className="text-xs text-muted-foreground">{b.org_name} · each invoice goes to {bk} as a sales invoice with its own number</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => download(`/api/sales-batches/${b.id}/excel`, `${b.name}.xlsx`)}>
@@ -137,12 +144,12 @@ export function SalesReviewPage() {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
         <Stat label="Invoices" value={st.invoices ?? 0} sub={money(st.total)} />
         {b.source === 'gstr1'
-          ? <Stat label="Already in Zoho" value={st.in_zoho ?? 0} sub="set aside, found in Zoho's invoices" />
+          ? <Stat label={`Already in ${bk}`} value={st.in_zoho ?? 0} sub={`set aside, found in ${bk}'s invoices`} />
           : <Stat label="Read well" value={st.read_good ?? 0} sub={`${st.read_partial ?? 0} partly · ${st.unread ?? 0} to type`} tone="high" />}
         <Stat label="To review" value={st.draft ?? 0} sub={`${ready} ready to approve`} tone="medium" />
         <Stat label="Approved" value={st.approved ?? 0} />
         <Stat label="Possible duplicates" value={st.duplicates ?? 0} tone={st.duplicates ? 'low' : undefined} />
-        <Stat label="Posted to Zoho" value={st.posted ?? 0} />
+        <Stat label={`Posted to ${bk}`} value={st.posted ?? 0} />
       </div>
       <SourceNote stats={st} source={b.source} />
       {b.source === 'eco' && <FileCheck bid={b.id} />}
@@ -153,9 +160,12 @@ export function SalesReviewPage() {
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setErr('') }} items={[
         { value: 'review', label: 'To review', count: drafts.length },
         { value: 'done', label: 'Approved / skipped', count: done.length },
-        { value: 'zoho', label: 'Post to Zoho' },
+        { value: 'zoho', label: b.provider === 'tally' ? 'Post to Tally' : 'Post to Zoho' },
       ]} />
-      {tab === 'zoho' ? (
+      {tab === 'zoho' && b.provider === 'tally' ? (
+        <TallyPost kind="sales" bid={id!} orgId={b.org_id} canPost={can('sales:post')} canPrepare={can('sales:prepare')}
+          onPosted={() => qc.invalidateQueries({ queryKey: ['sales-review', id] })} />
+      ) : tab === 'zoho' ? (
         <div className="space-y-3">
         {can('sales:post') && <MarkSent id={id!} onMsg={setMsg} onErr={setErr} />}
         <PostToZoho previewUrl={`/api/sales-batches/${id}/zoho-preview`} postUrl={`/api/sales-batches/${id}/zoho-post`} queryKey={['sales-zoho', id]}
@@ -180,6 +190,7 @@ const quality = (b: SalesInvoiceT) =>
   b.read_quality === 'good' ? <Badge tone="high">read</Badge> : b.read_quality === 'partial' ? <Badge tone="medium">partly read</Badge> : <Badge tone="low">type in</Badge>
 
 function InvoiceList({ invs, sel, onSel, data }: { invs: SalesInvoiceT[]; sel: number | null; onSel: (id: number) => void; data: SalesReviewT }) {
+  const bk = useBooks()
   const customers = useMemo(() => Object.fromEntries(data.customers.map((v) => [v.id, v.name])), [data.customers])
   return (
     <Card className="max-h-[78vh] overflow-y-auto">
@@ -196,7 +207,7 @@ function InvoiceList({ invs, sel, onSel, data }: { invs: SalesInvoiceT[]; sel: n
             {b.doc_type === 'debit_note' && <Badge tone="neutral">debit note</Badge>}
             {b.kind && <span>{b.kind}</span>}
             {b.status === 'draft' ? (b.problems.length ? <Badge tone="medium">{b.problems.length} to fix</Badge> : <Badge tone="high">ready</Badge>)
-              : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? 'in Zoho' : b.status}</Badge>}
+              : <Badge tone={b.status === 'skipped' ? 'neutral' : 'high'}>{b.status === 'posted' ? `in ${bk}` : b.status}</Badge>}
             {b.duplicate_of && b.status === 'draft' && <Badge tone="low">duplicate?</Badge>}
           </div>
         </button>
@@ -252,17 +263,23 @@ function useCreateCustomers(bid: string) {
   const qc = useQueryClient()
   return async (customers: { gstin: string | null; name: string; invoice_ids: number[] }[]) => {
     try {
-      return await api<{ results: CustomerResultT[]; created: number; found: number }>(`/api/sales-batches/${bid}/create-customers`, { body: { customers } })
+      return await api<{ results: CustomerResultT[]; created: number; found: number; queued?: number }>(`/api/sales-batches/${bid}/create-customers`, { body: { customers } })
     } finally {
       qc.invalidateQueries({ queryKey: ['sales-review', bid] })
       qc.invalidateQueries({ queryKey: ['missing-customers', bid] })
+      // a Tally customer is created by the connector a little later: look again then
+      setTimeout(() => { qc.invalidateQueries({ queryKey: ['sales-review', bid] }); qc.invalidateQueries({ queryKey: ['missing-customers', bid] }) }, 20000)
     }
   }
 }
 
+type MissingResp = { customers: MissingT[]; linked: boolean; provider?: string; writes?: boolean | null; company?: string | null }
+
 function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string) => void; onErr: (m: string) => void }) {
   const { can } = useAuth()
-  const { data } = useQuery<{ customers: MissingT[]; linked: boolean }>({ queryKey: ['missing-customers', bid], queryFn: () => api(`/api/sales-batches/${bid}/missing-customers`) })
+  const { data } = useQuery<MissingResp>({ queryKey: ['missing-customers', bid], queryFn: () => api(`/api/sales-batches/${bid}/missing-customers`) })
+  const tally = data?.provider === 'tally'
+  const books = tally ? 'Tally' : 'Zoho'
   const create = useCreateCustomers(bid)
   const [open, setOpen] = useState(false)
   const [names, setNames] = useState<Record<string, string>>({})
@@ -280,7 +297,9 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
     try {
       const r = await create(chosen.map((m) => ({ gstin: m.gstin, name: nameOf(m), invoice_ids: m.invoice_ids })))
       setResults(r.results)
-      onMsg(`${r.created} customer${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
+      onMsg(tally
+        ? `${r.queued ?? 0} customer${r.queued === 1 ? '' : 's'} sent to Tally${r.found ? `, ${r.found} already there and picked` : ''}. They are picked on the invoices once Tally creates them (Tally must be open with this company).`
+        : `${r.created} customer${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
       setConfirm(false)
     } catch (e: any) {
       onErr(e.message)
@@ -293,16 +312,17 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
     <div className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-        <span className="flex-1">{rows.length ? `${rows.length} customer${rows.length === 1 ? ' is' : 's are'} not in your Zoho customer list.` : 'Customers created.'}</span>
-        {rows.length > 0 && can('sales:post') && data?.linked && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Create in Zoho…'}</Button>}
-        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">Link this org to Zoho (Admin › Zoho Books) to create them.</span>}
+        <span className="flex-1">{rows.length ? `${rows.length} customer${rows.length === 1 ? ' is' : 's are'} not in your ${books} customer list.` : 'Customers created.'}</span>
+        {rows.length > 0 && can('sales:post') && data?.linked && !(tally && data?.writes === false) && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : `Create in ${books}…`}</Button>}
+        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">{tally ? 'Map this company to a Tally company (Connect › Tally) to create them.' : 'Link this org to Zoho (Connect › Zoho) to create them.'}</span>}
+        {rows.length > 0 && tally && data?.linked && data?.writes === false && <span className="text-muted-foreground">The Tally connector is read only. Run install.cmd again on the Tally PC and answer Y to "Allow posting into Tally?".</span>}
       </div>
-      {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={r.result === 'created' || r.result === 'found' ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
+      {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={['created', 'found', 'queued'].includes(r.result) ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
       {open && rows.length > 0 && (
         <div className="mt-2 space-y-2">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[560px]">
-              <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">Name in Zoho</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Invoices</th></tr></thead>
+              <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">Name in {books}</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Invoices</th></tr></thead>
               <tbody>
                 {rows.map((m) => (
                   <tr key={m.key} className="border-t border-border">
@@ -319,10 +339,12 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
           </div>
           {noName > 0 && <p className="text-muted-foreground">GSTR-1 carries no customer names, so type the name for each GSTIN. Rows without a name are left out.</p>}
           {confirm ? (
-            <span className="flex flex-wrap items-center gap-1">This creates {chosen.length} customer{chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a customer already there is linked instead.
+            <span className="flex flex-wrap items-center gap-1">{tally
+              ? <>This creates {chosen.length} ledger{chosen.length === 1 ? '' : 's'} under Sundry Debtors in Tally company {data?.company}, with GSTIN and state. A customer already in the list read from Tally is picked instead.</>
+              : <>This creates {chosen.length} customer{chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a customer already there is linked instead.</>}
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
               <Button size="sm" disabled={busy} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></span>
-          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} customer{chosen.length === 1 ? '' : 's'} in Zoho</Button>}
+          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} customer{chosen.length === 1 ? '' : 's'} in {books}</Button>}
         </div>
       )}
     </div>
@@ -331,16 +353,20 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
 
 function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: string; onMade: (id: number, m: string) => void; onErr: (m: string) => void }) {
   const create = useCreateCustomers(bid)
+  const { data: miss } = useQuery<MissingResp>({ queryKey: ['missing-customers', bid], queryFn: () => api(`/api/sales-batches/${bid}/missing-customers`) })
+  const tally = miss?.provider === 'tally'
+  const books = tally ? 'Tally' : 'Zoho'
   const [open, setOpen] = useState(false)
   const [name, setName] = useState(inv.customer_name ?? '')
   const [busy, setBusy] = useState(false)
-  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>Create this customer in Zoho…</button>
+  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>Create this customer in {books}…</button>
   async function go() {
     setBusy(true)
     try {
       const r = await create([{ gstin: inv.customer_gstin, name: name.trim(), invoice_ids: [inv.id] }])
       const x = r.results[0]
       if (x?.customer_id && (x.result === 'created' || x.result === 'found')) onMade(x.customer_id, `${x.name || x.gstin}: ${x.message}`)
+      else if (x?.result === 'queued') onErr(`${x.name}: ${x.message}`)
       else onErr(x?.message ?? 'Not created')
       setOpen(false)
     } catch (e: any) {
@@ -351,21 +377,22 @@ function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: str
   }
   return (
     <div className="mt-1 space-y-1 rounded-md border border-border p-2 text-xs">
-      <div className="flex items-center gap-2"><Label>Name in Zoho</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New customer name" onChange={(e) => setName(e.target.value)} /></div>
+      <div className="flex items-center gap-2"><Label>Name in {books}</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New customer name" onChange={(e) => setName(e.target.value)} /></div>
       <div className="text-muted-foreground">{inv.customer_gstin ? <>GSTIN <span className="font-mono">{inv.customer_gstin}</span> · Registered business</> : 'No GSTIN: created as a consumer'}</div>
-      <div className="flex items-center gap-1">Create it in Zoho Books?
+      <div className="flex items-center gap-1">{tally ? 'Create it in Tally (under Sundry Debtors)?' : 'Create it in Zoho Books?'}
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
         <Button size="sm" disabled={busy || !name.trim()} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></div>
     </div>
   )
 }
 
-function Preview({ inv }: { inv: SalesInvoiceT }) {
+function Preview({ inv, tall }: { inv: SalesInvoiceT; tall?: boolean }) {
   if (inv.source === 'eco') return <EcoDetails inv={inv} />
-  return inv.has_file ? <FilePreview inv={inv} /> : <Gstr1Details inv={inv} />
+  return inv.has_file ? <FilePreview inv={inv} tall={tall} /> : <Gstr1Details inv={inv} />
 }
 
 function EcoDetails({ inv }: { inv: SalesInvoiceT }) {
+  const bk = useBooks()
   const ex = inv.extracted ?? {}
   const row = (k: string, v: any) => <div className="flex gap-2 border-b border-border py-1 last:border-0"><span className="w-36 shrink-0 text-muted-foreground">{k}</span><span className="min-w-0 flex-1">{v ?? '—'}</span></div>
   const z = ex.in_zoho
@@ -377,8 +404,8 @@ function EcoDetails({ inv }: { inv: SalesInvoiceT }) {
         <Badge tone={cn ? 'medium' : 'info'}>{cn ? 'Credit note' : inv.doc_type === 'debit_note' ? 'Debit note' : 'Invoice'}</Badge>
       </div>
       <div className="space-y-3 p-3 text-xs">
-        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Zoho already has this invoice: {z.invoice_number} for {z.customer ?? 'the customer'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
-        {inv.doc_type === 'debit_note' && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Debit notes are listed but not posted from here: enter it in Zoho.</div>}
+        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">{bk} already has this invoice: {z.invoice_number} for {z.customer ?? 'the customer'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
+        {inv.doc_type === 'debit_note' && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Debit notes are listed but not posted from here: enter it in {bk}.</div>}
         <div>
           {row(cn ? 'Credit note' : 'Invoice', `${inv.invoice_no ?? ''}${inv.invoice_date ? ` · ${inv.invoice_date}` : ''}`)}
           {ex.report_no && row('Number in the report', `${ex.report_no} (posted as ${inv.invoice_no}: numbering in Marketplace settings)`)}
@@ -399,6 +426,7 @@ function EcoDetails({ inv }: { inv: SalesInvoiceT }) {
 }
 
 function Gstr1Details({ inv }: { inv: SalesInvoiceT }) {
+  const bk = useBooks()
   const ex = inv.extracted ?? {}
   const z = ex.in_zoho
   const row = (k: string, v: any) => <div className="flex gap-2 border-b border-border py-1 last:border-0"><span className="w-36 shrink-0 text-muted-foreground">{k}</span><span className="min-w-0 flex-1">{v ?? '—'}</span></div>
@@ -409,7 +437,7 @@ function Gstr1Details({ inv }: { inv: SalesInvoiceT }) {
         <Badge tone="info">GSTR-1</Badge>
       </div>
       <div className="space-y-3 p-3 text-xs">
-        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Zoho already has this invoice: {z.invoice_number} for {z.customer ?? 'the customer'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
+        {z && <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">{bk} already has this invoice: {z.invoice_number} for {z.customer ?? 'the customer'}, dated {z.date}. It was set aside; bring it back only if it's a different invoice.</div>}
         <div>
           {row('Customer GSTIN', inv.customer_gstin ? <span className="font-mono">{inv.customer_gstin}</span> : 'none (B2C)')}
           {row('Invoice', `${inv.invoice_no ?? ''}${inv.invoice_date ? ` · ${inv.invoice_date}` : ''}`)}
@@ -424,7 +452,7 @@ function Gstr1Details({ inv }: { inv: SalesInvoiceT }) {
   )
 }
 
-function FilePreview({ inv }: { inv: SalesInvoiceT }) {
+function FilePreview({ inv, tall }: { inv: SalesInvoiceT; tall?: boolean }) {
   const [url, setUrl] = useState<string | null>(null)
   const [kind, setKind] = useState('')
   const [text, setText] = useState('')
@@ -446,11 +474,7 @@ function FilePreview({ inv }: { inv: SalesInvoiceT }) {
         <span className="text-muted-foreground">{inv.read_method === 'ocr' ? 'OCR' : inv.read_method === 'text' ? 'text' : inv.read_method === 'sheet' ? 'sheet' : 'not read'}</span>
       </div>
       <div className="flex-1 bg-muted/30">
-        {!url ? <p className="p-4 text-sm text-muted-foreground">Loading the file…</p>
-          : kind === 'application/pdf' ? <iframe title="Invoice" src={url} className="h-[70vh] w-full" />
-          : kind.startsWith('image/') ? <img alt="Invoice" src={url} className="max-h-[70vh] w-full object-contain" />
-          : text ? <pre className="max-h-[70vh] overflow-auto p-3 text-xs">{text}</pre>
-          : <p className="p-4 text-sm text-muted-foreground">Word or Excel invoice: the browser can't show it here. Check the details read on the right against the file.</p>}
+        <DocFrame url={url} kind={kind} text={text} title="Invoice" tall={tall} empty={<p className="p-4 text-sm text-muted-foreground">Word or Excel invoice: the browser can't show it here. Check the details read on the right against the file.</p>} />
       </div>
     </Card>
   )
@@ -494,6 +518,8 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
   inv: SalesInvoiceT; data: SalesReviewT; bid: string; onDone: (m: string) => void; onErr: (m: string) => void
   nav: { prev?: () => void; next?: () => void; pos: string }
 }) {
+  const bk = useBooks()
+  const [layout, setLayout] = useDocLayout()
   const { can } = useAuth()
   const qc = useQueryClient()
   const editable = inv.status === 'draft' && can('sales:prepare')
@@ -553,8 +579,9 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
   ) : <Button size="sm" variant="ghost" className="ml-auto text-danger" disabled={busy} onClick={() => setConfirmDel(true)}><Trash2 className="h-4 w-4" /> Delete</Button>)
 
   return (
-    <div className="grid gap-4 xl:grid-cols-2">
-      <Preview inv={inv} />
+    <div className={cn('grid gap-4', layout === 'wide' ? 'xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : layout === 'side' ? 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : '')}>
+      <div className={cn('flex justify-end', layout !== 'below' && 'xl:col-span-2')}><LayoutSwitch value={layout} onChange={setLayout} /></div>
+      <div className={cn('min-w-0', layout === 'below' && 'order-last')}><Preview inv={inv} tall={layout === 'below'} /></div>
       <Card>
         <CardHeader>
           <div className="flex w-full items-center gap-2">
@@ -651,7 +678,7 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
               </>
             ) : (
               <>
-                <Badge tone={inv.status === 'skipped' ? 'neutral' : 'high'}>{inv.status === 'posted' ? 'in Zoho' : inv.status}</Badge>
+                <Badge tone={inv.status === 'skipped' ? 'neutral' : 'high'}>{inv.status === 'posted' ? `in ${bk}` : inv.status}</Badge>
                 {inv.status !== 'posted' && can('sales:approve') && <Button size="sm" variant="outline" disabled={busy} onClick={() => act('/reopen', 'Back to review.')}><RotateCcw className="h-4 w-4" /> Back to review</Button>}
                 {delBtn}
               </>
@@ -687,6 +714,7 @@ function MarkSent({ id, onMsg, onErr }: { id: string; onMsg: (m: string) => void
 
 /** Per month and seller GSTIN: what goes to Zoho beside the report's totals, TDS / TCS, and the warnings. */
 function FileCheck({ bid }: { bid: number }) {
+  const bk = useBooks()
   const [open, setOpen] = useState(true)
   const [view, setView] = useState<'rate' | 'hsn' | 'state'>('rate')
   const { data } = useQuery<any>({ queryKey: ['sales-file-check', bid], queryFn: () => api(`/api/sales-batches/${bid}/file-check`), enabled: open })
@@ -696,7 +724,7 @@ function FileCheck({ bid }: { bid: number }) {
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
-        <CardTitle className="text-base">Step 1 · File check: what the file says, before Zoho</CardTitle>
+        <CardTitle className="text-base">Step 1 · File check: what the file says, before {bk}</CardTitle>
         <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</Button>
       </CardHeader>
       {open && <CardContent className="space-y-3 overflow-x-auto text-xs">
@@ -746,7 +774,7 @@ function FileCheck({ bid }: { bid: number }) {
               <td className="pr-3">{money(r.taxable)}</td><td className="pr-3">{money(r.cgst)}</td><td className="pr-3">{money(r.sgst)}</td><td className="pr-3">{money(r.igst)}</td></tr>)}</tbody></table>}
           {data.warnings.length > 0 && <div><div className="mb-1 font-medium">Warnings from the file and your settings</div>
             <ul className="space-y-0.5">{data.warnings.map((w: any) => <li key={w.text}><AlertTriangle className="mr-1 inline h-3 w-3 text-warning" />{w.text} <span className="text-muted-foreground">({w.count})</span></li>)}</ul></div>}
-          <p className="text-muted-foreground">Nothing here comes from Zoho. "Report" is the file's own figures; the others are what will be posted: each line's taxable value at its GST rate (the product master's where set), CGST + SGST when the ship-to state is the seller's state, IGST otherwise. The differences should be 0. Discount and shipping are shown as the report gives them (the taxable value already includes them). Download Excel for every line ({data.lines} lines). Then press Compare with Zoho (step 2).</p>
+          <p className="text-muted-foreground">Nothing here comes from {bk}. "Report" is the file's own figures; the others are what will be posted: each line's taxable value at its GST rate (the product master's where set), CGST + SGST when the ship-to state is the seller's state, IGST otherwise. The differences should be 0. Discount and shipping are shown as the report gives them (the taxable value already includes them). Download Excel for every line ({data.lines} lines). Then press Compare (step 2) at the top.</p>
         </>}
       </CardContent>}
     </Card>
@@ -754,14 +782,15 @@ function FileCheck({ bid }: { bid: number }) {
 }
 
 function DryRun({ bid, compared }: { bid: number; compared: boolean }) {
+  const bk = useBooks()
   const [open, setOpen] = useState(false)
   const { data } = useQuery<any>({ queryKey: ['sales-dry-run', bid], queryFn: () => api(`/api/sales-batches/${bid}/dry-run`), enabled: open && compared })
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
-        <CardTitle className="text-base">Step 2 · Compared with Zoho: what will be posted</CardTitle>
+        <CardTitle className="text-base">Step 2 · Compared with {bk}: what will be posted</CardTitle>
         {compared ? <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</Button>
-          : <span className="text-xs text-muted-foreground">Press "Compare with Zoho" at the top once the file check is right. Nothing can be approved or posted before it.</span>}
+          : <span className="text-xs text-muted-foreground">Press "Compare" at the top once the file check is right. Nothing can be approved or posted before it.</span>}
       </CardHeader>
       {open && compared && <CardContent className="space-y-3 overflow-x-auto text-xs">
         {!data ? <p className="text-muted-foreground">Working it out…</p> : <>

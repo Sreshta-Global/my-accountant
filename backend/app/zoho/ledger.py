@@ -34,11 +34,13 @@ def report_rows(get: Callable[..., dict], start: date, end: date, accounts: set[
                 max_pages: int = 250) -> list[dict]:
     """Entries from start to end (on the given account ids, or every account), as
     {date, account_id, account_name, type, number, reference, party, description, debit, credit}."""
-    out = []
+    out, read = [], 0
     for page in range(1, max_pages + 1):
         d = get("/reports/accounttransaction", filter_by="TransactionDate.CustomDate", from_date=start.isoformat(),
                 to_date=end.isoformat(), response_option=1, usestate="false", page=page, per_page=200) or {}
-        for x in _rows(d):
+        rows = _rows(d)
+        read += len(rows)
+        for x in rows:
             when = str(x.get("date") or x.get("transaction_date") or "")[:10]
             kind = str(x.get("transaction_type") or "").strip()
             aid = str(x.get("account_id") or "")
@@ -49,7 +51,9 @@ def report_rows(get: Callable[..., dict], start: date, end: date, accounts: set[
                         "reference": x.get("reference_number") or "", "party": x.get("contact_name") or x.get("payee") or "",
                         "description": x.get("description") or x.get("transaction_details") or "",
                         "debit": _amt(x.get("debit") or x.get("debit_amount")), "credit": _amt(x.get("credit") or x.get("credit_amount"))})
-        if not (d.get("page_context") or {}).get("has_more_page"):
+        pc = d.get("page_context") or {}
+        # Zoho can call a page the last when it isn't (seen on the chart of accounts), so its own total is checked too
+        if not pc.get("has_more_page") and not (rows and read < int(_amt(pc.get("total")))):
             break
     return out
 

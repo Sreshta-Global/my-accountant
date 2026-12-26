@@ -43,6 +43,8 @@ class Firm(Base):
     slug: Mapped[str] = mapped_column(String(80), unique=True)
     logo_url: Mapped[str | None] = mapped_column(Text)
     primary_color: Mapped[str | None] = mapped_column(String(20))
+    tds_rates: Mapped[list | None] = mapped_column(JSON)  # the firm's own TDS limits and rates, over app.audit.tds_rules.BUILTIN
+    tracker_url: Mapped[str | None] = mapped_column(String(300))  # the firm's work tracker, opened from the menu
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -98,6 +100,11 @@ class Org(Base):
     zoho_calls: Mapped[dict | None] = mapped_column(JSON)
     # Banking: {"salary_account_ids": [...], "history_months": 12, "history_read_at": iso, "history_from": "YYYY-MM-DD", "history_partial": bool}
     banking_settings: Mapped[dict | None] = mapped_column(JSON)
+    # Tally: the company's name in Tally as the connector reports it (mapped under Connect > Tally); last Sync from Tally
+    tally_company: Mapped[str | None] = mapped_column(String(250))
+    tally_sync: Mapped[dict | None] = mapped_column(JSON)
+    tally_settings: Mapped[dict | None] = mapped_column(JSON)  # posting into Tally: voucher types and ledgers (app.tally.post)
+    tds_settings: Mapped[dict | None] = mapped_column(JSON)  # TDS check: ledger -> section, parties, who deducts, locks (app.audit.tds_setup)
 
     client: Mapped[Client] = relationship(back_populates="orgs")
 
@@ -847,7 +854,7 @@ class ZohoDoc(Base):
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     org_id: Mapped[int] = mapped_column(ForeignKey("orgs.id"), index=True)
     kind: Mapped[str] = mapped_column(String(12))  # bill | invoice | expense
-    zoho_id: Mapped[str] = mapped_column(String(40))
+    zoho_id: Mapped[str] = mapped_column(String(120))
     number: Mapped[str | None] = mapped_column(String(80))
     date: Mapped[dt.date | None] = mapped_column(Date)
     modified: Mapped[str | None] = mapped_column(String(40))  # Zoho's last_modified_time when read
@@ -886,7 +893,7 @@ class AuditFinding(Base):
     key: Mapped[str] = mapped_column(String(160))  # the same document/line in a later run carries the review over
     level: Mapped[str | None] = mapped_column(String(20))  # blocked | restricted (credit check)
     doc_kind: Mapped[str] = mapped_column(String(12))
-    zoho_id: Mapped[str | None] = mapped_column(String(40))
+    zoho_id: Mapped[str | None] = mapped_column(String(120))
     doc_no: Mapped[str | None] = mapped_column(String(80))
     doc_date: Mapped[dt.date | None] = mapped_column(Date)
     party: Mapped[str | None] = mapped_column(String(200))
@@ -1304,3 +1311,141 @@ RLS_TABLES = (
 )
 # Built-in rows (firm_id null) are readable by every firm.
 RLS_SHARED_TABLES = ("source_profiles", "rule_sets")
+
+
+# ---- Tally connector -------------------------------------------------------------------
+class TallyConnector(Base):
+    """A Tally connector program installed beside Tally (e.g. on the office server).
+
+    It calls the app over HTTPS with its key (only the key's hash is kept), reports what Tally has open,
+    and runs the XML requests queued for it against Tally's own HTTP port. One firm can have several."""
+
+    __tablename__ = "tally_connectors"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    key_prefix: Mapped[str] = mapped_column(String(16), unique=True)
+    key_hash: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # {"version": connector version, "tally_url": ..., "tally_ok": bool, "tally_error": str, "product": "TallyPrime 6.2" ...}
+    status: Mapped[dict | None] = mapped_column(JSON)
+    # [{"name", "guid", "books_from", "starting_from", "ending_at", "gstin"}], read from Tally
+    companies: Mapped[list | None] = mapped_column(JSON)
+    companies_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TallyJob(Base):
+    """One XML request for Tally, queued by the app and run by a connector: queued -> running -> done | failed."""
+
+    __tablename__ = "tally_jobs"
+    __table_args__ = (Index("ix_tally_jobs_queue", "connector_id", "status"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    connector_id: Mapped[int] = mapped_column(ForeignKey("tally_connectors.id"), index=True)
+    org_id: Mapped[int | None] = mapped_column(ForeignKey("orgs.id"))
+    kind: Mapped[str] = mapped_column(String(30))  # companies | groups | ledgers
+    request_xml: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(12), default="queued")
+    error: Mapped[str | None] = mapped_column(Text)
+    summary: Mapped[dict | None] = mapped_column(JSON)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# ---- the clients' own login (portal) ------------------------------------------------------------------------------
+# Portal users are not Users: they have their own table, token and API (app.api.portal), so nothing that staff can call
+# is ever open to them.
+class PortalUser(Base):
+    """A person at a client. A login works once they open their invite link and choose a password."""
+
+    __tablename__ = "portal_users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    password_hash: Mapped[str | None] = mapped_column(String(200))
+    totp_secret_enc: Mapped[str | None] = mapped_column(Text)
+    totp_pending_enc: Mapped[str | None] = mapped_column(Text)  # shown as a QR code, not yet confirmed with a code
+    invite_hash: Mapped[str | None] = mapped_column(String(64), index=True)  # sha256 of the one-time link's key
+    invite_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # raised to sign them out everywhere
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PortalAccess(Base):
+    """Which companies a portal user sees, and as what: admin | staff."""
+
+    __tablename__ = "portal_access"
+    __table_args__ = (UniqueConstraint("portal_user_id", "client_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    portal_user_id: Mapped[int] = mapped_column(ForeignKey("portal_users.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    level: Mapped[str] = mapped_column(String(10))
+
+
+class PortalRequest(Base):
+    """Documents asked of a client. open -> received (the client sent something) -> accepted; or back to open with a reply."""
+
+    __tablename__ = "portal_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(Text)
+    period: Mapped[str | None] = mapped_column(String(7))  # YYYY-MM
+    due_on: Mapped[dt.date | None] = mapped_column(Date)
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    status: Mapped[str] = mapped_column(String(10), default="open")
+    reply: Mapped[str | None] = mapped_column(Text)  # why it was sent back
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PortalDoc(Base):
+    """A file in the client's company folder (request_id empty) or sent against a request. Kept encrypted on disk."""
+
+    __tablename__ = "portal_docs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id"), index=True)
+    category: Mapped[str | None] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200))
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    expires_on: Mapped[dt.date | None] = mapped_column(Date)
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PortalBanner(Base):
+    """A banner the firm shows its clients. client_ids empty = every client."""
+
+    __tablename__ = "portal_banners"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    title: Mapped[str] = mapped_column(String(120))
+    text: Mapped[str | None] = mapped_column(String(300))
+    link_url: Mapped[str | None] = mapped_column(String(500))
+    storage_key: Mapped[str | None] = mapped_column(String(300))
+    client_ids: Mapped[list | None] = mapped_column(JSON)
+    starts_on: Mapped[dt.date | None] = mapped_column(Date)
+    ends_on: Mapped[dt.date | None] = mapped_column(Date)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
