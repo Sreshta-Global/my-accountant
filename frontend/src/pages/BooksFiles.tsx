@@ -253,7 +253,7 @@ type TallyMonthT = { id: number; from: string; to: string; status: string; error
 type TallyStT = { connector: string | null; connector_online: boolean; tally_ok: boolean; company_open: boolean; tally_company: string | null
   pending: boolean; vouchers: TallyMonthT[] }
 
-const KEPT_LABEL: Record<string, string> = { bill: 'bills', invoice: 'invoices', creditnote: 'credit notes', vendorcredit: 'debit notes',
+const KEPT_LABEL: Record<string, string> = { bill: 'bills', invoice: 'invoices', creditnote: 'credit notes', vendorcredit: 'debit notes', voucher: 'entries for the TDS check',
   expense: 'expenses', vendorpayment: 'payments made', customerpayment: 'receipts', itcledger: 'ITC ledger entries' }
 
 function fyDefault(): [string, string] {

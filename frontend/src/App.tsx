@@ -6,6 +6,7 @@ import { ClientsPage } from '@/pages/Clients'
 import { useAuth } from '@/lib/auth'
 import { ConnectPage } from './pages/Connect'
 import { AuditPage } from './pages/Audit'
+import { TdsRunPage } from './pages/TdsCheck'
 import { AuditChecksPage, AuditRunPage } from './pages/AuditChecks'
 import { GstRecoPage } from './pages/GstReturns'
 import { BankingListPage } from './pages/BankingList'
@@ -53,6 +54,7 @@ export default function App() {
         <Route path="/compliance" element={<Navigate to="/audit" replace />} />
         <Route path="/audit" element={<AuditChecksPage />} />
         <Route path="/audit/runs/:id" element={<AuditRunPage />} />
+        <Route path="/audit/tds/:id" element={<TdsRunPage />} />
         <Route path="/audit/returns/:id" element={<GstRecoPage />} />
         <Route path="/statements" element={<StatementsPage />} />
         <Route path="/statements/:id" element={<StatementSetPage />} />

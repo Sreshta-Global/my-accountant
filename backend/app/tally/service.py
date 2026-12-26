@@ -158,6 +158,13 @@ def keep_vouchers(db: Session, org: Org, j: TallyJob, vouchers: list[dict]) -> d
                          filename=f"From Tally: {org.tally_company} {frm:%b-%Y}"[:255], upload_id=None, date_from=frm, date_to=to,
                          count=len(items), data=data, warnings=[], uploaded_by=j.created_by))
         counts[kind] = len(items)
+    from app.audit.registers import VOUCHER
+
+    raw = books.ledger_lines(vouchers, _primary(db, org.id))
+    db.add(BooksFile(firm_id=org.firm_id, client_id=org.client_id, org_id=org.id, kind=VOUCHER,
+                     filename=f"From Tally: {org.tally_company} {frm:%b-%Y}"[:255], upload_id=None, date_from=frm, date_to=to, count=len(raw),
+                     data={"vouchers": raw, "reader": READER, "source": "tally", "voucher_job": j.id}, warnings=[], uploaded_by=j.created_by))
+    counts[VOUCHER] = len(raw)
     db.flush()
     prim = _primary(db, org.id)
     return {"from": j.summary["from"], "to": j.summary["to"], "vouchers": len(vouchers), "kept": counts,

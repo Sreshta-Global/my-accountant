@@ -30,11 +30,12 @@ READER = 3  # 2: CSV fields with doubled quotes (14"") kept whole, 18-Dec-2026; 
 DOC_KINDS = ("invoice", "creditnote", "bill", "expense", "vendorcredit")
 PAY_KINDS = ("customerpayment", "vendorpayment")
 LEDGER = "itcledger"  # the ITC ledgers' entries (Zoho's Account Transactions report, Tally's ledger vouchers)
+VOUCHER = "voucher"  # every Tally voucher's ledger lines, for the TDS check (app.audit.tds_books); no GST check reads them
 KINDS = DOC_KINDS + PAY_KINDS + (LEDGER,)
 PURCHASE = ("bill", "expense", "vendorcredit")
 LABEL = {"invoice": "Invoices", "creditnote": "Credit notes", "customerpayment": "Payments received", "bill": "Bills",
          "expense": "Expenses", "vendorcredit": "Vendor credits", "vendorpayment": "Payments made",
-         LEDGER: "ITC ledgers (account transactions)"}
+         LEDGER: "ITC ledgers (account transactions)", VOUCHER: "Vouchers (for the TDS check)"}
 SKIP_STATUS = {"void", "draft", "rejected", "cancelled", "canceled", "pending_approval"}
 
 # How each kind is recognised: a column only that kind's file has (checked in this order), or the heading of its first date.
@@ -644,7 +645,7 @@ def stored(db, org_id: int) -> list[dict]:
     db.flush()
     return [{**(f.data or {}), "kind": f.kind, "filename": f.filename, "date_from": f.date_from.isoformat() if f.date_from else None,
              "date_to": f.date_to.isoformat() if f.date_to else None}
-            for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org_id).order_by(BooksFile.id))]
+            for f in db.scalars(select(BooksFile).where(BooksFile.org_id == org_id, BooksFile.kind != VOUCHER).order_by(BooksFile.id))]
 
 
 class Offline:

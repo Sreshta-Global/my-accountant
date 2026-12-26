@@ -60,6 +60,7 @@ class FakeZoho:
         self.extra_accounts: list[dict] = []  # more chart of accounts rows
         self.uncat: dict[str, list[dict]] = {}  # more uncategorized lines per bank account id
         self.more_invoices: list[dict] = []  # more open invoices
+        self.ledger_rows: list[dict] | None = None  # the Account Transactions report's rows, in place of the usual ones
         self.report_down = False  # the Account Transactions report answers with an empty body
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -139,6 +140,9 @@ class FakeZoho:
                      "entity_number": x.get("entry_number", ""), "transaction_id": x.get("transaction_id", ""), "description": x.get("description", ""),
                      "debit": x.get("debit_amount", 0), "credit": x.get("credit_amount", 0)}
                     for (i, name), xs in self.itc_ledgers.items() for x in xs]
+            if self.ledger_rows is not None:
+                rows = [x for x in self.ledger_rows if q["from_date"] <= x["date"] <= q["to_date"]]
+                return ok(account_transactions=[{"account_transactions": rows}], page_context={"has_more_page": False})
             rows.append({"date": "2025-10-01", "account_id": "A6", "account_name": "Rent Expense", "transaction_type": "bill", "debit": 50000})
             half = len(rows) // 2
             return ok(account_transactions=[{"account_transactions": rows[:half] if page == 1 else rows[half:]}],
@@ -1171,6 +1175,53 @@ def test_gst_audit_from_zoho(c, admin, staff, org, zoho):
     zoho.books = None
 
 
+def test_tds_check_from_zoho(c, admin, staff, org, zoho):
+    """The ledgers' entries are put back together by transaction; the vendor comes from the bill list, the section from the bill's TDS."""
+    o, cid = org["org"], org["client"]
+    zoho.extra_accounts = [acc("P1", "Professional Fees", "expense"), acc("T1", "TDS Payable", "other_current_liability"),
+                           acc("AP", "Accounts Payable", "accounts_payable"), acc("AR", "Accounts Receivable", "accounts_receivable")]
+
+    def rows(tid, kind, d, no, *ls):
+        names = {"P1": "Professional Fees", "T1": "TDS Payable", "AP": "Accounts Payable", "B1": "HDFC Bank", "AR": "Accounts Receivable", "A7": "Sales"}
+        return [{"date": d, "account_id": a, "account_name": names[a], "transaction_type": kind, "entity_number": no, "transaction_id": tid,
+                 "debit": max(x, 0), "credit": max(-x, 0)} for a, x in ls]
+
+    zoho.ledger_rows = [*rows("TB1", "bill", "2025-05-10", "PF-1", ("P1", 40000), ("AP", -40000)),
+                        *rows("TB2", "bill", "2025-06-10", "PF-2", ("P1", 60000), ("AP", -58800), ("T1", -1200)),
+                        *rows("TE1", "expense", "2025-06-12", "", ("P1", 7000), ("B1", -7000)),
+                        *rows("TI1", "invoice", "2025-06-13", "S-1", ("AR", 90000), ("A7", -90000))]
+    old = zoho.books
+    zoho.books = {"bill": {"TB1": _bk("bill", "TB1", "PF-1", "2025-05-10", 40000, 0, [], "V1", vendor_name="Cloud Hosting Co"),
+                           "TB2": {**_bk("bill", "TB2", "PF-2", "2025-06-10", 60000, 0, [], "V1", vendor_name="Cloud Hosting Co"), "tds_tax_id": "TDSC"}}, "expense": {}, "vendorcredit": {}}
+    try:
+        r = c.post(f"/api/orgs/{o}/zoho/sync", headers=admin)
+        assert r.status_code == 200, r.text
+        from app.core.db import session_factory, set_tenant
+        from app.models import Org, TdsTax
+        with session_factory()() as db:
+            set_tenant(db, None, True)
+            db.add(TdsTax(firm_id=db.get(Org, o).firm_id, org_id=o, external_id="TDSC", name="Payment of contractors for Others", rate=2,
+                          section="contract_payments_other_individual_or_huf"))
+            db.commit()
+        body = {"org_id": o, "area": "income_tax", "period_from": "2025-04-01", "period_to": "2026-03-31"}
+        assert c.post(f"/api/clients/{cid}/audit-runs", headers=admin, json={**body, "period_from": "2025-05-01"}).status_code == 400
+        c.put(f"/api/orgs/{o}/tds-setup", headers=admin, json={"fy": "2025-26", "payer": {"kind": "company"}})
+        r = c.post(f"/api/clients/{cid}/audit-runs", headers=admin, json=body)
+        assert r.status_code == 200, r.text
+        run = wait(c, admin, f"/api/audit-runs/{r.json()['id']}")
+        assert run["status"] == "ready", run["stats"]
+        got = {f["check"]: f for f in run["findings"] if f["zoho_id"] in ("TB1", "TB2", "TE1")}
+        assert set(got) == {"not_deducted", "section", "direct"}, run["findings"]
+        assert got["not_deducted"]["party"] == "Cloud Hosting Co" and got["not_deducted"]["data"]["due"] == 4000
+        assert got["section"]["data"]["used"] == "194C" and got["section"]["data"]["shortfall"] == 4800
+        # a second run opens no bill again
+        before = sum(1 for m in zoho.calls if m[1].endswith("/bills/TB2"))
+        run = wait(c, admin, f"/api/audit-runs/{c.post(f'/api/clients/{cid}/audit-runs', headers=admin, json=body).json()['id']}")
+        assert run["status"] == "ready" and sum(1 for m in zoho.calls if m[1].endswith("/bills/TB2")) == before
+    finally:
+        zoho.books, zoho.ledger_rows, zoho.extra_accounts = old, None, []
+
+
 def _pdf(lines: list[str]) -> bytes:
     import io
 
@@ -1503,7 +1554,8 @@ def test_banking_every_account_history_salary_tds(c, admin, staff, org, zoho):
                       "vendor_name": "Shree Rentals", "description": "NEFT DR-SBIN0001234-SHREE RENTALS-N12121212 OCT RENT"},
                      {"expense_id": "X1", "date": "2026-10-09", "total": 100, "account_name": "Staff Welfare", "paid_through_account_id": "ZZ"}]
     try:
-        assert c.post(f"/api/orgs/{o}/zoho/sync", headers=admin).status_code == 200
+        r = c.post(f"/api/orgs/{o}/zoho/sync", headers=admin)
+        assert r.status_code == 200, r.text
         # an earlier session this week read (an empty) history: read it again on request
         job = wait_job(c, admin, c.post(f"/api/orgs/{o}/banking-history/read", headers=staff).json()["job_id"])
         assert job["status"] == "done", job

@@ -137,12 +137,12 @@ def sales_read_failed(db, job_id: int, message: str) -> None:
 
 @task("audit_run")
 def audit_run(db, job_id: int, progress) -> dict:
-    from app.audit import gst
+    from app.audit import gst, tds
     from app.models import AuditRun
 
     job = db.get(Job, job_id)
     r = db.scalar(select(AuditRun).where(AuditRun.job_id == job_id))
-    stats = gst.run_gst(db, r, progress)
+    stats = (tds.run if r.area == tds.AREA else gst.run_gst)(db, r, progress)
     actor = db.get(User, job.created_by) if job.created_by else None
     audit(db, actor, "audit.done", "audit_run", r.id, client_id=r.client_id, org_id=r.org_id,
           after={"status": r.status, "checks": stats["checks"], "read": stats["read"], "pending": stats["pending"]})

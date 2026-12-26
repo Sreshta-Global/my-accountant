@@ -43,6 +43,7 @@ class Firm(Base):
     slug: Mapped[str] = mapped_column(String(80), unique=True)
     logo_url: Mapped[str | None] = mapped_column(Text)
     primary_color: Mapped[str | None] = mapped_column(String(20))
+    tds_rates: Mapped[list | None] = mapped_column(JSON)  # the firm's own TDS limits and rates, over app.audit.tds_rules.BUILTIN
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -102,6 +103,7 @@ class Org(Base):
     tally_company: Mapped[str | None] = mapped_column(String(250))
     tally_sync: Mapped[dict | None] = mapped_column(JSON)
     tally_settings: Mapped[dict | None] = mapped_column(JSON)  # posting into Tally: voucher types and ledgers (app.tally.post)
+    tds_settings: Mapped[dict | None] = mapped_column(JSON)  # TDS check: ledger -> section, parties, who deducts, locks (app.audit.tds_setup)
 
     client: Mapped[Client] = relationship(back_populates="orgs")
 

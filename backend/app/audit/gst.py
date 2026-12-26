@@ -440,15 +440,11 @@ def _split_books(db: Session, run, books: dict) -> dict:
     return {**books, **part, "reg_notes": notes}
 
 
-def run_gst(db: Session, run: AuditRun, progress) -> dict:
-    books, rd = read_books(db, run, progress)
-    books = _split_books(db, run, books)
-    progress(92, "Running the GST checks")
-    found, rule42 = check_all(db, run, books)
-    mine = run_reg(db, run)
+def save_findings(db: Session, run: AuditRun, found: list[dict], same) -> int:
+    """Keep a run's exceptions. Ticks, remarks and treatments come over from the last finished run of the area that `same` accepts;
+    returns how many exceptions had one."""
     prev = next((r for r in db.scalars(select(AuditRun).where(AuditRun.org_id == run.org_id, AuditRun.area == run.area, AuditRun.id != run.id,
-                                                              AuditRun.status.in_(("ready", "partial"))).order_by(AuditRun.id.desc()))
-                 if run_reg(db, r) == mine), None)
+                                                              AuditRun.status.in_(("ready", "partial"))).order_by(AuditRun.id.desc())) if same(r)), None)
     carry = {}
     if prev:
         for f in db.scalars(select(AuditFinding).where(AuditFinding.run_id == prev.id)):
@@ -463,6 +459,16 @@ def run_gst(db: Session, run: AuditRun, progress) -> dict:
                             data={**f["data"], **({"treat": old.data["treat"]} if old and (old.data or {}).get("treat") else {})},
                             reviewed=bool(old and old.reviewed), remark=old.remark if old else None,
                             reviewed_by=old.reviewed_by if old else None, reviewed_at=old.reviewed_at if old else None))
+    return sum(1 for f in found if (f["check"], f["key"]) in carry)
+
+
+def run_gst(db: Session, run: AuditRun, progress) -> dict:
+    books, rd = read_books(db, run, progress)
+    books = _split_books(db, run, books)
+    progress(92, "Running the GST checks")
+    found, rule42 = check_all(db, run, books)
+    mine = run_reg(db, run)
+    carried = save_findings(db, run, found, lambda r: run_reg(db, r) == mine)
     checks = {c: {"count": 0, "amount": 0.0, "tax": 0.0} for c in CHECK_CODES}
     for f in found:
         k = checks[f["check"]]
@@ -472,7 +478,7 @@ def run_gst(db: Session, run: AuditRun, progress) -> dict:
     stats = {"checks": checks, "rule42": rule42, "listed": books["listed"],
              "docs": {"bills": len(books["bills"]), "expenses": len(books["expenses"]), "invoices": len(books["invoices"])},
              "read": rd.read, "cached": rd.cached, "pending": rd.pending, "zoho_calls": rd.z.calls, "stopped": rd.stopped,
-             "carried": sum(1 for f in found if (f["check"], f["key"]) in carry),
+             "carried": carried,
              "zoho_url": None if uploaded(run) else books_url(db, run.org_id),
              "source": "upload" if uploaded(run) else "zoho", **({"upload": books["upload"]} if "upload" in books else {}),
              "gstin": mine, "reg_notes": books.get("reg_notes") or [],

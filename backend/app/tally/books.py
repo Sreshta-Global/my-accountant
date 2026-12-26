@@ -185,6 +185,24 @@ def build(vouchers: list[dict], primary: dict[str, str], parties: dict[str, dict
     return {**docs, **pays, "itcledger": entries}
 
 
+def ledger_lines(vouchers: list[dict], primary: dict[str, str]) -> list[dict]:
+    """Every voucher that isn't a sale or receipt with its ledger lines (debits positive) and each ledger's primary group, for the
+    TDS check: it needs the TDS ledgers and the payments with no supplier, which build() leaves out."""
+    out = []
+    for v in vouchers:
+        base = _base(v)
+        if not v["date"] or base in ("sales", "credit note", "receipt", "contra"):
+            continue
+        entries = [(e["ledger"], e["amount"]) for e in v["entries"]]
+        if v["items"]:  # an item invoice: the purchase ledgers are on the items
+            entries = [(n, a) for n, a in entries if primary.get(n, "") != "purchase accounts"] + [(it["ledger"], it["amount"]) for it in v["items"] if it["ledger"]]
+        lines = [{"ledger": n, "group": primary.get(n, ""), "amount": r2(-a)} for n, a in entries if a]
+        if lines:
+            out.append({"id": v["guid"], "kind": base, "type": v["type"], "number": v["number"], "reference": v["reference"], "date": v["date"],
+                        "party": v["party"], "text": v["narration"][:300], "lines": lines})
+    return out
+
+
 def describe(vouchers: list[dict], primary: dict[str, str]) -> dict:
     """Counts by voucher type and base type, and the first vouchers not taken as any document, to see why."""
     from collections import Counter
