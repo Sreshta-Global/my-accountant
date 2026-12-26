@@ -10,6 +10,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { TallyPost } from '@/components/TallyPost'
+import { DocFrame, LayoutSwitch, useDocLayout } from '@/components/DocView'
 import type { BillLineT, CustomerT, SalesBatchT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
 import { cn, money } from '@/lib/utils'
 import { Stat } from './Review'
@@ -385,9 +386,9 @@ function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: str
   )
 }
 
-function Preview({ inv }: { inv: SalesInvoiceT }) {
+function Preview({ inv, tall }: { inv: SalesInvoiceT; tall?: boolean }) {
   if (inv.source === 'eco') return <EcoDetails inv={inv} />
-  return inv.has_file ? <FilePreview inv={inv} /> : <Gstr1Details inv={inv} />
+  return inv.has_file ? <FilePreview inv={inv} tall={tall} /> : <Gstr1Details inv={inv} />
 }
 
 function EcoDetails({ inv }: { inv: SalesInvoiceT }) {
@@ -451,7 +452,7 @@ function Gstr1Details({ inv }: { inv: SalesInvoiceT }) {
   )
 }
 
-function FilePreview({ inv }: { inv: SalesInvoiceT }) {
+function FilePreview({ inv, tall }: { inv: SalesInvoiceT; tall?: boolean }) {
   const [url, setUrl] = useState<string | null>(null)
   const [kind, setKind] = useState('')
   const [text, setText] = useState('')
@@ -473,11 +474,7 @@ function FilePreview({ inv }: { inv: SalesInvoiceT }) {
         <span className="text-muted-foreground">{inv.read_method === 'ocr' ? 'OCR' : inv.read_method === 'text' ? 'text' : inv.read_method === 'sheet' ? 'sheet' : 'not read'}</span>
       </div>
       <div className="flex-1 bg-muted/30">
-        {!url ? <p className="p-4 text-sm text-muted-foreground">Loading the file…</p>
-          : kind === 'application/pdf' ? <iframe title="Invoice" src={url} className="h-[70vh] w-full" />
-          : kind.startsWith('image/') ? <img alt="Invoice" src={url} className="max-h-[70vh] w-full object-contain" />
-          : text ? <pre className="max-h-[70vh] overflow-auto p-3 text-xs">{text}</pre>
-          : <p className="p-4 text-sm text-muted-foreground">Word or Excel invoice: the browser can't show it here. Check the details read on the right against the file.</p>}
+        <DocFrame url={url} kind={kind} text={text} title="Invoice" tall={tall} empty={<p className="p-4 text-sm text-muted-foreground">Word or Excel invoice: the browser can't show it here. Check the details read on the right against the file.</p>} />
       </div>
     </Card>
   )
@@ -522,6 +519,7 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
   nav: { prev?: () => void; next?: () => void; pos: string }
 }) {
   const bk = useBooks()
+  const [layout, setLayout] = useDocLayout()
   const { can } = useAuth()
   const qc = useQueryClient()
   const editable = inv.status === 'draft' && can('sales:prepare')
@@ -581,8 +579,9 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
   ) : <Button size="sm" variant="ghost" className="ml-auto text-danger" disabled={busy} onClick={() => setConfirmDel(true)}><Trash2 className="h-4 w-4" /> Delete</Button>)
 
   return (
-    <div className="grid gap-4 xl:grid-cols-2">
-      <Preview inv={inv} />
+    <div className={cn('grid gap-4', layout === 'wide' ? 'xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : layout === 'side' ? 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : '')}>
+      <div className={cn('flex justify-end', layout !== 'below' && 'xl:col-span-2')}><LayoutSwitch value={layout} onChange={setLayout} /></div>
+      <div className={cn('min-w-0', layout === 'below' && 'order-last')}><Preview inv={inv} tall={layout === 'below'} /></div>
       <Card>
         <CardHeader>
           <div className="flex w-full items-center gap-2">

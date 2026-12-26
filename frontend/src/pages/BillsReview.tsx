@@ -16,6 +16,7 @@ import { Stat } from './Review'
 import { PostToZoho } from '@/components/Zoho'
 import { CompanyGstin } from '@/components/CompanyGstin'
 import { TallyPost } from '@/components/TallyPost'
+import { DocFrame, LayoutSwitch, useDocLayout } from '@/components/DocView'
 
 type Tab = 'review' | 'done' | 'zoho' | 'export' | 'tally'
 
@@ -170,8 +171,8 @@ function BillList({ bills, sel, onSel, data }: { bills: BillT[]; sel: number | n
 }
 
 // ---- one bill: file on the left, mapping on the right ---------------------------------
-function Preview({ bill }: { bill: BillT }) {
-  return bill.source === 'gstr2b' ? <TwoBDetails bill={bill} /> : <FilePreview bill={bill} />
+function Preview({ bill, tall }: { bill: BillT; tall?: boolean }) {
+  return bill.source === 'gstr2b' ? <TwoBDetails bill={bill} /> : <FilePreview bill={bill} tall={tall} />
 }
 
 function TwoBDetails({ bill }: { bill: BillT }) {
@@ -372,7 +373,7 @@ function TwoBNote({ stats }: { stats: Record<string, any> }) {
   )
 }
 
-function FilePreview({ bill }: { bill: BillT }) {
+function FilePreview({ bill, tall }: { bill: BillT; tall?: boolean }) {
   const [url, setUrl] = useState<string | null>(null)
   const [kind, setKind] = useState('')
   const [text, setText] = useState('')
@@ -394,11 +395,7 @@ function FilePreview({ bill }: { bill: BillT }) {
         <span className="text-muted-foreground">{bill.read_method === 'ocr' ? 'OCR' : bill.read_method === 'text' ? 'PDF text' : bill.read_method === 'sheet' ? 'sheet' : 'not read'}</span>
       </div>
       <div className="flex-1 bg-muted/30">
-        {!url ? <p className="p-4 text-sm text-muted-foreground">Loading the file…</p>
-          : kind === 'application/pdf' ? <iframe title="Bill" src={url} className="h-[70vh] w-full" />
-          : kind.startsWith('image/') ? <img alt="Bill" src={url} className="max-h-[70vh] w-full object-contain" />
-          : text ? <pre className="max-h-[70vh] overflow-auto p-3 text-xs">{text}</pre>
-          : <p className="p-4 text-sm text-muted-foreground">Excel bill: open it from the zip after export, or check the details read on the right.</p>}
+        <DocFrame url={url} kind={kind} text={text} title="Bill" tall={tall} empty={<p className="p-4 text-sm text-muted-foreground">Excel bill: open it from the zip after export, or check the details read on the right.</p>} />
       </div>
     </Card>
   )
@@ -494,6 +491,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   nav: { prev?: () => void; next?: () => void; pos: string }
 }) {
   const { can } = useAuth()
+  const [layout, setLayout] = useDocLayout()
   const qc = useQueryClient()
   const tallyOrg = data.batch.provider === 'tally'
   const editable = bill.status === 'draft' && can('bills:prepare')
@@ -605,8 +603,9 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   }
 
   return (
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-      <Preview bill={bill} />
+    <div className={cn('grid gap-4', layout === 'wide' ? 'xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : layout === 'side' ? 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : '')}>
+      <div className={cn('flex justify-end', layout !== 'below' && 'xl:col-span-2')}><LayoutSwitch value={layout} onChange={setLayout} /></div>
+      <div className={cn('min-w-0', layout === 'below' && 'order-last')}><Preview bill={bill} tall={layout === 'below'} /></div>
       <Card>
         <CardHeader>
           <div className="flex w-full items-center gap-2">
