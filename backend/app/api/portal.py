@@ -1,17 +1,18 @@
 """The clients' side. Every route takes portal_ctx (or signed_in while setting up), never the staff's current_ctx."""
 
 import segno
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.auth import firm_branding
+from app.core.audit import audit
 from app.core.crypto import decrypt, encrypt
 from app.core.db import get_db
 from app.core.security import hash_password, new_totp_secret, totp_uri, verify_password, verify_totp
 from app.models import Client, Firm, PortalBanner, PortalDoc, PortalFolder, PortalRequest
-from app.portal import files, folders, view
+from app.portal import files, folders, shares, view
 from app.portal.auth import MIN_PASSWORD, PortalCtx, by_invite, log, make_token, now, portal_ctx, signed_in
 
 router = APIRouter(prefix="/api/portal", tags=["portal"])
@@ -86,6 +87,23 @@ def mfa_enable(body: CodeIn, ctx: PortalCtx = Depends(signed_in)):
     return {"ok": True}
 
 
+# ---- one document, by a link. Open to anyone who has it. ------------------------------------------------------------
+@router.post("/shared")
+def shared(body: InviteIn, db: Session = Depends(get_db)):
+    s, d = shares.opened(db, body.key)
+    return {"title": d.title, "filename": d.filename, "size": d.size, "until": s.expires_at.isoformat(),
+            "company": db.get(Client, s.client_id).name, "firm": firm_branding(db.get(Firm, s.firm_id))}
+
+
+@router.post("/shared/file")
+def shared_file(body: InviteIn, request: Request, db: Session = Depends(get_db)):
+    s, d = shares.opened(db, body.key)
+    out = files.send(d.filename, d.storage_key)
+    audit(db, None, "portal.shared_opened", "portal_doc", d.id, firm_id=s.firm_id, client_id=s.client_id, after={"filename": d.filename},
+          ip=request.client.host if request.client else None)
+    return out
+
+
 class PasswordIn(BaseModel):
     current_password: str
     new_password: str
@@ -136,6 +154,22 @@ async def _receive(ctx: PortalCtx, f: PortalFolder, uploads: list[UploadFile]) -
             after={"filename": d.filename, "sha256": d.sha256, "size": d.size, **({"request": r.title} if r else {"folder": f.name})})
 
     return await folders.receive(ctx.db, f, uploads, ctx.user.id, note)
+
+
+@router.post("/docs/{doc_id}/share")
+def share(doc_id: int, ctx: PortalCtx = Depends(portal_ctx)):
+    d = _mine(ctx, ctx.db.get(PortalDoc, doc_id))
+    out = shares.make(ctx.db, d, created_by_portal=ctx.user.id)
+    log(ctx.db, ctx.user, "file_shared", "portal_doc", d.id, client_id=d.client_id, after={"filename": d.filename, "until": out["until"]}, ip=ctx.ip)
+    return out
+
+
+@router.delete("/docs/{doc_id}/share")
+def stop_sharing(doc_id: int, ctx: PortalCtx = Depends(portal_ctx)):
+    d = _mine(ctx, ctx.db.get(PortalDoc, doc_id))
+    n = shares.stop(ctx.db, d)
+    log(ctx.db, ctx.user, "share_stopped", "portal_doc", d.id, client_id=d.client_id, after={"filename": d.filename, "links": n}, ip=ctx.ip)
+    return {"ok": True}
 
 
 @router.post("/requests/{request_id}/files")

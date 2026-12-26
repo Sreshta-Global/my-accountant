@@ -1,14 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, LogOut } from 'lucide-react'
+import { Download, KeyRound, LogOut } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { UploadTray } from '@/components/PortalFolders'
-import { PortalView, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
+import { PortalView, sizeText, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label } from '@/components/ui/input'
-import { api, download, getPortalToken, setPortalToken } from '@/lib/api'
+import { api, download, saveBlob, getPortalToken, setPortalToken } from '@/lib/api'
 import { useUploads } from '@/lib/uploads'
+import { fmtDate } from '@/lib/utils'
 
 type FirmT = { name: string; logo_url: string | null; primary_color: string | null; slug: string | null }
 type PMe = { user: { name: string; email: string; mfa_enabled: boolean }; needs_mfa: boolean; firm: FirmT; companies: { id: number; name: string; level: 'admin' | 'staff' }[] }
@@ -71,6 +72,30 @@ export function WelcomePage() {
             {again && pw !== again && <p className="text-xs text-danger">The two don't match yet.</p>}
             <Button className="w-full" disabled={pw.length < 10 || pw !== again || go.isPending}>Continue</Button>
           </form>
+        )}
+      </Small>
+    </Shell>
+  )
+}
+
+/** A master document that someone shared: /shared#key. */
+export function SharedPage() {
+  const [key] = useState(() => window.location.hash.slice(1))
+  const [done, setDone] = useState(false)
+  const doc = useQuery({ queryKey: ['shared'], queryFn: () => api('/api/portal/shared', { body: { key } }), retry: false, staleTime: Infinity })
+  const get = useMutation({
+    mutationFn: () => api<Blob>('/api/portal/shared/file', { body: { key } }),
+    onSuccess: (b) => { saveBlob(b, doc.data.filename); setDone(true) },
+  })
+  return (
+    <Shell firm={doc.data?.firm}>
+      <Small title={doc.data ? doc.data.title : 'Shared document'}>
+        <Err e={doc.error ?? get.error} />
+        {doc.data && (
+          <>
+            <p>From <b>{doc.data.company}</b>.<br /><span className="text-muted-foreground">{doc.data.filename}, {sizeText(doc.data.size)}. The link works till {fmtDate(doc.data.until)}.</span></p>
+            <Button className="h-11 w-full" disabled={get.isPending} onClick={() => get.mutate()}><Download className="h-4 w-4" /> {get.isPending ? 'Downloading…' : done ? 'Download again' : 'Download'}</Button>
+          </>
         )}
       </Small>
     </Shell>
@@ -182,6 +207,11 @@ function Company({ id, firm, menu }: { id: number; firm: FirmT; menu: React.Reac
       busy={send.isPending ? send.variables.r.id : null} imagePath={(b) => `/api/portal/companies/${id}/banners/${b}/image`}
       onDownload={(d) => download(`/api/portal/docs/${d.id}/file`, d.filename).catch(setErr)}
       onSend={(r, files) => (r.folder_id ? up.add(r.folder_id, files) : send.mutate({ r, files }))} onRemove={(d) => remove.mutate(d)}
+      share={{
+        link: (d) => change(api(`/api/portal/docs/${d.id}/share`, { method: 'POST' })),
+        stop: (d) => change(api(`/api/portal/docs/${d.id}/share`, { method: 'DELETE' })),
+        file: (d) => api<Blob>(`/api/portal/docs/${d.id}/file`),
+      }}
       folders={{
         scope: `own-${id}`,
         load: (f) => api(`/api/portal/folders/${f}/files`),

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.storage import storage
 from app.models import Client, PortalBanner, PortalDoc, PortalFolder, PortalRequest
-from app.portal import compliance, folders
+from app.portal import compliance, folders, shares
 
 CATEGORIES = ["Incorporation", "PAN and TAN", "GST", "MOA, AOA or LLP agreement", "Licences and registrations",
               "Digital signature", "Bank", "Filed returns", "Reports", "Other"]
@@ -71,7 +71,8 @@ def company_folder(db: Session, client_id: int, level: str) -> list[dict]:
     q = select(PortalDoc).where(PortalDoc.client_id == client_id, PortalDoc.request_id.is_(None), PortalDoc.folder_id.is_(None))
     if level != "admin":
         q = q.where(PortalDoc.admin_only.is_(False))
-    return [doc_out(d) for d in db.scalars(q.order_by(PortalDoc.category, PortalDoc.title, PortalDoc.id))]
+    shared = shares.until(db, client_id)
+    return [{**doc_out(d), "shared_until": shared.get(d.id)} for d in db.scalars(q.order_by(PortalDoc.category, PortalDoc.title, PortalDoc.id))]
 
 
 def home(db: Session, c: Client, level: str) -> dict:

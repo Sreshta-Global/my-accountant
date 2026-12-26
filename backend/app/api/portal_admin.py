@@ -13,7 +13,7 @@ from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, require_any, require_firm_admin
 from app.core.storage import storage
 from app.models import Client, PortalAccess, PortalBanner, PortalDoc, PortalRequest, PortalUser, User
-from app.portal import compliance, files, folders, view
+from app.portal import compliance, files, folders, shares, view
 from app.portal.auth import new_invite
 
 router = APIRouter(prefix="/api", tags=["portal-admin"])
@@ -200,6 +200,23 @@ def download_doc(doc_id: int, ctx: Ctx = Depends(current_ctx)):
     out = files.send(d.filename, d.storage_key)
     audit(ctx.db, ctx.user, "portal_doc.download", "portal_doc", d.id, client_id=d.client_id, after={"filename": d.filename})
     return out
+
+
+@router.post("/portal-docs/{doc_id}/share")
+def share_doc(doc_id: int, ctx: Ctx = Depends(current_ctx)):
+    """A link to one master document, to send by WhatsApp or email."""
+    d = _doc(ctx, doc_id)
+    out = shares.make(ctx.db, d, created_by=ctx.user.id)
+    audit(ctx.db, ctx.user, "portal_doc.share", "portal_doc", d.id, client_id=d.client_id, after={"filename": d.filename, "until": out["until"]})
+    return out
+
+
+@router.delete("/portal-docs/{doc_id}/share")
+def stop_sharing(doc_id: int, ctx: Ctx = Depends(current_ctx)):
+    d = _doc(ctx, doc_id)
+    n = shares.stop(ctx.db, d)
+    audit(ctx.db, ctx.user, "portal_doc.share_stopped", "portal_doc", d.id, client_id=d.client_id, after={"filename": d.filename, "links": n})
+    return {"ok": True}
 
 
 @router.delete("/portal-docs/{doc_id}")

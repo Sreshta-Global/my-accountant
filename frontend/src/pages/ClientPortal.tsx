@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, Download, Trash2 } from 'lucide-react'
+import { Copy, Download, Share2, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ClientFiles, Inbox, type InboxT, type Run } from '@/components/ClientFiles'
 import { ACCEPT, AuthImage, Expiry, PortalView, RequestStatus, monthName, plural, sizeText, type PBanner, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
+import { ShareDoc } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -166,6 +167,8 @@ function Requests({ c, d, edit, onFolder }: P & { onFolder: (f: number) => void 
 function FolderTab({ c, d, edit }: P) {
   const act = useAct()
   const pick = useRef<HTMLInputElement>(null)
+  const [open, setOpen] = useState<number | null>(null)
+  const shared = d.folder.find((x) => x.id === open)
   const [file, setFile] = useState<File | null>(null)
   const [f, setF] = useState({ title: '', category: d.categories[0], expires_on: '', admin_only: true })
   const add = () => act.mutate(() => {
@@ -198,17 +201,25 @@ function FolderTab({ c, d, edit }: P) {
           {d.folder.length === 0 && <p className="p-4 text-sm text-muted-foreground">Nothing here yet. Start with the certificate of incorporation, PAN and GST certificate.</p>}
           {d.folder.map((x) => (
             <div key={x.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm">
-              <div className="min-w-48 flex-1"><div className="font-medium">{x.title}</div><div className="text-xs text-muted-foreground">{x.category} · {x.filename} · {sizeText(x.size)}</div></div>
+              <div className="min-w-48 flex-1"><div className="font-medium">{x.title}</div><div className="text-xs text-muted-foreground">{x.category} · {x.filename} · {sizeText(x.size)}{x.shared_until && ` · shared till ${fmtDate(x.shared_until)}`}</div></div>
               <Expiry on={x.expires_on} />
               {edit ? (
                 <Select aria-label={`Who sees ${x.title}`} className="w-auto" value={x.admin_only ? 'a' : 'b'} onChange={(e) => act.mutate(() => api(`/api/portal-docs/${x.id}`, { method: 'PATCH', body: { admin_only: e.target.value === 'a' } }))}><option value="a">Client admin only</option><option value="b">Admin and staff</option></Select>
               ) : <Badge>{x.admin_only ? 'Client admin only' : 'Admin and staff'}</Badge>}
+              {edit && <Button size="icon" variant="ghost" aria-label={`Share ${x.title}`} onClick={() => setOpen(x.id)}><Share2 className="h-4 w-4" /></Button>}
               <Button size="icon" variant="ghost" aria-label={`Download ${x.title}`} onClick={() => get(x)}><Download className="h-4 w-4" /></Button>
               {edit && <Button size="icon" variant="ghost" aria-label={`Delete ${x.title}`} onClick={() => window.confirm(`Delete "${x.title}" from Master Documents? This can't be undone.`) && act.mutate(() => api(`/api/portal-docs/${x.id}`, { method: 'DELETE' }))}><Trash2 className="h-4 w-4" /></Button>}
             </div>
           ))}
         </CardContent>
       </Card>
+      {shared && (
+        <ShareDoc d={shared} company={c.name} onDownload={() => get(shared)} onClose={() => setOpen(null)} act={{
+          link: (x) => act.mutateAsync(() => api(`/api/portal-docs/${x.id}/share`, { method: 'POST' })) as Promise<{ key: string; until: string }>,
+          stop: (x) => act.mutateAsync(() => api(`/api/portal-docs/${x.id}/share`, { method: 'DELETE' })),
+          file: (x) => api<Blob>(`/api/portal-docs/${x.id}/file`),
+        }} />
+      )}
     </div>
   )
 }

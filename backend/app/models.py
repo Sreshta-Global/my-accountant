@@ -1459,6 +1459,21 @@ class PortalDoc(Base):
     cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the file is gone, this record stays
 
 
+class PortalShare(Base):
+    """A link that opens one master document for anyone who has it, for a few days. Only the hash of its key is kept."""
+
+    __tablename__ = "portal_shares"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    doc_id: Mapped[int] = mapped_column(ForeignKey("portal_docs.id", ondelete="CASCADE"), index=True)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class PortalBanner(Base):
     """A banner the firm shows its clients. client_ids empty = every client."""
 

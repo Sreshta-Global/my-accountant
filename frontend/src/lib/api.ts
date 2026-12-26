@@ -77,7 +77,10 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 }
 
 export async function download(path: string, filename: string) {
-  const blob = await api<Blob>(path)
+  saveBlob(await api<Blob>(path), filename)
+}
+
+export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url

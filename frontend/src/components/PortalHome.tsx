@@ -1,12 +1,13 @@
-import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, Landmark, Pause, Play, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, Landmark, Pause, Play, Share2, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FoldersPage, type FolderActions, type PFolder } from '@/components/PortalFolders'
+import { ShareDoc, type ShareActions } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
 import { api } from '@/lib/api'
 import { cn, fmtDate } from '@/lib/utils'
 
-export type PDoc = { id: number; request_id: number | null; category: string | null; title: string; filename: string; size: number; expires_on: string | null; admin_only: boolean; from_client: boolean; status: 'sent' | 'received' | 'again'; reply: string | null; cleared: boolean; created_at: string }
+export type PDoc = { id: number; request_id: number | null; category: string | null; title: string; filename: string; size: number; expires_on: string | null; admin_only: boolean; from_client: boolean; status: 'sent' | 'received' | 'again'; reply: string | null; cleared: boolean; shared_until?: string | null; created_at: string }
 export type PRequest = { id: number; title: string; note: string | null; period: string | null; due_on: string | null; admin_only: boolean; status: 'open' | 'received' | 'accepted'; reply: string | null; overdue: boolean; folder_id: number | null; file_count: number; files: PDoc[] }
 export type PBanner = { id: number; title: string; text: string | null; link_url: string | null; has_image: boolean }
 export type Stage = 'done' | 'review' | 'you' | 'sent' | 'progress' | 'new'
@@ -122,6 +123,7 @@ type Actions = {
   onRemove?: (d: PDoc) => void
   busy?: number | null
   folders: FolderActions
+  share?: ShareActions
 }
 type Page = 'home' | 'compliance' | 'documents' | 'folder'
 export type Props = { data: PHome; firm: PFirm; menu?: ReactNode; notice?: ReactNode; embedded?: boolean } & Actions
@@ -377,7 +379,9 @@ export function Sent({ r, onDownload, onRemove }: { r: PRequest } & Pick<Actions
   )
 }
 
-function FolderPage({ data, onDownload }: Props) {
+function FolderPage({ data, onDownload, share }: Props) {
+  const [open, setOpen] = useState<number | null>(null)
+  const shared = data.folder.find((d) => d.id === open)
   const [q, setQ] = useState('')
   const [now] = useState(Date.now)
   const docs = data.folder.filter((d) => `${d.title} ${d.category} ${d.filename}`.toLowerCase().includes(q.trim().toLowerCase()))
@@ -395,12 +399,17 @@ function FolderPage({ data, onDownload }: Props) {
                 <b className="break-words font-semibold">{d.title}</b>
                 <div className="text-[13.5px] text-dim">{d.category ?? 'Other'}</div>
                 {days !== null && <div className={cn('text-[13.5px]', days <= 0 ? 'font-semibold text-danger' : days <= 30 ? 'font-semibold text-[#8a5200]' : 'text-dim')}>{days <= 0 ? 'Expired' : 'Valid till'} {fmtDate(d.expires_on)}</div>}
+                {d.shared_until && <div className="text-[13.5px] text-violet">Shared till {fmtDate(d.shared_until)}</div>}
               </div>
+              <div className="grid gap-2">
+              <button className={cn(BTN, 'w-full bg-violet px-2 text-white hover:bg-violet-dark')} aria-label={`Share ${d.title}`} disabled={!share} onClick={() => setOpen(d.id)}><Share2 className="h-4.5 w-4.5" /> Share</button>
               <button className={cn(BTN, 'w-full bg-white px-2 text-violet shadow-[inset_0_0_0_1.5px_#cdbdf0] hover:bg-tint')} aria-label={`Download ${d.title}`} onClick={() => onDownload(d)}><Download className="h-4.5 w-4.5" /> Download</button>
+              </div>
             </div>
           )
         })}
       </div>
+      {shared && share && <ShareDoc d={shared} company={data.client.name} act={share} onDownload={() => onDownload(shared)} onClose={() => setOpen(null)} />}
       {q && !docs.length && <p className="text-dim">Nothing matches "{q}".</p>}
     </>
   )
