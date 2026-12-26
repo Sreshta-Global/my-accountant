@@ -184,10 +184,26 @@ class ZohoClient:
         out: list[dict] = []
         for page in range(1, max_pages + 1):
             d = self.get(path, page=page, per_page=200, **params)
-            out.extend(d.get(key) or [])
-            if not (d.get("page_context") or {}).get("has_more_page"):
+            rows = d.get(key) or []
+            if page > 1 and rows and rows == out[-len(rows):]:
+                return out  # the same page again: Zoho has no more
+            out.extend(rows)
+            # a full page that says it is the last isn't believed: the next one settles it
+            if not (d.get("page_context") or {}).get("has_more_page") and len(rows) < 200:
                 return out
         raise TooManyRows(f"More than {max_pages * 200} rows in {path}; narrow the period")
+
+    def accounts(self, max_pages: int = MAX_PAGES) -> list[dict]:
+        """The whole chart of accounts. For some organizations Zoho marks every page of it as the last and gives short pages in
+        the middle (200, 170, 62 rows; seen Dec-2026), so pages are read until one brings nothing new."""
+        out: dict[str, dict] = {}
+        for page in range(1, max_pages + 1):
+            rows = self.get("/chartofaccounts", page=page, per_page=200).get("chartofaccounts") or []
+            new = {str(r.get("account_id")): r for r in rows if str(r.get("account_id")) not in out}
+            if not new:
+                return list(out.values())
+            out.update(new)
+        raise TooManyRows(f"More than {max_pages * 200} ledgers in the chart of accounts")
 
     def organizations(self) -> list[dict]:
         return self.request("GET", "/organizations", org=False).get("organizations") or []

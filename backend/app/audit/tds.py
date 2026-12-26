@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.audit import tds_rules as tr
 from app.audit import tds_setup as ts
 from app.audit.gst import books_url, fy_of, save_findings
-from app.models import AuditRun, Firm, Org
+from app.models import AuditRun, Firm, LedgerAccount, Org
 from app.tally.books import gst_head
 
 AREA = "income_tax"
@@ -470,6 +470,15 @@ def run(db: Session, run: AuditRun, progress) -> dict:
     fresh = [x["name"] for x in leds if x["suggested"] and not x["saved"]] if st.get("ledgers") else []
     if fresh:
         notes.append(f"{len(fresh)} ledger(s) were added since the mapping was saved and use the suggested section: {', '.join(fresh[:5])}")
+    known = set(db.scalars(select(LedgerAccount.name).where(LedgerAccount.org_id == org.id)))
+    unknown = sorted({ln["ledger"] for v in vs for ln in v["lines"] if ln["ledger"] and ln["ledger"] not in known})
+    if unknown:
+        notes.append(f"{len(unknown)} ledger(s) with entries this year aren't in the app, so they were not checked: {', '.join(unknown[:5])}"
+                     + (" and others" if len(unknown) > 5 else "") + ". Sync the ledgers, then run again.")
+    if not vs:
+        notes.append("No purchase, expense or journal entries were found for this year, so nothing was checked.")
+    elif not sections:
+        notes.append("No ledger has a TDS section in the setup, so nothing was checked.")
     if not any(is_tds(ln["ledger"], ln["group"]) for v in vs for ln in v["lines"]):
         notes.append("No TDS ledger was found in the entries read. If the books have one, tick it under TDS ledgers in the setup.")
     carried = save_findings(db, run, found, lambda r: r.period_from == run.period_from)

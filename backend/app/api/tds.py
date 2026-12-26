@@ -34,8 +34,10 @@ def ready_to_run(ctx: Ctx, org: Org, frm: date, to: date) -> str:
     lk = ts.lock_of(org, fy)
     if lk:
         raise HTTPException(409, f"The TDS check for FY {fy} is finalised by {lk['by']}: a firm admin must unlock it first")
-    if not ctx.db.scalar(select(LedgerAccount.id).where(LedgerAccount.org_id == org.id).limit(1)):
-        raise HTTPException(400, "The company's ledgers aren't in the app yet: run Sync from " + ("Tally" if org.provider == "tally" else "Zoho") + " first")
+    types = {ts.norm_type(t) for t in ctx.db.scalars(select(LedgerAccount.account_type).where(LedgerAccount.org_id == org.id).distinct())}
+    if not types & set(ts.EXPENSE):
+        raise HTTPException(400, ("The app has none of the company's expense ledgers, so there is nothing to check" if types else "The company's ledgers aren't in the app yet")
+                            + ": run Sync from " + ("Tally" if org.provider == "tally" else "Zoho") + " first")
     why = ts.missing(ts.payer(ctx.db, org, fy))
     if why:
         raise HTTPException(400, why)

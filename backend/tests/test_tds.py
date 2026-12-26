@@ -287,3 +287,24 @@ def test_turnover_limit_is_only_for_individuals():
     p = {"kind": "individual", "turnover": None, "nature": "business"}
     assert ts.missing(p)
     assert not ts.must_deduct({**p, "turnover": 90_00_000}) and ts.must_deduct({**p, "turnover": 1_10_00_000})
+
+
+def test_zoho_pages_wrongly_called_the_last():
+    from app.zoho import ledger
+    from app.zoho.client import ZohoClient
+    pages = {}
+    z = ZohoClient.__new__(ZohoClient)
+    z.get = lambda path, page=1, **kw: {**pages[path](page)}
+    acc = [{"account_id": i} for i in range(432)]
+    cut = [acc[:200], acc[200:370], acc[370:], []]
+    pages["/chartofaccounts"] = lambda p: {"chartofaccounts": cut[p - 1], "page_context": {"has_more_page": False}}
+    assert len(z.accounts()) == 432
+    bills = [{"bill_id": i} for i in range(250)]
+    pages["/bills"] = lambda p: {"bills": bills[(p - 1) * 200:p * 200], "page_context": {"has_more_page": False}}
+    assert len(z.get_all("/bills", "bills")) == 250
+    pages["/bills"] = lambda p: {"bills": bills[:200], "page_context": {"has_more_page": False}}  # gives page 1 whatever is asked
+    assert len(z.get_all("/bills", "bills")) == 200
+    rows = [{"date": "2025-05-01", "account_id": "A", "transaction_type": "bill", "debit": 1} for _ in range(230)]
+    pages["/reports/accounttransaction"] = lambda p: {"account_transactions": [{"account_transactions": rows[(p - 1) * 200:p * 200]}],
+                                                      "page_context": {"has_more_page": False, "total": 230}}
+    assert len(ledger.report_rows(z.get, date(2025, 5, 1), date(2025, 5, 31))) == 230

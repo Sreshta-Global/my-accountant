@@ -20,6 +20,7 @@ from app.models import Client, LedgerAccount, Org
 # Account types whose ledgers can bear TDS: expenses, purchases and assets bought or built
 SPEND = ("expense", "other expense", "cost of goods sold", "fixed asset", "purchase accounts", "direct expenses", "indirect expenses",
          "misc. expenses (asset)", "fixed assets")
+EXPENSE = tuple(t for t in SPEND if "asset" not in t)
 GOODS = ("cost of goods sold", "purchase accounts")
 KINDS = {"company": "Company", "firm": "Partnership firm or LLP", "individual": "Individual or HUF (proprietorship)"}
 BY_ENTITY = {"private_company": "company", "public_company": "company", "opc": "company", "llp": "firm", "partnership": "firm",

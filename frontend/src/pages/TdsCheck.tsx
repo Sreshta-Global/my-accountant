@@ -395,7 +395,7 @@ export function TdsRunPage() {
               <thead className={HEAD}><tr><th className={TH}>Section</th><th className={cn(TH, 'text-right')}>Parties</th><th className={cn(TH, 'text-right')}>Amount before GST</th><th className={cn(TH, 'text-right')}>Liable to TDS</th>
                 <th className={cn(TH, 'text-right')}>TDS due</th><th className={cn(TH, 'text-right')}>On the entries</th><th className={cn(TH, 'text-right')}>Shortfall</th><th className={cn(TH, 'text-right')}>Expense at risk (30%)</th><th className={cn(TH, 'text-right')}>Flags</th></tr></thead>
               <tbody>
-                {sum.length === 0 && <tr><td colSpan={9} className="px-3 py-6 text-muted-foreground">No sums to a party were found on the mapped ledgers.</td></tr>}
+                {sum.length === 0 && <tr><td colSpan={9} className="px-3 py-6 text-muted-foreground">No sums to a party were found on the ledgers mapped to a TDS section. Check the mapping in Setup before relying on this.</td></tr>}
                 {sum.map((x) => (
                   <tr key={x.section} className="border-t border-border"><td className="px-3 py-2"><b className="font-medium">{x.cite}</b><div className="text-xs text-muted-foreground">{x.label}{x.code ? ` · payment code ${x.code}` : ''}</div></td>
                     <td className={R}>{x.parties}</td><td className={R}>{money(x.amount)}</td><td className={R}>{money(x.liable)}</td><td className={R}>{money(x.due)}</td><td className={R}>{money(x.deducted)}</td>

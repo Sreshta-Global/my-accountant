@@ -207,7 +207,7 @@ class Reader:
             self.pending += 1
             return None
         try:
-            return self._call(self.z.get_all, "/chartofaccounts", "chartofaccounts")
+            return self._call(self.z.accounts)
         except OutOfCalls as e:
             self.stopped = str(e)
             self.pending += 1

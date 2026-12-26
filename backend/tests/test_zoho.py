@@ -128,8 +128,9 @@ class FakeZoho:
                     acc("A6", "Rent Expense", "expense"), acc("A7", "Sales", "income")]
             rows += [acc(i, name, "other_current_asset") for i, name in self.itc_ledgers]
             rows += [acc(b["account_id"], b["account_name"], "bank") for b in self.extra_banks] + self.extra_accounts
-            # two pages, to prove paging
-            return ok(chartofaccounts=rows[:4] if page == 1 else rows[4:], page_context={"has_more_page": page == 1})
+            # short pages, each called the last, as Zoho does for some organizations: read until an empty one
+            cut = [rows[:4], rows[4:6], rows[6:]]
+            return ok(chartofaccounts=cut[page - 1] if page <= 3 else [], page_context={"has_more_page": False})
         if p == "/chartofaccounts/transactions":  # some organizations get an empty body here (Neuron, Dec-2026)
             return httpx.Response(200, content=b"", headers={"content-type": "application/json"})
         if p == "/reports/accounttransaction" and self.report_down:
