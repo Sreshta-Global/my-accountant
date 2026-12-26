@@ -151,7 +151,7 @@ export function PortalView(p: Props) {
     { id: 'home', label: 'Home', short: 'Home', icon: House },
     ...(data.compliance.length ? [{ id: 'compliance' as const, label: 'Compliance', short: 'Compliance', icon: CalendarCheck }] : []),
     { id: 'documents', label: 'Documents', short: 'Documents', icon: Upload, n: todo.length + redo.length },
-    { id: 'folder', label: 'Company folder', short: 'Company', icon: Landmark },
+    { id: 'folder', label: 'Master Documents', short: 'Master', icon: Landmark },
   ]
   const at = items.some((x) => x.id === page) ? page : 'home'
   const logo = <img src={firm.logo_url || '/brand/sreshta-logo.svg'} alt={firm.name} className="h-10 max-w-36 object-contain" />
@@ -383,8 +383,8 @@ function FolderPage({ data, onDownload }: Props) {
   const docs = data.folder.filter((d) => `${d.title} ${d.category} ${d.filename}`.toLowerCase().includes(q.trim().toLowerCase()))
   return (
     <>
-      <H1 sub={data.folder.length ? 'Your certificates and registrations, always at hand' : data.level === 'admin' ? 'Your certificates and registrations will appear here.' : 'No documents are shared with you here yet.'}>Company folder</H1>
-      {data.folder.length > 6 && <input type="search" aria-label="Search the folder" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} className={cn('mb-4 h-11 w-full rounded-xl border border-hair px-4 text-base @2xl:max-w-sm', FOCUS)} />}
+      <H1 sub={data.folder.length ? 'Your certificates and registrations, always at hand' : data.level === 'admin' ? 'Your certificates and registrations will appear here.' : 'No documents are shared with you here yet.'}>Master Documents</H1>
+      {data.folder.length > 6 && <input type="search" aria-label="Search Master Documents" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} className={cn('mb-4 h-11 w-full rounded-xl border border-hair px-4 text-base @2xl:max-w-sm', FOCUS)} />}
       <div className="grid grid-cols-2 gap-2.5 @3xl:grid-cols-3 @3xl:gap-3.5 @5xl:grid-cols-4">
         {docs.map((d) => {
           const days = d.expires_on ? Math.ceil((new Date(d.expires_on + 'T23:59:59').getTime() - now) / 86400000) : null

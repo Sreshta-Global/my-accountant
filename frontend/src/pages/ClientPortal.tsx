@@ -55,7 +55,7 @@ export function ClientPortalPage() {
     { value: 'inbox', label: 'New files, all clients', count: inbox.data?.reduce((n, r) => n + r.files, 0) },
     { value: 'files', label: 'Client folders' },
     { value: 'requests', label: 'Document requests', count: data?.requests.filter((r) => r.status !== 'accepted').length },
-    { value: 'folder', label: 'Company folder', count: data?.folder.length },
+    { value: 'folder', label: 'Master Documents', count: data?.folder.length },
     { value: 'logins', label: 'Logins', count: data?.users.length },
     ...(isAdmin ? [{ value: 'banners' as const, label: 'Banners' }] : []),
     { value: 'view', label: 'View as client' },
@@ -181,21 +181,21 @@ function FolderTab({ c, d, edit }: P) {
     <div className="space-y-4">
       {edit && (
         <Card>
-          <CardHeader><CardTitle>Add to the company folder</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Add to Master Documents</CardTitle></CardHeader>
           <CardContent className="grid gap-3 md:grid-cols-6">
             <div className="md:col-span-2"><Label hint="PDF, photo, Excel or Word">File</Label><input ref={pick} aria-label="File" type="file" accept={ACCEPT} className="block w-full text-sm" onChange={(e) => { const x = e.target.files?.[0] ?? null; setFile(x); if (x && !f.title) setF({ ...f, title: x.name.replace(/\.\w+$/, '') }) }} /></div>
             <div className="md:col-span-2"><Label>Name the client sees</Label><Input aria-label="Name the client sees" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></div>
-            <div className="md:col-span-2"><Label>Folder</Label><Select aria-label="Folder" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{d.categories.map((x) => <option key={x}>{x}</option>)}</Select></div>
+            <div className="md:col-span-2"><Label>Type</Label><Select aria-label="Type" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{d.categories.map((x) => <option key={x}>{x}</option>)}</Select></div>
             <div className="md:col-span-2"><Label hint="if it expires">Valid till</Label><Input aria-label="Valid till" type="date" value={f.expires_on} onChange={(e) => setF({ ...f, expires_on: e.target.value })} /></div>
             <div className="md:col-span-2"><Label>Who sees it</Label><Select aria-label="Who sees it" value={f.admin_only ? 'a' : 'b'} onChange={(e) => setF({ ...f, admin_only: e.target.value === 'a' })}><option value="a">Client admin only</option><option value="b">Client admin and client staff</option></Select></div>
-            <div className="flex items-end md:col-span-2"><Button className="w-full" disabled={!file || act.isPending} onClick={add}>{act.isPending ? 'Saving…' : 'Add to folder'}</Button></div>
+            <div className="flex items-end md:col-span-2"><Button className="w-full" disabled={!file || act.isPending} onClick={add}>{act.isPending ? 'Saving…' : 'Add document'}</Button></div>
           </CardContent>
         </Card>
       )}
       <Err e={act.error} />
       <Card>
         <CardContent className="divide-y divide-border p-0">
-          {d.folder.length === 0 && <p className="p-4 text-sm text-muted-foreground">The folder is empty. Start with the certificate of incorporation, PAN and GST certificate.</p>}
+          {d.folder.length === 0 && <p className="p-4 text-sm text-muted-foreground">Nothing here yet. Start with the certificate of incorporation, PAN and GST certificate.</p>}
           {d.folder.map((x) => (
             <div key={x.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm">
               <div className="min-w-48 flex-1"><div className="font-medium">{x.title}</div><div className="text-xs text-muted-foreground">{x.category} · {x.filename} · {sizeText(x.size)}</div></div>
@@ -204,7 +204,7 @@ function FolderTab({ c, d, edit }: P) {
                 <Select aria-label={`Who sees ${x.title}`} className="w-auto" value={x.admin_only ? 'a' : 'b'} onChange={(e) => act.mutate(() => api(`/api/portal-docs/${x.id}`, { method: 'PATCH', body: { admin_only: e.target.value === 'a' } }))}><option value="a">Client admin only</option><option value="b">Admin and staff</option></Select>
               ) : <Badge>{x.admin_only ? 'Client admin only' : 'Admin and staff'}</Badge>}
               <Button size="icon" variant="ghost" aria-label={`Download ${x.title}`} onClick={() => get(x)}><Download className="h-4 w-4" /></Button>
-              {edit && <Button size="icon" variant="ghost" aria-label={`Delete ${x.title}`} onClick={() => window.confirm(`Delete "${x.title}" from the folder? This can't be undone.`) && act.mutate(() => api(`/api/portal-docs/${x.id}`, { method: 'DELETE' }))}><Trash2 className="h-4 w-4" /></Button>}
+              {edit && <Button size="icon" variant="ghost" aria-label={`Delete ${x.title}`} onClick={() => window.confirm(`Delete "${x.title}" from Master Documents? This can't be undone.`) && act.mutate(() => api(`/api/portal-docs/${x.id}`, { method: 'DELETE' }))}><Trash2 className="h-4 w-4" /></Button>}
             </div>
           ))}
         </CardContent>
@@ -237,7 +237,7 @@ function Logins({ c, d, edit }: P) {
               <div><Label>Access</Label><Select aria-label="Access" value={f.level} onChange={(e) => setF({ ...f, level: e.target.value })}><option value="admin">Client admin</option><option value="staff">Client staff</option></Select></div>
               <div className="flex items-end"><Button className="w-full" disabled={!f.name.trim() || !f.email.includes('@') || act.isPending} onClick={() => act.mutate(async () => { const r = await api(`${base(c)}/users`, { body: f }); show(f.name, r.invite_key); setF({ name: '', email: '', level: f.level }) })}>Create login</Button></div>
             </div>
-            <p className="text-xs text-muted-foreground">Client admin sees the whole company folder and must use an authenticator app. Client staff see only what you mark for them.</p>
+            <p className="text-xs text-muted-foreground">Client admin sees all Master Documents and must use an authenticator app. Client staff see only what you mark for them.</p>
           </CardContent>
         </Card>
       ) : <p className="text-sm text-muted-foreground">Only a firm admin can give or change logins.</p>}

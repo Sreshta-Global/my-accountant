@@ -141,7 +141,7 @@ def reset_user(client_id: int, user_id: int, ctx: Ctx = Depends(require_firm_adm
 # ---- company folder -----------------------------------------------------------------------------------------------
 def _category(v: str) -> str:
     if v not in view.CATEGORIES:
-        raise HTTPException(400, "Pick a folder from the list")
+        raise HTTPException(400, "Pick a type from the list")
     return v
 
 
