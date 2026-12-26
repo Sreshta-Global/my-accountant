@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.storage import storage
 from app.models import Client, PortalBanner, PortalDoc, PortalRequest
+from app.portal import compliance
 
 CATEGORIES = ["Incorporation", "PAN and TAN", "GST", "MOA, AOA or LLP agreement", "Licences and registrations",
               "Digital signature", "Bank", "Filed returns", "Reports", "Other"]
@@ -57,6 +58,7 @@ def home(db: Session, c: Client, level: str) -> dict:
     banners = db.scalars(select(PortalBanner).where(PortalBanner.firm_id == c.firm_id).order_by(PortalBanner.position, PortalBanner.id))
     return {"client": {"id": c.id, "name": c.name}, "level": level,
             "banners": [banner_out(b) for b in banners if banner_live(b, c.id)],
+            "compliance": compliance.for_client(db, c.id, level, reqs),
             "requests": [request_out(r, docs) for r in reqs],
             "folder": [doc_out(d) for d in docs if d.request_id is None]}
 

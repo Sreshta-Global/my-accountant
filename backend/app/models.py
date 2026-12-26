@@ -1449,3 +1449,49 @@ class PortalBanner(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TrackerKey(Base):
+    """The key the firm's work tracker calls this app with (app.api.tracker). Only its hash is kept. One is in use at a time."""
+
+    __tablename__ = "tracker_keys"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TrackerClient(Base):
+    """A client the tracker shares, and the client here that it is."""
+
+    __tablename__ = "tracker_clients"
+    __table_args__ = (UniqueConstraint("firm_id", "tracker_id"), UniqueConstraint("client_id"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    tracker_id: Mapped[int] = mapped_column(Integer)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ComplianceItem(Base):
+    """One compliance of one period, as the tracker shares it with the client. The tracker owns it: every sync replaces it."""
+
+    __tablename__ = "compliance_items"
+    __table_args__ = (UniqueConstraint("firm_id", "task_id"), Index("ix_compliance_items_client_due", "client_id", "due_on"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    task_id: Mapped[int] = mapped_column(Integer)  # the task's number in the tracker
+    name: Mapped[str] = mapped_column(String(200))
+    period: Mapped[str] = mapped_column(String(60))
+    due_on: Mapped[dt.date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(20))  # app.portal.compliance.STATUSES
+    completed_on: Mapped[dt.date | None] = mapped_column(Date)
+    ack_number: Mapped[str | None] = mapped_column(String(60))
+    reason: Mapped[str | None] = mapped_column(String(500))
+    ask: Mapped[str | None] = mapped_column(String(200))
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # of what is asked, not of the status
+    request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id", ondelete="SET NULL"), index=True)

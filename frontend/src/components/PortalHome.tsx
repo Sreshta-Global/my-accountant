@@ -1,16 +1,17 @@
-import { ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Folder, Pause, Play, Trash2, Upload } from 'lucide-react'
+import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Folder, House, Pause, Play, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { api } from '@/lib/api'
 import { cn, fmtDate } from '@/lib/utils'
 
 export type PDoc = { id: number; request_id: number | null; category: string | null; title: string; filename: string; size: number; expires_on: string | null; admin_only: boolean; from_client: boolean; created_at: string }
 export type PRequest = { id: number; title: string; note: string | null; period: string | null; due_on: string | null; admin_only: boolean; status: 'open' | 'received' | 'accepted'; reply: string | null; overdue: boolean; files: PDoc[] }
 export type PBanner = { id: number; title: string; text: string | null; link_url: string | null; has_image: boolean }
-export type PHome = { client: { id: number; name: string }; level: 'admin' | 'staff'; banners: PBanner[]; requests: PRequest[]; folder: PDoc[] }
+export type Stage = 'done' | 'review' | 'you' | 'sent' | 'progress' | 'new'
+export type PItem = { id: number; name: string; period: string; due_on: string; stage: Stage; completed_on: string | null; ack_number: string | null; reason: string | null; ask: string | null; request_id: number | null }
+export type PFirm = { name: string; logo_url: string | null }
+export type PHome = { client: { id: number; name: string }; level: 'admin' | 'staff'; banners: PBanner[]; compliance: PItem[]; requests: PRequest[]; folder: PDoc[] }
 
 export const ACCEPT = '.pdf,.png,.jpg,.jpeg,.heic,.xlsx,.xls,.docx,.doc,.csv,.txt'
 export const monthName = (p: string) => new Date(p + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
@@ -46,6 +47,29 @@ export function AuthImage({ path, alt, className }: { path: string; alt: string;
   return url ? <img src={url} alt={alt} className={className} /> : null
 }
 
+const BTN = 'inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-[15px] font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#a57efd] disabled:pointer-events-none disabled:opacity-50'
+const FOCUS = 'cursor-pointer focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#a57efd]'
+const isoToday = () => new Date().toLocaleDateString('en-CA')
+const dayMonth = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+const longMonth = (m: string) => new Date(m + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'long' })
+const sentences = (parts: (string | null | false | undefined)[]) => parts.filter(Boolean).map((x) => String(x).trim().replace(/[.\s]+$/, '')).join('. ')
+const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
+
+const STAGE: Record<Stage, { label: string; tag: string; step: number }> = {
+  done: { label: 'Completed', tag: 'bg-leaf-soft text-leaf', step: 3 },
+  review: { label: 'Under review', tag: 'bg-[#ece6f9] text-violet-dark', step: 2 },
+  progress: { label: 'In progress', tag: 'bg-[#ece6f9] text-violet-dark', step: 1 },
+  sent: { label: 'Files received', tag: 'bg-[#ece6f9] text-violet-dark', step: 1 },
+  you: { label: 'Waiting for you', tag: 'bg-saffron text-saffron-ink', step: 1 },
+  new: { label: 'Not started', tag: 'bg-[#efedf4] text-[#544c69]', step: 0 },
+}
+
+function Tag({ stage, children }: { stage: Stage; children?: ReactNode }) {
+  return <span className={cn('inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-[13px] font-semibold', STAGE[stage].tag)}>{stage === 'done' && <Check className="h-3.5 w-3.5" strokeWidth={3} />}{children ?? STAGE[stage].label}</span>
+}
+const Tick = () => <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-leaf-soft text-leaf"><Check className="h-4.5 w-4.5" strokeWidth={2.6} /></span>
+const H2 = ({ children, note }: { children: ReactNode; note?: ReactNode }) => <div className="mb-2 flex min-h-11 items-center gap-3"><h2 className="text-lg font-semibold tracking-tight">{children}</h2>{note}</div>
+
 function Banners({ items, imagePath }: { items: PBanner[]; imagePath: (id: number) => string }) {
   const [i, setI] = useState(0)
   const [paused, setPaused] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -57,31 +81,30 @@ function Banners({ items, imagePath }: { items: PBanner[]; imagePath: (id: numbe
     const t = setInterval(() => setI((x) => x + 1), 6000)
     return () => clearInterval(t)
   }, [n, paused, hover])
-  const round = 'grid h-8 w-8 cursor-pointer place-items-center rounded-full bg-black/35 text-white hover:bg-black/55 focus-visible:outline-2 focus-visible:outline-white'
+  const round = cn('grid h-9 w-9 place-items-center rounded-full bg-black/40 text-white hover:bg-black/60', FOCUS)
   return (
-    <section aria-label="Announcements" aria-roledescription="carousel" className="relative overflow-hidden rounded-xl bg-[#2b1463] text-white shadow-sm"
+    <section aria-label="Announcements" aria-roledescription="carousel" className="relative overflow-hidden rounded-2xl"
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}>
       <div className="flex transition-transform duration-700 ease-out motion-reduce:transition-none" style={{ transform: `translateX(-${at * 100}%)` }}>
         {items.map((b, k) => (
-          <div key={b.id} inert={k !== at} className="relative h-48 w-full shrink-0 bg-gradient-to-br from-[#2b1463] via-[#472596] to-[#6d43d6] sm:h-56">
-            {b.has_image && <AuthImage path={imagePath(b.id)} alt="" className="absolute inset-0 h-full w-full object-cover" />}
-            <div className={cn('absolute inset-0 flex flex-col justify-end p-5 pb-12 sm:p-7 sm:pb-12', b.has_image && 'bg-gradient-to-t from-black/75 via-black/25 to-transparent')}>
-              <div className="max-w-2xl text-xl font-semibold leading-tight sm:text-2xl">{b.title}</div>
-              {b.text && <p className="mt-1 max-w-2xl text-sm text-white/85">{b.text}</p>}
+          <div key={b.id} inert={k !== at} className={cn('relative min-h-56 w-full shrink-0 bg-[#dff1ec] text-[#0b3d33]', b.has_image && 'text-white')}>
+            {b.has_image ? <AuthImage path={imagePath(b.id)} alt="" className="absolute inset-0 h-full w-full object-cover" /> : (
+              <svg viewBox="0 0 180 130" aria-hidden className="absolute bottom-0 right-0 w-44"><path d="M20 130V84h26v46zM58 130V62h26v68zM96 130V40h26v90zM134 130V16h26v114z" fill="#9fd6c7" /><path d="M46 84v46h-9V84zM84 62v68h-9V62zM122 40v90h-9V40zM160 16v114h-9V16z" fill="#79bfae" /></svg>
+            )}
+            <div className={cn('relative flex min-h-56 flex-col p-6 pb-16', b.has_image && 'justify-end bg-gradient-to-t from-black/80 via-black/35 to-transparent')}>
+              <div className="max-w-md text-xl font-semibold leading-tight">{b.title}</div>
+              {b.text && <p className="mt-1.5 max-w-md text-[15px]">{b.text}</p>}
               {b.link_url && (
-                <a href={b.link_url} target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex w-fit items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-[#2b1463] hover:bg-white/90">
-                  Know more <ExternalLink className="h-3 w-3" />
-                </a>
+                <a href={b.link_url} target="_blank" rel="noopener noreferrer" className={cn(BTN, 'mt-3 w-fit bg-white text-violet hover:bg-tint')}>Know more <ExternalLink className="h-4 w-4" /></a>
               )}
             </div>
           </div>
         ))}
       </div>
       {n > 1 && (
-        <div className="absolute bottom-3 right-3 flex items-center gap-2">
-          <span className="text-xs text-white/85">{at + 1} of {n}</span>
+        <div className="absolute bottom-3 left-5 flex items-center gap-2">
           <button className={round} aria-label="Previous announcement" onClick={() => setI((at - 1 + n) % n)}><ChevronLeft className="h-4 w-4" /></button>
-          <button className={round} aria-label={paused ? 'Play announcements' : 'Pause announcements'} onClick={() => setPaused(!paused)}>{paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}</button>
+          <button className={round} aria-label={paused ? 'Play announcements' : 'Pause announcements'} onClick={() => setPaused(!paused)}>{paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}</button>
           <button className={round} aria-label="Next announcement" onClick={() => setI((at + 1) % n)}><ChevronRight className="h-4 w-4" /></button>
         </div>
       )}
@@ -97,92 +120,314 @@ type Actions = {
   onRemove?: (d: PDoc) => void
   busy?: number | null
 }
+type Page = 'home' | 'compliance' | 'documents' | 'folder'
+type Props = { data: PHome; firm: PFirm; menu?: ReactNode; notice?: ReactNode; embedded?: boolean } & Actions
 
-/** What a client sees. The firm's "View as client" shows this same component. */
-export function PortalHome({ data, ...a }: { data: PHome } & Actions) {
-  const todo = data.requests.filter((r) => r.status === 'open')
-  const rest = data.requests.filter((r) => r.status !== 'open')
-  const cats = [...new Set(data.folder.map((d) => d.category ?? 'Other'))]
+function SendButton({ r, onSend, busy, dark }: { r: PRequest; dark?: boolean } & Pick<Actions, 'onSend' | 'busy'>) {
+  const input = useRef<HTMLInputElement>(null)
+  const sending = busy === r.id
   return (
-    <div className="space-y-5">
-      {data.banners.length > 0 && <Banners items={data.banners} imagePath={a.imagePath} />}
+    <>
+      <input ref={input} type="file" multiple hidden accept={ACCEPT} onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; if (f.length) onSend?.(r, f) }} />
+      <button className={cn(BTN, dark ? 'bg-[#2f1d00] text-white hover:bg-black' : r.status === 'open' ? 'bg-violet text-white hover:bg-violet-dark' : 'bg-white text-violet shadow-[inset_0_0_0_1.5px_#cdbdf0] hover:bg-tint', 'w-full @2xl:w-auto')} disabled={!onSend || sending} onClick={() => input.current?.click()}>
+        <Upload className="h-4.5 w-4.5" /> {sending ? 'Sending…' : r.files.length ? 'Send more' : 'Send files'}
+      </button>
+    </>
+  )
+}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Documents we need from you</CardTitle>
-          {todo.length > 0 && <Badge tone="medium">{todo.length} to send</Badge>}
-        </CardHeader>
-        <CardContent className="divide-y divide-border p-0">
-          {todo.length === 0 && <p className="p-4 text-sm text-muted-foreground">Nothing is pending from your side.</p>}
-          {todo.map((r) => <RequestRow key={r.id} r={r} {...a} />)}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader><CardTitle>Company folder</CardTitle></CardHeader>
-        <CardContent className="p-0">
-          {cats.length === 0 && <p className="p-4 text-sm text-muted-foreground">{data.level === 'admin' ? 'Your certificates and registrations will appear here.' : 'No documents are shared with you here yet.'}</p>}
-          {cats.map((c) => (
-            <div key={c} className="border-b border-border last:border-0">
-              <div className="flex items-center gap-2 bg-muted/50 px-4 py-2 text-xs font-semibold text-muted-foreground"><Folder className="h-3.5 w-3.5" /> {c}</div>
-              {data.folder.filter((d) => (d.category ?? 'Other') === c).map((d) => (
-                <div key={d.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm">
-                  <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <div className="min-w-40 flex-1">
-                    <div className="font-medium">{d.title}</div>
-                    <div className="break-all text-xs text-muted-foreground">{d.filename} · {sizeText(d.size)}</div>
-                  </div>
-                  <Expiry on={d.expires_on} />
-                  <Button size="sm" variant="outline" onClick={() => a.onDownload(d)}><Download className="h-3.5 w-3.5" /> Download</Button>
-                </div>
-              ))}
+/** What a client sees. The firm's "View as client" shows this same component. It lays itself out by its own width, not the window's. */
+export function PortalView(p: Props) {
+  const { data, firm, embedded } = p
+  const [page, setPage] = useState<Page>('home')
+  const todo = data.requests.filter((r) => r.status === 'open')
+  const go = (x: Page) => { setPage(x); if (!embedded) window.scrollTo(0, 0) }
+  const items: { id: Page; label: string; short: string; icon: typeof House; n?: number }[] = [
+    { id: 'home', label: 'Home', short: 'Home', icon: House },
+    ...(data.compliance.length ? [{ id: 'compliance' as const, label: 'Compliance', short: 'Compliance', icon: CalendarCheck }] : []),
+    { id: 'documents', label: 'Documents', short: 'Documents', icon: Upload, n: todo.length },
+    { id: 'folder', label: 'Company folder', short: 'Folder', icon: Folder },
+  ]
+  const at = items.some((x) => x.id === page) ? page : 'home'
+  const logo = <img src={firm.logo_url || '/brand/sreshta-logo.svg'} alt={firm.name} className="h-10 max-w-36 object-contain" />
+  return (
+    <div className={cn('@container bg-white text-[15px] text-ink', embedded && 'overflow-hidden rounded-xl border border-border')}>
+      <div className={cn('flex', embedded ? 'min-h-[640px]' : 'min-h-dvh')}>
+        <aside className={cn('hidden w-62 shrink-0 flex-col bg-plum p-3.5 pt-5 text-white @5xl:flex', !embedded && 'sticky top-0 h-dvh')}>
+          <div className="mb-5 grid place-items-center rounded-xl bg-white px-3 py-3">{logo}</div>
+          <nav aria-label="Pages" className="grid gap-1">
+            {items.map(({ id, label, icon: Icon, n }) => (
+              <button key={id} aria-current={at === id ? 'page' : undefined} onClick={() => go(id)}
+                className={cn('flex min-h-11.5 items-center gap-3 rounded-lg px-3.5 font-medium', FOCUS, at === id ? 'bg-white text-plum' : 'text-lilac hover:bg-plum-2')}>
+                <Icon className="h-5 w-5" /> {label}
+                {!!n && <span className="ml-auto min-w-5.5 rounded-full bg-saffron px-1.5 text-center text-[13px] font-bold leading-5.5 text-saffron-ink">{n}</span>}
+              </button>
+            ))}
+          </nav>
+          <div className="mt-auto border-t border-[#4a3192] px-2 pt-4 text-sm"><span className="text-[#c4b5ec]">Your accountant</span><b className="block font-semibold">{firm.name}</b></div>
+        </aside>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-10 pt-5 @2xl:px-8 @5xl:pt-7">
+            <div className="mb-6 flex items-center gap-3.5">
+              <div className="shrink-0 @5xl:hidden [&>img]:h-8 [&>img]:max-w-24">{logo}</div>
+              <div className="min-w-0 flex-1"><b className="block truncate font-semibold">{data.client.name}</b><span className="text-[13.5px] text-dim">{data.level === 'admin' ? 'Admin access' : 'Staff access'}</span></div>
+              {p.menu}
             </div>
-          ))}
-        </CardContent>
-      </Card>
-
-      {rest.length > 0 && (
-        <Card>
-          <CardHeader><CardTitle>Already sent</CardTitle></CardHeader>
-          <CardContent className="divide-y divide-border p-0">{rest.map((r) => <RequestRow key={r.id} r={r} {...a} />)}</CardContent>
-        </Card>
-      )}
+            {p.notice}
+            {at === 'home' && <Home {...p} todo={todo} go={go} />}
+            {at === 'compliance' && <Compliance {...p} />}
+            {at === 'documents' && <Documents {...p} todo={todo} />}
+            {at === 'folder' && <FolderPage {...p} />}
+            <p className="mt-10 flex items-center gap-2 text-[13px] text-dim"><ShieldCheck className="h-4 w-4 shrink-0" /> Your files are kept encrypted, and every sign-in and download is recorded.</p>
+          </main>
+          <nav aria-label="Pages" className="sticky bottom-0 z-10 flex border-t border-hair bg-white p-1.5 pb-[calc(6px+env(safe-area-inset-bottom,0px))] @5xl:hidden">
+            {items.map(({ id, short, icon: Icon, n }) => (
+              <button key={id} aria-current={at === id ? 'page' : undefined} onClick={() => go(id)}
+                className={cn('relative grid flex-1 justify-items-center gap-0.5 rounded-xl py-1.5 text-[13px] font-medium', FOCUS, at === id ? 'bg-tint text-violet' : 'text-dim')}>
+                <Icon className="h-5 w-5" /> {short}
+                {!!n && <span className="absolute left-[calc(50%+6px)] top-0 min-w-5 rounded-full bg-saffron px-1 text-center text-xs font-bold leading-5 text-saffron-ink">{n}</span>}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </div>
     </div>
   )
 }
 
-function RequestRow({ r, onDownload, onSend, onRemove, busy }: { r: PRequest } & Actions) {
-  const input = useRef<HTMLInputElement>(null)
-  const sending = busy === r.id
+const H1 = ({ children, sub }: { children: ReactNode; sub?: ReactNode }) => <div className="mb-5"><h1 className="text-[26px] font-bold leading-tight tracking-tight @2xl:text-3xl">{children}</h1>{sub && <p className="mt-0.5 text-dim">{sub}</p>}</div>
+
+function Home({ data, todo, go, ...a }: Props & { todo: PRequest[]; go: (p: Page) => void }) {
+  const today = isoToday()
+  const month = today.slice(0, 7)
+  const due = data.compliance.filter((i) => i.due_on.startsWith(month))
+  const you = data.compliance.filter((i) => i.stage === 'you')
+  const parts = [
+    { n: due.filter((i) => i.stage === 'done').length, bar: 'bg-leaf-bright', label: 'completed' },
+    { n: due.filter((i) => ['review', 'progress', 'sent'].includes(i.stage)).length, bar: 'bg-[#a57efd]', label: 'with us' },
+    { n: due.filter((i) => i.stage === 'new').length, bar: 'bg-[#6d55b0]', label: 'not started' },
+    { n: due.filter((i) => i.stage === 'you').length, bar: 'bg-saffron', label: 'waiting for you' },
+  ].filter((x) => x.n)
+  const next = data.compliance.filter((i) => i.stage !== 'done').slice(0, 5)
+  const hour = new Date().getHours()
+  const need = todo[0]
+  const waiting = need ? null : you[0]
+  const n = todo.length || you.length
   return (
-    <div className="space-y-2 px-4 py-3 text-sm">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="min-w-48 flex-1">
-          <div className="font-medium">{r.title}</div>
-          <div className="text-xs text-muted-foreground">{[r.period && monthName(r.period), r.due_on && `needed by ${fmtDate(r.due_on)}`].filter(Boolean).join(' · ')}</div>
-          {r.note && <p className="mt-1 whitespace-pre-line text-xs">{r.note}</p>}
-        </div>
-        <RequestStatus r={r} />
-        {r.status !== 'accepted' && (
-          <>
-            <input ref={input} type="file" multiple hidden accept={ACCEPT} onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; if (f.length) onSend?.(r, f) }} />
-            <Button size="sm" variant={r.status === 'open' ? 'default' : 'outline'} disabled={!onSend || sending} onClick={() => input.current?.click()}>
-              <Upload className="h-3.5 w-3.5" /> {sending ? 'Sending…' : r.files.length ? 'Send more' : 'Send files'}
-            </Button>
-          </>
+    <>
+      <H1>Good {hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}. {n ? `${plural(n, 'thing')} ${n === 1 ? 'needs' : 'need'} you.` : 'Nothing is pending from your side.'}</H1>
+      <section className={cn('grid overflow-hidden rounded-2xl', due.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>
+        {due.length > 0 && (
+          <div className="flex flex-col gap-4.5 bg-plum p-6 text-white @2xl:p-8">
+            <div>Compliance due in {longMonth(month)}</div>
+            <div className="text-[56px] font-bold leading-none tracking-tighter">{due.length - parts.reduce((s, x) => s + (x.label === 'completed' ? 0 : x.n), 0)} <span className="text-[22px] font-medium tracking-tight text-lilac">of {due.length} completed</span></div>
+            <div aria-hidden className="flex gap-1">{parts.map((x) => <i key={x.label} className={cn('h-3 rounded', x.bar)} style={{ flexGrow: x.n }} />)}</div>
+            <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[13.5px] text-[#e3dafa]">{parts.map((x) => <span key={x.label} className="flex items-center gap-2"><i className={cn('h-2.5 w-2.5 rounded-[3px]', x.bar)} />{x.n} {x.label}</span>)}</div>
+          </div>
         )}
+        {need || waiting ? (
+          <div className="flex flex-col gap-2.5 bg-saffron p-6 text-[#2f1d00] @2xl:p-7">
+            <h2 className="text-[21px] font-bold leading-tight tracking-tight">{need ? need.title : `${waiting!.name} is waiting for your documents`}</h2>
+            <p>{need ? sentences([need.reply && `Please send again: ${need.reply}`, need.note, need.period && monthName(need.period), need.due_on && `Needed by ${dayMonth(need.due_on)}`]) : sentences([waiting!.period, waiting!.reason])}</p>
+            <div className="mt-auto flex flex-wrap items-center gap-x-5 gap-y-2 pt-2">
+              {need && <SendButton r={need} dark {...a} />}
+              {todo.length > 1 && <button className={cn('min-h-11 font-semibold underline underline-offset-4', FOCUS)} onClick={() => go('documents')}>See all {todo.length}</button>}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-4 bg-leaf-soft p-6 @2xl:p-7"><Tick /><div><h2 className="text-[19px] font-bold tracking-tight">You are all set</h2><p className="text-[#2c5a45]">When we need a document, it will show here.</p></div></div>
+        )}
+      </section>
+      <div className={cn('mt-8 grid gap-8', next.length > 0 && data.banners.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>
+        {next.length > 0 && (
+          <section>
+            <H2 note={<button className={cn('ml-auto min-h-11 font-semibold text-violet', FOCUS)} onClick={() => go('compliance')}>See all</button>}>Pending and coming up</H2>
+            {next.map((i) => (
+              <div key={i.id} className="flex items-center gap-3.5 border-t border-hair py-3.5">
+                <div className="w-12.5 shrink-0 rounded-xl bg-tint py-1.5 text-center leading-tight text-plum"><b className="block text-[19px] font-bold">{Number(i.due_on.slice(8))}</b><span className="text-[13px]">{dayMonth(i.due_on).split(' ')[1]}</span></div>
+                <div className="min-w-0 flex-1"><b className="font-semibold">{i.name}</b><div className="text-[13.5px] text-dim">{i.period}</div></div>
+                <Tag stage={i.stage} />
+              </div>
+            ))}
+          </section>
+        )}
+        {data.banners.length > 0 && <section><H2>From your accountant</H2><Banners items={data.banners} imagePath={a.imagePath} /></section>}
       </div>
-      {r.reply && <p className="rounded-md bg-warning/15 px-3 py-2 text-xs">From your accountant: {r.reply}</p>}
+    </>
+  )
+}
+
+const fyOf = (d: string) => Number(d.slice(0, 4)) - (Number(d.slice(5, 7)) < 4 ? 1 : 0)
+
+function Compliance({ data, ...a }: Props) {
+  const now = isoToday().slice(0, 7)
+  const [month, setMonth] = useState(now)
+  const strip = useRef<HTMLDivElement>(null)
+  const fy = fyOf(month + '-01')
+  const years = [...new Set([...data.compliance.map((i) => fyOf(i.due_on)), fy])].sort()
+  const months = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3].map((m) => `${m < 4 ? fy + 1 : fy}-${String(m).padStart(2, '0')}`)
+  const of = (m: string) => data.compliance.filter((i) => i.due_on.startsWith(m))
+  const open = of(month).filter((i) => i.stage !== 'done')
+  const done = of(month).filter((i) => i.stage === 'done')
+  const [shown, setShown] = useState<number | null>(() => (open.find((i) => i.stage === 'you') ?? open[0])?.id ?? null)
+  useEffect(() => {
+    const el = strip.current?.querySelector<HTMLElement>('[aria-pressed=true]')
+    if (el && strip.current) strip.current.scrollLeft = el.offsetLeft - strip.current.clientWidth / 2 + el.offsetWidth / 2
+  }, [month])
+  return (
+    <>
+      <H1 sub={years.length > 1 ? (
+        <span className="flex flex-wrap items-center gap-2">Financial year
+          <select aria-label="Financial year" value={fy} onChange={(e) => { const y = Number(e.target.value); setMonth(y === fyOf(now + '-01') ? now : `${y}-04`) }} className={cn('min-h-9 rounded-lg border border-hair bg-white px-2 font-semibold text-ink', FOCUS)}>{years.map((y) => <option key={y} value={y}>{y}-{String((y + 1) % 100).padStart(2, '0')}</option>)}</select>
+          by the month each item is due</span>
+      ) : `Financial year ${fy}-${String((fy + 1) % 100).padStart(2, '0')}, by the month each item is due`}>Compliance</H1>
+      <div ref={strip} className="ma-strip relative -mx-4 mb-7 flex gap-2 overflow-x-auto px-4 py-1 @2xl:-mx-8 @2xl:px-8 @4xl:mx-0 @4xl:grid @4xl:grid-cols-12 @4xl:px-0">
+        {months.map((m) => {
+          const all = of(m)
+          const n = all.filter((i) => i.stage === 'done').length
+          const on = m === month
+          return (
+            <button key={m} aria-pressed={on} disabled={!all.length && m !== now} onClick={() => { setMonth(m); setShown((of(m).find((i) => i.stage === 'you') ?? of(m).find((i) => i.stage !== 'done'))?.id ?? null) }}
+              className={cn('w-18.5 shrink-0 rounded-xl px-1 pb-2.5 pt-2 text-center @4xl:w-auto disabled:cursor-default disabled:opacity-45', FOCUS, on ? 'bg-plum text-white' : 'bg-tint enabled:hover:bg-[#e9e1fa]')}>
+              <b className="block font-semibold">{dayMonth(m + '-01').split(' ')[1]}</b>
+              <span className={cn('text-[13px]', on ? 'text-lilac' : 'text-dim')}>{!all.length ? 'None' : m > now && !n ? `${all.length} due` : `${n} of ${all.length}`}</span>
+              <span aria-hidden className={cn('mx-2 mt-1.5 block h-1.5 overflow-hidden rounded-full', on ? 'bg-[#4b3194]' : 'bg-[#dcd2f2]')}><i className={cn('block h-full', on ? 'bg-leaf-bright' : 'bg-[#2fa86f]')} style={{ width: all.length ? `${(n / all.length) * 100}%` : 0 }} /></span>
+            </button>
+          )
+        })}
+      </div>
+      {!open.length && !done.length && <p className="text-dim">Nothing is due in {longMonth(month)}.</p>}
+      {open.length > 0 && <H2 note={<span className="text-dim">{plural(open.length, 'item')}</span>}>{month > now ? 'Coming up' : 'Pending'}</H2>}
+      {open.map((i) => {
+        const r = data.requests.find((x) => x.id === i.request_id)
+        const isOpen = shown === i.id
+        const step = STAGE[i.stage].step
+        return (
+          <article key={i.id} className={cn('mb-3 overflow-hidden rounded-2xl border', i.stage === 'you' ? 'border-saffron ring-1 ring-saffron' : 'border-hair')}>
+            <button aria-expanded={isOpen} onClick={() => setShown(isOpen ? null : i.id)} className={cn('grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3.5 text-left @3xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_140px_20px] @3xl:px-5', FOCUS)}>
+              <span className="col-start-1 row-start-1"><b className="block text-base font-semibold">{i.name}</b><span className="text-[13.5px] text-dim">{i.period}</span></span>
+              <span className="col-start-1 row-start-2 text-[13.5px] text-dim @3xl:col-start-2 @3xl:row-start-1">Due {dayMonth(i.due_on)}</span>
+              <span className="justify-self-end"><Tag stage={i.stage} /></span>
+              <ChevronDown className={cn('h-5 w-5 justify-self-end transition-transform motion-reduce:transition-none', isOpen && 'rotate-180')} />
+            </button>
+            {isOpen && (
+              <div className="grid gap-4.5 px-4 pb-5 pt-1 @3xl:px-5">
+                <ol aria-label="Progress" className="grid grid-cols-4 text-[13px] @2xl:text-[13.5px]">
+                  {['Not started', 'In progress', 'Under review', 'Completed'].map((s, k) => (
+                    <li key={s} aria-current={k === step ? 'step' : undefined} className={cn('relative pr-1.5 pt-6', k === step ? 'font-semibold text-ink' : 'text-dim')}>
+                      {k < 3 && <i aria-hidden className={cn('absolute inset-x-0 top-2.5 h-[3px]', k < step ? 'bg-violet' : 'bg-[#ddd6ec]')} />}
+                      <i aria-hidden className={cn('absolute left-0 top-1 h-3.5 w-3.5 rounded-full', k < step ? 'bg-violet' : k === step ? 'border-4 border-violet bg-white' : 'bg-[#ddd6ec]')} />
+                      {s}
+                    </li>
+                  ))}
+                </ol>
+                {(i.reason || i.ask) && (
+                  <div className={cn('grid gap-3', i.reason && i.ask && '@3xl:grid-cols-2')}>
+                    {i.reason && <div className="rounded-xl bg-tint px-4 py-3.5"><b className="mb-0.5 block font-semibold">{i.stage === 'you' ? 'Why it is pending' : 'Where it stands'}</b><span className="whitespace-pre-line">{i.reason}</span></div>}
+                    {i.ask && <div className="rounded-xl bg-saffron-soft px-4 py-3.5 text-[#5e3a00]"><b className="mb-0.5 block font-semibold text-ink">{r?.status === 'open' || !r ? 'What we need from you' : 'What you sent'}</b>{i.ask}{r?.reply && <span className="mt-1 block font-medium">Please send again: {r.reply}</span>}{r?.status === 'open' && r.due_on && <span className="block">Needed by {dayMonth(r.due_on)}</span>}</div>}
+                  </div>
+                )}
+                {!i.reason && !i.ask && <p className="text-dim">{i.stage === 'you' ? 'We are waiting for documents. Please ask us if you are not sure which.' : i.stage === 'new' && i.due_on > isoToday() ? 'We will start on this closer to the due date. Nothing is needed from you now.' : 'This is with us. Nothing is needed from you now.'}</p>}
+                {r && r.status !== 'accepted' && <div className="space-y-3"><Sent r={r} {...a} /><SendButton r={r} {...a} /></div>}
+              </div>
+            )}
+          </article>
+        )
+      })}
+      {done.length > 0 && (
+        <>
+          <div className="mt-7"><H2 note={<span className="text-dim">{plural(done.length, 'item')}</span>}>Completed</H2></div>
+          <div className="grid gap-x-9 @3xl:grid-cols-2">
+            {done.map((i) => (
+              <div key={i.id} className="flex items-center gap-3.5 border-t border-hair py-3">
+                <Tick />
+                <div className="min-w-0 flex-1"><b className="font-semibold">{i.name}</b><div className="break-words text-[13.5px] text-dim">{i.period}{i.ack_number && ` · Ack. ${i.ack_number}`}</div></div>
+                {i.completed_on && <span className="text-right text-[13.5px] text-dim">Done {dayMonth(i.completed_on)}</span>}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </>
+  )
+}
+
+function Sent({ r, onDownload, onRemove }: { r: PRequest } & Pick<Actions, 'onDownload' | 'onRemove'>) {
+  return (
+    <>
       {r.files.map((d) => (
-        <div key={d.id} className="flex items-center gap-2 text-xs text-muted-foreground">
-          <FileText className="h-3.5 w-3.5 shrink-0" />
-          <button className="cursor-pointer break-all text-left text-primary hover:underline" onClick={() => onDownload(d)}>{d.filename}</button>
-          <span className="whitespace-nowrap">{sizeText(d.size)} · {fmtDate(d.created_at)}</span>
-          {onRemove && r.status !== 'accepted' && (
-            <button className="cursor-pointer p-1 hover:text-danger" aria-label={`Remove ${d.filename}`} onClick={() => onRemove(d)}><Trash2 className="h-3.5 w-3.5" /></button>
-          )}
+        <div key={d.id} className="flex items-center gap-2 text-[13.5px] text-dim">
+          <FileText className="h-4 w-4 shrink-0" />
+          <button className={cn('break-all text-left font-medium text-violet hover:underline', FOCUS)} onClick={() => onDownload(d)}>{d.filename}</button>
+          <span className="whitespace-nowrap">{sizeText(d.size)}, {dayMonth(d.created_at.slice(0, 10))}</span>
+          {onRemove && r.status !== 'accepted' && <button className={cn('grid h-9 w-9 place-items-center rounded-lg hover:bg-tint hover:text-danger', FOCUS)} aria-label={`Remove ${d.filename}`} onClick={() => onRemove(d)}><Trash2 className="h-4 w-4" /></button>}
         </div>
       ))}
-    </div>
+    </>
+  )
+}
+
+function Documents({ data, todo, ...a }: Props & { todo: PRequest[] }) {
+  const rest = data.requests.filter((r) => r.status !== 'open').reverse()
+  const meta = (r: PRequest) => sentences([r.period && monthName(r.period), r.note])
+  return (
+    <>
+      <H1 sub={todo.length ? `${todo.length} to send. PDF, photo, Excel or Word.` : 'Nothing is pending from your side.'}>Documents</H1>
+      {todo.map((r) => (
+        <div key={r.id} className="mb-3 grid items-center gap-x-5 gap-y-3.5 rounded-2xl border border-hair px-5 py-4.5 @2xl:grid-cols-[minmax(0,1fr)_auto]">
+          <div>
+            <b className="text-base font-semibold">{r.title}</b>
+            {meta(r) && <p className="whitespace-pre-line text-dim">{meta(r)}</p>}
+            {r.due_on && <p className={cn('text-[13.5px]', r.overdue ? 'font-semibold text-[#a3480b]' : 'text-dim')}>{r.overdue ? 'Was needed by' : 'Needed by'} {dayMonth(r.due_on)}</p>}
+            {r.reply && <p className="mt-2 rounded-xl bg-saffron-soft px-3.5 py-2.5 text-[#5e3a00]">Please send again: {r.reply}</p>}
+            <Sent r={r} {...a} />
+          </div>
+          <SendButton r={r} {...a} />
+        </div>
+      ))}
+      {rest.length > 0 && (
+        <div className="mt-7">
+          <H2>Already sent</H2>
+          {rest.map((r) => (
+            <div key={r.id} className="grid items-center gap-x-5 gap-y-3 border-t border-hair py-4 @2xl:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="flex gap-3.5">
+                {r.status === 'accepted' ? <Tick /> : <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-tint text-violet"><Upload className="h-4 w-4" /></span>}
+                <div className="min-w-0"><b className="font-semibold">{r.title}</b><p className="text-[13.5px] text-dim">{sentences([meta(r), r.status === 'accepted' ? 'Accepted' : 'We are checking it'])}</p><Sent r={r} {...a} /></div>
+              </div>
+              {r.status !== 'accepted' && <SendButton r={r} {...a} />}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
+function FolderPage({ data, onDownload }: Props) {
+  const [q, setQ] = useState('')
+  const [now] = useState(Date.now)
+  const docs = data.folder.filter((d) => `${d.title} ${d.category} ${d.filename}`.toLowerCase().includes(q.trim().toLowerCase()))
+  return (
+    <>
+      <H1 sub={data.folder.length ? 'Your certificates and registrations, always at hand' : data.level === 'admin' ? 'Your certificates and registrations will appear here.' : 'No documents are shared with you here yet.'}>Company folder</H1>
+      {data.folder.length > 6 && <input type="search" aria-label="Search the folder" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} className={cn('mb-4 h-11 w-full rounded-xl border border-hair px-4 text-base @2xl:max-w-sm', FOCUS)} />}
+      <div className="grid grid-cols-2 gap-2.5 @3xl:grid-cols-3 @3xl:gap-3.5 @5xl:grid-cols-4">
+        {docs.map((d) => {
+          const days = d.expires_on ? Math.ceil((new Date(d.expires_on + 'T23:59:59').getTime() - now) / 86400000) : null
+          return (
+            <div key={d.id} className="flex flex-col gap-3 rounded-2xl border border-hair p-3.5 @2xl:p-4.5">
+              <div aria-hidden className="grid h-13.5 w-11 place-items-end justify-center rounded-md bg-tint pb-2 text-xs font-bold text-violet [clip-path:polygon(0_0,70%_0,100%_24%,100%_100%,0_100%)]">{(d.filename.split('.').pop() ?? '').slice(0, 4).toUpperCase()}</div>
+              <div className="flex-1">
+                <b className="break-words font-semibold">{d.title}</b>
+                <div className="text-[13.5px] text-dim">{d.category ?? 'Other'}</div>
+                {days !== null && <div className={cn('text-[13.5px]', days <= 0 ? 'font-semibold text-danger' : days <= 30 ? 'font-semibold text-[#8a5200]' : 'text-dim')}>{days <= 0 ? 'Expired' : 'Valid till'} {fmtDate(d.expires_on)}</div>}
+              </div>
+              <button className={cn(BTN, 'w-full bg-white px-2 text-violet shadow-[inset_0_0_0_1.5px_#cdbdf0] hover:bg-tint')} aria-label={`Download ${d.title}`} onClick={() => onDownload(d)}><Download className="h-4.5 w-4.5" /> Download</button>
+            </div>
+          )
+        })}
+      </div>
+      {q && !docs.length && <p className="text-dim">Nothing matches "{q}".</p>}
+    </>
   )
 }

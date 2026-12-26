@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Download, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { ACCEPT, AuthImage, Expiry, PortalHome, RequestStatus, monthName, sizeText, type PBanner, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
+import { ACCEPT, AuthImage, Expiry, PortalView, RequestStatus, monthName, sizeText, type PBanner, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -311,6 +311,7 @@ function Banners({ clients }: { clients: ClientT[] }) {
 
 function ViewAs({ c }: { c: ClientT }) {
   const [level, setLevel] = useState<'admin' | 'staff'>('admin')
+  const { me } = useAuth()
   const { data } = useQuery<PHome>({ queryKey: ['cp-view', c.id, level], queryFn: () => api(`${base(c)}/preview?level=${level}`) })
   return (
     <div className="space-y-4">
@@ -318,7 +319,7 @@ function ViewAs({ c }: { c: ClientT }) {
         This is what they see. Sending files is switched off here.
         <Select aria-label="See it as" className="ml-auto w-auto" value={level} onChange={(e) => setLevel(e.target.value as 'admin' | 'staff')}><option value="admin">As client admin</option><option value="staff">As client staff</option></Select>
       </div>
-      {data && <div className="mx-auto max-w-5xl"><PortalHome data={data} imagePath={(b) => `/api/portal-banners/${b}/image`} onDownload={get} /></div>}
+      {data && me && <PortalView embedded data={data} firm={me.firm} imagePath={(b) => `/api/portal-banners/${b}/image`} onDownload={get} />}
     </div>
   )
 }

@@ -12,6 +12,22 @@
   --color-success: oklch(0.6 0.14 150);
   --color-warning: oklch(0.75 0.15 75);
   --color-danger: oklch(0.58 0.2 25);
+  /* the clients' own pages */
+  --color-plum: #2b1463;
+  --color-plum-2: #3f2585;
+  --color-violet: #5a31b8;
+  --color-violet-dark: #472596;
+  --color-lilac: #d8cdf4;
+  --color-tint: #f4f0fc;
+  --color-ink: #1b1430;
+  --color-dim: #645c7a;
+  --color-hair: #e6e1f0;
+  --color-saffron: #ffb224;
+  --color-saffron-soft: #fff5df;
+  --color-saffron-ink: #3b2500;
+  --color-leaf: #127a4b;
+  --color-leaf-soft: #e4f6ec;
+  --color-leaf-bright: #5fd39a;
   --radius-lg: 0.6rem;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
