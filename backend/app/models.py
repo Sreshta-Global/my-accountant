@@ -1454,8 +1454,8 @@ class PortalDoc(Base):
     admin_only: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
-    via: Mapped[str | None] = mapped_column(String(10))  # email, when it didn't come through the client login
-    sender: Mapped[str | None] = mapped_column(String(254))  # the address it came from
+    via: Mapped[str | None] = mapped_column(String(10))  # email | whatsapp, when it didn't come through the client login
+    sender: Mapped[str | None] = mapped_column(String(254))  # the address or mobile number it came from
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     # the client's files only
     status: Mapped[str] = mapped_column(String(10), default="sent", server_default="sent")  # sent | received | again
@@ -1530,6 +1530,42 @@ class InboundItem(Base):
     folder_id: Mapped[int | None] = mapped_column(ForeignKey("portal_folders.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     done_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class WaAccount(Base):
+    """The firm's WhatsApp number, connected through MSG91. Its webhook calls us with a key of which only the hash is kept."""
+
+    __tablename__ = "wa_accounts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), unique=True)
+    number: Mapped[str] = mapped_column(String(15))  # digits with the country code
+    authkey_enc: Mapped[str] = mapped_column(Text)
+    hook_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    reply: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # tell a known sender how many files came
+    seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the webhook's last call
+    error: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WaMessage(Base):
+    """A photo or document that came by WhatsApp. Those one person sends together become one InboundItem."""
+
+    __tablename__ = "wa_messages"
+    __table_args__ = (UniqueConstraint("firm_id", "message_id", name="uq_wa_message"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    message_id: Mapped[str] = mapped_column(String(200))  # WhatsApp's own; it may tell us of a message more than once
+    phone: Mapped[str] = mapped_column(String(15), index=True)
+    name: Mapped[str | None] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(20))  # image | document
+    url: Mapped[str | None] = mapped_column(Text)
+    filename: Mapped[str | None] = mapped_column(String(300))
+    caption: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(10), default="new", index=True)  # new | done
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    item_id: Mapped[int | None] = mapped_column(ForeignKey("inbound_items.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class InboundFile(Base):

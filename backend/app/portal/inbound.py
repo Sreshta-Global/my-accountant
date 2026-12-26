@@ -17,7 +17,7 @@ from app.models import (
 )
 from app.portal import files, folders, view
 
-FOLDER = {"email": "Bills by email"}
+FOLDER = {"email": "Bills by email", "whatsapp": "Bills by WhatsApp"}
 LOGO = 40 * 1024  # a smaller picture inside the text is a signature or logo, not a bill
 MAX_PARTS = 100
 
@@ -29,6 +29,7 @@ class Message:
     sender_name: str = ""
     subject: str = ""
     text: str = ""
+    via: str = "email"
     unsure: bool = False  # the sender's own mail server says the address may be made up
     good: list[tuple[str, bytes]] = field(default_factory=list)
     problems: list[dict] = field(default_factory=list)
@@ -93,10 +94,12 @@ def parse(raw: bytes) -> Message:
     return out
 
 
-def owners(db: Session, firm_id: int, email: str) -> list[int]:
-    """The clients this address writes for: a saved contact, or someone with a client login."""
+def owners(db: Session, firm_id: int, email: str, via: str = "email") -> list[int]:
+    """The clients this address or number writes for: a saved contact, or someone with a client login."""
     if not email:
         return []
+    if via == "whatsapp":
+        return sorted(set(db.scalars(select(ClientContact.client_id).where(ClientContact.firm_id == firm_id, ClientContact.mobile == email))))
     ids = set(db.scalars(select(ClientContact.client_id).where(ClientContact.firm_id == firm_id, ClientContact.email == email)))
     ids |= set(db.scalars(select(PortalAccess.client_id).join(PortalUser, PortalUser.id == PortalAccess.portal_user_id)
                           .where(PortalUser.firm_id == firm_id, func.lower(PortalUser.email) == email, PortalUser.is_active)))
@@ -110,10 +113,10 @@ def is_team(db: Session, firm_id: int, email: str) -> bool:
 
 
 def take(db: Session, firm_id: int, m: Message) -> InboundItem:
-    """Files one email, or leaves it waiting for a person."""
-    who = owners(db, firm_id, m.sender)
+    """Files one message, or leaves it waiting for a person."""
+    who = owners(db, firm_id, m.sender, m.via)
     reason = "unsure" if m.unsure else "team" if is_team(db, firm_id, m.sender) else "unknown" if not who else "several" if len(who) > 1 else None
-    it = InboundItem(firm_id=firm_id, digest=m.digest, sender=m.sender or "unknown", sender_name=m.sender_name or None, subject=m.subject or None,
+    it = InboundItem(firm_id=firm_id, via=m.via, digest=m.digest, sender=m.sender or "unknown", sender_name=m.sender_name or None, subject=m.subject or None,
                      text=m.text or None, problems=m.problems or None, status="empty")
     if not m.good:  # nothing to file, but what was sent and couldn't be taken still shows
         it.client_id = who[0] if reason is None else None
@@ -139,9 +142,9 @@ def put(db: Session, it: InboundItem, c: Client, good: list[tuple[str, bytes]], 
     def note(d: PortalDoc, r: PortalRequest | None) -> None:
         after = {"filename": d.filename, "sha256": d.sha256, "size": d.size, "from": it.sender}
         if by:
-            audit(db, by, "portal_doc.by_email", "portal_doc", d.id, client_id=c.id, after=after)
+            audit(db, by, f"portal_doc.by_{it.via}", "portal_doc", d.id, client_id=c.id, after=after)
         else:
-            db.add(AuditEvent(firm_id=c.firm_id, client_id=c.id, user_email=f"email: {it.sender}"[:254], action="portal_doc.by_email",
+            db.add(AuditEvent(firm_id=c.firm_id, client_id=c.id, user_email=f"{it.via}: {it.sender}"[:254], action=f"portal_doc.by_{it.via}",
                               entity_type="portal_doc", entity_id=str(d.id), after=after))
 
     out = folders.put(db, month, good, note, via=it.via, sender=it.sender)

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, Download, Eraser, Folder, FolderOpen, Lock, ReceiptText, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { from } from '@/lib/sender'
 import { DocFrame } from '@/components/DocView'
 import type { PFile, PFolder } from '@/components/PortalFolders'
 import { plural, sizeText, type PRequest } from '@/components/PortalHome'
@@ -315,7 +316,7 @@ export function ClientFiles({ c, requests, edit, at, onAt, run, onError }: { c: 
                 <input type="checkbox" aria-label={`Choose ${f.filename}`} disabled={f.cleared} checked={sel.has(f.id)} onChange={(e) => { const s = new Set(sel); if (e.target.checked) s.add(f.id); else s.delete(f.id); setSel(s) }} />
                 <div className="min-w-48 flex-1">
                   {f.cleared ? <span className="break-all text-muted-foreground">{f.filename}</span> : <button className="cursor-pointer break-all text-left font-medium hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-primary" onClick={() => setView(i)}>{f.filename}</button>}
-                  <div className="text-xs text-muted-foreground">{[f.path.join(' / '), sizeText(f.size), fmtDateTime(f.created_at), f.sender && `emailed by ${f.sender}`, f.reply && `You wrote: ${f.reply}`].filter(Boolean).join(' · ')}</div>
+                  <div className="text-xs text-muted-foreground">{[f.path.join(' / '), sizeText(f.size), fmtDateTime(f.created_at), f.sender && `${f.via === 'whatsapp' ? 'WhatsApp from' : 'emailed by'} ${from({ via: f.via ?? null, sender: f.sender })}`, f.reply && `You wrote: ${f.reply}`].filter(Boolean).join(' · ')}</div>
                 </div>
                 <Status f={f} />
               </div>

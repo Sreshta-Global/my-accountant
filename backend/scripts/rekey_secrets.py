@@ -30,6 +30,7 @@ COLUMNS = {
     "zoho_logins": ["refresh_token_enc", "access_token_enc"],
     "portal_users": ["totp_secret_enc", "totp_pending_enc"],
     "mailboxes": ["password_enc"],
+    "wa_accounts": ["authkey_enc"],
 }
 
 

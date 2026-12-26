@@ -22,7 +22,7 @@ class ContactIn(BaseModel):
     mobile: str | None = Field(None, max_length=30)
 
 
-def _mobile(v: str | None) -> str | None:
+def mobile(v: str | None) -> str | None:
     """Digits with the country code. Ten digits are an Indian mobile."""
     if not (v or "").strip():
         return None
@@ -40,7 +40,7 @@ def _contact(k: ClientContact) -> dict:
 
 
 def _values(ctx: Ctx, client_id: int, body: ContactIn, skip: int = 0) -> dict:
-    v = {"name": body.name.strip(), "email": body.email.lower() if body.email else None, "mobile": _mobile(body.mobile)}
+    v = {"name": body.name.strip(), "email": body.email.lower() if body.email else None, "mobile": mobile(body.mobile)}
     if not v["name"]:
         raise HTTPException(400, "Type the person's name")
     if not v["email"] and not v["mobile"]:
@@ -192,7 +192,7 @@ def mail_items(ctx: Ctx = Depends(current_ctx)):
         held.setdefault(f.item_id, []).append({"id": f.id, "filename": f.filename, "size": f.size})
 
     def out(x: InboundItem) -> dict:
-        return {"id": x.id, "sender": x.sender, "sender_name": x.sender_name, "subject": x.subject, "text": x.text, "status": x.status, "reason": x.reason,
+        return {"id": x.id, "via": x.via, "sender": x.sender, "sender_name": x.sender_name, "subject": x.subject, "text": x.text, "status": x.status, "reason": x.reason,
                 "options": [i for i in x.options or [] if i in names], "client_id": x.client_id, "client": names.get(x.client_id), "folder_id": x.folder_id,
                 "added": x.added, "same": x.same, "problems": x.problems or [], "files": held.get(x.id, []), "created_at": x.created_at.isoformat()}
 
@@ -237,7 +237,8 @@ def file_item(item_id: int, body: FileIn, ctx: Ctx = Depends(current_ctx)):
     if body.remember:
         if it.reason != "unknown":
             raise HTTPException(400, "This sender can't be remembered for one client")
-        known = ClientContact(firm_id=c.firm_id, client_id=c.id, name=(it.sender_name or it.sender)[:120], email=it.sender, created_by=ctx.user.id)
+        known = ClientContact(firm_id=c.firm_id, client_id=c.id, name=(it.sender_name or it.sender)[:120], created_by=ctx.user.id,
+                              **{"mobile" if it.via == "whatsapp" else "email": it.sender})
         ctx.db.add(known)
         ctx.db.flush()
         audit(ctx.db, ctx.user, "contact.add", "client_contact", known.id, client_id=c.id, after=_contact(known))

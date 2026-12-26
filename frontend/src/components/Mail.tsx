@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileText, Mail, Pencil, Trash2 } from 'lucide-react'
+import { FileText, Inbox, Pencil, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Modal, type Run } from '@/components/ClientFiles'
 import { DocFrame } from '@/components/DocView'
@@ -9,31 +9,32 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api, download } from '@/lib/api'
+import { from, phone } from '@/lib/sender'
 import type { ClientT } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 
 type HeldT = { id: number; filename: string; size: number }
 type MailT = {
-  id: number; sender: string; sender_name: string | null; subject: string | null; text: string | null; reason: 'unknown' | 'several' | 'unsure' | 'team' | null
+  id: number; via: 'email' | 'whatsapp'; sender: string; sender_name: string | null; subject: string | null; text: string | null; reason: 'unknown' | 'several' | 'unsure' | 'team' | null
   options: number[]; client_id: number | null; client: string | null; folder_id: number | null; added: number; same: number
   problems: { filename: string; why: string }[]; files: HeldT[]; created_at: string
 }
 export type MailsT = { connected: boolean; waiting: MailT[]; recent: MailT[] }
 
 const WHY: Record<string, string> = {
-  unknown: 'This address is not saved for any client yet.',
+  unknown: 'This sender is not saved for any client yet.',
   several: 'This person writes for more than one of your clients.',
   unsure: 'Take care: the address may be faked. Check with the client before you accept these files.',
   team: 'Sent on by your own team.',
 }
 
-/** Emails nobody could be matched to for certain. A person says whose they are. */
+/** Emails and WhatsApp files nobody could be matched to for certain. A person says whose they are. */
 export function WaitingMail({ rows, clients, run }: { rows: MailT[]; clients: ClientT[]; run: Run }) {
   const [note, setNote] = useState('')
   if (!rows.length) return note ? <p role="status" className="text-sm font-medium text-success">{note}</p> : null
   return (
     <Card className="border-warning/60">
-      <CardHeader><CardTitle className="flex items-center gap-2"><Mail className="h-4 w-4" /> Whose bills are these? {plural(rows.length, 'email')} waiting</CardTitle></CardHeader>
+      <CardHeader><CardTitle className="flex items-center gap-2"><Inbox className="h-4 w-4" /> Whose bills are these? {plural(rows.length, 'message')} waiting</CardTitle></CardHeader>
       <CardContent className="divide-y divide-border p-0">
         {rows.map((m) => <Waiting key={m.id} m={m} clients={clients} run={run} onDone={setNote} />)}
         {note && <p role="status" className="px-4 py-3 text-sm font-medium text-success">{note}</p>}
@@ -52,25 +53,25 @@ function Waiting({ m, clients, run, onDone }: { m: MailT; clients: ClientT[]; ru
   const go = async (f: () => Promise<string>) => { setBusy(true); const s = await run(f); setBusy(false); if (s) onDone(s) }
   const file = () => void go(async () => {
     const r = await api(`/api/mail-items/${m.id}/file`, { body: { client_id: to, remember: m.reason === 'unknown' && remember } })
-    return `${plural(r.files, 'file')}${r.emails > 1 ? ` from ${r.emails} emails` : ''} put in the folder of ${can.find((c) => c.id === to)?.name}.`
+    return `${plural(r.files, 'file')}${r.emails > 1 ? ` from ${r.emails} messages` : ''} put in the folder of ${can.find((c) => c.id === to)?.name}.`
   })
   return (
     <div className="space-y-2.5 px-4 py-3.5 text-sm">
-      <div className="flex flex-wrap items-baseline gap-x-3"><b className="break-all font-medium">{m.sender_name ? `${m.sender_name} (${m.sender})` : m.sender}</b><span className="flex-1" /><span className="text-xs text-muted-foreground">{fmtDateTime(m.created_at)}</span></div>
-      <div className="text-muted-foreground"><span className="text-foreground">{m.subject || 'No subject'}</span>{m.text && <span className="line-clamp-2">{m.text}</span>}</div>
+      <div className="flex flex-wrap items-baseline gap-x-3"><b className="break-all font-medium">{m.sender_name ? `${m.sender_name} (${from(m)})` : from(m)}</b><Badge>{m.via === 'whatsapp' ? 'WhatsApp' : 'Email'}</Badge><span className="flex-1" /><span className="text-xs text-muted-foreground">{fmtDateTime(m.created_at)}</span></div>
+      <div className="text-muted-foreground">{m.via === 'email' && <span className="text-foreground">{m.subject || 'No subject'}</span>}{m.text && <span className="line-clamp-2">{m.text}</span>}</div>
       <div className="flex flex-wrap gap-2">
         {m.files.map((f) => <button key={f.id} onClick={() => setView(f)} className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-left hover:border-primary hover:text-primary"><FileText className="h-3.5 w-3.5 shrink-0" /><span className="break-all">{f.filename}</span><span className="whitespace-nowrap text-xs text-muted-foreground">{sizeText(f.size)}</span></button>)}
       </div>
       <Problems m={m} />
       <p className={cn(m.reason === 'unsure' && 'font-medium text-danger')}>{WHY[m.reason ?? 'unknown']}</p>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Select aria-label={`Client for ${m.sender}`} className="w-auto max-w-full" value={to} onChange={(e) => setTo(Number(e.target.value))}>
+        <Select aria-label={`Client for ${from(m)}`} className="w-auto max-w-full" value={to} onChange={(e) => setTo(Number(e.target.value))}>
           <option value={0}>Choose the client</option>
           {likely.length > 0 ? <><optgroup label="Writes for">{likely.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup><optgroup label="Others">{rest.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup></> : rest.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </Select>
         {m.reason === 'unknown' && <label className="flex cursor-pointer items-center gap-2"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Always for this client from now on</label>}
         <Button disabled={!to || busy} onClick={file}>Put in the client's folder</Button>
-        <Button variant="outline" disabled={busy} onClick={() => window.confirm(`Not for any client? The ${plural(m.files.length, 'file')} here will be removed. The email itself stays in your mailbox.`) && void go(async () => { await api(`/api/mail-items/${m.id}/drop`, { method: 'POST' }); return 'Removed.' })}>Not needed</Button>
+        <Button variant="outline" disabled={busy} onClick={() => window.confirm(`Not for any client? The ${plural(m.files.length, 'file')} here will be removed. The message itself stays in your ${m.via === 'whatsapp' ? 'WhatsApp' : 'mailbox'}.`) && void go(async () => { await api(`/api/mail-items/${m.id}/drop`, { method: 'POST' }); return 'Removed.' })}>Not needed</Button>
       </div>
       {view && <Look url={`/api/mail-items/${m.id}/files/${view.id}`} f={view} onClose={() => setView(null)} />}
     </div>
@@ -106,11 +107,11 @@ export function RecentMail({ rows, onOpen }: { rows: MailT[]; onOpen: (client: n
   if (!rows.length) return null
   return (
     <details className="rounded-lg border border-border bg-card">
-      <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Latest emails with bills{rows.some((m) => m.problems.length) && <span className="ml-2 font-normal text-warning">some files could not be taken</span>}</summary>
+      <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Latest bills by email and WhatsApp{rows.some((m) => m.problems.length) && <span className="ml-2 font-normal text-warning">some files could not be taken</span>}</summary>
       <div className="divide-y divide-border border-t border-border">
         {rows.map((m) => (
           <div key={m.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5 text-sm">
-            <div className="min-w-48 flex-1"><b className="font-medium">{m.client ?? m.sender}</b> <span className="break-all text-muted-foreground">{[m.client && m.sender, m.subject].filter(Boolean).join(' · ')}</span><Problems m={m} /></div>
+            <div className="min-w-48 flex-1"><b className="font-medium">{m.client ?? from(m)}</b> <span className="break-all text-muted-foreground">{[m.client && from(m), m.subject].filter(Boolean).join(' · ')}</span><Problems m={m} /></div>
             <span className="text-xs text-muted-foreground">{fmtDateTime(m.created_at)}</span>
             {m.added > 0 && m.folder_id && m.client_id ? <Button size="sm" variant="outline" onClick={() => onOpen(m.client_id!, m.folder_id!)}>{plural(m.added, 'file')}, open</Button> : <Badge>{m.same ? 'Had these already' : 'No files'}</Badge>}
           </div>
@@ -121,7 +122,6 @@ export function RecentMail({ rows, onOpen }: { rows: MailT[]; onOpen: (client: n
 }
 
 type ContactT = { id: number; name: string; email: string | null; mobile: string | null }
-const phone = (v: string) => (/^91\d{10}$/.test(v) ? `+91 ${v.slice(2, 7)} ${v.slice(7)}` : `+${v}`)
 
 /** Who sends bills for this client, and from where. */
 export function Contacts({ c, edit, run }: { c: ClientT; edit: boolean; run: Run }) {
@@ -140,7 +140,7 @@ export function Contacts({ c, edit, run }: { c: ClientT; edit: boolean; run: Run
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        {data?.mailbox ? <>When a person listed here emails bills to <b className="text-foreground">{data.mailbox}</b>, the files go to {c.name}'s folder for the month.</> : `Save who sends bills for ${c.name}. Once your bills mailbox is connected, what they email goes to this client's folder for the month.`}
+        {data?.mailbox ? <>When a person listed here emails bills to <b className="text-foreground">{data.mailbox}</b>, the files go to {c.name}'s folder for the month. Bills sent on WhatsApp are matched by the mobile number.</> : `Save who sends bills for ${c.name}. Once your bills mailbox is connected, what they email goes to this client's folder for the month.`}
       </p>
       {edit && (
         <Card>
@@ -149,7 +149,7 @@ export function Contacts({ c, edit, run }: { c: ClientT; edit: boolean; run: Run
             <form className="grid items-end gap-3 md:grid-cols-[1fr_1.3fr_1fr_auto]" onSubmit={(e) => { e.preventDefault(); void save() }}>
               <div><Label>Name</Label><Input aria-label="Name" maxLength={120} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
               <div><Label>Email they send from</Label><Input aria-label="Email they send from" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></div>
-              <div><Label hint="for WhatsApp, when connected">Mobile</Label><Input aria-label="Mobile" type="tel" value={f.mobile} onChange={(e) => setF({ ...f, mobile: e.target.value })} /></div>
+              <div><Label hint="for WhatsApp">Mobile</Label><Input aria-label="Mobile" type="tel" value={f.mobile} onChange={(e) => setF({ ...f, mobile: e.target.value })} /></div>
               <div className="flex gap-2"><Button disabled={busy || !f.name.trim() || (!f.email.trim() && !f.mobile.trim())}>{f.id ? 'Save' : 'Add'}</Button>{f.id > 0 && <Button type="button" variant="outline" onClick={() => setF(blank)}>Cancel</Button>}</div>
             </form>
             <p className="mt-2 text-xs text-muted-foreground">If someone uses two email addresses, add them twice.</p>
@@ -235,5 +235,67 @@ export function MailboxConnect() {
         )}
       </CardContent>
     </Card>
+  )
+}
+
+type WaT = { connected: boolean; number?: string; reply?: boolean; seen_at?: string | null; error?: string | null; hook?: string; key?: string }
+
+/** The office WhatsApp number, connected through MSG91. */
+export function WhatsAppConnect() {
+  const qc = useQueryClient()
+  const { data } = useQuery<WaT>({ queryKey: ['whatsapp'], queryFn: () => api('/api/admin/whatsapp'), refetchInterval: 15000 })
+  const [f, setF] = useState({ number: '', authkey: '' })
+  const [key, setKey] = useState('')
+  const [open, setOpen] = useState(false)
+  const done = () => qc.invalidateQueries({ queryKey: ['whatsapp'] })
+  const save = useMutation({ mutationFn: () => api<WaT>('/api/admin/whatsapp', { method: 'PUT', body: { number: f.number, authkey: f.authkey.trim() } }), onSuccess: (r) => { setKey(r.key ?? ''); setF({ number: '', authkey: '' }); setOpen(false); done() } })
+  const reply = useMutation({ mutationFn: (v: boolean) => api('/api/admin/whatsapp', { method: 'PATCH', body: { reply: v } }), onSuccess: done })
+  const drop = useMutation({ mutationFn: () => api('/api/admin/whatsapp', { method: 'DELETE' }), onSuccess: () => { setKey(''); done() } })
+  const err = save.error ?? reply.error ?? drop.error
+  const state = !data?.connected ? null : data.error ? 'Needs attention' : data.seen_at ? 'Connected' : 'Waiting for the first message'
+  return (
+    <Card>
+      <CardHeader><CardTitle>Bills by WhatsApp</CardTitle>{state && <Badge tone={state === 'Connected' ? 'high' : 'medium'}>{state}</Badge>}</CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        <p>Clients send photos and documents to your office WhatsApp number. The files go to that client's folder for the month. Only photos and documents are kept here. Other messages stay on your phone.</p>
+        {data?.connected && !open && (
+          <div className="space-y-1 rounded-lg border border-border px-4 py-3">
+            <b className="font-medium">{phone(data.number!)}</b>
+            <p className="text-muted-foreground">{data.seen_at ? `Last heard from WhatsApp ${fmtDateTime(data.seen_at)}.` : 'Nothing has come from WhatsApp yet.'}</p>
+            {data.error && <p role="alert" className="text-danger">{data.error}</p>}
+            <label className="flex cursor-pointer items-center gap-2 pt-1"><input type="checkbox" checked={data.reply} disabled={reply.isPending} onChange={(e) => reply.mutate(e.target.checked)} /> Reply to the client with the number of files received</label>
+          </div>
+        )}
+        {key && data?.connected && (
+          <div className="space-y-3 rounded-md border border-warning/50 bg-warning/10 p-4">
+            <p className="font-medium">Paste these in MSG91 now. The key is shown only once.</p>
+            <CopyRow label="Webhook address" value={data.hook!} />
+            <CopyRow label="Header name" value="X-Webhook-Key" />
+            <CopyRow label="Header value (the key)" value={key} secret />
+          </div>
+        )}
+        {data && (!data.connected || open) && (
+          <form className="max-w-xl space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate() }}>
+            <div><Label>Office WhatsApp number</Label><Input aria-label="Office WhatsApp number" type="tel" value={f.number} onChange={(e) => setF({ ...f, number: e.target.value })} /></div>
+            <div><Label>MSG91 auth key</Label><Input aria-label="MSG91 auth key" type="password" autoComplete="new-password" value={f.authkey} onChange={(e) => setF({ ...f, authkey: e.target.value })} /><p className="mt-1 text-xs text-muted-foreground">Copy it from your MSG91 account. Don't send it to anyone.</p></div>
+            <div className="flex gap-2"><Button disabled={save.isPending || !f.number.trim() || f.authkey.trim().length < 10}>Connect</Button>{open && <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>}</div>
+          </form>
+        )}
+        {err && <p role="alert" className="text-danger">{(err as Error).message}</p>}
+        {data?.connected && !open && (
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => window.confirm('Connect again? You will get a new key to paste in MSG91. The present one stops working.') && (setKey(''), setF({ number: phone(data.number!), authkey: '' }), setOpen(true))}>Connect again</Button>
+            <Button variant="danger" disabled={drop.isPending} onClick={() => window.confirm('Stop taking bills from WhatsApp? Files already received stay.') && drop.mutate()}>Disconnect</Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function CopyRow({ label, value, secret }: { label: string; value: string; secret?: boolean }) {
+  const [done, setDone] = useState(false)
+  return (
+    <div><Label>{label}</Label><div className="flex max-w-xl gap-2"><Input readOnly aria-label={label} type={secret ? 'password' : 'text'} value={value} /><Button type="button" variant="outline" onClick={() => void navigator.clipboard.writeText(value).then(() => setDone(true))}>{done ? 'Copied' : 'Copy'}</Button></div></div>
   )
 }

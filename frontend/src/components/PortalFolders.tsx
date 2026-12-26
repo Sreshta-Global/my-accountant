@@ -8,7 +8,7 @@ import type { UploadT } from '@/lib/uploads'
 import { cn } from '@/lib/utils'
 
 export type PFolder = { id: number; parent_id: number | null; name: string; admin_only: boolean; request_id: number | null; files: number; again: number; sent: number; last_at: string | null }
-export type PFile = { id: number; folder_id: number; filename: string; size: number; status: 'sent' | 'received' | 'again'; reply: string | null; cleared: boolean; mine: boolean; created_at: string }
+export type PFile = { id: number; folder_id: number; filename: string; size: number; status: 'sent' | 'received' | 'again'; reply: string | null; cleared: boolean; mine: boolean; via?: string | null; created_at: string }
 export type FolderActions = {
   /** Also part of the lists' names, so that View as client keeps admin and staff apart. */
   scope: string
