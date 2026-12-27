@@ -181,3 +181,28 @@ def returns_reco_failed(db, job_id: int, message: str) -> None:
     if r:
         r.status = "failed"
         r.stats = {**(r.stats or {}), "error": message}
+
+
+@task("draft_read")
+def draft_read(db, job_id: int, progress) -> dict:
+    """The text of a file chosen for a notice's reply."""
+    from app.drafting import extract
+    from app.models import DraftFile
+    from app.portal import files
+
+    f = db.scalar(select(DraftFile).where(DraftFile.job_id == job_id))
+    if f is None:  # taken off the draft meanwhile
+        return {}
+    r = extract.read(f.filename, files.load(f.storage_key))
+    f.text, f.names, f.scanned, f.warning = r.text, r.names, r.scanned, (r.warning or "")[:300] or None
+    f.state = "ready" if r.text else "failed"
+    return {"characters": len(r.text)}
+
+
+@task("draft_read:failed")
+def draft_read_failed(db, job_id: int, message: str) -> None:
+    from app.models import DraftFile
+
+    f = db.scalar(select(DraftFile).where(DraftFile.job_id == job_id))
+    if f:
+        f.state, f.warning = "failed", "This file could not be read"

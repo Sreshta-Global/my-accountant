@@ -1765,3 +1765,100 @@ class ChatFile(Base):
     sha256: Mapped[str] = mapped_column(String(64), index=True)
     size: Mapped[int] = mapped_column(Integer)
     saved_to: Mapped[list | None] = mapped_column(JSON)  # master | folder | bills | sales, where a copy went
+
+
+class TrackerNotice(Base):
+    """A notice of a client, as the work tracker has it. Read only here; the tracker stays its owner."""
+
+    __tablename__ = "tracker_notices"
+    __table_args__ = (UniqueConstraint("firm_id", "tracker_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    tracker_id: Mapped[int] = mapped_column(Integer)
+    area: Mapped[str] = mapped_column(String(12))  # gst | income_tax | roc | other
+    act: Mapped[str] = mapped_column(String(200))
+    name: Mapped[str] = mapped_column(String(200))
+    number: Mapped[str] = mapped_column(String(200))
+    dated: Mapped[dt.date] = mapped_column(Date)
+    due_on: Mapped[dt.date] = mapped_column(Date)
+    period: Mapped[str | None] = mapped_column(String(120))
+    authority: Mapped[str] = mapped_column(String(300))
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    status: Mapped[str] = mapped_column(String(20))  # as in the tracker: open_reply_pending | reply_submitted | ph_scheduled | adjourned | completed
+    handler: Mapped[str | None] = mapped_column(String(200))
+    known: Mapped[dict | None] = mapped_column(JSON)  # the client's particulars there, to be hidden from an AI: app.drafting.notices.KnownIn
+
+
+class TrackerNoticeFile(Base):
+    __tablename__ = "tracker_notice_files"
+    __table_args__ = (UniqueConstraint("notice_id", "tracker_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    notice_id: Mapped[int] = mapped_column(ForeignKey("tracker_notices.id"), index=True)
+    tracker_id: Mapped[int] = mapped_column(Integer)
+    label: Mapped[str] = mapped_column(String(60))
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+
+
+class Draft(Base):
+    """A reply being written. What goes to an AI is made from it by app.drafting.pack, with private details as codes."""
+
+    __tablename__ = "drafts"
+    __table_args__ = (UniqueConstraint("firm_id", "tracker_notice"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(12), default="notice", server_default="notice")
+    tracker_notice: Mapped[int | None] = mapped_column(Integer)  # TrackerNotice.tracker_id; the draft outlives the notice's row here
+    title: Mapped[str] = mapped_column(String(300))
+    facts: Mapped[str] = mapped_column(Text, default="", server_default="")
+    instructions: Mapped[str | None] = mapped_column(Text)  # when changed by hand
+    codes: Mapped[dict | None] = mapped_column(JSON)  # "[GSTIN-1]" -> {"kind", "value"}; never leaves the server except to staff
+    hide: Mapped[list | None] = mapped_column(JSON)  # words staff want hidden too
+    show: Mapped[list | None] = mapped_column(JSON)  # what staff said is not private
+    cleared: Mapped[dict | None] = mapped_column(JSON)  # who looked at the clean copy last: {"hash", "by", "at"}
+    body: Mapped[str] = mapped_column(Text, default="", server_default="")  # the reply, as the HTML app.drafting.doc writes
+    rev: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # raised with every change of the body
+    points: Mapped[list | None] = mapped_column(JSON)
+    needed: Mapped[list | None] = mapped_column(JSON)  # documents wanted from the client: [{"title", "asked"}]
+    cited: Mapped[list | None] = mapped_column(JSON)  # the AI's own list of what it relied on
+    warnings: Mapped[list | None] = mapped_column(JSON)  # about the codes in the answer that was pasted
+    checks: Mapped[dict | None] = mapped_column(JSON)  # citation key -> {"by", "at"}
+    status: Mapped[str] = mapped_column(String(10), default="drafting", server_default="drafting")  # drafting | review | approved
+    note: Mapped[str | None] = mapped_column(Text)  # what the partner wants changed
+    sent_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approvals: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # the tracker takes a copy after each
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class DraftFile(Base):
+    """A file chosen for the AI, and the text read from it. The file itself never goes to the AI."""
+
+    __tablename__ = "draft_files"
+    __table_args__ = (UniqueConstraint("draft_id", "source"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    draft_id: Mapped[int] = mapped_column(ForeignKey("drafts.id"), index=True)
+    source: Mapped[str] = mapped_column(String(80))  # tracker:5 | client:8 | reco:3 | itc:2:2024-25:29AAAA... | upload:<random>
+    label: Mapped[str] = mapped_column(String(120))  # what it is, in words that name nobody
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    picked: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    state: Mapped[str] = mapped_column(String(10), default="reading", server_default="reading")  # reading | ready | failed
+    text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    names: Mapped[list | None] = mapped_column(JSON)  # parties found in a sheet's name columns
+    scanned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    warning: Mapped[str | None] = mapped_column(String(300))
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))

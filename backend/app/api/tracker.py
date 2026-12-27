@@ -8,6 +8,7 @@ import secrets
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -16,7 +17,8 @@ from app.api.auth import client_pan
 from app.core.audit import audit
 from app.core.db import get_db, set_tenant
 from app.core.deps import Ctx, require_firm_admin
-from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, PortalDoc, PortalRequest, TrackerClient, TrackerKey, utcnow
+from app.drafting import doc, notices
+from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, Draft, PortalDoc, PortalRequest, TrackerClient, TrackerKey, utcnow
 from app.portal import compliance, files, tasks
 
 router = APIRouter(tags=["tracker"])
@@ -92,7 +94,8 @@ def tracker(authorization: str | None = Header(None), x_tracker_user: str = Head
 
 @router.get("/api/tracker/state")
 def state(t: Tracker = Depends(tracker)):
-    return {**compliance.state(t.db, t.firm_id), "tasks": tasks.for_tracker(t.db, t.firm_id)}
+    return {**compliance.state(t.db, t.firm_id), "tasks": tasks.for_tracker(t.db, t.firm_id),
+            "drafts": notices.drafts_for_tracker(t.db, t.firm_id)}
 
 
 @router.get("/api/tracker/clients")
@@ -232,3 +235,31 @@ def task_file(task_id: int, file_id: int, t: Tracker = Depends(tracker)):
     out = files.send(f.filename, f.storage_key)
     t.log("file.download", "client_task_file", f.id, f.client_id, {"filename": f.filename})
     return out
+
+
+# ---- notices, and the replies written to them ------------------------------------------------------------------------
+class NoticesIn(BaseModel):
+    clients: list[notices.NoticeClientIn] = Field(max_length=5000)
+
+
+@router.put("/api/tracker/notices")
+def put_notices(body: NoticesIn, t: Tracker = Depends(tracker)):
+    """Every notice the tracker has. They are for the firm's staff here; a client never sees them."""
+    return notices.store(t.db, t.firm_id, body.clients)
+
+
+@router.put("/api/tracker/notices/{notice_id}/files/{file_id}")
+def put_notice_file(notice_id: int, file_id: int, body: notices.NoticeFileIn, t: Tracker = Depends(tracker)):
+    f = notices.add_file(t.db, t.firm_id, notice_id, file_id, body)
+    t.log("notice.file", "tracker_notice_file", f.id, f.client_id, {"filename": f.filename})
+    return {"ok": True}
+
+
+@router.get("/api/tracker/notices/{notice_id}/reply")
+def approved_reply(notice_id: int, t: Tracker = Depends(tracker)):
+    """The approved reply as a PDF, to be kept with the notice."""
+    d = t.db.scalar(select(Draft).where(Draft.firm_id == t.firm_id, Draft.tracker_notice == notice_id, Draft.status == "approved"))
+    if d is None:
+        raise HTTPException(404, "There is no approved reply to this notice")
+    t.log("draft.collect", "draft", d.id, d.client_id, {"approval": d.approvals})
+    return Response(doc.pdf(doc.blocks(d.body), d.title), media_type="application/octet-stream")

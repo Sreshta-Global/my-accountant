@@ -31,6 +31,9 @@ import { SalesListPage } from './pages/SalesList'
 import { SalesReviewPage } from './pages/SalesReview'
 import { StatementSetPage, StatementsPage } from './pages/Statements'
 import { FixedAssetsPage } from './pages/FixedAssets'
+import { ComingSoon } from './pages/ComingSoon'
+import { DraftPage } from './pages/DraftPage'
+import { NoticesPage } from './pages/Drafting'
 import { SectionHome } from './pages/SectionHome'
 
 function Protected({ children }: { children: React.ReactNode }) {
@@ -65,7 +68,7 @@ export default function App() {
         <Route path="/sales/settlements/:id" element={<SettlementReviewPage />} />
         <Route path="/sales/marketplaces" element={<MarketplaceSettingsPage />} />
         <Route path="/sales/:id" element={<SalesReviewPage />} />
-        {['/accounting', '/gst', '/income-tax'].map((to) => <Route key={to} path={to} element={<SectionHome to={to} />} />)}
+        {['/accounting', '/gst', '/income-tax', '/drafting'].map((to) => <Route key={to} path={to} element={<SectionHome to={to} />} />)}
         <Route path="/gst/checks" element={<GstChecksPage />} />
         <Route path="/gst/checks/:id" element={<AuditRunPage />} />
         <Route path="/gst/returns" element={<GstReturnsPage />} />
@@ -79,6 +82,12 @@ export default function App() {
         <Route path="/income-tax/setup" element={<IncomeTaxPage key="setup" show="setup" />} />
         <Route path="/income-tax/rates" element={<IncomeTaxPage key="rates" show="rates" />} />
         {/* saved links from when these were under Audit */}
+        <Route path="/drafting/notices" element={<NoticesPage />} />
+        <Route path="/drafting/notices/:area" element={<NoticesPage />} />
+        <Route path="/drafting/notices/draft/:id" element={<DraftPage />} />
+        <Route path="/drafting/resolutions" element={<ComingSoon title="Resolutions" phase="Next" text="Board and members resolutions, from the firm's own formats or with your AI login. This is being built after Notice replies." />} />
+        <Route path="/drafting/letters" element={<ComingSoon title="Letters" phase="Next" text="Authorisation letters and other routine letters, filled from the client's details in your saved format." />} />
+        <Route path="/drafting/other" element={<ComingSoon title="Other documents" phase="Next" text="Any other document, written the same way as a notice reply." />} />
         <Route path="/compliance" element={<OldAudit />} />
         <Route path="/audit" element={<OldAudit />} />
         <Route path="/audit/:kind/:id" element={<OldAudit />} />

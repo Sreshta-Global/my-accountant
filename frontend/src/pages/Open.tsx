@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { useAuth } from '@/lib/auth'
+import { OpenNotice } from './Drafting'
 
 // Links from other apps, such as the work tracker: /open#pan=AAAAA0000A&screen=tds, or client=12 where the other app knows the number here.
 // The PAN sits after the # so that it is never sent to a server or written to its logs.
@@ -20,7 +21,13 @@ const SCREENS: Record<string, { to: string }> = {
   'client-login': { to: '/client-portal' },
 }
 
+/** /open#notice=5: a notice, by its number in the work tracker. */
 export function OpenPage() {
+  const notice = Number(new URLSearchParams(useLocation().hash.slice(1)).get('notice'))
+  return notice > 0 ? <OpenNotice notice={notice} /> : <OpenClient />
+}
+
+function OpenClient() {
   const { me, setClientOrg } = useAuth()
   const { hash } = useLocation()
   const navigate = useNavigate()
