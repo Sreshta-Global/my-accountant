@@ -1,4 +1,4 @@
-export type Org = { id: number; name: string; external_org_id: string | null; provider: string }
+export type Org = { id: number; name: string; external_org_id: string | null; provider: string; books: 'zoho' | 'tally' | null }
 export type ClientT = { id: number; name: string; pan: string | null; orgs: Org[]; permissions: string[] }
 export type Me = {
   user: { id: number; email: string; name: string; role: string; mfa_enabled: boolean }

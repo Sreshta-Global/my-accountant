@@ -62,7 +62,7 @@ def parse_all_accounts(path: Path) -> list[CoaAccount]:
     for field, names in COLUMNS.items():
         col[field] = next((norm.index(n) for n in names if n in norm), None)
     if col["name"] is None or col["type"] is None:
-        raise ProfileError("This doesn't look like Zoho's Chart of Accounts export: it needs 'Account Name' and 'Account Type' columns.")
+        raise ProfileError("This doesn't look like a Chart of Accounts: it needs 'Account Name' and 'Account Type' columns.")
 
     def cell(r, f):
         i = col[f]

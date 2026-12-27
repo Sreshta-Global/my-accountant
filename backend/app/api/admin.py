@@ -5,7 +5,7 @@ import re
 from urllib.parse import urlsplit
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
@@ -17,7 +17,8 @@ from app.core.security import hash_password
 from app.core.storage import scan_for_viruses, storage
 from app.ingest.chart_of_accounts import parse_all_accounts, parse_chart_of_accounts
 from app.ingest.parser import ProfileError
-from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, PortalUser, Upload, User
+from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, PortalUser, Upload, User, own_books
+from app.own_books import accounts_template, unconnected
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -217,6 +218,7 @@ def create_client(body: ClientIn, ctx: Ctx = Depends(require_firm_admin)):
     c = Client(firm_id=_firm_id(ctx), **body.model_dump())
     ctx.db.add(c)
     ctx.db.flush()
+    ctx.db.add(own_books(c))
     audit(ctx.db, ctx.user, "client.create", "client", c.id, client_id=c.id, after=body.model_dump())
     return {"id": c.id}
 
@@ -254,8 +256,13 @@ def create_org(client_id: int, body: OrgIn, ctx: Ctx = Depends(require_firm_admi
     c = ctx.db.get(Client, client_id)
     if not c or c.firm_id != _firm_id(ctx):
         raise HTTPException(404, "Client not found")
-    o = Org(firm_id=c.firm_id, client_id=c.id, **body.model_dump())
-    ctx.db.add(o)
+    o = c.orgs[0] if len(c.orgs) == 1 else None  # the one made with the client, while nothing is connected to it
+    if o and unconnected(ctx.db, o) and not o.external_org_id:
+        for k, v in body.model_dump().items():
+            setattr(o, k, v)
+    else:
+        o = Org(firm_id=c.firm_id, client_id=c.id, **body.model_dump())
+        ctx.db.add(o)
     ctx.db.flush()
     audit(ctx.db, ctx.user, "org.create", "org", o.id, client_id=c.id, org_id=o.id, after=body.model_dump())
     return {"id": o.id}
@@ -484,13 +491,20 @@ def _coa_preview(ctx: Ctx, o: Org, u: Upload, accounts) -> dict:
     }
 
 
+@router.get("/chart-of-accounts/template")
+def chart_of_accounts_template(ctx: Ctx = Depends(require_firm_admin)):
+    """For a client without Zoho or Tally: a usual list of accounts in Excel, to change and upload."""
+    return Response(accounts_template(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="chart-of-accounts.xlsx"'})
+
+
 @router.post("/orgs/{org_id}/deposit-accounts/chart-of-accounts")
 async def preview_chart_of_accounts(org_id: int, file: UploadFile = File(...), ctx: Ctx = Depends(require_firm_admin)):
     """Step 1: upload Zoho's Chart of Accounts export. Nothing is added yet; the admin picks from the list."""
     o = _admin_org(ctx, org_id)
     name = Path(file.filename or "chart_of_accounts.csv").name
     if Path(name).suffix.lower() not in {".xlsx", ".xlsm", ".csv", ".txt"}:
-        raise HTTPException(400, "Upload the Chart of Accounts as .xlsx or .csv (Zoho: Accountant > Chart of Accounts > Export)")
+        raise HTTPException(400, "Upload the Chart of Accounts as .xlsx or .csv (from Zoho: Accountant > Chart of Accounts > Export, or our Excel list)")
     data = await file.read()
     if len(data) > get_settings().max_upload_mb * 1024 * 1024:
         raise HTTPException(413, f"{name} is larger than {get_settings().max_upload_mb} MB")

@@ -28,6 +28,7 @@ from app.export.zoho_bills import STATES
 from app.ingest.parser import ProfileError
 from app.jobs.runner import enqueue
 from app.models import Customer, Job, LedgerAccount, Org, SalesBatch, SalesInvoice, Upload
+from app.own_books import add_customers, unconnected
 from app.sales import gstr1, service
 from app.zoho import client as zc
 from app.zoho import post as zp
@@ -661,7 +662,8 @@ def missing_customers(bid: int, ctx: Ctx = Depends(current_ctx)):
         st = (c.status or {}) if c else {}
         return {"customers": zcu.missing(ctx.db, b), "provider": "tally", "linked": bool(c and o.tally_company),
                 "writes": bool(st.get("writes")), "company": o.tally_company}
-    return {"customers": zcu.missing(ctx.db, b), "provider": "zoho", "linked": conn_for(ctx.db, b.org_id) is not None}
+    return {"customers": zcu.missing(ctx.db, b), "provider": "zoho", "linked": conn_for(ctx.db, b.org_id) is not None,
+            "own": unconnected(ctx.db, o)}
 
 
 class CustomerAsk(BaseModel):
@@ -676,15 +678,26 @@ class CustomersIn(BaseModel):
 
 @router.post("/sales-batches/{bid}/create-customers")
 def create_customers(bid: int, body: CustomersIn, ctx: Ctx = Depends(current_ctx)):
-    """Create the given customers in Zoho (after re-reading Zoho's list), add them to the app and pick them on the batch's invoices."""
-    b = _batch(ctx, bid, "post")
+    """Create the given customers in Zoho (after re-reading Zoho's list), add them to the app and pick them on the batch's invoices.
+    A client without Zoho or Tally has its list here only, so nothing is posted."""
+    b = _batch(ctx, bid, "view")
+    o = ctx.db.get(Org, b.org_id)
+    own = unconnected(ctx.db, o)
+    b = _batch(ctx, bid, "prepare" if own else "post")
     if b.status != "ready":
         raise HTTPException(409, f"Batch is {b.status}")
     if not body.customers or len(body.customers) > 200:
         raise HTTPException(400, "Choose the customers to create (at most 200 at a time)")
+    if own:
+        results = add_customers(ctx.db, b, [x.model_dump() for x in body.customers])
+        audit(ctx.db, ctx.user, "customers.add", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id, after={"results": results})
+        service.refresh(ctx.db, b)
+        service.mark_duplicates(ctx.db, b)
+        service.stats(ctx.db, b)
+        return {"results": results, "created": sum(1 for r in results if r["result"] == "created"),
+                "found": sum(1 for r in results if r["result"] == "found")}
     from app.zoho import customers as zcu
 
-    o = ctx.db.get(Org, b.org_id)
     if o is not None and o.provider == "tally":
         from app.tally import service as ts
 

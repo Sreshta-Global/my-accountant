@@ -108,7 +108,7 @@ function Push({ c, files, name, run, onClose }: { c: ClientT; files: FileT[]; na
   const [label, setLabel] = useState(name)
   const [out, setOut] = useState<{ batch_id: number; sent: number; left_out: { filename: string; why: string }[] } | null>(null)
   const [cleared, setCleared] = useState('')
-  const stop = !can.length ? "You don't have access to prepare Bills or Sales for this client. Ask a firm admin." : !c.orgs.length ? `${c.name} isn't connected to Zoho or Tally yet. Connect it first, under Connect.` : ''
+  const stop = !can.length ? "You don't have access to prepare Bills or Sales for this client. Ask a firm admin." : !c.orgs.length ? `${c.name} has no company to file these under. Ask a firm admin to add one under Connect.` : ''
   const ids = files.map((f) => f.id)
   const go = async <T,>(f: () => Promise<T>) => { setBusy(true); const r = await run(f); setBusy(false); return r }
   const left = new Set(out?.left_out.map((x) => x.filename))

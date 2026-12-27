@@ -464,7 +464,7 @@ function ItcLedgerMap({ orgId, gstin, used, open, setOpen, canEdit, onRerun }: {
               Mark output tax and GST payable ledgers as set-off ledgers: a journal that debits one while crediting ITC uses ITC to pay tax, and those credits are left out.
               {q.data?.mapped ? ' This GSTIN has a saved mapping: only the ledgers picked here count.' : ' Nothing is saved yet: ledgers count by their names (Input CGST, Input SGST, …).'}
               {' '}The list comes from the synced chart of accounts, the uploaded ITC ledger files and the last run's Zoho chart of accounts.</p>
-            {(q.data?.ledgers.length ?? 0) === 0 ? <p className="text-xs">No GST ledgers known yet: sync the chart of accounts, upload the ITC ledger file, or run once from Zoho.</p> : (
+            {(q.data?.ledgers.length ?? 0) === 0 ? <p className="text-xs">No GST ledgers known yet: upload the ITC ledger file, or, with Zoho connected, sync the chart of accounts.</p> : (
               <table className="text-sm">
                 <tbody>
                   {q.data!.ledgers.map((l) => (

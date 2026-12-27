@@ -19,7 +19,7 @@ from app.core.audit import audit
 from app.core.db import get_db, set_tenant
 from app.core.deps import Ctx, require_firm_admin
 from app.drafting import doc, notices
-from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, Draft, PortalDoc, PortalRequest, TrackerClient, TrackerKey, utcnow
+from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, Draft, PortalDoc, PortalRequest, TrackerClient, TrackerKey, own_books, utcnow
 from app.portal import compliance, files, tasks
 from app.registration import service as registration
 
@@ -156,6 +156,8 @@ def add_clients(body: AddIn, t: Tracker = Depends(tracker)):
             else:
                 c.pan, c.gstin = x.pan, c.gstin or gstin
             t.db.flush()
+            if how == "new":
+                t.db.add(own_books(c))
             pans[x.pan] = c
             t.log("client.create" if how == "new" else "client.pan", "client", c.id, c.id, {"name": c.name, "pan": c.pan, "gstin": c.gstin})
         out.append({"id": x.id, "how": how, "done": done, "name": c.name if c else None})
@@ -222,6 +224,7 @@ def link_client(tracker_id: int, body: LinkIn, t: Tracker = Depends(tracker)):
         c = Client(firm_id=t.firm_id, name=name, pan=pan, gstin=(body.gstin or "").strip().upper() or None)
         t.db.add(c)
         t.db.flush()
+        t.db.add(own_books(c))
         t.log("client.create", "client", c.id, c.id, {"name": name})
     _connect(t, tracker_id, c)
     return {"matched": {"id": c.id, "name": c.name}}

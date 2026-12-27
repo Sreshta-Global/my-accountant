@@ -7,7 +7,7 @@ from app.core.audit import audit
 from app.core.db import get_db, set_tenant
 from app.core.deps import Ctx, current_ctx, visible_client_ids
 from app.core.security import create_token, hash_password, new_totp_secret, totp_uri, verify_password, verify_totp
-from app.models import ACTIONS, MODULES, Client, Firm, Grant, User
+from app.models import ACTIONS, MODULES, Client, Firm, Grant, User, ZohoConnection
 
 router = APIRouter(prefix="/api", tags=["auth"])
 
@@ -82,6 +82,7 @@ def me(ctx: Ctx = Depends(current_ctx)):
     if not ctx.is_firm_admin:
         for g in ctx.db.scalars(select(Grant).where(Grant.user_id == u.id)):
             grants.setdefault(g.client_id, []).append(f"{g.module}:{g.action}")
+    linked = set(ctx.db.scalars(select(ZohoConnection.org_id)))  # only this firm's: row-level security
     all_perms = [f"{m}:{a}" for m in MODULES for a in ACTIONS]
     return {
         "user": {"id": u.id, "email": u.email, "name": u.name, "role": u.role, "mfa_enabled": bool(u.totp_secret)},
@@ -92,7 +93,8 @@ def me(ctx: Ctx = Depends(current_ctx)):
                 "id": c.id,
                 "name": c.name,
                 "pan": client_pan(c),
-                "orgs": [{"id": o.id, "name": o.name, "external_org_id": o.external_org_id, "provider": o.provider} for o in c.orgs],
+                "orgs": [{"id": o.id, "name": o.name, "external_org_id": o.external_org_id, "provider": o.provider,
+                          "books": "tally" if o.provider == "tally" else "zoho" if o.id in linked else None} for o in c.orgs],
                 "permissions": all_perms if ctx.is_firm_admin else grants.get(c.id, []),
             }
             for c in clients

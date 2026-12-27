@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label } from '@/components/ui/input'
 import { api } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { companyLine, useAuth, useNoBooks } from '@/lib/auth'
 import type { LedgerT, VendorT } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -19,6 +19,7 @@ const kb = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB
 import { CompanyGstin } from '@/components/CompanyGstin'
 
 export function NewBillsPage() {
+  const none = useNoBooks()
   const { client, org, can, me } = useAuth()
   const nav = useNavigate()
   const folder = useRef<HTMLInputElement>(null)
@@ -52,7 +53,7 @@ export function NewBillsPage() {
 
   async function submit() {
     if (!client) { setErr('Pick the company in the top bar first.'); return }
-    if (!org) { setErr(`${client.name} isn't connected to Zoho or Tally yet (Connect). If it was just connected, reload the page.`); return }
+    if (!org) { setErr(`${client.name} has no company to file these under yet. Reload the page; if it stays, ask a firm admin.`); return }
     if (mode === 'files' ? !files.length : !twob) { setErr(mode === 'files' ? 'Add the bill files first.' : 'Attach the GSTR-2B first.'); return }
     setErr('')
     setBusy(true)
@@ -75,15 +76,15 @@ export function NewBillsPage() {
     <div className="mx-auto max-w-4xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">New bills batch</h1>
-        <p className="text-sm text-muted-foreground">{client?.name} · {org?.name}</p>
+        <p className="text-sm text-muted-foreground">{companyLine(client, org)}</p>
       </div>
       {org && <CompanyGstin orgId={org.id} />}
       {(vendors.length === 0 || ledgers.length === 0) && (
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            {vendors.length === 0 && <div>No vendor list yet, so bills can't be matched to vendors. <Link to="/bills" className="underline">Upload it on the Bills page</Link>.</div>}
-            {ledgers.length === 0 && <div>No chart of accounts yet, so accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Upload it in Connect</Link> : 'Ask a firm admin.'}</div>}
+            {vendors.length === 0 && <div>{none ? <>No vendor list yet. That is fine: you add the vendors from the bills once they are read, or <Link to="/bills" className="underline">upload a list first</Link>.</> : <>No vendor list yet, so bills can't be matched to vendors. <Link to="/bills" className="underline">Upload it on the Bills page</Link>.</>}</div>}
+            {ledgers.length === 0 && <div>No chart of accounts yet, so accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/connect" className="underline">{none ? 'Add it in Connect' : 'Upload it in Connect'}</Link> : 'Ask a firm admin.'}</div>}
           </div>
         </div>
       )}
@@ -106,7 +107,7 @@ export function NewBillsPage() {
           </div>
           <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
             <li>Each supplier invoice becomes a bill: vendor matched by GSTIN, account suggested, then the same review as other bills.</li>
-            <li>Invoices Zoho already has (same vendor and bill number) are set aside, so nothing is entered twice. You can bring one back.</li>
+            {!none && <li>Invoices Zoho already has (same vendor and bill number) are set aside, so nothing is entered twice. You can bring one back.</li>}
             <li>Reverse charge, ITC not available and amounts that don't add up are flagged.</li>
             <li>Credit and debit notes are listed but not posted for now.</li>
           </ul>

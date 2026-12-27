@@ -55,13 +55,13 @@ export function ConnectPage() {
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">Connect</h1>
-        <p className="text-sm text-muted-foreground">Where each company keeps its books. A company is on Zoho or on Tally, and is listed under that tab with its settings.</p>
+        <p className="text-sm text-muted-foreground">Connect Zoho or Tally for the companies that use them. This is optional: the rest are worked on from uploaded files.</p>
       </div>
       {msg && <p className="text-sm">{msg}</p>}
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setLinkFor(null) }} items={[
         { value: 'zoho', label: 'Zoho connect', count: count('zoho') },
         { value: 'tally', label: 'Tally connect', count: count('tally') },
-        { value: 'none', label: 'Not connected', count: count('none') },
+        { value: 'none', label: 'Without Zoho or Tally', count: count('none') },
         { value: 'tracker', label: 'Work tracker' },
         { value: 'mail', label: 'Bills by email' },
         { value: 'whatsapp', label: 'Bills by WhatsApp' },
@@ -235,25 +235,30 @@ function useSetTally(onMsg: (m: string) => void) {
 
 function NotConnected({ clients, onZoho, onMsg }: { clients: ClientRow[]; onZoho: (c: ClientRow) => void; onMsg: (m: string) => void }) {
   const setTally = useSetTally(onMsg)
+  const [open, setOpen] = useState<number | null>(null)
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Not connected</CardTitle>
-        <span className="text-xs text-muted-foreground">Companies not linked to Zoho or set as Tally yet. Link to Zoho opens the Zoho organizations not linked yet, with this company already picked. Add new companies in Admin › Clients.</span>
+        <CardTitle>Without Zoho or Tally</CardTitle>
+        <span className="text-xs text-muted-foreground">These work from uploaded files, so nothing has to be connected. For banking, bills, sales and reconciliation, press Accounts and add the company's list of accounts once. If a company starts using Zoho or Tally, connect it here at any time.</span>
       </CardHeader>
       <CardContent>
         {clients.length === 0 && <p className="text-sm text-muted-foreground">Every company is connected.</p>}
         <div className="divide-y divide-border">
           {clients.map((c) => (
-            <div key={c.id} className="flex flex-wrap items-center gap-2 py-2.5 text-sm">
+            <div key={c.id} className="py-2.5 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="min-w-60">
                 <div className="font-medium">{c.name}</div>
-                <div className="text-xs text-muted-foreground">{c.gstin ? `GSTIN ${c.gstin}` : 'No GSTIN entered'}{c.orgs.length ? ` · ${c.orgs.map((o) => o.name).join(', ')}` : ''}</div>
+                <div className="text-xs text-muted-foreground">{c.gstin ? `GSTIN ${c.gstin}` : 'No GSTIN entered'}{c.orgs.length && c.orgs.some((o) => o.name !== c.name) ? ` · ${c.orgs.map((o) => o.name).join(', ')}` : ''}</div>
               </div>
               <span className="ml-auto flex gap-2">
-                <Button size="sm" onClick={() => onZoho(c)}>Link to Zoho</Button>
+                {c.orgs.length > 0 && <Button size="sm" aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>{open === c.id ? 'Hide accounts' : 'Accounts'}</Button>}
+                <Button size="sm" variant="outline" onClick={() => onZoho(c)}>Link to Zoho</Button>
                 <Button size="sm" variant="outline" disabled={setTally.isPending} onClick={() => setTally.mutate(c)}>Set as Tally</Button>
               </span>
+            </div>
+            {open === c.id && c.orgs.map((o) => <div key={o.id} className="mt-2 rounded-md border border-border p-3"><OrgDeposits clientId={c.id} clientName="" org={o} own onMsg={onMsg} /></div>)}
             </div>
           ))}
         </div>

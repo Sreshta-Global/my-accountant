@@ -7,12 +7,13 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { companyLine, useAuth, useNoBooks } from '@/lib/auth'
 import type { DepositAccountT, LedgerT, ProfileT, ZohoBankT, ZohoConnT } from '@/lib/types'
 
 type Slot = 'statement' | 'invoices' | 'bills'
 
 export function NewBankingPage() {
+  const none = useNoBooks()
   const { client, org, can, me } = useAuth()
   const nav = useNavigate()
   const q = client ? `?client_id=${client.id}` : ''
@@ -32,7 +33,7 @@ export function NewBankingPage() {
 
   const ordered = (ps: ProfileT[], first: string) => [...ps].sort((a, b) => Number(!!b.client_id) - Number(!!a.client_id) || Number(b.key === first) - Number(a.key === first))
   const choices: Record<Slot, ProfileT[]> = {
-    statement: ordered(profiles.filter((p) => p.kind === 'bank'), 'zoho_bank_transactions'),
+    statement: ordered(profiles.filter((p) => p.kind === 'bank'), none ? 'bank_statement' : 'zoho_bank_transactions'),
     invoices: ordered(profiles.filter((p) => p.kind === 'ledger' && !p.config.amount_columns), 'zoho_open_invoices'),
     bills: ordered(profiles.filter((p) => p.kind === 'zoho_bills'), 'zoho_open_bills'),
   }
@@ -67,23 +68,23 @@ export function NewBankingPage() {
     }
   }
 
-  if (from === 'zoho' && client && org) return <FromZoho clientId={client.id} orgId={org.id} title={`${client.name} · ${org.name}`} onFiles={() => setMode('files')} />
+  if (from === 'zoho' && client && org) return <FromZoho clientId={client.id} orgId={org.id} title={companyLine(client, org)} onFiles={() => setMode('files')} />
 
   const slots: [Slot, string, string][] = [
-    ['statement', 'Uncategorized bank lines', 'Zoho Books › Banking › the account › Uncategorized › Export (or the bank’s own statement)'],
-    ['invoices', 'Open invoices (optional)', 'Zoho Books › Invoices, filtered to unpaid, Export. Credits are matched to these.'],
-    ['bills', 'Open bills (optional)', 'Zoho Books › Bills, filtered to unpaid, Export. Debits are matched to these.'],
+    ['statement', none ? 'Bank statement' : 'Uncategorized bank lines', none ? 'The bank’s own statement, in Excel or CSV' : 'Zoho Books › Banking › the account › Uncategorized › Export (or the bank’s own statement)'],
+    ['invoices', 'Open invoices (optional)', none ? 'Unpaid sales invoices, to match money in' : 'Zoho Books › Invoices, filtered to unpaid, Export. Credits are matched to these.'],
+    ['bills', 'Open bills (optional)', none ? 'Unpaid bills, to match money out' : 'Zoho Books › Bills, filtered to unpaid, Export. Debits are matched to these.'],
   ]
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">New banking session</h1>
-        <p className="text-sm text-muted-foreground">{client?.name} · {org?.name}
+        <p className="text-sm text-muted-foreground">{companyLine(client, org)}
           {live && <> · <button className="cursor-pointer text-primary hover:underline" onClick={() => setMode('zoho')}>read straight from Zoho instead</button></>}</p>
       </div>
       <Card>
-        <CardHeader><CardTitle>1. Bank account in Zoho</CardTitle></CardHeader>
+        <CardHeader><CardTitle>{none ? '1. Bank account' : '1. Bank account in Zoho'}</CardTitle></CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2">
           <div>
             <Label hint="required">Which account are these lines from?</Label>
@@ -91,7 +92,7 @@ export function NewBankingPage() {
               <option value="" disabled>Choose the account…</option>
               {banks.map((a) => <option key={a.id} value={a.id}>{a.name}{a.account_type ? ` (${a.account_type})` : ''}</option>)}
             </Select>
-            <p className="mt-1.5 text-xs text-muted-foreground">Used as Deposit To and Paid Through on every sheet. A wrong choice posts to the wrong ledger.</p>
+            <p className="mt-1.5 text-xs text-muted-foreground">Used as Deposit To and Paid Through on every sheet. {none ? '' : 'A wrong choice posts to the wrong ledger.'}</p>
             {banks.length === 0 && (
               <p className="mt-1.5 flex items-center gap-1 text-xs text-danger"><AlertTriangle className="h-3.5 w-3.5" /> No accounts for this org yet.
                 {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Add them in Connect</Link> : ' Ask a firm admin.'}</p>

@@ -26,14 +26,14 @@ export function ClientsPage() {
   const [nc, setNc] = useState({ name: '', gstin: '' })
   const addClient = useMutation({
     mutationFn: () => api('/api/admin/clients', { body: { name: nc.name, gstin: nc.gstin || null } }),
-    onSuccess: () => { setNc({ name: '', gstin: '' }); setMsg('Client added. Connect it to Zoho or Tally under Connect.'); qc.invalidateQueries() },
+    onSuccess: () => { setNc({ name: '', gstin: '' }); setMsg('Client added. You can start its work now. Connect Zoho or Tally under Connect only if this client uses it.'); qc.invalidateQueries() },
     onError: (e: Error) => setMsg(e.message),
   })
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">Clients</h1>
-        <p className="text-sm text-muted-foreground">The companies you work on and where their books are kept. Sync brings in the latest Chart of Accounts, bank accounts, vendors, taxes and TDS.</p>
+        <p className="text-sm text-muted-foreground">The companies you work on. Zoho or Tally is optional: a client without them is worked on from uploaded files. For one that is connected, Sync brings in the latest Chart of Accounts, bank accounts, vendors, taxes and TDS.</p>
       </div>
       {msg && <p className="text-sm">{msg}</p>}
       <Card>
@@ -105,13 +105,13 @@ function ClientRow({ c, o, onMsg }: { c: ClientT; o: Org | null; onMsg: (m: stri
         <div className="text-xs text-muted-foreground">
           {book === 'zoho' && <>Zoho organization {st?.zoho_org_name ?? st?.zoho_org_id}{last ? ` · last synced ${fmtDateTime(last)}` : ' · never synced'}</>}
           {book === 'tally' && <TallyLine o={o!} />}
-          {book === 'none' && 'Not connected to Zoho or Tally yet. A firm admin connects it under Connect.'}
+          {book === 'none' && 'Worked on from uploaded files'}
         </div>
         {st?.status === 'signin_needed' && <div className="text-xs text-warning">The Zoho sign-in for this company has expired. A firm admin must sign in again under Connect.</div>}
       </div>
       {book === 'zoho' && <Badge tone="high">Zoho</Badge>}
       {book === 'tally' && <Badge tone="info">Tally</Badge>}
-      {book === 'none' && <Badge>Not connected</Badge>}
+      {book === 'none' && <Badge>No Zoho or Tally</Badge>}
       {book === 'zoho' && (
         <Button size="sm" variant="outline" disabled={!canSync(c) || st?.status !== 'connected' || sync.isPending} title={canSync(c) ? '' : 'You need Prepare access for this company'} onClick={() => sync.mutate()}>
           <RefreshCw className={sync.isPending ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} /> {sync.isPending ? 'Syncing…' : 'Sync from Zoho'}

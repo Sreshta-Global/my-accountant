@@ -98,11 +98,11 @@ export function Layout() {
               <Select className="w-56 min-w-0" value={client?.id ?? ''} onChange={(e) => setClientOrg(Number(e.target.value))} aria-label="Client">
                 {me.clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </Select>
-              <Select className="hidden w-64 min-w-0 sm:block" value={org?.id ?? ''} onChange={(e) => client && setClientOrg(client.id, Number(e.target.value))} aria-label="Organisation">
+              {!(client?.orgs.length === 1 && client.orgs[0].books === null) && <Select className="hidden w-64 min-w-0 sm:block" value={org?.id ?? ''} onChange={(e) => client && setClientOrg(client.id, Number(e.target.value))} aria-label="Organisation">
                 {client?.orgs.map((o) => (
                   <option key={o.id} value={o.id}>{o.name}{o.external_org_id ? ` · ${o.external_org_id}` : ''}</option>
                 ))}
-              </Select>
+              </Select>}
             </>
           ) : (
             <span className="text-sm text-muted-foreground">No clients yet{isAdmin ? ', add one in Admin' : ''}</span>

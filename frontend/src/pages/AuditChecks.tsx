@@ -69,7 +69,7 @@ export function TaxPage({ title, about, children }: { title: string; about?: str
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">{title}</h1>
-        <p className="text-sm text-muted-foreground">{about ?? `Checks run on ${client.name}'s books, read from Zoho, from Tally or from exported files. Nothing in the books is changed.`}</p>
+        <p className="text-sm text-muted-foreground">{about ?? `Checks run on ${client.name}'s books, from uploaded files or read from Zoho or Tally. Nothing in the books is changed.`}</p>
       </div>
       <PageTabs />
       {children}

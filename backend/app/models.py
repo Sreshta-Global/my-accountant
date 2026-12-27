@@ -117,6 +117,11 @@ class Org(Base):
     client: Mapped[Client] = relationship(back_populates="orgs")
 
 
+def own_books(c: Client) -> Org:
+    """The place for a new client's books. Its files are worked on without Zoho or Tally; connecting one later uses the same place."""
+    return Org(firm_id=c.firm_id, client_id=c.id, name=c.name, provider="zoho")  # "zoho" without a link = not connected
+
+
 class DepositAccount(Base):
     """A Zoho account payments may be deposited to (e.g. "Paytm - TBDS"), listed per org.
 

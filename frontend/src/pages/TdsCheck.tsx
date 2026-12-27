@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api, download } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { useAuth, useNoBooks } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { FindingRow, StatusBadge, TaxPage, fyLabel, fyNow, type FindingT, type CheckT, type RunT } from './AuditChecks'
 
@@ -43,6 +43,7 @@ function useSetup(orgId: number | undefined, fy: string) {
 
 // ---- Income Tax ------------------------------------------------------------------------------------
 export function IncomeTaxPage({ show }: { show: 'tds' | 'setup' | 'rates' }) {
+  const none = useNoBooks()
   const { org } = useAuth()
   const nav = useNavigate()
   const [year, setY] = useState(() => { try { return Number(sessionStorage.getItem('tds-year')) || fyNow() } catch { return fyNow() } })
@@ -55,7 +56,12 @@ export function IncomeTaxPage({ show }: { show: 'tds' | 'setup' | 'rates' }) {
         </Select>
       )}
       {show === 'rates' ? <Rates /> : !org ? <p className="text-sm text-muted-foreground">This client has no books company yet.</p>
-        : show === 'tds' ? <TdsHome year={year} onSetup={() => nav('/income-tax/setup')} /> : <Setup key={`${org.id}:${year}`} orgId={org.id} fy={fyLabel(year)} />}
+        : none ? (
+          <Card>
+            <CardHeader><CardTitle>TDS check needs Zoho or Tally</CardTitle></CardHeader>
+            <CardContent className="text-sm text-muted-foreground">It reads every payment and bill entry of the year, which only a connected company gives. It can't be done from uploaded files yet. Limits and rates works for every client.</CardContent>
+          </Card>
+        ) : show === 'tds' ? <TdsHome year={year} onSetup={() => nav('/income-tax/setup')} /> : <Setup key={`${org.id}:${year}`} orgId={org.id} fy={fyLabel(year)} />}
     </TaxPage>
   )
 }

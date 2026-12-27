@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { useAuth, useNoBooks } from '@/lib/auth'
 import { TallyPost } from '@/components/TallyPost'
 import { DocFrame, LayoutSwitch, useDocLayout } from '@/components/DocView'
 import type { BillLineT, CustomerT, SalesBatchT, SalesInvoiceT, SalesReviewT } from '@/lib/types'
@@ -68,6 +68,7 @@ function BatchLock({ b, onErr }: { b: SalesBatchT; onErr: (m: string) => void })
 }
 
 export function SalesReviewPage() {
+  const none = useNoBooks()
   const bk = useBooks()
   const { id } = useParams()
   const qc = useQueryClient()
@@ -125,7 +126,7 @@ export function SalesReviewPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">{b.name}</h1>
-          <p className="text-xs text-muted-foreground">{b.org_name} · each invoice goes to {bk} as a sales invoice with its own number</p>
+          <p className="text-xs text-muted-foreground">{b.org_name} · {none ? 'approved invoices are downloaded as Excel' : `each invoice goes to ${bk} as a sales invoice with its own number`}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => download(`/api/sales-batches/${b.id}/excel`, `${b.name}.xlsx`)}>
@@ -149,7 +150,7 @@ export function SalesReviewPage() {
         <Stat label="To review" value={st.draft ?? 0} sub={`${ready} ready to approve`} tone="medium" />
         <Stat label="Approved" value={st.approved ?? 0} />
         <Stat label="Possible duplicates" value={st.duplicates ?? 0} tone={st.duplicates ? 'low' : undefined} />
-        <Stat label={`Posted to ${bk}`} value={st.posted ?? 0} />
+        {!none && <Stat label={`Posted to ${bk}`} value={st.posted ?? 0} />}
       </div>
       <SourceNote stats={st} source={b.source} />
       {b.source === 'eco' && <FileCheck bid={b.id} />}
@@ -160,7 +161,7 @@ export function SalesReviewPage() {
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setErr('') }} items={[
         { value: 'review', label: 'To review', count: drafts.length },
         { value: 'done', label: 'Approved / skipped', count: done.length },
-        { value: 'zoho', label: b.provider === 'tally' ? 'Post to Tally' : 'Post to Zoho' },
+        ...(none ? [] : [{ value: 'zoho' as Tab, label: b.provider === 'tally' ? 'Post to Tally' : 'Post to Zoho' }]),
       ]} />
       {tab === 'zoho' && b.provider === 'tally' ? (
         <TallyPost kind="sales" bid={id!} orgId={b.org_id} canPost={can('sales:post')} canPrepare={can('sales:prepare')}
@@ -273,7 +274,7 @@ function useCreateCustomers(bid: string) {
   }
 }
 
-type MissingResp = { customers: MissingT[]; linked: boolean; provider?: string; writes?: boolean | null; company?: string | null }
+type MissingResp = { customers: MissingT[]; own?: boolean; linked: boolean; provider?: string; writes?: boolean | null; company?: string | null }
 
 function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: string) => void; onErr: (m: string) => void }) {
   const { can } = useAuth()
@@ -287,6 +288,7 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
   const [results, setResults] = useState<CustomerResultT[]>([])
+  const own = !!data?.own
   const rows = data?.customers ?? []
   if (!rows.length && !results.length) return null
   const nameOf = (m: MissingT) => (names[m.key] ?? m.name ?? '').trim()
@@ -299,7 +301,7 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
       setResults(r.results)
       onMsg(tally
         ? `${r.queued ?? 0} customer${r.queued === 1 ? '' : 's'} sent to Tally${r.found ? `, ${r.found} already there and picked` : ''}. They are picked on the invoices once Tally creates them (Tally must be open with this company).`
-        : `${r.created} customer${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
+        : `${r.created} customer${r.created === 1 ? '' : 's'} ${own ? 'added to the list' : 'created in Zoho'}${r.found ? `, ${r.found} already there and linked` : ''}.`)
       setConfirm(false)
     } catch (e: any) {
       onErr(e.message)
@@ -312,9 +314,9 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
     <div className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-        <span className="flex-1">{rows.length ? `${rows.length} customer${rows.length === 1 ? ' is' : 's are'} not in your ${books} customer list.` : 'Customers created.'}</span>
-        {rows.length > 0 && can('sales:post') && data?.linked && !(tally && data?.writes === false) && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : `Create in ${books}…`}</Button>}
-        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">{tally ? 'Map this company to a Tally company (Connect › Tally) to create them.' : 'Link this org to Zoho (Connect › Zoho) to create them.'}</span>}
+        <span className="flex-1">{rows.length ? `${rows.length} customer${rows.length === 1 ? ' is' : 's are'} not in your ${own ? '' : `${books} `}customer list.` : own ? 'Customers added.' : 'Customers created.'}</span>
+        {rows.length > 0 && (own ? can('sales:prepare') : can('sales:post') && data?.linked && !(tally && data?.writes === false)) && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : own ? 'Add to the list…' : `Create in ${books}…`}</Button>}
+        {rows.length > 0 && !own && !data?.linked && <span className="text-muted-foreground">{tally ? 'Map this company to a Tally company (Connect › Tally) to create them.' : 'Link this org to Zoho (Connect › Zoho) to create them.'}</span>}
         {rows.length > 0 && tally && data?.linked && data?.writes === false && <span className="text-muted-foreground">The Tally connector is read only. Run install.cmd again on the Tally PC and answer Y to "Allow posting into Tally?".</span>}
       </div>
       {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={['created', 'found', 'queued'].includes(r.result) ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
@@ -322,7 +324,7 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
         <div className="mt-2 space-y-2">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[560px]">
-              <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">Name in {books}</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Invoices</th></tr></thead>
+              <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">{own ? 'Name' : `Name in ${books}`}</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Invoices</th></tr></thead>
               <tbody>
                 {rows.map((m) => (
                   <tr key={m.key} className="border-t border-border">
@@ -341,10 +343,11 @@ function MissingCustomers({ bid, onMsg, onErr }: { bid: string; onMsg: (m: strin
           {confirm ? (
             <span className="flex flex-wrap items-center gap-1">{tally
               ? <>This creates {chosen.length} ledger{chosen.length === 1 ? '' : 's'} under Sundry Debtors in Tally company {data?.company}, with GSTIN and state. A customer already in the list read from Tally is picked instead.</>
+              : own ? <>This adds {chosen.length} customer{chosen.length === 1 ? '' : 's'} to this company's list and picks {chosen.length === 1 ? 'it' : 'them'} on the invoices.</>
               : <>This creates {chosen.length} customer{chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a customer already there is linked instead.</>}
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
-              <Button size="sm" disabled={busy} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></span>
-          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} customer{chosen.length === 1 ? '' : 's'} in {books}</Button>}
+              <Button size="sm" disabled={busy} onClick={go}>{busy ? 'Saving…' : own ? 'Yes, add' : 'Yes, create'}</Button></span>
+          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>{own ? 'Add' : 'Create'} {chosen.length} customer{chosen.length === 1 ? '' : 's'}{own ? '' : ` in ${books}`}</Button>}
         </div>
       )}
     </div>
@@ -355,11 +358,12 @@ function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: str
   const create = useCreateCustomers(bid)
   const { data: miss } = useQuery<MissingResp>({ queryKey: ['missing-customers', bid], queryFn: () => api(`/api/sales-batches/${bid}/missing-customers`) })
   const tally = miss?.provider === 'tally'
+  const own = !!miss?.own
   const books = tally ? 'Tally' : 'Zoho'
   const [open, setOpen] = useState(false)
   const [name, setName] = useState(inv.customer_name ?? '')
   const [busy, setBusy] = useState(false)
-  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>Create this customer in {books}…</button>
+  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>{own ? 'Add this customer to the list…' : `Create this customer in ${books}…`}</button>
   async function go() {
     setBusy(true)
     try {
@@ -377,11 +381,11 @@ function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: str
   }
   return (
     <div className="mt-1 space-y-1 rounded-md border border-border p-2 text-xs">
-      <div className="flex items-center gap-2"><Label>Name in {books}</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New customer name" onChange={(e) => setName(e.target.value)} /></div>
+      <div className="flex items-center gap-2"><Label>{own ? 'Name' : `Name in ${books}`}</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New customer name" onChange={(e) => setName(e.target.value)} /></div>
       <div className="text-muted-foreground">{inv.customer_gstin ? <>GSTIN <span className="font-mono">{inv.customer_gstin}</span> · Registered business</> : 'No GSTIN: created as a consumer'}</div>
-      <div className="flex items-center gap-1">{tally ? 'Create it in Tally (under Sundry Debtors)?' : 'Create it in Zoho Books?'}
+      <div className="flex items-center gap-1">{tally ? 'Create it in Tally (under Sundry Debtors)?' : own ? 'Add it to this company\'s customer list?' : 'Create it in Zoho Books?'}
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
-        <Button size="sm" disabled={busy || !name.trim()} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></div>
+        <Button size="sm" disabled={busy || !name.trim()} onClick={go}>{busy ? 'Saving…' : own ? 'Yes, add' : 'Yes, create'}</Button></div>
     </div>
   )
 }
@@ -518,6 +522,7 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
   inv: SalesInvoiceT; data: SalesReviewT; bid: string; onDone: (m: string) => void; onErr: (m: string) => void
   nav: { prev?: () => void; next?: () => void; pos: string }
 }) {
+  const none = useNoBooks()
   const bk = useBooks()
   const [layout, setLayout] = useDocLayout()
   const { can } = useAuth()
@@ -586,7 +591,7 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
         <CardHeader>
           <div className="flex w-full items-center gap-2">
             <CardTitle>Sales invoice</CardTitle>
-            <span className="text-xs text-muted-foreground">Zoho › Sales › Invoices</span>
+            <span className="text-xs text-muted-foreground">{none ? '' : 'Zoho › Sales › Invoices'}</span>
             <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
               <button aria-label="Previous invoice" disabled={!nav.prev} onClick={nav.prev} className="cursor-pointer rounded p-1 hover:bg-muted disabled:opacity-30"><ChevronLeft className="h-4 w-4" /></button>
               {nav.pos}
@@ -602,12 +607,12 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
               {inv.warnings.map((w, i) => <div key={i} className="mt-0.5 flex items-start gap-1 text-[oklch(0.45_0.1_70)]"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</div>)}
             </div>
             <div>
-              <Label hint="from your Zoho customer list">Customer</Label>
+              <Label hint={none ? 'from the customer list' : 'from your Zoho customer list'}>Customer</Label>
               <CustomerPicker customers={data.customers} value={f.customer_id} onChange={(v) => set({ customer_id: v })} />
               {sc && <p className="mt-1 text-xs text-muted-foreground">Suggested: {custName(sc.id)} ({sc.score}) · {sc.reason}
                 {f.customer_id !== sc.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ customer_id: sc.id })}>use</button>}</p>}
-              {!sc && inv.customer_gstin && !f.customer_id && <p className="mt-1 text-xs text-muted-foreground">GSTIN {inv.customer_gstin} is not in your customer list. Create it in Zoho below.</p>}
-              {!f.customer_id && editable && can('sales:post') && (inv.customer_gstin || inv.customer_name) && !data.customers.some((v) => v.is_active && v.gstin && v.gstin === inv.customer_gstin) &&
+              {!sc && inv.customer_gstin && !f.customer_id && <p className="mt-1 text-xs text-muted-foreground">GSTIN {inv.customer_gstin} is not in your customer list. {none ? 'Add it below.' : 'Create it in Zoho below.'}</p>}
+              {!f.customer_id && editable && can(none ? 'sales:prepare' : 'sales:post') && (inv.customer_gstin || inv.customer_name) && !data.customers.some((v) => v.is_active && v.gstin && v.gstin === inv.customer_gstin) &&
                 <NewCustomer inv={inv} bid={bid} onMade={(cid, m) => { set({ customer_id: cid }); onErr(''); setNote(m) }} onErr={onErr} />}
               {note && <p className="mt-1 text-xs text-success">{note}</p>}
             </div>
