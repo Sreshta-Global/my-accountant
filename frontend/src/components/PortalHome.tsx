@@ -1,13 +1,15 @@
-import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, Landmark, ListTodo, MessagesSquare, Pause, Play, Share2, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, IdCard, Landmark, ListTodo, MessagesSquare, Pause, Play, Share2, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { FoldersPage, type FolderActions, type PFolder } from '@/components/PortalFolders'
 import { NoMessages, PortalMessages, type PChat } from '@/components/PortalMessages'
+import { RegCard, RegistrationPage, type RegActions } from '@/components/PortalRegistration'
 import { TasksPage, type PTask, type TaskActions, type TFile } from '@/components/PortalTasks'
 import { ShareDoc, type ShareActions } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
 import { api } from '@/lib/api'
 import { FirmLogos, SisterLogo, type Sister } from '@/components/FirmLogos'
+import type { PRegRow } from '@/lib/registration'
 import { cn, fmtDate } from '@/lib/utils'
 
 export type PDoc = { id: number; request_id: number | null; category: string | null; title: string; filename: string; size: number; expires_on: string | null; admin_only: boolean; from_client: boolean; status: 'sent' | 'received' | 'again'; reply: string | null; cleared: boolean; shared_until?: string | null; created_at: string }
@@ -16,7 +18,7 @@ export type PBanner = { id: number; title: string; text: string | null; link_url
 export type Stage = 'done' | 'review' | 'you' | 'sent' | 'progress' | 'new'
 export type PItem = { id: number; name: string; period: string; due_on: string; stage: Stage; completed_on: string | null; ack_number: string | null; reason: string | null; ask: string | null; request_id: number | null }
 export type PFirm = { name: string; logo_url: string | null; sister?: Sister }
-export type PHome = { client: { id: number; name: string }; level: 'admin' | 'staff'; banners: PBanner[]; compliance: PItem[]; tasks_on: boolean; tasks: PTask[]; requests: PRequest[]; folders: PFolder[]; folder: PDoc[] }
+export type PHome = { client: { id: number; name: string }; level: 'admin' | 'staff'; banners: PBanner[]; compliance: PItem[]; tasks_on: boolean; tasks: PTask[]; requests: PRequest[]; folders: PFolder[]; folder: PDoc[]; /** GST registrations, for the company's admin */ registrations?: PRegRow[] }
 
 // Not .heic: without it an iPhone hands its photos over as JPG, which Bills can read. A .heic that is dropped in is still taken.
 export const ACCEPT = '.pdf,.png,.jpg,.jpeg,.xlsx,.xls,.docx,.doc,.csv,.txt'
@@ -197,11 +199,12 @@ type Actions = {
   folders: FolderActions
   share?: ShareActions
   tasks?: TaskActions
+  registration: RegActions
   /** Left out in "View as client": what is written is for the people in a group, not for everyone who may look at the client. */
   chats?: PChat[]
   onTaskFile: (f: TFile) => void
 }
-type Page = 'home' | 'messages' | 'compliance' | 'tasks' | 'documents' | 'folder'
+type Page = 'home' | 'messages' | 'registration' | 'compliance' | 'tasks' | 'documents' | 'folder'
 export type Props = { data: PHome; firm: PFirm; menu?: ReactNode; notice?: ReactNode; embedded?: boolean } & Actions
 
 export function SendButton({ r, onSend, busy, dark }: { r: PRequest; dark?: boolean } & Pick<Actions, 'onSend' | 'busy'>) {
@@ -225,6 +228,9 @@ export function PortalView(p: Props) {
   const redo = data.folders.filter((f) => f.again && !todo.some((r) => r.folder_id === f.id))
   const [folder, setFolder] = useState<number | null>(null)
   const [chat, setChat] = useState<number | null>(null)
+  const [reg, setReg] = useState<number | null>(null)
+  const regs = data.registrations ?? []
+  const register = (id: number) => { setReg(id); go('registration') }
   const chats = p.chats ?? []
   const unread = chats.reduce((n, c) => n + c.unread, 0)
   const go: Go = (x, f = null) => { setPage(x); setFolder(f); setChat(null); if (!embedded) window.scrollTo(0, 0) }
@@ -233,9 +239,11 @@ export function PortalView(p: Props) {
     { id: 'messages', label: 'Messages', short: 'Messages', icon: MessagesSquare, n: unread },
     ...(data.compliance.length ? [{ id: 'compliance' as const, label: 'Compliance', short: 'Compliance', icon: CalendarCheck }] : []),
     ...(data.tasks_on || data.tasks.length ? [{ id: 'tasks' as const, label: 'Tasks', short: 'Tasks', icon: ListTodo, n: data.tasks.filter((t) => t.stage === 'you').length }] : []),
+    ...(regs.length ? [{ id: 'registration' as const, label: 'GST registration', short: 'GST', icon: IdCard, n: regs.reduce((k, x) => k + x.todo + (x.otp ? 1 : 0), 0) }] : []),
     { id: 'documents', label: 'Documents', short: 'Documents', icon: Upload, n: todo.length + redo.length },
     { id: 'folder', label: 'Master Documents', short: 'Master', icon: Landmark },
   ]
+  const bar = items.filter((x) => x.id !== 'registration')
   const at = items.some((x) => x.id === page) ? page : 'home'
   const talking = at === 'messages' && chats.length > 0 // the page is then as tall as the screen, and the conversation scrolls
   const logo = <img src={firm.logo_url || '/brand/sreshta-logo.svg'} alt={firm.name} className="h-10 max-w-36 object-contain" />
@@ -266,19 +274,21 @@ export function PortalView(p: Props) {
               {p.menu}
             </div>
             {p.notice}
-            {at === 'home' && <Home {...p} unread={unread} todo={todo} redo={redo} go={go} />}
+            {at === 'home' && <Home {...p} unread={unread} todo={todo} redo={redo} go={go} onRegistration={register} />}
             {at === 'messages' && !talking && <NoMessages preview={!p.chats} />}
             {talking && <PortalMessages chats={chats} at={chat} onOpen={setChat} />}
             {at === 'compliance' && <Compliance {...p} />}
-            {at === 'tasks' && <TasksPage {...p} />}
+            {at === 'tasks' && <TasksPage {...p} onRegistration={register} />}
+            {at === 'registration' && <RegistrationPage rows={regs} firm={firm.name} act={p.registration} at={reg} onOpen={setReg} />}
             {at === 'documents' && <FoldersPage {...p} todo={todo} at={folder} onOpen={(f) => go('documents', f)} />}
             {at === 'folder' && <FolderPage {...p} />}
             {!talking && <p className="mt-10 flex items-center gap-2 text-[13px] text-dim"><ShieldCheck className="h-4 w-4 shrink-0" /> Your files travel over an encrypted connection, and every sign-in and download is recorded.</p>}
           </main>
           <nav aria-label="Pages" className="sticky bottom-0 z-10 flex border-t border-hair bg-white p-1.5 pb-[calc(6px+env(safe-area-inset-bottom,0px))] @5xl:hidden">
-            {items.map(({ id, short, icon: Icon, n }) => (
+            {/* a registration is opened from the home page there: the bar has room for six */}
+            {bar.map(({ id, short, icon: Icon, n }) => (
               <button key={id} aria-current={at === id ? 'page' : undefined} onClick={() => go(id)}
-                className={cn('relative grid flex-1 justify-items-center gap-0.5 rounded-xl py-1.5 text-[13px] font-medium', items.length > 5 && 'text-[9.5px] @[22rem]:text-[11px] @md:text-[13px]', FOCUS, at === id ? 'bg-tint text-violet' : 'text-dim')}>
+                className={cn('relative grid flex-1 justify-items-center gap-0.5 rounded-xl py-1.5 text-[13px] font-medium', bar.length > 5 && 'text-[9.5px] @[22rem]:text-[11px] @md:text-[13px]', FOCUS, at === id ? 'bg-tint text-violet' : 'text-dim')}>
                 <Icon className="h-5 w-5" /> {short}
                 {!!n && <span className="absolute left-[calc(50%+6px)] top-0 min-w-5 rounded-full bg-saffron px-1 text-center text-xs font-bold leading-5 text-saffron-ink">{n}</span>}
               </button>
@@ -294,7 +304,7 @@ export const H1 = ({ children, sub }: { children: ReactNode; sub?: ReactNode }) 
 
 type Go = (p: Page, folder?: number | null) => void
 
-function Home({ data, todo, redo, go, unread, ...a }: Props & { unread: number; todo: PRequest[]; redo: PFolder[]; go: Go }) {
+function Home({ data, todo, redo, go, unread, onRegistration, ...a }: Props & { onRegistration: (id: number) => void; unread: number; todo: PRequest[]; redo: PFolder[]; go: Go }) {
   const today = isoToday()
   const month = today.slice(0, 7)
   const due = data.compliance.filter((i) => i.due_on.startsWith(month))
@@ -313,11 +323,13 @@ function Home({ data, todo, redo, go, unread, ...a }: Props & { unread: number; 
   const again = need ? null : redo[0]
   const waiting = need || again ? null : you[0]
   const task = need || again || waiting ? undefined : data.tasks.find((t) => t.stage === 'you')
-  const n = (todo.length + redo.length || you.length) + data.tasks.filter((t) => t.stage === 'you').length
+  const regs = (data.registrations ?? []).filter((x) => x.stage < 3 || x.todo)
+  const n = regs.reduce((k, x) => k + x.todo + (x.otp ? 1 : 0), 0) + (todo.length + redo.length || you.length) + data.tasks.filter((t) => t.stage === 'you').length
   return (
     <>
       {pictures.length > 0 && <Pictures items={pictures} imagePath={a.imagePath} />}
       <H1>Good {hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}. {n ? `${plural(n, 'thing')} ${n === 1 ? 'needs' : 'need'} you.` : 'Nothing is pending from your side.'}</H1>
+      {regs.map((x) => <RegCard key={x.id} r={x} onOpen={() => onRegistration(x.id)} />)}
       {unread > 0 && (
         <button className={cn('mb-4 flex min-h-13 w-full items-center gap-3 rounded-2xl bg-tint px-5 py-3 text-left hover:bg-[#e9e1fa]', FOCUS)} onClick={() => go('messages')}>
           <MessagesSquare className="h-5 w-5 shrink-0 text-violet" /><span className="flex-1 font-semibold">{plural(unread, 'new message')}</span><ChevronRight className="h-5 w-5 shrink-0 text-violet" />
@@ -349,7 +361,7 @@ function Home({ data, todo, redo, go, unread, ...a }: Props & { unread: number; 
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-4 bg-leaf-soft p-6 @2xl:p-7"><Tick /><div><h2 className="text-[19px] font-bold tracking-tight">You are all set</h2><p className="text-[#2c5a45]">When we need a document, it will show here. You can also send your bills any time.</p><button className={cn(BTN, 'mt-3 bg-white text-leaf hover:bg-[#f3fbf6]')} onClick={() => go('documents')}><Upload className="h-4.5 w-4.5" /> Upload documents</button>{data.tasks_on && <button className={cn('ml-4 mt-3 min-h-11 font-semibold text-leaf underline underline-offset-4', FOCUS)} onClick={() => go('tasks')}>Ask for some work</button>}</div></div>
+          <div className="flex items-center gap-4 bg-leaf-soft p-6 @2xl:p-7"><Tick /><div><h2 className="text-[19px] font-bold tracking-tight">{n ? 'Send your bills any time' : 'You are all set'}</h2><p className="text-[#2c5a45]">{n ? 'What we need from you is shown above.' : 'When we need a document, it will show here. You can also send your bills any time.'}</p><button className={cn(BTN, 'mt-3 bg-white text-leaf hover:bg-[#f3fbf6]')} onClick={() => go('documents')}><Upload className="h-4.5 w-4.5" /> Upload documents</button>{data.tasks_on && <button className={cn('ml-4 mt-3 min-h-11 font-semibold text-leaf underline underline-offset-4', FOCUS)} onClick={() => go('tasks')}>Ask for some work</button>}</div></div>
         )}
       </section>
       <div className={cn('mt-8 grid gap-8', next.length > 0 && notes.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>

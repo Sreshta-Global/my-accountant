@@ -12,7 +12,7 @@ import { OpenPage } from './pages/Open'
 import { ConnectPage } from './pages/Connect'
 import { AuditPage } from './pages/Audit'
 import { IncomeTaxPage, TdsRunPage } from './pages/TdsCheck'
-import { AuditRunPage, BooksFilesPage, GstChecksPage, GstReturnsPage, Gstr9cPage, Gstr9Page, RegistrationPage } from './pages/AuditChecks'
+import { AuditRunPage, BooksFilesPage, GstChecksPage, GstReturnsPage, Gstr9cPage, Gstr9Page } from './pages/AuditChecks'
 import { GstRecoPage } from './pages/GstReturns'
 import { BankingListPage } from './pages/BankingList'
 import { BankingReviewPage } from './pages/BankingReview'
@@ -34,6 +34,9 @@ import { FixedAssetsPage } from './pages/FixedAssets'
 import { ComingSoon } from './pages/ComingSoon'
 import { DraftPage } from './pages/DraftPage'
 import { NoticesPage } from './pages/Drafting'
+import { RegistrationCasePage } from './pages/Registration'
+import { RegistrationRulesPage } from './pages/RegistrationRules'
+import { RegistrationsPage } from './pages/Registrations'
 import { SectionHome } from './pages/SectionHome'
 
 function Protected({ children }: { children: React.ReactNode }) {
@@ -73,7 +76,9 @@ export default function App() {
         <Route path="/gst/checks/:id" element={<AuditRunPage />} />
         <Route path="/gst/returns" element={<GstReturnsPage />} />
         <Route path="/gst/returns/:id" element={<GstRecoPage />} />
-        <Route path="/gst/registration" element={<RegistrationPage />} />
+        <Route path="/gst/registration" element={<RegistrationsPage />} />
+        <Route path="/gst/registration/rules" element={<AdminOnly><RegistrationRulesPage /></AdminOnly>} />
+        <Route path="/gst/registration/:id" element={<RegistrationCasePage />} />
         <Route path="/gst/books" element={<BooksFilesPage />} />
         <Route path="/gst/gstr9" element={<Gstr9Page />} />
         <Route path="/gst/gstr9c" element={<Gstr9cPage />} />

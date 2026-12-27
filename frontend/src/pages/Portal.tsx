@@ -198,7 +198,7 @@ function Company({ id, firm, menu }: { id: number; firm: FirmT; menu: React.Reac
   useFirm(firm)
   const qc = useQueryClient()
   const [err, setErr] = useState<Error | null>(null)
-  const home = useQuery<PHome>({ queryKey: ['portal-home', id], queryFn: () => api(`/api/portal/companies/${id}/home`), refetchInterval: 60_000 })
+  const home = useQuery<PHome>({ queryKey: ['portal-home', id], queryFn: () => api(`/api/portal/companies/${id}/home`), refetchInterval: (q) => (q.state.data?.registrations?.some((r) => r.stage < 3) ? 15_000 : 60_000) }) // an OTP is good for ten minutes only
   const done = { onError: (e: Error) => setErr(e), onSuccess: () => setErr(null), onSettled: () => qc.invalidateQueries({ queryKey: ['portal-home', id] }) }
   const send = useMutation({
     mutationFn: ({ r, files }: { r: PRequest; files: File[] }) => {
@@ -222,6 +222,17 @@ function Company({ id, firm, menu }: { id: number; firm: FirmT; menu: React.Reac
         create: async ({ files, ...t }) => change(api(`/api/portal/companies/${id}/tasks`, { form: await withFiles(files, t) })),
         addFiles: async (t, files) => change(api(`/api/portal/tasks/${t.id}/files`, { form: await withFiles(files) })),
         cancel: (t) => change(api(`/api/portal/tasks/${t.id}/cancel`, { method: 'POST' })),
+      }}
+      registration={{
+        load: (r) => api(`/api/portal/registrations/${r}`),
+        edit: {
+          start: () => change(api<{ id: number }>(`/api/portal/companies/${id}/registration`, { method: 'POST' })).then((r) => r.id),
+          answer: (r, body) => api(`/api/portal/registrations/${r}/answers`, { method: 'PUT', body }),
+          send: async (i, files) => api(`/api/portal/registration-items/${i}/files`, { form: await withFiles(files) }),
+          drop: (f) => api(`/api/portal/registration-files/${f}`, { method: 'DELETE' }),
+          letter: (i, name) => download(`/api/portal/registration-items/${i}/letter.pdf`, `${name}.pdf`),
+          otp: (r, code) => api(`/api/portal/registrations/${r}/otp`, { body: code }),
+        },
       }}
       share={{
         link: (d) => change(api(`/api/portal/docs/${d.id}/share`, { method: 'POST' })),

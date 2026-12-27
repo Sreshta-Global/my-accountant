@@ -9,7 +9,7 @@ export type NoticeList = { connected: boolean; updated_at: string | null; notice
 export type DFile = { source: string; id: number | null; name: string; from: string; picked: boolean; state: 'reading' | 'ready' | 'failed' | null; scanned: boolean; warning: string | null; removable: boolean }
 export type Check = { key: string; kind: 'section' | 'rule' | 'notification' | 'judgment'; label: string; texts: string[]; in_notice: boolean; checked_by: string | null }
 export type DraftT = {
-  id: number; client_id: number; title: string; status: Status; note: string | null; facts: string; body: string; rev: number
+  id: number; kind: string; /** the GST registration this paper is for */ registration: number | null; client_id: number; title: string; status: Status; note: string | null; facts: string; body: string; rev: number
   points: string[]; needed: { title: string; asked: boolean }[]; warnings: string[]; checks: Check[]; gaps: string[]
   notice: (NoticeT & { url: string | null }) | null; files: DFile[]; sent_by: string | null; approved_by: string | null; approved_at: string | null
   partner: string | null; can_approve: boolean; can_edit: boolean

@@ -93,6 +93,8 @@ def company_folder(db: Session, client_id: int, level: str) -> list[dict]:
 
 
 def home(db: Session, c: Client, level: str, user_id: int | None = None) -> dict:
+    from app.registration import service as registration  # it uses today() from here
+
     reqs = requests(db, c.id, level)
     banners = db.scalars(select(PortalBanner).where(PortalBanner.firm_id == c.firm_id).order_by(PortalBanner.position, PortalBanner.id))
     return {"client": {"id": c.id, "name": c.name}, "level": level,
@@ -100,7 +102,8 @@ def home(db: Session, c: Client, level: str, user_id: int | None = None) -> dict
             "compliance": compliance.for_client(db, c.id, level, reqs),
             "tasks_on": tasks.is_on(db, c.id), "tasks": tasks.for_client(db, c.id, level, user_id),
             "requests": requests_out(db, reqs), "folders": folders.tree(db, c.id, level),
-            "folder": company_folder(db, c.id, level)}
+            "folder": company_folder(db, c.id, level),
+            "registrations": registration.for_client(db, c.id) if level == "admin" else []}
 
 
 def banner_image(b: PortalBanner | None) -> Response:

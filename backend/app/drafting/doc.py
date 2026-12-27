@@ -294,7 +294,7 @@ def from_text(t: str) -> str:
 
 
 # ---- the AI's answer ------------------------------------------------------------------------------------------------
-PARTS = {"points": r"points? raised", "needed": r"documents? (?:still )?needed", "reply": r"(?:draft )?reply", "cited": r"sections? and judge?ments?"}
+PARTS = {"points": r"points? raised", "needed": r"documents? (?:still )?needed", "reply": r"(?:draft )?(?:reply|document)", "cited": r"sections? and judge?ments?"}
 
 
 def split(bs: list[Block]) -> dict[str, list[Block]]:

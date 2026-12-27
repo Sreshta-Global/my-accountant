@@ -1862,3 +1862,109 @@ class DraftFile(Base):
     scanned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     warning: Mapped[str | None] = mapped_column(String(300))
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+
+
+class RegRules(Base):
+    """What a firm asks for in a GST registration, once its admin has changed the list the app comes with (app.registration.rules)."""
+
+    __tablename__ = "registration_rules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), unique=True)
+    items: Mapped[list | None] = mapped_column(JSON)  # None: the app's own list
+    noc: Mapped[str | None] = mapped_column(Text)  # wording of the owner's consent; None: the app's own
+    undertaking: Mapped[str | None] = mapped_column(Text)
+    basis: Mapped[str | None] = mapped_column(String(300))  # the circular it follows
+    checked_on: Mapped[dt.date | None] = mapped_column(Date)
+    checked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    rev: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Registration(Base):
+    """A GST registration being applied for. The portal itself is worked by a person; this keeps what they need for it."""
+
+    __tablename__ = "registrations"
+    __table_args__ = (UniqueConstraint("firm_id", "tracker_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    source: Mapped[str] = mapped_column(String(10), default="staff")  # staff | client | tracker
+    tracker_id: Mapped[int | None] = mapped_column(Integer)  # the registration in the work tracker, which owns the status there
+    tracker_handler: Mapped[str | None] = mapped_column(String(120))
+    handler_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    needed_by: Mapped[dt.date | None] = mapped_column(Date)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)  # app.registration.form
+    rev: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # raised with every change of the details
+    open_to_client: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # the questions
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # staff checked the details; the list follows from them
+    list_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # from then on the client sees the list
+    trn: Mapped[str | None] = mapped_column(String(20))
+    trn_on: Mapped[dt.date | None] = mapped_column(Date)
+    arn: Mapped[str | None] = mapped_column(String(20))
+    arn_on: Mapped[dt.date | None] = mapped_column(Date)
+    query_on: Mapped[dt.date | None] = mapped_column(Date)  # REG-03
+    query_note: Mapped[str | None] = mapped_column(Text)
+    replied_on: Mapped[dt.date | None] = mapped_column(Date)  # REG-04
+    gstin: Mapped[str | None] = mapped_column(String(15))
+    gstin_on: Mapped[dt.date | None] = mapped_column(Date)
+    bank_added_on: Mapped[dt.date | None] = mapped_column(Date)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # given up or rejected
+    closed_note: Mapped[str | None] = mapped_column(String(300))
+    # One-time passwords pass through: encrypted, gone after ten minutes or when used, and never in a log.
+    otp_wanted: Mapped[str | None] = mapped_column(String(10))  # mobile | email | both
+    otp_mobile: Mapped[str | None] = mapped_column(Text)
+    otp_email: Mapped[str | None] = mapped_column(Text)
+    otp_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RegItem(Base):
+    """One paper on a registration's checklist, or one of the letters to be signed for it."""
+
+    __tablename__ = "registration_items"
+    __table_args__ = (UniqueConstraint("registration_id", "key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    registration_id: Mapped[int] = mapped_column(ForeignKey("registrations.id"), index=True)
+    key: Mapped[str] = mapped_column(String(80))  # the rule's key, with the person's where there is one for each: photo:p2
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(200))
+    help: Mapped[str | None] = mapped_column(String(400))
+    person: Mapped[str | None] = mapped_column(String(12))
+    must: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    private: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # Aadhaar: only for those who handle it
+    photo: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    upload: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # goes on the portal, not only read by us
+    paper: Mapped[str | None] = mapped_column(String(12))  # noc | undertaking | resolution | authority
+    look: Mapped[list | None] = mapped_column(JSON)  # what the app looks for in it
+    off: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # not needed any more, but a file has come
+    status: Mapped[str] = mapped_column(String(10), default="missing", server_default="missing")  # missing | check | again | ok
+    reply: Mapped[str | None] = mapped_column(String(300))  # what is wrong, for the client
+    checked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the letter, for signature
+
+
+class RegFile(Base):
+    """A file on a checklist item. Kept encrypted; of its text only what was found is kept."""
+
+    __tablename__ = "registration_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("registration_items.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String(10), default="reading", server_default="reading")  # reading | ready
+    found: Mapped[dict | None] = mapped_column(JSON)  # app.registration.check
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

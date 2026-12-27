@@ -13,6 +13,9 @@ import { cn } from '@/lib/utils'
 
 const TABS = [['files', 'Notice and files'], ['ai', 'Draft with AI'], ['reply', 'Reply']] as const
 type Tab = (typeof TABS)[number][0]
+/** A resolution or an authorisation for a GST registration, and not a reply to a notice. */
+const isPaper = (d: DraftT) => d.kind === 'resolution' || d.kind === 'authority'
+const noun = (d: DraftT) => (d.kind === 'resolution' ? 'resolution' : d.kind === 'authority' ? 'letter' : 'reply')
 const amount = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 })
 const TEXT = 'w-full rounded-md border border-border bg-card px-3 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20'
 
@@ -50,9 +53,10 @@ export function DraftPage() {
     <div className="mx-auto max-w-6xl space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <Link to="/drafting/notices" className="text-sm text-muted-foreground hover:text-foreground">Notice replies</Link>
+          {isPaper(d) ? <Link to={d.registration ? `/gst/registration/${d.registration}?tab=papers` : '/gst/registration'} className="text-sm text-muted-foreground hover:text-foreground">Back to the GST registration</Link>
+            : <Link to="/drafting/notices" className="text-sm text-muted-foreground hover:text-foreground">Notice replies</Link>}
           <h1 className="text-xl font-semibold">{d.title}</h1>
-          <p className="text-sm text-muted-foreground">{d.notice ? <>Reply due {dmy(d.notice.due_on)}{d.notice.status === 'open_reply_pending' && <>, <span className={l!.soon ? 'text-danger' : ''}>{l!.text}</span></>}</> : 'This notice is not in Work Tracker any more. The draft stays here.'}</p>
+          <p className="text-sm text-muted-foreground">{isPaper(d) ? 'Once approved here, it is ready to send for signature from the registration.' : d.notice ? <>Reply due {dmy(d.notice.due_on)}{d.notice.status === 'open_reply_pending' && <>, <span className={l!.soon ? 'text-danger' : ''}>{l!.text}</span></>}</> : 'This notice is not in Work Tracker any more. The draft stays here.'}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={STATUS[d.status].tone}>{STATUS[d.status].label}</Badge>
@@ -62,12 +66,12 @@ export function DraftPage() {
       <nav aria-label="Parts of this draft" className="flex gap-1 overflow-x-auto border-b border-border">
         {TABS.map(([t, label]) => (
           <button key={t} type="button" aria-current={tab === t ? 'page' : undefined} onClick={() => go(t)}
-            className={cn('-mb-px cursor-pointer whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', tab === t ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground')}>{label}</button>
+            className={cn('-mb-px cursor-pointer whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', tab === t ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground')}>{isPaper(d) ? { files: 'Facts and files', ai: label, reply: d.kind === 'resolution' ? 'Resolution' : 'Letter' }[t] : label}</button>
         ))}
       </nav>
       {tab === 'files' && <Files d={d} reload={refetch} next={() => go('ai')} />}
       {tab === 'ai' && (d.can_edit ? <WithAI d={d} done={async () => { await refetch(); go('reply') }} />
-        : <Card><CardContent className="p-6 text-sm">{d.status === 'approved' ? 'This reply is approved, so nothing more goes to an AI.' : 'You can read this draft, but not change it.'}</CardContent></Card>)}
+        : <Card><CardContent className="p-6 text-sm">{d.status === 'approved' ? `This ${noun(d)} is approved, so nothing more goes to an AI.` : 'You can read this draft, but not change it.'}</CardContent></Card>)}
       {tab === 'reply' && <Reply key={`${d.id}-${d.status}`} d={d} toAI={() => go('ai')} />}
     </div>
   )
@@ -99,17 +103,17 @@ function Files({ d, reload, next }: { d: DraftT; reload: () => Promise<unknown>;
           </>}
           <div>
             <label htmlFor="facts" className="mb-1.5 block text-sm font-medium">Facts the AI should know</label>
-            <textarea id="facts" rows={4} className={TEXT} value={facts} readOnly={!d.can_edit} maxLength={20000} onChange={(e) => setFacts(e.target.value)} onBlur={() => save.mutate()}
+            <textarea id="facts" rows={isPaper(d) ? 14 : 4} className={TEXT} value={facts} readOnly={!d.can_edit} maxLength={20000} onChange={(e) => setFacts(e.target.value)} onBlur={() => save.mutate()}
               placeholder="What happened, in plain words. Names and numbers are hidden from the AI here too." />
             <Problem e={save.error} />
           </div>
         </CardContent></Card>
         <Card><CardContent className="space-y-3 p-5">
-          <Head title="Files for the AI">Tick only what the reply needs. The AI gets their words, never the files.</Head>
+          <Head title="Files for the AI">Tick only what the {noun(d)} needs. The AI gets their words, never the files.</Head>
           <ul className="divide-y divide-border">{d.files.map((f) => <FileRow key={f.source} f={f} edit={d.can_edit} busy={act.isPending}
             onPick={(on) => act.mutate(() => api(`/api/drafting/drafts/${d.id}/pick`, { body: { source: f.source, on } }))}
             onRemove={() => act.mutate(() => api(`/api/drafting/drafts/${d.id}/files/${f.id}`, { method: 'DELETE' }))} />)}</ul>
-          {!d.files.length && <p className="text-sm text-muted-foreground">No files yet. Attach the notice in Work Tracker, or upload it here.</p>}
+          {!d.files.length && <p className="text-sm text-muted-foreground">{isPaper(d) ? 'None needed. The details of the registration are given to the AI, with the private ones hidden.' : 'No files yet. Attach the notice in Work Tracker, or upload it here.'}</p>}
           <Problem e={act.error} />
           {d.can_edit && (
             <div className="flex gap-2 pt-1">
@@ -208,7 +212,7 @@ function WithAI({ d, done }: { d: DraftT; done: () => Promise<unknown> }) {
   }
   const paste = (html: string, text: string) => {
     if (!html && !text.trim()) return
-    if (d.body && !window.confirm('This takes the place of the reply you have now. Go on?')) return
+    if (d.body && !window.confirm(`This takes the place of the ${noun(d)} you have now. Go on?`)) return
     answer.mutate({ html, text, replace: true })
   }
   return (
@@ -270,7 +274,7 @@ function WithAI({ d, done }: { d: DraftT; done: () => Promise<unknown> }) {
         <Card><CardContent className="space-y-4 p-5">
           <Head title="2. Open your AI">It opens in a new tab with your own login. Paste there and send.</Head>
           <div className="grid gap-2 sm:grid-cols-2">{AIS.map(([name, url]) => <a key={name} href={url} target="_blank" rel="noopener noreferrer" className="flex items-center justify-between rounded-md border border-border px-3.5 py-2.5 text-sm font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary">Open {name} <ExternalLink className="h-4 w-4 text-muted-foreground" /></a>)}</div>
-          <p className="flex gap-2.5 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-[oklch(0.38_0.08_70)]"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" /> Never give the AI the notice's PDF itself. In that AI's settings, turn off the use of your chats for training. Make sure the client has agreed.</p>
+          <p className="flex gap-2.5 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-[oklch(0.38_0.08_70)]"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" /> Never give the AI {isPaper(d) ? 'the papers themselves' : "the notice's PDF itself"}. In that AI's settings, turn off the use of your chats for training. Make sure the client has agreed.</p>
         </CardContent></Card>
         <Card><CardContent className="space-y-4 p-5">
           <Head title="3. Bring the draft back">Copy the AI's full answer, then paste it here.</Head>
@@ -299,7 +303,7 @@ function ReplyActions({ d, reload }: { d: DraftT; reload: () => Promise<unknown>
       await reload()
     },
   })
-  const get = useMutation({ mutationFn: async (as: 'word' | 'pdf') => { await flush(); await download(`/api/drafting/drafts/${d.id}/${as}`, `Reply to ${d.title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/[–—]/g, '-')}.${as === 'word' ? 'docx' : 'pdf'}`) } })
+  const get = useMutation({ mutationFn: async (as: 'word' | 'pdf') => { await flush(); await download(`/api/drafting/drafts/${d.id}/${as}`, `${isPaper(d) ? '' : 'Reply to '}${d.title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/[–—]/g, '-')}.${as === 'word' ? 'docx' : 'pdf'}`) } })
   if (!d.body) return null
   const busy = act.isPending || get.isPending
   return (
@@ -398,7 +402,7 @@ function Reply({ d, toAI }: { d: DraftT; toAI: () => void }) {
   const check = useMutation({ mutationFn: async ([key, on]: [string, boolean]) => { await save(); put(await api(`/api/drafting/drafts/${d.id}/check`, { body: { key, on } })) } })
   if (!write) {
     return (
-      <Card><CardContent className="space-y-3 p-6 text-sm"><p className="font-medium">There is no reply yet</p><p className="text-muted-foreground">Bring one back from your AI, or write it yourself here.</p>
+      <Card><CardContent className="space-y-3 p-6 text-sm"><p className="font-medium">There is no {noun(d)} yet</p><p className="text-muted-foreground">Bring one back from your AI, or write it yourself here.</p>
         {d.can_edit && <div className="flex gap-2"><Button onClick={toAI}>Draft with AI</Button><Button variant="outline" onClick={() => setWrite(true)}>Write it myself</Button></div>}</CardContent></Card>
     )
   }
@@ -410,7 +414,7 @@ function Reply({ d, toAI }: { d: DraftT; toAI: () => void }) {
       <div className="min-w-0 space-y-4">
         {d.note && <p className="flex gap-2.5 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"><CircleAlert className="mt-0.5 h-4 w-4 shrink-0" /><span><b>The partner asks:</b> <span className="whitespace-pre-wrap">{d.note}</span></span></p>}
         {d.status === 'review' && <p className="text-sm text-muted-foreground">Sent by {d.sent_by} for approval{d.partner ? ` by ${d.partner}` : ''}.</p>}
-        {d.status === 'approved' && <p className="flex items-center gap-2 text-sm"><Check className="h-4 w-4 shrink-0 text-success" /> Approved by {d.approved_by}{d.approved_at ? ` on ${dmy(d.approved_at)}` : ''}.{d.notice && ' A PDF is saved on the notice in Work Tracker within a minute.'} File it on the portal yourself.</p>}
+        {d.status === 'approved' && <p className="flex items-center gap-2 text-sm"><Check className="h-4 w-4 shrink-0 text-success" /> Approved by {d.approved_by}{d.approved_at ? ` on ${dmy(d.approved_at)}` : ''}.{d.notice && ' A PDF is saved on the notice in Work Tracker within a minute.'} {isPaper(d) ? 'Send it for signature from the registration.' : 'File it on the portal yourself.'}</p>}
         <Card>
           {d.can_edit && (
             <div className="flex items-center gap-1 border-b border-border px-3 py-2">
@@ -419,7 +423,7 @@ function Reply({ d, toAI }: { d: DraftT; toAI: () => void }) {
               <span role="status" className={cn('ml-auto text-xs', state instanceof Error ? 'text-danger' : 'text-muted-foreground')}>{state instanceof Error ? `Not saved. ${state.message}` : state === 'typing' ? 'Saving…' : 'Saved'}</span>
             </div>
           )}
-          <div ref={page} contentEditable={d.can_edit} suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label="The reply" spellCheck onInput={typed} onBlur={() => void save().catch(() => undefined)}
+          <div ref={page} contentEditable={d.can_edit} suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={`The ${noun(d)}`} spellCheck onInput={typed} onBlur={() => void save().catch(() => undefined)}
             onPaste={(e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')) }} className="reply min-h-96 px-6 py-6 outline-none sm:px-10" />
         </Card>
       </div>
@@ -429,7 +433,7 @@ function Reply({ d, toAI }: { d: DraftT; toAI: () => void }) {
             <ul className="space-y-2">{d.gaps.map((g) => <li key={g} className="flex gap-2"><CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-danger" /> Fill in "{g}"</li>)}{d.warnings.map((w) => <li key={w} className="flex gap-2"><CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" /> <span className="min-w-0 break-words">{w}</span></li>)}</ul></CardContent></Card>
         )}
         <Card><CardContent className="space-y-2 p-5">
-          <Head title="Check before approval">{d.checks.length ? `${done} of ${d.checks.length} checked. AI can invent these, so look up each one and tick it.` : 'No section or judgment is named in the reply.'}</Head>
+          <Head title="Check before approval">{d.checks.length ? `${done} of ${d.checks.length} checked. AI can invent these, so look up each one and tick it.` : `No section or judgment is named in the ${noun(d)}.`}</Head>
           <ul className="divide-y divide-border">{d.checks.map((c) => (
             <li key={c.key} className="flex gap-3 py-2.5 text-sm"><Tick tone="success" on={!!c.checked_by} disabled={!d.can_edit || check.isPending} label={c.label} onChange={(on) => check.mutate([c.key, on])} />
               <span className="min-w-0"><span className="block break-words font-medium">{c.label}</span><span className="text-xs text-muted-foreground">{c.checked_by ? `Checked by ${c.checked_by}` : c.kind === 'judgment' ? 'Judgment, to be checked' : c.in_notice ? 'To be checked. It is in the notice.' : 'To be checked'}</span></span></li>

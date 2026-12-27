@@ -29,7 +29,7 @@ export const SECTIONS: Section[] = [
   {
     to: '/gst', label: 'GST', icon: BadgePercent, about: 'Check GST in the books and prepare the annual returns.', items: [
       { to: '/gst/checks', label: 'Annual returns', icon: Scale, about: 'GST checks, returns vs books, ITC review, books files, GSTR-9 and GSTR-9C.', tabs: GST_TABS },
-      { to: '/gst/registration', label: 'Registration', icon: IdCard, about: 'GST registration of the client.' },
+      { to: '/gst/registration', label: 'Registration', icon: IdCard, about: 'GST registrations: documents, letters to sign, OTP and applying.' },
     ],
   },
   {

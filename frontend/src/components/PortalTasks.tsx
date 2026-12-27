@@ -1,4 +1,4 @@
-import { CalendarDays, FileText, Paperclip, Plus, X } from 'lucide-react'
+import { CalendarDays, ChevronRight, FileText, IdCard, Paperclip, Plus, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ACCEPT, BTN, FOCUS, H1, H2, STEPS, Steps, Tag, dayMonth, plural, sizeText, type Props, type Stage } from '@/components/PortalHome'
 import { cn, fmtDate } from '@/lib/utils'
@@ -25,12 +25,12 @@ const LINE: Partial<Record<PTask['stage'], string>> = {
   you: 'We need something from you to go ahead. Please talk to us if you are not sure what.',
 }
 
-export function TasksPage({ data, onTaskFile, tasks }: Props) {
+export function TasksPage({ data, onTaskFile, tasks, registration, onRegistration }: Props & { onRegistration: (id: number) => void }) {
   const [making, setMaking] = useState(false)
   const now = data.tasks.filter(open)
   const over = data.tasks.filter((t) => !open(t))
   const [shown, setShown] = useState<number | null>(() => (now.find((t) => t.stage === 'you') ?? now[0])?.id ?? null)
-  if (making) return <NewTaskForm tasks={tasks} onDone={() => { setMaking(false); setShown(null); window.scrollTo(0, 0) }} />
+  if (making) return <NewTaskForm tasks={tasks} register={data.level === 'admin' && registration.edit ? async () => onRegistration(await registration.edit!.start()) : undefined} onDone={() => { setMaking(false); setShown(null); window.scrollTo(0, 0) }} />
   return (
     <>
       <div className="flex flex-wrap items-start justify-between gap-x-4 @2xl:mb-2">
@@ -108,7 +108,7 @@ function Row({ t, isOpen, onToggle, tasks, onTaskFile }: { t: PTask; isOpen: boo
   )
 }
 
-function NewTaskForm({ tasks, onDone }: { tasks?: TaskActions; onDone: () => void }) {
+function NewTaskForm({ tasks, register, onDone }: { tasks?: TaskActions; /** starts a GST registration and opens it */ register?: () => Promise<void>; onDone: () => void }) {
   const [f, setF] = useState<NewTask>({ title: '', details: '', due_on: '', files: [] })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -122,6 +122,11 @@ function NewTaskForm({ tasks, onDone }: { tasks?: TaskActions; onDone: () => voi
   return (
     <form className="max-w-2xl" onSubmit={(e) => { e.preventDefault(); void send() }}>
       <H1 sub="It goes to the person who handles your company">New task</H1>
+      {register && (
+        <button type="button" disabled={busy} onClick={() => { setBusy(true); setErr(''); register().catch((e: Error) => { setErr(e.message); setBusy(false) }) }} className={cn('mb-6 flex w-full items-center gap-4 rounded-2xl bg-tint px-5 py-4 text-left hover:bg-[#e9e1fa]', FOCUS)}>
+          <IdCard className="h-6 w-6 shrink-0 text-violet" /><span className="min-w-0 flex-1"><b className="block font-semibold">New GST registration</b><span className="text-[13.5px] text-dim">Answer a few questions, and we tell you which documents are needed</span></span><ChevronRight className="h-5 w-5 shrink-0 text-violet" />
+        </button>
+      )}
       <div className="grid gap-6">
         <div>
           <label htmlFor="t-title" className="mb-1.5 block font-semibold">What do you need?</label>

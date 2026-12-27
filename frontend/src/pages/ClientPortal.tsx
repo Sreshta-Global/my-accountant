@@ -405,6 +405,7 @@ function ViewAs({ c }: { c: ClientT }) {
         <Select aria-label="See it as" className="ml-auto w-auto" value={level} onChange={(e) => setLevel(e.target.value as 'admin' | 'staff')}><option value="admin">As client admin</option><option value="staff">As client staff</option></Select>
       </div>
       {data && me && <PortalView embedded data={data} firm={me.firm} imagePath={(b) => `/api/portal-banners/${b}/image`} onDownload={get} onTaskFile={(f) => void download(`/api/portal-task-files/${f.id}`, f.filename)}
+        registration={{ load: async (r) => ({ ...(await api(`/api/registrations/${r}/client-view`)), choices: await api('/api/registrations/choices') }) }}
         folders={{ scope: `preview-${c.id}-${level}`, load: (f) => api(`${base(c)}/folders/${f}/preview?level=${level}`) }} />}
     </div>
   )

@@ -30,7 +30,7 @@ function canSendFile(name: string) {
 }
 
 /** A mobile number as WhatsApp wants it: digits with the country code. Ten digits are an Indian mobile. Null when it can't be one. */
-function waNumber(typed: string): string | null {
+export function waNumber(typed: string): string | null {
   const plus = typed.trim().startsWith('+')
   let n = typed.replace(/\D/g, '')
   if (!plus) {

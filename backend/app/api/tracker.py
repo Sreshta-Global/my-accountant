@@ -20,6 +20,7 @@ from app.core.deps import Ctx, require_firm_admin
 from app.drafting import doc, notices
 from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, Draft, PortalDoc, PortalRequest, TrackerClient, TrackerKey, utcnow
 from app.portal import compliance, files, tasks
+from app.registration import service as registration
 
 router = APIRouter(tags=["tracker"])
 
@@ -95,7 +96,7 @@ def tracker(authorization: str | None = Header(None), x_tracker_user: str = Head
 @router.get("/api/tracker/state")
 def state(t: Tracker = Depends(tracker)):
     return {**compliance.state(t.db, t.firm_id), "tasks": tasks.for_tracker(t.db, t.firm_id),
-            "drafts": notices.drafts_for_tracker(t.db, t.firm_id)}
+            "drafts": notices.drafts_for_tracker(t.db, t.firm_id), "registrations": registration.for_tracker(t.db, t.firm_id)}
 
 
 @router.get("/api/tracker/clients")
@@ -263,3 +264,14 @@ def approved_reply(notice_id: int, t: Tracker = Depends(tracker)):
         raise HTTPException(404, "There is no approved reply to this notice")
     t.log("draft.collect", "draft", d.id, d.client_id, {"approval": d.approvals})
     return Response(doc.pdf(doc.blocks(d.body), d.title), media_type="application/octet-stream")
+
+
+# ---- GST registrations -----------------------------------------------------------------------------------------------
+class RegistrationsIn(BaseModel):
+    clients: list[registration.TrackerRegClientIn] = Field(max_length=5000)
+
+
+@router.put("/api/tracker/registrations")
+def put_registrations(body: RegistrationsIn, t: Tracker = Depends(tracker)):
+    """Every GST registration the tracker has. Its status there stays its own; here the papers are gathered."""
+    return registration.store(t.db, t.firm_id, body.clients)

@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { useAuth } from '@/lib/auth'
 import { OpenNotice } from './Drafting'
+import { OpenRegistration } from './Registrations'
 
 // Links from other apps, such as the work tracker: /open#pan=AAAAA0000A&screen=tds, or client=12 where the other app knows the number here.
 // The PAN sits after the # so that it is never sent to a server or written to its logs.
@@ -21,10 +22,11 @@ const SCREENS: Record<string, { to: string }> = {
   'client-login': { to: '/client-portal' },
 }
 
-/** /open#notice=5: a notice, by its number in the work tracker. */
+/** /open#notice=5 or /open#registration=5: by its number in the work tracker. */
 export function OpenPage() {
-  const notice = Number(new URLSearchParams(useLocation().hash.slice(1)).get('notice'))
-  return notice > 0 ? <OpenNotice notice={notice} /> : <OpenClient />
+  const q = new URLSearchParams(useLocation().hash.slice(1))
+  const notice = Number(q.get('notice')), registration = Number(q.get('registration'))
+  return notice > 0 ? <OpenNotice notice={notice} /> : registration > 0 ? <OpenRegistration tracker={registration} /> : <OpenClient />
 }
 
 function OpenClient() {

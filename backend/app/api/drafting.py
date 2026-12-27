@@ -18,7 +18,7 @@ from app.core.storage import storage
 from app.drafting import cite, doc, notices, pack
 from app.drafting.mask import norm, restore
 from app.jobs.runner import enqueue
-from app.models import (Client, Draft, DraftFile, Firm, Job, PortalDoc, PortalRequest, ReturnReco, TrackerKey, TrackerNotice, TrackerNoticeFile,
+from app.models import (Client, Draft, DraftFile, Firm, Job, PortalDoc, PortalRequest, RegItem, ReturnReco, TrackerKey, TrackerNotice, TrackerNoticeFile,
                         User, utcnow)
 from app.portal import files, folders
 
@@ -89,12 +89,16 @@ def _draft(ctx: Ctx, did: int, action: str = "view", edit: bool = False, lock: b
         raise HTTPException(404, "Draft not found")
     require_any(ctx, d.client_id, action)
     if edit and d.status == "approved":
-        raise HTTPException(409, "This reply is approved, so it can't be changed. The partner can open it again.")
+        raise HTTPException(409, "This draft is approved, so it can't be changed. The partner can open it again.")
     return d
 
 
 def _approver(ctx: Ctx, d: Draft) -> bool:
     return ctx.is_firm_admin or ctx.db.get(Client, d.client_id).partner_id == ctx.user.id
+
+
+def _registration(ctx: Ctx, d: Draft) -> int | None:
+    return ctx.db.scalar(select(RegItem.registration_id).where(RegItem.draft_id == d.id).limit(1)) if d.kind in pack.PAPER else None
 
 
 def _checks(ctx: Ctx, d: Draft) -> list[dict]:
@@ -126,7 +130,7 @@ def _out(ctx: Ctx, d: Draft) -> dict:
     n, firm, c = pack.notice_of(db, d), db.get(Firm, d.firm_id), db.get(Client, d.client_id)
     names = dict(db.execute(select(User.id, User.name).where(User.id.in_([x for x in (d.sent_by, d.approved_by, c.partner_id) if x] or [0]))).all())
     base = (firm.tracker_url or "").rstrip("/")
-    return {"id": d.id, "client_id": d.client_id, "title": d.title, "status": d.status, "note": d.note, "facts": d.facts, "body": d.body, "rev": d.rev,
+    return {"id": d.id, "kind": d.kind, "registration": _registration(ctx, d), "client_id": d.client_id, "title": d.title, "status": d.status, "note": d.note, "facts": d.facts, "body": d.body, "rev": d.rev,
             "points": d.points or [], "needed": d.needed or [], "warnings": d.warnings or [], "checks": _checks(ctx, d), "gaps": _gaps(d.body),
             "notice": {**_notice_out(n), "url": f"{base}/notices/{n.tracker_id}" if base else None} if n else None,
             "files": _files_out(ctx, d, n), "sent_by": names.get(d.sent_by), "approved_by": names.get(d.approved_by),
@@ -157,7 +161,7 @@ def _from_tracker(f: TrackerNoticeFile):
 
 def _reports(ctx: Ctx, d: Draft, n: TrackerNotice | None) -> list[dict]:
     """This app's own working papers for a GST notice, its year first."""
-    if (n and n.area != "gst") or not has_permission(ctx, d.client_id, "compliance", "view"):
+    if d.kind in pack.PAPER or (n and n.area != "gst") or not has_permission(ctx, d.client_id, "compliance", "view"):
         return []
     latest: dict[tuple, ReturnReco] = {}
     for r in ctx.db.scalars(select(ReturnReco).where(ReturnReco.client_id == d.client_id, ReturnReco.status.in_(("ready", "partial"))).order_by(ReturnReco.id)):
@@ -306,7 +310,7 @@ def client_files(did: int, q: str = "", ctx: Ctx = Depends(current_ctx)):
 def get_pack(did: int, ctx: Ctx = Depends(current_ctx)):
     d = _draft(ctx, did, "prepare", edit=True)
     p = pack.build(ctx.db, d)
-    return {**p, "own": d.instructions, "ready_made": pack.instructions(pack.notice_of(ctx.db, d)), "cleared": bool(d.cleared and d.cleared["hash"] == p["hash"])}
+    return {**p, "own": d.instructions, "ready_made": pack.ready_made(ctx.db, d), "cleared": bool(d.cleared and d.cleared["hash"] == p["hash"])}
 
 
 class WordsIn(BaseModel):
@@ -357,7 +361,7 @@ def answer(did: int, body: AnswerIn, ctx: Ctx = Depends(current_ctx)):
     marks = re.search(r"(?m)^#{1,6} |^\|.*\|$|\*\*\S", body.text)
     bs = doc.blocks(body.html if rich and not marks else doc.from_text(body.text) if body.text.strip() else body.html)
     if len(doc.text_of(bs).strip()) < 40:
-        raise HTTPException(400, "That is too short to be the reply. Copy the AI's full answer and paste it again.")
+        raise HTTPException(400, "That is too short to be the draft. Copy the AI's full answer and paste it again.")
     if d.body.strip() and not body.replace:
         raise HTTPException(409, "There is a reply here already")
     codes = d.codes or {}
@@ -388,7 +392,7 @@ class BodyIn(BaseModel):
 def put_body(did: int, body: BodyIn, ctx: Ctx = Depends(current_ctx)):
     d = _draft(ctx, did, "prepare", edit=True)
     if body.rev != d.rev:
-        raise HTTPException(409, "Someone else has changed this reply since you opened it. Copy what you typed, then open the page again.")
+        raise HTTPException(409, "Someone else has changed this draft since you opened it. Copy what you typed, then open the page again.")
     new = doc.clean(body.html)
     if new != d.body:
         d.body, d.rev = new, d.rev + 1
@@ -405,7 +409,7 @@ def check(did: int, body: CheckIn, ctx: Ctx = Depends(current_ctx)):
     d = _draft(ctx, did, "prepare", edit=True)
     c = next((x for x in _checks(ctx, d) if x["key"] == body.key), None)
     if c is None:
-        raise HTTPException(404, "This is not in the reply any more")
+        raise HTTPException(404, "This is not in the draft any more")
     now = {k: v for k, v in (d.checks or {}).items() if k != body.key}
     d.checks = {**now, body.key: {"by": ctx.user.id, "at": utcnow().isoformat()}} if body.on else now
     audit(ctx.db, ctx.user, "draft.check" if body.on else "draft.uncheck", "draft", d.id, client_id=d.client_id, after={"citation": c["label"]})
@@ -440,7 +444,7 @@ def ask(did: int, body: AskIn, ctx: Ctx = Depends(current_ctx)):
 def send(did: int, ctx: Ctx = Depends(current_ctx)):
     d = _draft(ctx, did, "prepare", edit=True)
     if not doc.blocks(d.body):
-        raise HTTPException(400, "The reply is empty")
+        raise HTTPException(400, "The draft is empty")
     d.status, d.note, d.sent_by = "review", None, ctx.user.id
     audit(ctx.db, ctx.user, "draft.send", "draft", d.id, client_id=d.client_id)
     return {"ok": True}
@@ -472,15 +476,15 @@ def approve(did: int, body: ApproveIn, ctx: Ctx = Depends(current_ctx)):
     if not _approver(ctx, d):
         raise HTTPException(403, "Only the client's reporting partner or a firm admin can approve")
     if d.rev != body.rev:
-        raise HTTPException(409, "The reply has changed since you opened it. Read it again before you approve.")
+        raise HTTPException(409, "The draft has changed since you opened it. Read it again before you approve.")
     if not doc.blocks(d.body):
-        raise HTTPException(400, "The reply is empty")
+        raise HTTPException(400, "The draft is empty")
     left = [c["label"] for c in _checks(ctx, d) if c["checked_by"] is None]
     if left:
         raise HTTPException(400, f"Not checked yet: {', '.join(left[:5])}{' and more' if len(left) > 5 else ''}")
     gaps = _gaps(d.body)
     if gaps:
-        raise HTTPException(400, f"The reply still has: {', '.join(gaps[:5])}")
+        raise HTTPException(400, f"The draft still has: {', '.join(gaps[:5])}")
     d.status, d.note, d.approved_by, d.approved_at, d.approvals = "approved", None, ctx.user.id, utcnow(), d.approvals + 1
     audit(ctx.db, ctx.user, "draft.approve", "draft", d.id, client_id=d.client_id, after={"rev": d.rev, "approval": d.approvals})
     return {"ok": True}
@@ -498,7 +502,7 @@ def reopen(did: int, ctx: Ctx = Depends(current_ctx)):
 
 
 def _name(d: Draft) -> str:
-    return re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", " ", f"Reply to {d.title}").strip()[:120]
+    return re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", " ", d.title if d.kind in pack.PAPER else f"Reply to {d.title}").strip()[:120]
 
 
 @router.get("/drafts/{did}/word")

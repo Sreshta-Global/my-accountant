@@ -206,3 +206,29 @@ def draft_read_failed(db, job_id: int, message: str) -> None:
     f = db.scalar(select(DraftFile).where(DraftFile.job_id == job_id))
     if f:
         f.state, f.warning = "failed", "This file could not be read"
+
+
+@task("registration_read")
+def registration_read(db, job_id: int, progress) -> dict:
+    """What a paper for a GST registration says, against the answers. Only what was found is kept, not the text."""
+    from app.models import RegFile, RegItem, Registration
+    from app.portal import files
+    from app.portal.view import today
+    from app.registration import check
+
+    f = db.scalar(select(RegFile).where(RegFile.job_id == job_id))
+    if f is None:  # removed meanwhile, or being read again
+        return {}
+    i = db.get(RegItem, f.item_id)
+    f.found = check.check(i, db.get(Registration, i.registration_id).details, f.filename, files.load(f.storage_key), today())
+    f.state = "ready"
+    return {"say": f.found["say"]}
+
+
+@task("registration_read:failed")
+def registration_read_failed(db, job_id: int, message: str) -> None:
+    from app.models import RegFile
+
+    f = db.scalar(select(RegFile).where(RegFile.job_id == job_id))
+    if f:
+        f.state, f.found = "ready", {"lines": [{"ok": None, "text": "The app could not read this file. Open it and look."}], "say": "none", "address": ""}
