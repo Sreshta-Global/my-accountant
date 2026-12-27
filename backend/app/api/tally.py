@@ -194,7 +194,7 @@ class VouchersIn(BaseModel):
 
 @router.post("/api/orgs/{org_id}/tally/vouchers")
 def tally_vouchers(org_id: int, body: VouchersIn, ctx: Ctx = Depends(current_ctx)):
-    """Read the company's vouchers from Tally for a period, into the books the GST audit reads (Audit › GST › Books files)."""
+    """Read the company's vouchers from Tally for a period, into the books the GST audit reads (GST › Books files)."""
     o = _org(ctx, org_id)
     require_any(ctx, o.client_id, "prepare", ("compliance", "banking", "bills", "sales"))
     if o.provider != "tally" or not o.tally_company:

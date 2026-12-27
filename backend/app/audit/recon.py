@@ -943,7 +943,7 @@ def annual_itc(db, rec, files, months, nxt, books, vendors, customers, own, star
             acc(bl, hd)
             items["8"].append({"key": fnd["key"], "tax": r2(fnd["tax"]), "gstin": d.get("gstin") or "", "party": d.get("party") or "",
                                "account": ln.get("account") or "", "hsn": ln.get("hsn") or "", **{h: r2(hd.get(h) or 0) for h in H3}})
-    comp["8"], src["8"] = _h(bl), "Books: lines under a blocked rule (Audit › credit rules) with ITC taken"
+    comp["8"], src["8"] = _h(bl), "Books: lines under a blocked rule (GST checks › credit rules) with ITC taken"
     as_of = min(end, date.today())
     r37 = rule37_year(books["bill"] + books.get("bill_r37", []), start, as_of, own, items["9"])
     comp["9"], src["9"] = _h(r37), (f"Books: bills not paid in full within 180 days, where the 180 days ran out between {start:%d-%b-%Y} and "

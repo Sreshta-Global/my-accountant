@@ -345,7 +345,7 @@ def books_url(db: Session, org_id: int) -> str | None:
 
 
 def uploaded(run) -> bool:
-    """Whether the run reads the books from uploaded files (Audit › GST › Books files) instead of Zoho."""
+    """Whether the run reads the books from uploaded files (GST › Books files) instead of Zoho."""
     return (run.stats or {}).get("source") == "upload"
 
 

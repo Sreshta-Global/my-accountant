@@ -50,7 +50,7 @@ export function LoginPage({ client = false }: { client?: boolean }) {
         window.location.href = '/portal'
       } else {
         setToken(r.token)
-        window.location.href = takeNext() ?? '/reco'
+        window.location.href = takeNext() ?? '/'
       }
     } catch (e: any) {
       setErr(e.message)

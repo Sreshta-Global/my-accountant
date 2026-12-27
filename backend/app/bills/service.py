@@ -248,7 +248,7 @@ def in_zoho_check(db: Session, b: BillBatch, bills: list[Bill]) -> None:
 
 
 def in_tally_check(db: Session, b: BillBatch, bills: list[Bill], org: Org) -> None:
-    """For a company kept in Tally: set aside bills already among the purchase vouchers read from Tally (Audit › GST › Books
+    """For a company kept in Tally: set aside bills already among the purchase vouchers read from Tally (GST › Books
     files › Read from Tally), by supplier GSTIN (else name) and bill number. Only the months read so far can be checked."""
     from app.models import BooksFile
 
@@ -263,7 +263,7 @@ def in_tally_check(db: Session, b: BillBatch, bills: list[Bill], org: Org) -> No
             for no in {norm_no(d.get("number")), norm_no(d.get("id"))} - {""}:
                 have.setdefault(no, []).append(d)
     if not months:
-        b.stats = {**b.stats, "zoho_check": "No vouchers read from Tally yet (Audit › GST › Books files › Read from Tally), so the "
+        b.stats = {**b.stats, "zoho_check": "No vouchers read from Tally yet (GST › Books files › Read from Tally), so the "
                                             "bills weren't checked against Tally's purchases"}
         return
     n = 0

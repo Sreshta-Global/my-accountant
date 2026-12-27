@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Check, Download, FolderOpen, Pencil, Play, UploadCloud, X } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -18,7 +18,7 @@ import { ItcReview } from './ItcReview'
 
 type FileT = { id: number; kind: string; period: string | null; fy: string | null; gstin: string | null; source: string; filename: string
   warnings: string[]; replaced: boolean; created_at: string; registration?: string }
-type RecoT = { id: number; client_id: number; org_id: number; org_name: string | null; fy: string; gstin?: string; status: 'running' | 'ready' | 'partial' | 'failed'
+export type RecoT = { id: number; client_id: number; org_id: number; org_name: string | null; fy: string; gstin?: string; status: 'running' | 'ready' | 'partial' | 'failed'
   created_at: string; stats: Record<string, any>; job: { progress: number; message: string | null } | null }
 type TableT = { code: string; title: string; about: string; sides: string[]; measures: { key: string; label: string }[]
   rows: { period: string; month: string; cells: (number | null)[][]; note: string }[]; total: (number | null)[][] }
@@ -144,7 +144,7 @@ export function GstReturnsHome() {
   })
   const start = useMutation({
     mutationFn: () => api<RecoT>(`/api/clients/${client!.id}/gst-recos`, { body: { org_id: org!.id, fy: fyLabel(fy), source: sourceOf(src, books.data), gstin: reg.gstin } }),
-    onSuccess: (r) => nav(`/audit/returns/${r.id}`),
+    onSuccess: (r) => nav(`/gst/returns/${r.id}`),
     onError: (e: Error) => setErr(e.message),
   })
   const send = (list: File[]) => {
@@ -276,7 +276,7 @@ export function GstReturnsHome() {
             {recos.data?.length === 0 && <tr><td colSpan={3} className="px-4 py-6 text-muted-foreground">No reconciliation run yet.</td></tr>}
             {recos.data?.map((r) => (
               <tr key={r.id} className="border-t border-border hover:bg-muted/40">
-                <td className="px-4 py-2.5 font-medium"><Link to={`/audit/returns/${r.id}`} className="hover:underline">FY {r.fy}</Link><div className="text-xs font-normal text-muted-foreground">{r.org_name}{reg.several && r.gstin ? ` · ${r.gstin === '*' ? 'All GSTINs' : r.gstin}` : ''}</div></td>
+                <td className="px-4 py-2.5 font-medium"><Link to={`/gst/returns/${r.id}`} className="hover:underline">FY {r.fy}</Link><div className="text-xs font-normal text-muted-foreground">{r.org_name}{reg.several && r.gstin ? ` · ${r.gstin === '*' ? 'All GSTINs' : r.gstin}` : ''}</div></td>
                 <td className="px-4 py-2.5"><Status r={r} /></td>
                 <td className="px-4 py-2.5 text-xs text-muted-foreground">{fmtDateTime(r.created_at)}</td>
               </tr>
@@ -353,18 +353,19 @@ export function GstRecoPage() {
   const { can } = useAuth()
   const nav = useNavigate()
   const qc = useQueryClient()
-  const [tab, setTab] = useState('annual')
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState(params.get('tab') ?? 'annual')
   const [mapOpen, setMapOpen] = useState(false)
   const [err, setErr] = useState('')
   const q = useQuery<RecoDetailT>({ queryKey: ['gst-reco', id], queryFn: () => api(`/api/gst-recos/${id}`),
     refetchInterval: (s) => (s.state.data?.status === 'running' ? 1500 : false) })
   const rerun = useMutation({
     mutationFn: () => api<RecoT>(`/api/clients/${q.data!.client_id}/gst-recos`, { body: { org_id: q.data!.org_id, fy: q.data!.fy, source: q.data!.stats?.source, gstin: q.data!.gstin ?? '' } }),
-    onSuccess: (r) => nav(`/audit/returns/${r.id}`), onError: (e: Error) => setErr(e.message),
+    onSuccess: (r) => nav(`/gst/returns/${r.id}`), onError: (e: Error) => setErr(e.message),
   })
   const del = useMutation({
     mutationFn: () => api(`/api/gst-recos/${id}`, { method: 'DELETE' }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['gst-recos'] }); nav('/audit') }, onError: (e: Error) => setErr(e.message),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['gst-recos'] }); nav('/gst/returns') }, onError: (e: Error) => setErr(e.message),
   })
   const r = q.data
   if (!r) return <p className="text-sm text-muted-foreground">Loading…</p>
@@ -378,7 +379,7 @@ export function GstRecoPage() {
     <div className="mx-auto max-w-[90rem] space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <Link to="/audit" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> Audit</Link>
+          <Link to="/gst/returns" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> Returns vs books</Link>
           <h1 className="text-xl font-semibold">GST returns vs books · FY {r.fy}</h1>
           <p className="text-sm text-muted-foreground">{r.org_name}{r.gstin ? ` · ${r.gstin === '*' ? 'All GSTINs' : `GSTIN ${r.gstin}`}` : ''} · {r.stats?.source === 'upload' ? 'books from the uploaded files' : 'books read from Zoho'} {fmtDateTime(r.created_at)}</p>
         </div>

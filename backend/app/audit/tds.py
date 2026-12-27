@@ -1,4 +1,4 @@
-"""TDS check (Audit > Income Tax): is TDS deducted in the books as the Income-tax Act asks? Only deviations are listed.
+"""TDS check (Income Tax): is TDS deducted in the books as the Income-tax Act asks? Only deviations are listed.
 
 Sums credited or paid to a person are added up per section and financial year (one person = one PAN, across vendor accounts). The
 entry that crosses a limit makes the earlier ones liable too, as the Act does. TDS found on the entry is set against what was due;

@@ -1,24 +1,28 @@
-import { BarChart3, Boxes, Building2, Users, ClipboardCheck, ExternalLink, FileText, Landmark, ListTodo, LogOut, Menu, MessagesSquare, Plug, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart, UserRoundCheck } from 'lucide-react'
+import { ArrowLeft, Building2, ChevronRight, ExternalLink, FileText, ListTodo, LogOut, Menu, MessagesSquare, Plug, ScrollText, Settings2, UserRoundCheck, Users, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
 import { SisterLogo } from '@/components/FirmLogos'
+import { SECTIONS, sectionOf } from '@/lib/menu'
 import { useUnread } from '@/lib/messages'
 import { cn } from '@/lib/utils'
 import { Select } from './ui/input'
 
-const NAV: { to: string; label: string; icon: typeof BarChart3; soon?: boolean }[] = [
+const FIRST = [
   { to: '/clients', label: 'Clients', icon: Users },
   { to: '/client-portal', label: 'Client login', icon: UserRoundCheck },
   { to: '/messages', label: 'Messages', icon: MessagesSquare },
-  { to: '/reco', label: 'Reconciliation', icon: ClipboardCheck },
-  { to: '/banking', label: 'Banking', icon: Landmark },
-  { to: '/bills', label: 'Bills', icon: Receipt },
-  { to: '/sales', label: 'Sales', icon: ShoppingCart },
-  { to: '/audit', label: 'Audit', icon: ShieldCheck },
-  { to: '/statements', label: 'Financial statements', icon: BarChart3 },
-  { to: '/fixed-assets', label: 'Fixed assets', icon: Boxes },
 ]
+const ROW = 'flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm'
+const IDLE = 'text-muted-foreground hover:bg-muted hover:text-foreground'
+
+function Row({ to, label, icon: Icon, count = 0, opens }: { to: string; label: string; icon: LucideIcon; count?: number; /** opens a menu of its own */ opens?: boolean }) {
+  return (
+    <NavLink to={to} className={({ isActive }) => cn(ROW, isActive ? 'bg-primary/10 font-medium text-primary' : IDLE)}>
+      <Icon className="h-4 w-4 shrink-0" /> <span className="flex-1">{label}</span> <Count n={count} /> {opens && <ChevronRight className="h-4 w-4 opacity-60" />}
+    </NavLink>
+  )
+}
 
 const Count = ({ n, className }: { n: number; className?: string }) =>
   n > 0 ? <span aria-label={`${n} unread`} className={cn('min-w-5 rounded-full bg-primary px-1.5 text-center text-xs font-semibold leading-5 text-primary-foreground', className)}>{n > 99 ? '99+' : n}</span> : null
@@ -26,9 +30,11 @@ const Count = ({ n, className }: { n: number; className?: string }) =>
 export function Layout() {
   const { me, client, org, setClientOrg, logout, loading } = useAuth()
   const unread = useUnread()
-  const { pathname } = useLocation()
+  const { pathname, key } = useLocation()
   const [menu, setMenu] = useState(false) // the menu on a phone
-  useEffect(() => setMenu(false), [pathname])
+  const [main, setMain] = useState(false) // the main menu again, with a page of a section still open
+  useEffect(() => { setMenu(false); setMain(false) }, [key])
+  const section = main ? undefined : sectionOf(pathname)
   if (loading || !me) return <div className="p-8 text-sm text-muted-foreground">Loading…</div>
   const isAdmin = me.user.role !== 'member'
   const logo = me.firm.logo_url || (me.firm.slug === 'sreshta' ? '/brand/sreshta-logo.svg' : null)
@@ -48,39 +54,35 @@ export function Layout() {
           )}
           <SisterLogo sister={me.firm.sister} className="h-auto w-44 max-w-full" />
         </div>
-        <nav className="flex-1 space-y-0.5 p-2">
-          {NAV.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              className={({ isActive }) =>
-                cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground')
-              }
-            >
-              <n.icon className="h-4 w-4" />
-              <span className="flex-1">{n.label}</span>
-              {n.to === '/messages' && <Count n={unread} />}
-              {n.soon && <span className="text-[10px] uppercase tracking-wide opacity-60">soon</span>}
-            </NavLink>
-          ))}
-          <div className="my-2 border-t border-border" />
-          {me.firm.tracker_url && (
-            <a href={me.firm.tracker_url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">
-              <ListTodo className="h-4 w-4" /> <span className="flex-1">Work Tracker</span> <ExternalLink className="h-3.5 w-3.5 opacity-60" />
-            </a>
-          )}
-          <NavLink to="/audit-log" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
-            <ScrollText className="h-4 w-4" /> Audit log
-          </NavLink>
-          {isAdmin && (
-            <NavLink to="/connect" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
-              <Plug className="h-4 w-4" /> Connect
-            </NavLink>
-          )}
-          {isAdmin && (
-            <NavLink to="/admin" className={({ isActive }) => cn('flex items-center gap-2.5 rounded-md px-3 py-2 text-sm', isActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted')}>
-              <Settings2 className="h-4 w-4" /> Admin
-            </NavLink>
+        <nav aria-label={section ? section.label : 'Main menu'} className="flex-1 space-y-0.5 p-2">
+          {section ? (
+            <>
+              <button type="button" className={cn(ROW, IDLE, 'cursor-pointer')} onClick={() => setMain(true)}><ArrowLeft className="h-4 w-4" /> Main menu</button>
+              <NavLink to={section.to} end className={({ isActive }) => cn(ROW, 'mb-1 text-[15px] font-semibold', isActive ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted')}><section.icon className="h-4.5 w-4.5 text-primary" /> {section.label}</NavLink>
+              {section.groups.map((g, i) => (
+                <div key={i} className="space-y-0.5">
+                  {g.under && <div className="px-3 pb-1 pt-3 text-xs font-semibold text-foreground">{g.under}</div>}
+                  {g.items.map((x) => <Row key={x.to} {...x} />)}
+                </div>
+              ))}
+              <div className="my-2 border-t border-border" />
+              <Row {...FIRST[2]} count={unread} />
+            </>
+          ) : (
+            <>
+              {FIRST.map((x) => <Row key={x.to} {...x} count={x.to === '/messages' ? unread : 0} />)}
+              <div className="my-2 border-t border-border" />
+              {SECTIONS.map((x) => <Row key={x.to} to={x.to} label={x.label} icon={x.icon} opens />)}
+              <div className="my-2 border-t border-border" />
+              {me.firm.tracker_url && (
+                <a href={me.firm.tracker_url} target="_blank" rel="noopener noreferrer" className={cn(ROW, IDLE)}>
+                  <ListTodo className="h-4 w-4" /> <span className="flex-1">Work Tracker</span> <ExternalLink className="h-3.5 w-3.5 opacity-60" />
+                </a>
+              )}
+              <Row to="/audit-log" label="Audit log" icon={ScrollText} />
+              {isAdmin && <Row to="/connect" label="Connect" icon={Plug} />}
+              {isAdmin && <Row to="/admin" label="Admin" icon={Settings2} />}
+            </>
           )}
         </nav>
         <div className="border-t border-border p-3 text-xs text-muted-foreground">

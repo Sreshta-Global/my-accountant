@@ -5,7 +5,7 @@ import { api } from '@/lib/api'
 
 export type RegT = { gstin: string; state: string; location_id: string | null; location: string; main: boolean }
 
-/** The company's GST registrations and the one picked on Audit › GST (kept per company in this browser). '*' = all of them. */
+/** The company's GST registrations and the one picked under GST (kept per company in this browser). '*' = all of them. */
 export function useGstin(orgId?: number) {
   const regs = useQuery<{ registrations: RegT[]; main: string }>({
     queryKey: ['gst-registrations', orgId], queryFn: () => api(`/api/orgs/${orgId}/gst-registrations`), enabled: !!orgId,

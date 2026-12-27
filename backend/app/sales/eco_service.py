@@ -780,7 +780,7 @@ ZOHO_TO_GST = {v: k for k, v in STATES.items()}
 
 def tally_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplace: str, org: Org) -> None:
     """zoho_check for a company kept in Tally: the same rules, against the sales and credit-note vouchers read from Tally
-    (Audit › GST › Books files › Read from Tally). Months not read yet are asked of the connector now; "Check again" then
+    (GST › Books files › Read from Tally). Months not read yet are asked of the connector now; "Check again" then
     checks them too."""
     from app.models import BooksFile
     from app.sales import eco_rules
@@ -816,7 +816,7 @@ def tally_check(db: Session, b: SalesBatch, made: list[SalesInvoice], marketplac
             asked = (f"; {len(unread)} month{'s' if len(unread) != 1 else ''} not read from Tally yet: asked the connector to read "
                      "them (keep Tally open with this company), then press Check again")
         else:
-            asked = f"; {len(unread)} month{'s' if len(unread) != 1 else ''} not read from Tally yet (Audit › GST › Books files › Read from Tally)"
+            asked = f"; {len(unread)} month{'s' if len(unread) != 1 else ''} not read from Tally yet (GST › Books files › Read from Tally)"
 
     def same(r: dict, inv: SalesInvoice) -> bool:
         g = (r.get("gstin") or "").upper()

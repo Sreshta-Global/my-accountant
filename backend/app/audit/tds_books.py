@@ -150,5 +150,5 @@ def read_tally(db: Session, org: Org, frm: date, to: date) -> tuple[list[dict], 
                     **v, "number": v["reference"] if v["kind"] in ("purchase", "journal") and v.get("reference") else v["number"], "sections": [], "lines": lines}
     gaps = [f"{a:%b %Y}" for a, b in months(frm, to) if not any(x <= a and y >= b for x, y in spans)]
     notes = [f"No vouchers read from Tally for {', '.join(gaps)}, so yearly limits may look uncrossed. Read them under "
-             "Audit › GST › Books files, then run again."] if gaps else []
+             "GST › Books files, then run again."] if gaps else []
     return list(seen.values()), Offline(), notes

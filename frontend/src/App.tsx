@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useParams, useSearchParams } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { getToken, onSignedOut } from './lib/api'
 import { AdminPage } from './pages/Admin'
@@ -11,8 +11,8 @@ import { PortalPage, SharedPage, WelcomePage } from './pages/Portal'
 import { OpenPage } from './pages/Open'
 import { ConnectPage } from './pages/Connect'
 import { AuditPage } from './pages/Audit'
-import { TdsRunPage } from './pages/TdsCheck'
-import { AuditChecksPage, AuditRunPage } from './pages/AuditChecks'
+import { IncomeTaxPage, TdsRunPage } from './pages/TdsCheck'
+import { AuditRunPage, BooksFilesPage, GstChecksPage, GstReturnsPage, Gstr9cPage, Gstr9Page } from './pages/AuditChecks'
 import { GstRecoPage } from './pages/GstReturns'
 import { BankingListPage } from './pages/BankingList'
 import { BankingReviewPage } from './pages/BankingReview'
@@ -31,6 +31,7 @@ import { SalesListPage } from './pages/SalesList'
 import { SalesReviewPage } from './pages/SalesReview'
 import { StatementSetPage, StatementsPage } from './pages/Statements'
 import { FixedAssetsPage } from './pages/FixedAssets'
+import { SectionHome } from './pages/SectionHome'
 
 function Protected({ children }: { children: React.ReactNode }) {
   useEffect(() => onSignedOut(() => { window.location.href = '/login' }), [])
@@ -48,7 +49,7 @@ export default function App() {
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/shared" element={<SharedPage />} />
       <Route element={<Protected><Layout /></Protected>}>
-        <Route index element={<Navigate to="/reco" replace />} />
+        <Route index element={<Navigate to="/clients" replace />} />
         <Route path="/reco" element={<RecoListPage />} />
         <Route path="/reco/new" element={<NewRecoPage />} />
         <Route path="/reco/:id" element={<ReviewPage />} />
@@ -64,11 +65,22 @@ export default function App() {
         <Route path="/sales/settlements/:id" element={<SettlementReviewPage />} />
         <Route path="/sales/marketplaces" element={<MarketplaceSettingsPage />} />
         <Route path="/sales/:id" element={<SalesReviewPage />} />
-        <Route path="/compliance" element={<Navigate to="/audit" replace />} />
-        <Route path="/audit" element={<AuditChecksPage />} />
-        <Route path="/audit/runs/:id" element={<AuditRunPage />} />
-        <Route path="/audit/tds/:id" element={<TdsRunPage />} />
-        <Route path="/audit/returns/:id" element={<GstRecoPage />} />
+        {['/accounting', '/gst', '/income-tax'].map((to) => <Route key={to} path={to} element={<SectionHome to={to} />} />)}
+        <Route path="/gst/checks" element={<GstChecksPage />} />
+        <Route path="/gst/checks/:id" element={<AuditRunPage />} />
+        <Route path="/gst/returns" element={<GstReturnsPage />} />
+        <Route path="/gst/returns/:id" element={<GstRecoPage />} />
+        <Route path="/gst/books" element={<BooksFilesPage />} />
+        <Route path="/gst/gstr9" element={<Gstr9Page />} />
+        <Route path="/gst/gstr9c" element={<Gstr9cPage />} />
+        <Route path="/income-tax/tds" element={<IncomeTaxPage key="tds" show="tds" />} />
+        <Route path="/income-tax/tds/:id" element={<TdsRunPage />} />
+        <Route path="/income-tax/setup" element={<IncomeTaxPage key="setup" show="setup" />} />
+        <Route path="/income-tax/rates" element={<IncomeTaxPage key="rates" show="rates" />} />
+        {/* saved links from when these were under Audit */}
+        <Route path="/compliance" element={<OldAudit />} />
+        <Route path="/audit" element={<OldAudit />} />
+        <Route path="/audit/:kind/:id" element={<OldAudit />} />
         <Route path="/statements" element={<StatementsPage />} />
         <Route path="/statements/:id" element={<StatementSetPage />} />
         <Route path="/fixed-assets" element={<FixedAssetsPage />} />
@@ -83,6 +95,13 @@ export default function App() {
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )
+}
+
+function OldAudit() {
+  const { kind, id } = useParams()
+  const [q] = useSearchParams()
+  const page = kind === 'tds' || q.get('area') === 'income_tax' ? '/income-tax/tds' : kind === 'returns' ? '/gst/returns' : '/gst/checks'
+  return <Navigate to={id ? `${page}/${id}` : page} replace />
 }
 
 // Connect and Admin are for firm admins only (the API refuses staff too).

@@ -6,15 +6,15 @@ import { useAuth } from '@/lib/auth'
 
 // Links from other apps, such as the work tracker: /open#pan=AAAAA0000A&screen=tds, or client=12 where the other app knows the number here.
 // The PAN sits after the # so that it is never sent to a server or written to its logs.
-const SCREENS: Record<string, { to: string; gst?: string }> = {
+const SCREENS: Record<string, { to: string }> = {
   clients: { to: '/clients' },
   reco: { to: '/reco' },
   banking: { to: '/banking' },
   bills: { to: '/bills' },
   sales: { to: '/sales' },
-  gst: { to: '/audit', gst: 'checks' },
-  returns: { to: '/audit', gst: 'returns' },
-  tds: { to: '/audit?area=income_tax' },
+  gst: { to: '/gst/checks' },
+  returns: { to: '/gst/returns' },
+  tds: { to: '/income-tax/tds' },
   statements: { to: '/statements' },
   'fixed-assets': { to: '/fixed-assets' },
   'client-login': { to: '/client-portal' },
@@ -32,9 +32,6 @@ export function OpenPage() {
 
   const go = (id: number) => {
     setClientOrg(id)
-    if (screen.gst) {
-      try { localStorage.setItem('audit-gst-sub', screen.gst) } catch { /* storage unavailable */ }
-    }
     navigate(screen.to, { replace: true })
   }
   const only = found.length === 1 ? found[0].id : null
