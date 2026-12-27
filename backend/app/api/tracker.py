@@ -4,6 +4,7 @@ The tracker calls with a key that opens only these routes, for that one firm. Th
 nothing here returns anything of a client beyond its name and the files sent for the tracker's own requests."""
 
 import hashlib
+import re
 import secrets
 from dataclasses import dataclass
 
@@ -96,7 +97,8 @@ def tracker(authorization: str | None = Header(None), x_tracker_user: str = Head
 @router.get("/api/tracker/state")
 def state(t: Tracker = Depends(tracker)):
     return {**compliance.state(t.db, t.firm_id), "tasks": tasks.for_tracker(t.db, t.firm_id),
-            "drafts": notices.drafts_for_tracker(t.db, t.firm_id), "registrations": registration.for_tracker(t.db, t.firm_id)}
+            "drafts": notices.drafts_for_tracker(t.db, t.firm_id), "registrations": registration.for_tracker(t.db, t.firm_id),
+            "pans": sorted({p for c in t.db.scalars(select(Client).where(Client.firm_id == t.firm_id)) if (p := client_pan(c))})}
 
 
 @router.get("/api/tracker/clients")
@@ -105,6 +107,59 @@ def clients(t: Tracker = Depends(tracker)):
     taken = select(TrackerClient.client_id).where(TrackerClient.firm_id == t.firm_id)
     return [{"id": c.id, "name": c.name, "pan": client_pan(c)}
             for c in t.db.scalars(select(Client).where(Client.firm_id == t.firm_id, Client.id.not_in(taken)).order_by(Client.name))]
+
+
+class AddRow(BaseModel):
+    id: int
+    name: str = Field(min_length=1, max_length=200)
+    pan: str = Field(pattern=r"^[A-Z]{5}\d{4}[A-Z]$")
+    gstin: str | None = Field(None, max_length=20)
+
+
+class AddIn(BaseModel):
+    clients: list[AddRow] = Field(max_length=3000)
+    save: bool = False
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower().replace("private", "pvt").replace("limited", "ltd").replace("&", "and"))
+
+
+@router.post("/api/tracker/clients/add")
+def add_clients(body: AddIn, t: Tracker = Depends(tracker)):
+    """Which of these are here, and, with save, adds the ones that a person ticked in the tracker.
+
+    there: the same PAN is here, so nothing is added. no_pan: here by name without a PAN, which save fills in.
+    other_pan: here by name with a different PAN, left for a person. new: save adds it."""
+    pans, names = {}, {}
+    for c in t.db.scalars(select(Client).where(Client.firm_id == t.firm_id).order_by(Client.id)):
+        if client_pan(c):
+            pans.setdefault(client_pan(c), c)
+        names.setdefault(_plain(c.name), []).append(c)
+    out = []
+    for x in body.clients:
+        same = names.get(_plain(x.name), [])
+        c, how = pans.get(x.pan), "there"
+        if c is None and same:
+            blank = [y for y in same if not client_pan(y)]
+            c, how = (blank[0], "no_pan") if len(blank) == 1 else (same[0], "other_pan")
+        elif c is None:
+            how = "new"
+        done = body.save and how in ("new", "no_pan")
+        if done:
+            gstin = (x.gstin or "").strip().upper()
+            gstin = gstin if re.fullmatch(r"\d{2}[A-Z0-9]{13}", gstin) and gstin[2:12] == x.pan else None
+            if c is None:
+                c = Client(firm_id=t.firm_id, name=x.name.strip(), pan=x.pan, gstin=gstin)
+                t.db.add(c)
+                names.setdefault(_plain(c.name), []).append(c)
+            else:
+                c.pan, c.gstin = x.pan, c.gstin or gstin
+            t.db.flush()
+            pans[x.pan] = c
+            t.log("client.create" if how == "new" else "client.pan", "client", c.id, c.id, {"name": c.name, "pan": c.pan, "gstin": c.gstin})
+        out.append({"id": x.id, "how": how, "done": done, "name": c.name if c else None})
+    return {"clients": out}
 
 
 class ClientIn(BaseModel):

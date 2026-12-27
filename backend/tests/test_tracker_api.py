@@ -129,3 +129,23 @@ def test_a_withdrawn_key_stops(c, admin, key):
     assert c.get("/api/admin/tracker", headers=admin).json()["connected"]
     c.delete("/api/admin/tracker/key", headers=admin)
     assert c.get("/api/tracker/state", headers=key).status_code == 401
+
+
+def test_clients_ticked_in_the_tracker_are_added(c, admin):
+    key = _h(c.post("/api/admin/tracker/key", headers=admin).json()["key"])  # an earlier test took the key back
+    c.post("/api/admin/clients", headers=admin, json={"name": "Adding Alpha", "gstin": "29ADDAL1234F1Z5"})
+    c.post("/api/admin/clients", headers=admin, json={"name": "Blank & Co Private Limited"})
+    rows = [{"id": 1, "name": "Alpha renamed", "pan": "ADDAL1234F"}, {"id": 2, "name": "Blank and Co Pvt. Ltd.", "pan": "BLKCO1234B", "gstin": "29BLKCO1234B1Z5"},
+            {"id": 3, "name": "Adding Alpha", "pan": "OTHER1234X"}, {"id": 4, "name": "Tracker Gamma", "pan": "GAMMA1234G", "gstin": "29OTHER1234X1Z5"},
+            {"id": 5, "name": "Gamma branch", "pan": "GAMMA1234G"}]
+    ask = lambda save: [(x["how"], x["done"]) for x in c.post(f"{URL}/add", headers=key, json={"clients": rows, "save": save}).json()["clients"]]  # noqa: E731
+    mine = lambda: {x["name"]: (x["pan"], x["gstin"]) for x in c.get("/api/admin/clients", headers=admin).json()}  # noqa: E731
+    before = mine()
+    assert ask(False) == [("there", False), ("no_pan", False), ("other_pan", False), ("new", False), ("new", False)] and mine() == before
+    assert ask(True) == [("there", False), ("no_pan", True), ("other_pan", False), ("new", True), ("there", False)]
+    after = mine()
+    assert after["Blank & Co Private Limited"] == ("BLKCO1234B", "29BLKCO1234B1Z5") and after["Tracker Gamma"] == ("GAMMA1234G", None)
+    assert len(after) == len(before) + 1 and after["Adding Alpha"] == before["Adding Alpha"]
+    assert [x[0] for x in ask(True)] == ["there", "there", "other_pan", "there", "there"] and mine() == after
+    assert "GAMMA1234G" in c.get("/api/tracker/state", headers=key).json()["pans"]
+    assert c.post(f"{URL}/add", headers=key, json={"clients": [{"id": 1, "name": "X", "pan": "bad"}]}).status_code == 422
