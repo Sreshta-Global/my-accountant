@@ -14,7 +14,7 @@ export function SisterLogo({ sister, className }: { sister?: Sister; className?:
 /** The firm's logo with its sister firm's beside it. */
 export function FirmLogos({ firm, className }: { firm?: Firm; className?: string }) {
   return (
-    <div className={cn('flex min-w-0 items-center gap-3', className)}>
+    <div className={cn('flex min-w-0 items-center gap-5', className)}>
       <img src={firm?.logo_url || '/brand/sreshta-logo.svg'} alt={firm?.name ?? ''} className="h-9 max-w-28 shrink-0 object-contain" />
       {firm?.sister && <span aria-hidden className="h-8 w-px shrink-0 bg-hair" />}
       <SisterLogo sister={firm?.sister} className="h-auto w-40 min-w-0" />

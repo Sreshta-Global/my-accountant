@@ -235,9 +235,9 @@ export function PortalView(p: Props) {
     <div className={cn('@container bg-white text-[15px] text-ink', embedded && 'overflow-hidden rounded-xl border border-border')}>
       <div className={cn('flex', embedded ? 'min-h-[640px]' : 'min-h-dvh')}>
         <aside className={cn('hidden w-62 shrink-0 flex-col bg-plum p-3.5 pt-5 text-white @5xl:flex', !embedded && 'sticky top-0 h-dvh')}>
-          <div className="mb-5 grid place-items-center rounded-xl bg-white px-3 py-3">
-            {logo}
-            {firm.sister && <div className="mt-3 grid w-full place-items-center border-t border-hair pt-3"><SisterLogo sister={firm.sister} className="h-auto w-44 max-w-full" /></div>}
+          <div className="mb-5 grid gap-2.5 [&>div]:grid [&>div]:min-h-16 [&>div]:place-items-center [&>div]:rounded-xl [&>div]:bg-white [&>div]:px-3 [&>div]:py-3">
+            <div>{logo}</div>
+            {firm.sister && <div><SisterLogo sister={firm.sister} className="h-auto w-44 max-w-full" /></div>}
           </div>
           <nav aria-label="Pages" className="grid gap-1">
             {items.map(({ id, label, icon: Icon, n }) => (

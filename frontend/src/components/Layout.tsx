@@ -21,19 +21,22 @@ export function Layout() {
   const { me, client, org, setClientOrg, logout, loading } = useAuth()
   if (loading || !me) return <div className="p-8 text-sm text-muted-foreground">Loading…</div>
   const isAdmin = me.user.role !== 'member'
+  const logo = me.firm.logo_url || (me.firm.slug === 'sreshta' ? '/brand/sreshta-logo.svg' : null)
 
   return (
     <div className="flex min-h-screen">
       <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-card md:flex">
-        <div className="flex h-14 items-center gap-2 border-b border-border px-4">
-          {me.firm.logo_url ? (
-            <img src={me.firm.logo_url} alt="" className="h-7 w-7 rounded object-contain" />
+        <div className="grid gap-4 border-b border-border px-4 py-3.5" title={me.firm.name}>
+          {logo ? (
+            <img src={logo} alt={me.firm.name} className="h-10 max-w-36 object-contain object-left" />
           ) : (
-            <img src="/brand/my-accountant-mark.svg" alt="" className="h-7 w-7 rounded-md" />
+            <div className="flex items-center gap-2">
+              <img src="/brand/my-accountant-mark.svg" alt="" className="h-7 w-7 rounded-md" />
+              <span className="truncate text-sm font-semibold">{me.firm.name}</span>
+            </div>
           )}
-          <span className="truncate text-sm font-semibold" title={me.firm.name}>{me.firm.name}</span>
+          <SisterLogo sister={me.firm.sister} className="h-auto w-44 max-w-full" />
         </div>
-        {me.firm.sister && <div className="border-b border-border px-4 py-3"><SisterLogo sister={me.firm.sister} className="h-auto w-44 max-w-full" /></div>}
         <nav className="flex-1 space-y-0.5 p-2">
           {NAV.map((n) => (
             <NavLink
