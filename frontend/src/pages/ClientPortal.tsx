@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, Download, Share2, Trash2 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { ChevronDown, ChevronUp, Copy, Download, ImagePlus, Share2, Trash2, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { ClientFiles, Inbox, type InboxT, type Run } from '@/components/ClientFiles'
 import { Contacts, RecentMail, WaitingMail, type MailsT } from '@/components/Mail'
 import { ACCEPT, AuthImage, Expiry, PortalView, RequestStatus, monthName, plural, sizeText, type PBanner, type PDoc, type PHome, type PRequest } from '@/components/PortalHome'
@@ -13,6 +13,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { ClientT } from '@/lib/types'
+import { shrink } from '@/lib/uploads'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 
 type LoginT = { id: number; name: string; email: string; level: 'admin' | 'staff'; state: 'active' | 'invited' | 'off'; mfa_enabled: boolean; last_login_at: string | null }
@@ -27,7 +28,7 @@ const get = (d: PDoc) => download(`/api/portal-docs/${d.id}/file`, d.filename)
 /** Runs a change, then reads everything on the page again. */
 function useAct() {
   const qc = useQueryClient()
-  return useMutation({ mutationFn: (f: () => Promise<unknown>) => f(), onSuccess: () => qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('cp-') }) })
+  return useMutation({ mutationFn: (f: () => Promise<unknown>) => f(), onSettled: () => qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('cp-') }) })
 }
 const Err = ({ e }: { e: unknown }) => (e ? <p role="alert" className="rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">{(e as Error).message}</p> : null)
 
@@ -295,34 +296,69 @@ function Banners({ clients }: { clients: ClientT[] }) {
   const pick = useRef<HTMLInputElement>(null)
   const blank = { title: '', text: '', link_url: '', starts_on: '', ends_on: '' }
   const [f, setF] = useState(blank)
-  const [img, setImg] = useState<File | null>(null)
+  const [words, setWords] = useState(false)
+  const [pics, setPics] = useState<{ file: File; url: string }[]>([])
   const [some, setSome] = useState(false)
   const [ids, setIds] = useState<number[]>([])
+  const held = useRef(pics)
+  held.current = pics
+  useEffect(() => () => held.current.forEach((x) => URL.revokeObjectURL(x.url)), [])
   const nameOf = (id: number) => clients.find((x) => x.id === id)?.name ?? 'a deleted client'
-  const add = () => act.mutate(() => {
+  const choose = (list: FileList | null) => { if (list?.length) setPics([...pics, ...[...list].map((file) => ({ file, url: URL.createObjectURL(file) }))]) }
+  const drop = (x: { url: string }) => { URL.revokeObjectURL(x.url); setPics((all) => all.filter((y) => y.url !== x.url)) }
+  const send = (file?: File) => {
     const form = new FormData()
-    Object.entries(f).forEach(([k, v]) => v && form.append(k, v))
-    if (img) form.append('image', img)
+    Object.entries(f).forEach(([k, v]) => v && (words || (k !== 'title' && k !== 'text')) && form.append(k, v))
+    if (file) form.append('image', file)
     if (some) ids.forEach((i) => form.append('client_ids', String(i)))
     return api('/api/portal-banners', { form })
-  }, { onSuccess: () => { setF(blank); setImg(null); setSome(false); setIds([]); if (pick.current) pick.current.value = '' } })
+  }
+  const add = () => act.mutate(async () => {
+    if (words) await send()
+    // One by one, in the order chosen. A picture that went is taken off the list, so trying again never adds it twice.
+    else for (const x of pics) { await send(await shrink(x.file)); drop(x) }
+    setF(blank); setSome(false); setIds([])
+  })
+  const change = (b: BannerT, body: object) => act.mutate(() => api(`/api/portal-banners/${b.id}`, { method: 'PATCH', body }))
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
   return (
     <div className="space-y-4">
       <Card>
         <CardHeader><CardTitle>New banner</CardTitle></CardHeader>
-        <CardContent className="space-y-3">
-          <div className="grid gap-3 md:grid-cols-6">
-            <div className="md:col-span-3"><Label>Title</Label><Input aria-label="Title" maxLength={120} placeholder="e.g. Advance tax is due on 15 March" value={f.title} onChange={set('title')} /></div>
-            <div className="md:col-span-3"><Label hint="optional">Text</Label><Input aria-label="Text" maxLength={300} value={f.text} onChange={set('text')} /></div>
-            <div className="md:col-span-2"><Label hint="optional, wide, about 1600 × 400, JPG or PNG">Picture</Label><input ref={pick} aria-label="Picture" type="file" accept=".jpg,.jpeg,.png,.webp" className="block w-full text-sm" onChange={(e) => setImg(e.target.files?.[0] ?? null)} /></div>
-            <div className="md:col-span-2"><Label hint="optional">Link</Label><Input aria-label="Link" placeholder="https://" value={f.link_url} onChange={set('link_url')} /></div>
+        <CardContent className="space-y-4">
+          <div className="flex gap-5 text-sm">
+            {[false, true].map((w) => <label key={String(w)} className="flex cursor-pointer items-center gap-2"><input type="radio" name="banner-kind" checked={words === w} onChange={() => setWords(w)} /> {w ? 'Text' : 'Pictures'}</label>)}
+          </div>
+          {words ? (
+            <div className="grid gap-3 md:grid-cols-2">
+              <div><Label>Title</Label><Input aria-label="Title" maxLength={120} placeholder="e.g. Advance tax is due on 15 March" value={f.title} onChange={set('title')} /></div>
+              <div><Label hint="optional">Text</Label><Input aria-label="Text" maxLength={300} value={f.text} onChange={set('text')} /></div>
+            </div>
+          ) : (
+            <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); choose(e.dataTransfer.files) }} className="space-y-3 rounded-lg border border-dashed border-border p-4">
+              <input ref={pick} hidden aria-label="Pictures" type="file" multiple accept=".jpg,.jpeg,.png,.webp" onChange={(e) => { choose(e.target.files); e.target.value = '' }} />
+              <div className="flex flex-wrap items-center gap-3">
+                <Button variant="outline" onClick={() => pick.current?.click()}><ImagePlus className="h-4 w-4" /> {pics.length ? 'Add more pictures' : 'Choose pictures'}</Button>
+                <span className="text-sm text-muted-foreground">You can choose several. Best size: 1600 × 500, JPG or PNG. The whole picture is shown.</span>
+              </div>
+              {pics.length > 0 && (
+                <div className="flex flex-wrap gap-3">
+                  {pics.map((x) => (
+                    <div key={x.url} className="relative h-24 w-56 overflow-hidden rounded-md border border-border bg-muted">
+                      <img src={x.url} alt={x.file.name} className="h-full w-full object-contain" />
+                      <button type="button" aria-label={`Take out ${x.file.name}`} disabled={act.isPending} className="absolute right-1 top-1 grid h-7 w-7 cursor-pointer place-items-center rounded-full bg-black/60 text-white hover:bg-black" onClick={() => drop(x)}><X className="h-4 w-4" /></button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="min-w-56 flex-1"><Label hint="optional, opens when clicked">Link</Label><Input aria-label="Link" placeholder="https://" value={f.link_url} onChange={set('link_url')} /></div>
             <div><Label hint="optional">From</Label><Input aria-label="From" type="date" value={f.starts_on} onChange={set('starts_on')} /></div>
             <div><Label hint="optional">Till</Label><Input aria-label="Till" type="date" value={f.ends_on} onChange={set('ends_on')} /></div>
-          </div>
-          <div className="flex flex-wrap items-end gap-3">
-            <div><Label>Shown to</Label><Select aria-label="Shown to" className="w-48" value={some ? 's' : 'a'} onChange={(e) => setSome(e.target.value === 's')}><option value="a">All clients</option><option value="s">Chosen clients</option></Select></div>
-            <Button className="ml-auto" disabled={!f.title.trim() || (some && !ids.length) || act.isPending} onClick={add}>Publish banner</Button>
+            <div><Label>Shown to</Label><Select aria-label="Shown to" className="w-40" value={some ? 's' : 'a'} onChange={(e) => setSome(e.target.value === 's')}><option value="a">All clients</option><option value="s">Chosen clients</option></Select></div>
+            <Button disabled={(words ? !f.title.trim() : !pics.length) || (some && !ids.length) || act.isPending} onClick={add}>{act.isPending ? 'Saving…' : words || pics.length < 2 ? 'Publish banner' : `Publish ${pics.length} banners`}</Button>
           </div>
           {some && (
             <div className="grid max-h-40 gap-1 overflow-y-auto rounded-md border border-border p-3 text-sm sm:grid-cols-2">
@@ -333,17 +369,22 @@ function Banners({ clients }: { clients: ClientT[] }) {
       </Card>
       <Err e={act.error} />
       <Card>
+        <CardHeader><CardTitle>Your banners</CardTitle></CardHeader>
         <CardContent className="divide-y divide-border p-0">
-          {data.length === 0 && <p className="p-4 text-sm text-muted-foreground">No banners yet. They run one after another at the top of the client's screen.</p>}
-          {data.map((b) => (
-            <div key={b.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm">
-              <div className="h-12 w-28 shrink-0 overflow-hidden rounded bg-gradient-to-br from-[#2b1463] to-[#6d43d6]">{b.has_image && <AuthImage path={`/api/portal-banners/${b.id}/image`} alt="" className="h-full w-full object-cover" />}</div>
+          <p className="px-4 py-3 text-sm text-muted-foreground">{data.length ? 'Clients see those that are on, one after another in this order.' : 'No banners yet. Several can run at the same time, one after another.'}</p>
+          {data.map((b, k) => (
+            <div key={b.id} className={cn('flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm', !b.is_active && 'opacity-60')}>
+              <span className="flex flex-col">
+                <button aria-label={`Move ${b.title} up`} disabled={!k || act.isPending} className="cursor-pointer rounded p-0.5 hover:bg-muted disabled:opacity-25" onClick={() => change(b, { move: 'up' })}><ChevronUp className="h-4 w-4" /></button>
+                <button aria-label={`Move ${b.title} down`} disabled={k === data.length - 1 || act.isPending} className="cursor-pointer rounded p-0.5 hover:bg-muted disabled:opacity-25" onClick={() => change(b, { move: 'down' })}><ChevronDown className="h-4 w-4" /></button>
+              </span>
+              <div className="grid h-16 w-44 shrink-0 place-items-center overflow-hidden rounded bg-muted text-xs text-muted-foreground">{b.has_image ? <AuthImage path={`/api/portal-banners/${b.id}/image`} alt="" className="h-16 w-44 object-contain" /> : 'Text'}</div>
               <div className="min-w-48 flex-1">
                 <div className="font-medium">{b.title}</div>
                 <div className="text-xs text-muted-foreground">{[b.client_ids.length ? b.client_ids.map(nameOf).join(', ') : 'All clients', b.starts_on && `from ${fmtDate(b.starts_on)}`, b.ends_on && `till ${fmtDate(b.ends_on)}`].filter(Boolean).join(' · ')}</div>
               </div>
               <Badge tone={b.is_active ? 'high' : 'neutral'}>{b.is_active ? 'On' : 'Off'}</Badge>
-              <Button size="sm" variant="outline" onClick={() => act.mutate(() => api(`/api/portal-banners/${b.id}`, { method: 'PATCH', body: { is_active: !b.is_active } }))}>{b.is_active ? 'Turn off' : 'Turn on'}</Button>
+              <Button size="sm" variant="outline" onClick={() => change(b, { is_active: !b.is_active })}>{b.is_active ? 'Turn off' : 'Turn on'}</Button>
               <Button size="icon" variant="ghost" aria-label={`Delete ${b.title}`} onClick={() => window.confirm(`Delete the banner "${b.title}"?`) && act.mutate(() => api(`/api/portal-banners/${b.id}`, { method: 'DELETE' }))}><Trash2 className="h-4 w-4" /></Button>
             </div>
           ))}

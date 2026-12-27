@@ -329,6 +329,25 @@ def test_banners_reach_the_right_clients(c, admin, two, alpha_admin, beta_admin)
     assert seen(alpha_admin, a) == []
 
 
+def test_picture_banners_need_no_title_and_can_be_put_in_order(c, admin):
+    def add(name, **kw):
+        return c.post("/api/portal-banners", headers=admin, data=kw, files={"image": (name, _png())}).json()
+
+    def order():
+        return [x["id"] for x in c.get("/api/portal-banners", headers=admin).json() if x["id"] in (one["id"], two_["id"], three["id"])]
+
+    one, two_, three = add("Diwali offer.png"), add("GST camp.png"), add("x.png", title="Named")
+    assert (one["title"], one["shape"], three["title"]) == ("Diwali offer", 2.0, "Named")
+    assert c.post("/api/portal-banners", headers=admin, data={"text": "no title, no picture"}).status_code == 400
+    c.patch(f"/api/portal-banners/{three['id']}", headers=admin, json={"move": "up"})
+    assert order() == [one["id"], three["id"], two_["id"]]
+    c.patch(f"/api/portal-banners/{two_['id']}", headers=admin, json={"move": "down"})  # last already
+    assert order() == [one["id"], three["id"], two_["id"]]
+    assert all(x["is_active"] for x in c.get("/api/portal-banners", headers=admin).json() if x["id"] in order())
+    for x in (one, two_, three):
+        c.delete(f"/api/portal-banners/{x['id']}", headers=admin)
+
+
 def test_another_firm_sees_nothing(two, alpha_admin):
     """Row-level security: with another firm's scope the database itself hides every portal row."""
     from app.core.db import db_session

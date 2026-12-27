@@ -1,6 +1,6 @@
 import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, Landmark, ListTodo, Pause, Play, Share2, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { FoldersPage, type FolderActions, type PFolder } from '@/components/PortalFolders'
 import { TasksPage, type PTask, type TaskActions, type TFile } from '@/components/PortalTasks'
 import { ShareDoc, type ShareActions } from '@/components/ShareDoc'
@@ -10,7 +10,7 @@ import { cn, fmtDate } from '@/lib/utils'
 
 export type PDoc = { id: number; request_id: number | null; category: string | null; title: string; filename: string; size: number; expires_on: string | null; admin_only: boolean; from_client: boolean; status: 'sent' | 'received' | 'again'; reply: string | null; cleared: boolean; shared_until?: string | null; created_at: string }
 export type PRequest = { id: number; title: string; note: string | null; period: string | null; due_on: string | null; admin_only: boolean; status: 'open' | 'received' | 'accepted'; reply: string | null; overdue: boolean; folder_id: number | null; file_count: number; files: PDoc[] }
-export type PBanner = { id: number; title: string; text: string | null; link_url: string | null; has_image: boolean }
+export type PBanner = { id: number; title: string; text: string | null; link_url: string | null; has_image: boolean; /** width over height */ shape: number | null }
 export type Stage = 'done' | 'review' | 'you' | 'sent' | 'progress' | 'new'
 export type PItem = { id: number; name: string; period: string; due_on: string; stage: Stage; completed_on: string | null; ack_number: string | null; reason: string | null; ask: string | null; request_id: number | null }
 export type PFirm = { name: string; logo_url: string | null }
@@ -88,44 +88,99 @@ export function Steps({ names, step }: { names: string[]; step: number }) {
 export const Tick = () => <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-leaf-soft text-leaf"><Check className="h-4.5 w-4.5" strokeWidth={2.6} /></span>
 export const H2 = ({ children, note }: { children: ReactNode; note?: ReactNode }) => <div className="mb-2 flex min-h-11 items-center gap-3"><h2 className="text-lg font-semibold tracking-tight">{children}</h2>{note}</div>
 
-function Banners({ items, imagePath }: { items: PBanner[]; imagePath: (id: number) => string }) {
+/** One of several at a time, moving on by itself unless the reader stops it or is on it. */
+function useRotation(n: number) {
   const [i, setI] = useState(0)
   const [paused, setPaused] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-  const [hover, setHover] = useState(false)
-  const n = items.length
+  const [hold, setHold] = useState(false)
   const at = i % n
   useEffect(() => {
-    if (n < 2 || paused || hover) return
-    const t = setInterval(() => setI((x) => x + 1), 6000)
-    return () => clearInterval(t)
-  }, [n, paused, hover])
-  const round = cn('grid h-9 w-9 place-items-center rounded-full bg-black/40 text-white hover:bg-black/60', FOCUS)
+    if (n < 2 || paused || hold) return
+    const t = setTimeout(() => setI(at + 1), 6000)
+    return () => clearTimeout(t)
+  }, [n, at, paused, hold])
+  return { at, go: (k: number) => setI((k + n) % n), paused, setPaused, setHold, on: { onMouseEnter: () => setHold(true), onMouseLeave: () => setHold(false), onFocus: () => setHold(true), onBlur: () => setHold(false) } }
+}
+
+function Turn({ r, n, what }: { r: ReturnType<typeof useRotation>; n: number; what: string }) {
+  const round = cn('grid h-11 w-11 place-items-center rounded-full text-violet hover:bg-tint', FOCUS)
   return (
-    <section aria-label="Announcements" aria-roledescription="carousel" className="relative overflow-hidden rounded-2xl"
-      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}>
-      <div className="flex transition-transform duration-700 ease-out motion-reduce:transition-none" style={{ transform: `translateX(-${at * 100}%)` }}>
-        {items.map((b, k) => (
-          <div key={b.id} inert={k !== at} className={cn('relative min-h-56 w-full shrink-0 bg-[#dff1ec] text-[#0b3d33]', b.has_image && 'text-white')}>
-            {b.has_image ? <AuthImage path={imagePath(b.id)} alt="" className="absolute inset-0 h-full w-full object-cover" /> : (
-              <svg viewBox="0 0 180 130" aria-hidden className="absolute bottom-0 right-0 w-44"><path d="M20 130V84h26v46zM58 130V62h26v68zM96 130V40h26v90zM134 130V16h26v114z" fill="#9fd6c7" /><path d="M46 84v46h-9V84zM84 62v68h-9V62zM122 40v90h-9V40zM160 16v114h-9V16z" fill="#79bfae" /></svg>
-            )}
-            <div className={cn('relative flex min-h-56 flex-col p-6 pb-16', b.has_image && 'justify-end bg-gradient-to-t from-black/80 via-black/35 to-transparent')}>
-              <div className="max-w-md text-xl font-semibold leading-tight">{b.title}</div>
-              {b.text && <p className="mt-1.5 max-w-md text-[15px]">{b.text}</p>}
-              {b.link_url && (
-                <a href={b.link_url} target="_blank" rel="noopener noreferrer" className={cn(BTN, 'mt-3 w-fit bg-white text-violet hover:bg-tint')}>Know more <ExternalLink className="h-4 w-4" /></a>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-      {n > 1 && (
-        <div className="absolute bottom-3 left-5 flex items-center gap-2">
-          <button className={round} aria-label="Previous announcement" onClick={() => setI((at - 1 + n) % n)}><ChevronLeft className="h-4 w-4" /></button>
-          <button className={round} aria-label={paused ? 'Play announcements' : 'Pause announcements'} onClick={() => setPaused(!paused)}>{paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}</button>
-          <button className={round} aria-label="Next announcement" onClick={() => setI((at + 1) % n)}><ChevronRight className="h-4 w-4" /></button>
+    <div className="mt-1 flex items-center justify-center">
+      <button className={round} aria-label={`Previous ${what}`} onClick={() => r.go(r.at - 1)}><ChevronLeft className="h-5 w-5" /></button>
+      {Array.from({ length: n }, (_, k) => (
+        <button key={k} className={cn('grid h-11 w-6 place-items-center rounded-lg', FOCUS)} aria-label={`${what} ${k + 1} of ${n}`} aria-current={k === r.at} onClick={() => r.go(k)}><i className={cn('h-2 rounded-full transition-all', k === r.at ? 'w-5 bg-violet' : 'w-2 bg-[#cdbdf0]')} /></button>
+      ))}
+      <button className={round} aria-label={`Next ${what}`} onClick={() => r.go(r.at + 1)}><ChevronRight className="h-5 w-5" /></button>
+      <button className={round} aria-label={r.paused ? `Play ${what}s` : `Pause ${what}s`} onClick={() => r.setPaused(!r.paused)}>{r.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}</button>
+    </div>
+  )
+}
+
+/** The firm's pictures. Each is shown whole, with nothing written over it: the picture is the message. */
+function Pictures({ items, imagePath }: { items: PBanner[]; imagePath: (id: number) => string }) {
+  const n = items.length
+  const r = useRotation(n)
+  const [big, setBig] = useState<PBanner | null>(null)
+  const box = useRef<HTMLDialogElement>(null)
+  const from = useRef(0)
+  useEffect(() => { if (big) box.current?.showModal() }, [big])
+  // One frame for all, in the shape most of them have, so the page doesn't jump as they turn. A picture of another shape
+  // sits whole on a soft copy of itself.
+  const usual = items.map((b) => b.shape ?? 3.2).sort((x, y) => x - y)[Math.floor(n / 2)]
+  const frame = { '--wide': Math.min(Math.max(usual, 3.2), 5), '--slim': Math.min(Math.max(usual, 1.25), 4) } as CSSProperties
+  return (
+    <section aria-label="Offers and news from your accountant" aria-roledescription="carousel" className="mt-6" {...r.on}>
+      <div className="overflow-hidden rounded-2xl" onTouchStart={(e) => { from.current = e.touches[0].clientX }} onTouchEnd={(e) => { const d = e.changedTouches[0].clientX - from.current; if (n > 1 && Math.abs(d) > 45) r.go(r.at + (d < 0 ? 1 : -1)) }}>
+        <div className="flex transition-transform duration-700 ease-out motion-reduce:transition-none" style={{ transform: `translateX(-${r.at * 100}%)` }}>
+          {items.map((b, k) => {
+            const inside = (
+              <>
+                <AuthImage path={imagePath(b.id)} alt="" className="absolute inset-0 h-full w-full scale-150 object-cover opacity-60 blur-2xl" />
+                <AuthImage path={imagePath(b.id)} alt={b.title} className="absolute inset-0 h-full w-full object-contain" />
+              </>
+            )
+            const cls = cn('relative block aspect-[var(--slim)] w-full overflow-hidden rounded-2xl bg-tint @2xl:aspect-[var(--wide)]', FOCUS, 'focus-visible:-outline-offset-4')
+            return (
+              <div key={b.id} inert={k !== r.at} className="w-full shrink-0" style={frame}>
+                {b.link_url ? <a href={b.link_url} target="_blank" rel="noopener noreferrer" className={cls}>{inside}</a>
+                  : <button className={cls} aria-label={`${b.title}, see it larger`} onClick={() => setBig(b)}>{inside}</button>}
+              </div>
+            )
+          })}
         </div>
+      </div>
+      {n > 1 && <Turn r={r} n={n} what="picture" />}
+      {big && (
+        <dialog ref={box} aria-label={big.title} className="m-auto max-h-[92dvh] max-w-[94vw] overflow-visible bg-transparent p-0 backdrop:bg-black/75" onClose={() => setBig(null)} onClick={() => box.current?.close()}>
+          <AuthImage path={imagePath(big.id)} alt={big.title} className="max-h-[86dvh] max-w-[94vw] rounded-xl object-contain" />
+          <button autoFocus className={cn(BTN, 'mx-auto mt-3 flex bg-white text-violet')} onClick={() => box.current?.close()}>Close</button>
+        </dialog>
       )}
+    </section>
+  )
+}
+
+/** Banners written as text. */
+function Notes({ items }: { items: PBanner[] }) {
+  const n = items.length
+  const r = useRotation(n)
+  return (
+    <section aria-label="Announcements" aria-roledescription="carousel" {...r.on}>
+      <div className="overflow-hidden rounded-2xl">
+        <div className="flex transition-transform duration-700 ease-out motion-reduce:transition-none" style={{ transform: `translateX(-${r.at * 100}%)` }}>
+          {items.map((b, k) => (
+            <div key={b.id} inert={k !== r.at} className="relative min-h-44 w-full shrink-0 bg-[#dff1ec] p-6 text-[#0b3d33]">
+              <svg viewBox="0 0 180 130" aria-hidden className="absolute bottom-0 right-0 w-36"><path d="M20 130V84h26v46zM58 130V62h26v68zM96 130V40h26v90zM134 130V16h26v114z" fill="#9fd6c7" /><path d="M46 84v46h-9V84zM84 62v68h-9V62zM122 40v90h-9V40zM160 16v114h-9V16z" fill="#79bfae" /></svg>
+              <div className="relative max-w-md">
+                <div className="text-xl font-semibold leading-tight">{b.title}</div>
+                {b.text && <p className="mt-1.5 text-[15px]">{b.text}</p>}
+                {b.link_url && <a href={b.link_url} target="_blank" rel="noopener noreferrer" className={cn(BTN, 'mt-3 w-fit bg-white text-violet hover:bg-tint')}>Know more <ExternalLink className="h-4 w-4" /></a>}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      {n > 1 && <Turn r={r} n={n} what="announcement" />}
     </section>
   )
 }
@@ -237,6 +292,8 @@ function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: 
     { n: due.filter((i) => i.stage === 'you').length, bar: 'bg-saffron', label: 'waiting for you' },
   ].filter((x) => x.n)
   const next = data.compliance.filter((i) => i.stage !== 'done').slice(0, 5)
+  const pictures = data.banners.filter((b) => b.has_image)
+  const notes = data.banners.filter((b) => !b.has_image)
   const hour = new Date().getHours()
   const need = todo[0]
   const again = need ? null : redo[0]
@@ -275,7 +332,8 @@ function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: 
           <div className="flex items-center gap-4 bg-leaf-soft p-6 @2xl:p-7"><Tick /><div><h2 className="text-[19px] font-bold tracking-tight">You are all set</h2><p className="text-[#2c5a45]">When we need a document, it will show here. You can also send your bills any time.</p><button className={cn(BTN, 'mt-3 bg-white text-leaf hover:bg-[#f3fbf6]')} onClick={() => go('documents')}><Upload className="h-4.5 w-4.5" /> Upload documents</button>{data.tasks_on && <button className={cn('ml-4 mt-3 min-h-11 font-semibold text-leaf underline underline-offset-4', FOCUS)} onClick={() => go('tasks')}>Ask for some work</button>}</div></div>
         )}
       </section>
-      <div className={cn('mt-8 grid gap-8', next.length > 0 && data.banners.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>
+      {pictures.length > 0 && <Pictures items={pictures} imagePath={a.imagePath} />}
+      <div className={cn('mt-8 grid gap-8', next.length > 0 && notes.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>
         {next.length > 0 && (
           <section>
             <H2 note={<button className={cn('ml-auto min-h-11 font-semibold text-violet', FOCUS)} onClick={() => go('compliance')}>See all</button>}>Pending and coming up</H2>
@@ -288,7 +346,7 @@ function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: 
             ))}
           </section>
         )}
-        {data.banners.length > 0 && <section><H2>From your accountant</H2><Banners items={data.banners} imagePath={a.imagePath} /></section>}
+        {notes.length > 0 && <section><H2>From your accountant</H2><Notes items={notes} /></section>}
       </div>
     </>
   )

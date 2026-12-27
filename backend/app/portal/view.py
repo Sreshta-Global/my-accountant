@@ -1,6 +1,7 @@
 """What a client sees for one company. Staff's "View as client" uses the same function, so the two can't differ."""
 
 from datetime import date, datetime
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -38,8 +39,24 @@ def request_out(r: PortalRequest, docs: list[PortalDoc], count: int = 0, folder_
             "files": [doc_out(d) for d in docs if d.request_id == r.id]}
 
 
+@lru_cache(maxsize=512)
+def _shape(key: str) -> float | None:
+    """Width over height, so the page can keep the right room before the picture arrives. A stored file never changes."""
+    from PIL import Image
+
+    try:
+        with Image.open(storage.path(key)) as im:  # reads the header only
+            w, h = im.size
+            if im.getexif().get(0x0112, 1) >= 5:  # a phone's photo lying on its side
+                w, h = h, w
+            return round(w / h, 3)
+    except (OSError, ZeroDivisionError):
+        return None
+
+
 def banner_out(b: PortalBanner) -> dict:
-    return {"id": b.id, "title": b.title, "text": b.text, "link_url": b.link_url, "has_image": bool(b.storage_key)}
+    return {"id": b.id, "title": b.title, "text": b.text, "link_url": b.link_url, "has_image": bool(b.storage_key),
+            "shape": _shape(b.storage_key) if b.storage_key else None}
 
 
 def banner_live(b: PortalBanner, client_id: int) -> bool:

@@ -3,6 +3,7 @@
 import io
 import re
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, EmailStr, Field
@@ -405,11 +406,12 @@ def _banner_image(data: bytes) -> str:
 
 
 @router.post("/portal-banners")
-async def add_banner(title: str = Form(...), text: str = Form(""), link_url: str = Form(""), starts_on: date | None = Form(None),
+async def add_banner(title: str = Form(""), text: str = Form(""), link_url: str = Form(""), starts_on: date | None = Form(None),
                      ends_on: date | None = Form(None), client_ids: list[int] = Form([]), image: UploadFile | None = File(None),
                      ctx: Ctx = Depends(require_firm_admin)):
-    if not title.strip():
-        raise HTTPException(400, "Give the banner a title")
+    named = title.strip() or (re.sub(r"\.\w+$", "", image.filename).strip() if image is not None and image.filename else "")
+    if not named:
+        raise HTTPException(400, "Choose a picture, or give the banner a title")
     link = link_url.strip()
     if link and not re.fullmatch(r"https://[^\s\"'<>]{3,480}", link):
         raise HTTPException(400, "The link must start with https://")
@@ -424,7 +426,7 @@ async def add_banner(title: str = Form(...), text: str = Form(""), link_url: str
         data = await image.read()
         key, _ = storage.save(ctx.firm_id, "banner" + _banner_image(data), data)
     last = ctx.db.scalar(select(func.max(PortalBanner.position)).where(PortalBanner.firm_id == ctx.firm_id)) or 0
-    b = PortalBanner(firm_id=ctx.firm_id, title=title.strip()[:120], text=text.strip()[:300] or None, link_url=link or None, storage_key=key,
+    b = PortalBanner(firm_id=ctx.firm_id, title=named[:120], text=text.strip()[:300] or None, link_url=link or None, storage_key=key,
                      client_ids=sorted(set(client_ids)) or None, starts_on=starts_on, ends_on=ends_on, position=last + 1)
     ctx.db.add(b)
     ctx.db.flush()
@@ -440,14 +442,24 @@ def _banner(ctx: Ctx, banner_id: int) -> PortalBanner:
 
 
 class BannerPatch(BaseModel):
-    is_active: bool
+    is_active: bool | None = None
+    move: Literal["up", "down"] | None = None
 
 
 @router.patch("/portal-banners/{banner_id}")
 def change_banner(banner_id: int, body: BannerPatch, ctx: Ctx = Depends(require_firm_admin)):
     b = _banner(ctx, banner_id)
-    b.is_active = body.is_active
-    audit(ctx.db, ctx.user, "portal_banner.change", "portal_banner", b.id, after={"is_active": b.is_active})
+    if body.is_active is not None:
+        b.is_active = body.is_active
+    if body.move:
+        rows = list(ctx.db.scalars(select(PortalBanner).where(PortalBanner.firm_id == ctx.firm_id).order_by(PortalBanner.position, PortalBanner.id)))
+        at = rows.index(b)
+        to = at + (-1 if body.move == "up" else 1)
+        if 0 <= to < len(rows):
+            rows[at], rows[to] = rows[to], rows[at]
+        for n, x in enumerate(rows, 1):
+            x.position = n
+    audit(ctx.db, ctx.user, "portal_banner.change", "portal_banner", b.id, after={"is_active": b.is_active, "position": b.position})
     return _banner_out(b)
 
 
