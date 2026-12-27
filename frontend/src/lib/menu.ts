@@ -1,4 +1,4 @@
-import { BadgePercent, BarChart3, BookOpen, Boxes, Calculator, ClipboardCheck, Landmark, ListChecks, Receipt, Scale, ShieldCheck, ShoppingCart, type LucideIcon } from 'lucide-react'
+import { BadgePercent, BarChart3, BookOpen, Boxes, Calculator, ClipboardCheck, IdCard, Landmark, ListChecks, Receipt, Scale, ShoppingCart, type LucideIcon } from 'lucide-react'
 
 export type Tab = { to: string; label: string }
 /** tabs: the parts of a page, shown on top of it. */
@@ -24,8 +24,8 @@ export const SECTIONS: Section[] = [
   },
   {
     to: '/gst', label: 'GST', icon: BadgePercent, about: 'Check GST in the books and prepare the annual returns.', items: [
-      { to: '/gst/checks', label: 'GST checks', icon: ShieldCheck, about: 'Rule 37, blocked credit, RCM, LUT and other exceptions in the books.', tabs: GST_TABS },
-      { to: '/gst/returns', label: 'Annual returns', icon: Scale, about: 'Returns vs books, ITC review, books files, GSTR-9 and GSTR-9C.', tabs: GST_TABS },
+      { to: '/gst/checks', label: 'Annual returns', icon: Scale, about: 'GST checks, returns vs books, ITC review, books files, GSTR-9 and GSTR-9C.', tabs: GST_TABS },
+      { to: '/gst/registration', label: 'Registration', icon: IdCard, about: 'GST registration of the client.' },
     ],
   },
   {
@@ -37,8 +37,8 @@ export const SECTIONS: Section[] = [
 
 const under = (path: string, to: string) => path === to || path.startsWith(to + '/')
 export const sectionOf = (path: string) => SECTIONS.find((s) => under(path, s.to) || s.items.some((i) => under(path, i.to)))
-/** The page of a section one is on: its own address first, else the last one with such a tab. */
+/** The page of a section one is on. */
 export const itemOf = (path: string) => {
   const items = sectionOf(path)?.items ?? []
-  return items.find((i) => under(path, i.to)) ?? items.findLast((i) => i.tabs?.some((t) => under(path, t.to)))
+  return items.find((i) => under(path, i.to)) ?? items.find((i) => i.tabs?.some((t) => under(path, t.to)))
 }

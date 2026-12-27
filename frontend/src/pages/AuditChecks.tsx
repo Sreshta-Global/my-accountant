@@ -77,10 +77,15 @@ export function TaxPage({ title, about, children }: { title: string; about?: str
   )
 }
 
-export const GstChecksPage = () => <TaxPage title="GST checks"><GstHome /></TaxPage>
+export const GstChecksPage = () => <TaxPage title="Annual returns"><GstHome /></TaxPage>
 export const GstReturnsPage = () => <TaxPage title="Annual returns"><GstReturnsHome /></TaxPage>
 export const Gstr9Page = () => <TaxPage title="Annual returns" about="GSTR-9 for a year, from its approved returns vs books and ITC review."><AnnualFormHome form="gstr9" /></TaxPage>
 export const Gstr9cPage = () => <TaxPage title="Annual returns" about="GSTR-9C for a year: the reconciliation of the annual return with the audited accounts."><AnnualFormHome form="gstr9c" /></TaxPage>
+export const RegistrationPage = () => (
+  <TaxPage title="Registration" about="GST registration of the client.">
+    <Card><CardContent className="p-6 text-sm text-muted-foreground">Nothing here yet. This page is being planned.</CardContent></Card>
+  </TaxPage>
+)
 export function BooksFilesPage() {
   const nav = useNavigate()
   const next = (v: 'checks' | 'returns') => { try { localStorage.setItem('books-source', 'upload') } catch { /* storage unavailable */ } nav(`/gst/${v}`) }

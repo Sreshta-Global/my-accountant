@@ -12,7 +12,7 @@ import { OpenPage } from './pages/Open'
 import { ConnectPage } from './pages/Connect'
 import { AuditPage } from './pages/Audit'
 import { IncomeTaxPage, TdsRunPage } from './pages/TdsCheck'
-import { AuditRunPage, BooksFilesPage, GstChecksPage, GstReturnsPage, Gstr9cPage, Gstr9Page } from './pages/AuditChecks'
+import { AuditRunPage, BooksFilesPage, GstChecksPage, GstReturnsPage, Gstr9cPage, Gstr9Page, RegistrationPage } from './pages/AuditChecks'
 import { GstRecoPage } from './pages/GstReturns'
 import { BankingListPage } from './pages/BankingList'
 import { BankingReviewPage } from './pages/BankingReview'
@@ -70,6 +70,7 @@ export default function App() {
         <Route path="/gst/checks/:id" element={<AuditRunPage />} />
         <Route path="/gst/returns" element={<GstReturnsPage />} />
         <Route path="/gst/returns/:id" element={<GstRecoPage />} />
+        <Route path="/gst/registration" element={<RegistrationPage />} />
         <Route path="/gst/books" element={<BooksFilesPage />} />
         <Route path="/gst/gstr9" element={<Gstr9Page />} />
         <Route path="/gst/gstr9c" element={<Gstr9cPage />} />
