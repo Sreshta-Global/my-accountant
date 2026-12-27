@@ -59,7 +59,7 @@ function One({ id, firm, act }: { id: number; firm: string; act: RegActions }) {
         <Steps names={NAMES} step={r.stage} />
       </div>
       {r.otp && <OtpBox key={r.otp.until} r={r} act={act} done={fresh} />}
-      {r.gstin && <div className="rounded-2xl bg-leaf-soft p-5"><p className="text-dim">GSTIN</p><p className="break-all text-2xl font-bold tracking-wide text-leaf">{r.gstin}</p><p className="mt-1 text-dim">The certificate is kept in Master Documents.</p></div>}
+      {r.gstin && <div className="rounded-2xl bg-leaf-soft p-5"><p className="text-dim">GSTIN</p><p className="break-all text-2xl font-bold tracking-wide text-leaf">{r.gstin}</p><p className="mt-1 text-dim">You will find the certificate in Master Documents once we add it.</p></div>}
       {r.arn && !r.gstin && <div className="rounded-2xl bg-tint p-5"><p className="text-dim">Application number (ARN)</p><p className="break-all text-lg font-bold">{r.arn}</p>{r.arn_on && <p className="text-dim">Filed on {fmtDate(r.arn_on)}</p>}</div>}
       {r.questions && <Questions r={r} q={r.questions} firm={firm} act={act} done={fresh} />}
       {papers.length > 0 && <section><H2>Letters to sign</H2><p className="-mt-1 mb-3 text-dim">Download, print, sign, and send a clear scan of the whole page.</p>{papers.map((i) => <Doc key={i.id} i={i} act={act} done={fresh} filed={!!r.arn} />)}</section>}
