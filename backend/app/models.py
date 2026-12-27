@@ -1725,6 +1725,7 @@ class ChatMember(Base):
     portal_user_id: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"), index=True)
     after_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # sees only the messages after this one
     read_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # has read up to this one
+    delivered_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # their open app has fetched up to this one; what was read counts too
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

@@ -2,13 +2,14 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { ChevronLeft, ChevronRight, Download, FileText, MessagesSquare, MoreHorizontal, Paperclip, Reply, Send, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ACCEPT, BTN, FOCUS, H1, sizeText } from '@/components/PortalHome'
+import { Ticks } from '@/components/Ticks'
 import { api, download } from '@/lib/api'
-import { dayName, initials, time, when, type PersonT } from '@/lib/messages'
+import { dayName, initials, time, when, type PersonT, type Tick } from '@/lib/messages'
 import { shrink } from '@/lib/uploads'
 import { cn } from '@/lib/utils'
 
-export type PChat = { id: number; name: string; people: PersonT[]; unread: number; last: { by: string; mine: boolean; text: string; at: string } | null; at: string }
-type PMsg = { id: number; note: boolean; user: PersonT; mine: boolean; body: string; reply: { id: number; by: string; text: string } | null; files: { id: number; filename: string; size: number }[]; at: string; edited: boolean; deleted: boolean; can_edit: boolean }
+export type PChat = { id: number; name: string; people: PersonT[]; unread: number; last: { by: string; mine: boolean; text: string; at: string; tick: Tick | null } | null; at: string }
+type PMsg = { id: number; note: boolean; user: PersonT; mine: boolean; body: string; reply: { id: number; by: string; text: string } | null; files: { id: number; filename: string; size: number }[]; at: string; edited: boolean; deleted: boolean; tick: Tick | null; can_edit: boolean }
 type Page = { messages: PMsg[]; older: number | null; newer: boolean; read_id: number }
 type Draft = { text: string; files: File[]; reply: PMsg | null }
 const EMPTY: Draft = { text: '', files: [], reply: null }
@@ -36,7 +37,7 @@ export function PortalMessages({ chats, at, onOpen }: { chats: PChat[]; at: numb
                   <span aria-hidden className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#ece6f9] text-violet"><MessagesSquare className="h-5 w-5" /></span>
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-2"><b className="truncate font-semibold">{c.name}</b>{c.last && <span className="ml-auto shrink-0 text-[13px] text-dim">{when(c.last.at)}</span>}</span>
-                    <span className="flex items-center gap-2"><span className={cn('truncate text-sm', c.unread ? 'font-medium' : 'text-dim')}>{c.last ? `${c.last.mine ? 'You' : c.last.by.split(' ')[0]}: ${c.last.text}` : 'No messages yet'}</span>{c.unread > 0 && <span aria-label={`${c.unread} new`} className="ml-auto min-w-5.5 shrink-0 rounded-full bg-saffron px-1.5 text-center text-[13px] font-bold leading-5.5 text-saffron-ink">{c.unread}</span>}</span>
+                    <span className="flex items-center gap-1.5"><Ticks tick={c.last?.tick} /><span className={cn('truncate text-sm', c.unread ? 'font-medium' : 'text-dim')}>{c.last ? `${c.last.mine ? 'You' : c.last.by.split(' ')[0]}: ${c.last.text}` : 'No messages yet'}</span>{c.unread > 0 && <span aria-label={`${c.unread} new`} className="ml-auto min-w-5.5 shrink-0 rounded-full bg-saffron px-1.5 text-center text-[13px] font-bold leading-5.5 text-saffron-ink">{c.unread}</span>}</span>
                   </span>
                   <ChevronRight className="h-4.5 w-4.5 shrink-0 text-dim @4xl:hidden" />
                 </button>
@@ -168,7 +169,7 @@ function Bubble({ m, group, onReply, again }: { m: PMsg; group: number; onReply:
         ))}</div>}
         {sure && <div className="mt-2 rounded-xl bg-white p-3 text-ink"><p className="text-sm">Delete this message for everyone? Your accountant keeps a record of what it said.</p><div className="mt-2 flex gap-2"><button className={cn(BTN, 'bg-danger text-white')} disabled={change.isPending} onClick={() => change.mutate(null)}>Delete</button><button className={cn(BTN, 'text-violet')} onClick={() => setSure(false)}>Keep it</button></div></div>}
         {err && <p role="alert" className="mt-1.5 rounded-lg bg-white px-2 py-1 text-sm text-danger">{err.message}</p>}
-        <p className={cn('mt-0.5 text-right text-[13px]', soft)}>{m.edited && !m.deleted && 'corrected, '}{time(m.at)}</p>
+        <p className={cn('mt-0.5 text-right text-[13px]', soft)}>{m.edited && !m.deleted && 'corrected, '}{time(m.at)}{m.tick && <> <Ticks tick={m.tick} dark /></>}</p>
       </div>
       {!m.deleted && (
         <div ref={holder} className="relative shrink-0">

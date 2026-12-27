@@ -2,14 +2,16 @@
 
 People are numbered together: one of the staff by their id, one of a client's people by minus theirs."""
 
+from collections.abc import Callable, Iterable
 from datetime import timedelta
 
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.deps import with_access
 from app.core.storage import storage
-from app.models import ChatFile, ChatGroup, ChatMember, ChatMessage, PortalAccess, PortalDoc, PortalUser, User, utcnow
+from app.models import ChatFile, ChatGroup, ChatMember, ChatMessage, Client, PortalAccess, PortalDoc, PortalUser, User, utcnow
 from app.portal import files, folders
 
 PAGE, WINDOW = 50, 300
@@ -40,6 +42,37 @@ def members(db: Session, g: ChatGroup) -> list[ChatMember]:
     return list(db.scalars(select(ChatMember).where(ChatMember.group_id == g.id, ChatMember.left_at.is_(None)).order_by(ChatMember.id)))
 
 
+def delivered(db: Session, *mine) -> None:
+    """What was sent has reached this person: they have the app open, on whatever page. `mine` picks their memberships."""
+    newest = select(func.max(ChatMessage.id)).where(ChatMessage.group_id == ChatMember.group_id).correlate(ChatMember).scalar_subquery()
+    # their other tabs do the same at the same moment, and need not wait for each other
+    behind = select(ChatMember.id).where(*mine, ChatMember.left_at.is_(None), ChatMember.delivered_id < newest).with_for_update(skip_locked=True)
+    ids = list(db.scalars(behind))
+    if ids:
+        db.execute(update(ChatMember).where(ChatMember.id.in_(ids)).values(delivered_id=newest).execution_options(synchronize_session=False))
+
+
+def ticks(db: Session, groups: Iterable[ChatGroup]) -> Callable[[ChatMessage], str]:
+    """How far a message got: sent, delivered to everyone it was for, or read by all of them. Someone who can't open the
+    conversation any more, or joined after it was sent, is not waited for."""
+    gs = {g.id: g for g in groups}
+    clients = {c.id: with_access(db, c) | {-i for i in clients_people(db, c.id)}
+               for c in db.scalars(select(Client).where(Client.id.in_({g.client_id for g in gs.values()} - {None} or {0})))}
+    staff = set(db.scalars(select(User.id).where(User.firm_id.in_({g.firm_id for g in gs.values()} or {0}), User.is_active)))
+    people: dict[int, list[ChatMember]] = {}
+    for m in db.scalars(select(ChatMember).where(ChatMember.group_id.in_(gs or [0]), ChatMember.left_at.is_(None))):
+        if key(m) in clients.get(gs[m.group_id].client_id, staff):
+            people.setdefault(m.group_id, []).append(m)
+
+    def tick(msg: ChatMessage) -> str:
+        to = [p for p in people.get(msg.group_id, []) if key(p) != key(msg) and p.after_id < msg.id]
+        if not to:
+            return "sent"
+        return "read" if all(p.read_id >= msg.id for p in to) else "delivered" if all(max(p.delivered_id, p.read_id) >= msg.id for p in to) else "sent"
+
+    return tick
+
+
 def last_id(db: Session, g: ChatGroup) -> int:
     return db.scalar(select(func.max(ChatMessage.id)).where(ChatMessage.group_id == g.id)) or 0
 
@@ -66,6 +99,7 @@ def page(db: Session, g: ChatGroup, after: int, start: int | None, me: int, who:
     fs: dict[int, list[ChatFile]] = {}
     for f in db.scalars(select(ChatFile).where(ChatFile.message_id.in_([m.id for m in ms] or [0])).order_by(ChatFile.id)):
         fs.setdefault(f.message_id, []).append(f)
+    tick = ticks(db, [g])
     quoted = {m.id: m for m in db.scalars(select(ChatMessage).where(ChatMessage.id.in_({m.reply_to_id for m in ms} - {None} or {0}), ChatMessage.id > after))}
 
     def out(m: ChatMessage) -> dict:
@@ -75,6 +109,7 @@ def page(db: Session, g: ChatGroup, after: int, start: int | None, me: int, who:
              "reply": {"id": q.id, "by": who[key(q)]["name"], "text": short(q) or "File"} if q and not gone else None,
              "files": [] if gone else [{**file_out(f), **({"saved_to": f.saved_to or []} if for_firm else {})} for f in fs.get(m.id, [])],
              "mentions": [] if gone else m.mentions or [], "at": m.created_at.isoformat(), "edited": m.edited_at is not None, "deleted": gone,
+             "tick": tick(m) if mine and not gone else None,
              "can_edit": mine and not gone and utcnow() - m.created_at < EDIT_FOR}
         if for_firm:
             d["pinned"] = m.pinned_at is not None and not gone

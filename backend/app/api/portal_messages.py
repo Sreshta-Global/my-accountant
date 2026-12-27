@@ -44,6 +44,7 @@ def _people(ctx: PortalCtx, g: ChatGroup, who: dict[int, dict]) -> list[dict]:
 @router.get("/companies/{client_id}/chats")
 def chats(client_id: int, ctx: PortalCtx = Depends(portal_ctx)):
     ctx.level(client_id)
+    chat.delivered(ctx.db, ChatMember.portal_user_id == ctx.user.id, ChatMember.client_id == client_id)
     rows = ctx.db.execute(_open(ctx, ChatGroup, ChatMember).where(ChatGroup.client_id == client_id)).all()
     who = chat.names(ctx.db, ctx.user.firm_id)
     new = dict(ctx.db.execute(
@@ -51,13 +52,15 @@ def chats(client_id: int, ctx: PortalCtx = Depends(portal_ctx)):
         .where(ChatGroup.client_id == client_id, ChatMessage.id > ChatMember.read_id, ChatMessage.id > ChatMember.after_id, ChatMessage.note.is_(False),
                ChatMessage.deleted_at.is_(None), or_(ChatMessage.portal_user_id.is_(None), ChatMessage.portal_user_id != ctx.user.id))
         .group_by(ChatGroup.id)).all())
+    tick = chat.ticks(ctx.db, [g for g, _ in rows])
     out = []
     for g, me in rows:
         m = ctx.db.scalar(select(ChatMessage).where(ChatMessage.group_id == g.id, ChatMessage.id > me.after_id, ChatMessage.note.is_(False))
                           .order_by(ChatMessage.id.desc()).limit(1))
         text = (chat.short(m, 100) or ctx.db.scalar(select(ChatFile.filename).where(ChatFile.message_id == m.id).order_by(ChatFile.id).limit(1)) or "") if m else ""
         out.append({"id": g.id, "name": g.name, "people": _people(ctx, g, who), "unread": new.get(g.id, 0),
-                    "last": {"by": who[chat.key(m)]["name"], "mine": m.portal_user_id == ctx.user.id, "text": text, "at": m.created_at.isoformat()} if m else None,
+                    "last": {"by": who[chat.key(m)]["name"], "mine": m.portal_user_id == ctx.user.id, "text": text, "at": m.created_at.isoformat(),
+                             "tick": tick(m) if m.portal_user_id == ctx.user.id and not m.deleted_at else None} if m else None,
                     "at": (m.created_at if m else g.created_at).isoformat()})
     return sorted(out, key=lambda x: x["at"], reverse=True)
 

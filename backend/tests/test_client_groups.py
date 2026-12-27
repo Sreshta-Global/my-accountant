@@ -185,6 +185,38 @@ def test_what_the_client_sends_goes_to_their_folder(c, w):
     assert _say(c, w, "owner", g, files=[("x.exe", b"MZ")]).status_code == 400
 
 
+def test_ticks_show_sent_delivered_and_read(c, w):
+    g = _make(c, w, "meera", ["owner", "clerk"], name="Ticks")
+    m = _say(c, w, "meera", g, "Please send the bills").json()["id"]
+    msg = lambda who: _read(c, w, who, g).json()["messages"][-1]["tick"]  # noqa: E731
+    row = lambda who: next(x for x in (c.get("/api/messages/chats", headers=w[who]) if who == "meera" else _chats(c, w, who)).json() if x["id"] == g)["last"]["tick"]  # noqa: E731
+    assert msg("meera") == "sent" == row("meera")
+    _chats(c, w, "owner")
+    assert msg("meera") == "sent"  # one of the two has it
+    _chats(c, w, "clerk")
+    assert msg("meera") == "delivered" == row("meera")
+    assert msg("owner") is None and row("owner") is None  # only the writer sees how far it got
+    for who in ("owner", "clerk"):
+        c.post(f"/api/portal/chats/{g}/read", headers=w[who], json={"last_id": m})
+    assert msg("meera") == "read" == row("meera")
+
+    # the other way, with the staff member on some other page of the app
+    _say(c, w, "owner", g, "Sent")
+    _chats(c, w, "clerk")
+    assert msg("owner") == "sent"
+    c.get("/api/messages/unread", headers=w["meera"])
+    assert msg("owner") == "delivered" == row("owner")
+
+    # nobody waits for a person who joined later, or who can't open it any more
+    n = _say(c, w, "meera", g, "Second").json()["id"]
+    c.post(f"/api/portal/chats/{g}/read", headers=w["owner"], json={"last_id": n})
+    assert msg("meera") == "sent"
+    c.delete(f"/api/messages/chats/{g}/members/{w['ids']['clerk']}", headers=w["meera"])
+    c.post(f"/api/messages/chats/{g}/members", headers=w["meera"], json={"user_ids": [w["ids"]["karan"]]})
+    got = {x["id"]: x["tick"] for x in _read(c, w, "meera", g).json()["messages"]}
+    assert got[n] == "read"
+
+
 def test_a_deleted_client_takes_these_along(c, w):
     cid = c.post("/api/admin/clients", headers=w["admin"], json={"name": "Group Gone"}).json()["id"]
     r = _add(c, w["admin"], cid, "gone@client.example.com", "staff")

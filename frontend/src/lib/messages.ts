@@ -1,18 +1,20 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
 
+/** Of one's own message: sent, delivered to everyone in the conversation, or read by everyone. */
+export type Tick = 'sent' | 'delivered' | 'read'
 /** shared: a client's own people are in it. client: about a client, among the staff. */
 export type Kind = 'direct' | 'staff' | 'client' | 'shared'
 /** A client's person has a number below zero. waiting: has not opened the login yet. */
 export type PersonT = { id: number; name: string; designation: string | null; client?: boolean; partner?: boolean; waiting?: boolean }
 export type ChatRow = {
   id: number; kind: Kind; name: string; designation: string | null; client_id: number | null; client: string | null; joined: boolean; unread: number
-  last: { by: string; from_client: boolean; mine: boolean; text: string; at: string } | null; at: string
+  last: { by: string; from_client: boolean; mine: boolean; text: string; at: string; tick: Tick | null } | null; at: string
 }
 export type ChatFileT = { id: number; filename: string; size: number; saved_to: string[] }
 export type Msg = {
   id: number; note: boolean; user: PersonT; mine: boolean; body: string; reply: { id: number; by: string; text: string } | null; files: ChatFileT[]
-  mentions: number[]; at: string; edited: boolean; deleted: boolean; pinned: boolean; can_edit: boolean; was: string | null
+  mentions: number[]; at: string; edited: boolean; deleted: boolean; tick: Tick | null; pinned: boolean; can_edit: boolean; was: string | null
 }
 export type MsgPage = { messages: Msg[]; older: number | null; newer: boolean; read: Record<string, number> }
 export type ChatDetail = {

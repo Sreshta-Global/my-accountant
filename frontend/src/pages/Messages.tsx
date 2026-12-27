@@ -1,8 +1,9 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CheckCheck, Eye, FileText, FolderOpen, Info, Lock, MessagesSquare, MoreHorizontal, Paperclip, Pin, Plus, Reply, Search, Send, UserPlus, X } from 'lucide-react'
+import { ArrowLeft, Eye, FileText, FolderOpen, Info, Lock, MessagesSquare, MoreHorizontal, Paperclip, Pin, Plus, Reply, Search, Send, UserPlus, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { AddPeople, Avatar, ClientFilePicker, Confirm, FileCard, KindTag, NewChat, Rename, SaveFile, type Pick } from '@/components/ChatParts'
+import { Ticks } from '@/components/Ticks'
 import { Button } from '@/components/ui/button'
 import { Input, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
@@ -68,6 +69,7 @@ function ChatList({ chats, error, at, onOpen, onNew, onSearch, className }: { ch
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-2"><span className={cn('truncate text-sm', c.unread ? 'font-bold' : 'font-semibold')}>{c.name}</span>{c.last && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{when(c.last.at)}</span>}</span>
                 <span className="flex items-center gap-2">
+                  <Ticks tick={c.last?.tick} />
                   <span className={cn('truncate text-[13px]', c.unread ? 'text-foreground' : 'text-muted-foreground')}>{c.last ? `${c.last.mine ? 'You: ' : c.kind === 'direct' ? '' : `${c.last.by.split(' ')[0]}${c.last.from_client ? ' (client)' : ''}: `}${c.last.text}` : 'No messages yet'}</span>
                   {c.unread > 0 && <span aria-label={`${c.unread} unread`} className="ml-auto min-w-5 shrink-0 rounded-full bg-primary px-1.5 text-center text-xs font-semibold leading-5 text-primary-foreground">{c.unread > 99 ? '99+' : c.unread}</span>}
                 </span>
@@ -162,7 +164,7 @@ function Conversation({ id, at, drafts, onBack, onLatest, onGo, onSearch }: { id
               </li>
             ))}
           </ol>
-          {by.length > 0 && !page.newer && <p className="mt-1 flex items-center gap-1 pl-12.5 text-xs text-muted-foreground" title={by.map((b) => b.name).join(', ')}><CheckCheck className="h-3.5 w-3.5" /> {chat.kind === 'direct' ? 'Read' : by.length === others.length ? 'Read by everyone' : `Read by ${by.map((b) => b.name.split(' ')[0]).slice(0, 3).join(', ')}${by.length > 3 ? ` and ${by.length - 3} more` : ''}`}</p>}
+          {by.length > 0 && by.length < others.length && !page.newer && <p className="mt-1 pl-12.5 text-xs text-muted-foreground" title={by.map((b) => b.name).join(', ')}>Read by {by.map((b) => b.name.split(' ')[0]).slice(0, 3).join(', ')}{by.length > 3 && ` and ${by.length - 3} more`}</p>}
           {page.newer && <div className="sticky bottom-0 pt-3 text-center"><Button size="sm" onClick={onLatest}>Go to the latest messages</Button></div>}
         </div>
         {chat.joined ? <Composer chat={chat} draft={draft} setDraft={setDraft} onPickFiles={() => setModal(<ClientFilePicker chat={chat} have={draft.docs} onClose={close} onPick={(docs) => setDraft((d) => ({ ...d, docs }))} />)}
@@ -218,7 +220,7 @@ function Message({ m, chat, group, canWrite, onReply, onDelete, onJump, onSave, 
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
           <span className="truncate text-sm font-semibold">{m.mine ? 'You' : m.user.name}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">{m.user.client ? `${chat.client}, client, ` : !m.mine && m.user.designation ? `${m.user.designation}, ` : ''}{time(m.at)}{m.edited && !m.deleted && ', corrected'}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">{m.user.client ? `${chat.client}, client, ` : !m.mine && m.user.designation ? `${m.user.designation}, ` : ''}{time(m.at)}{m.edited && !m.deleted && ', corrected'}{m.tick && <> <Ticks tick={m.tick} /></>}</span>
           {m.pinned && <Pin aria-label="Pinned" className="h-3 w-3 shrink-0 self-center text-primary" />}
         </div>
         {m.reply && <button onClick={() => onJump(m.reply!.id)} className="my-1 block max-w-[min(36rem,100%)] cursor-pointer truncate border-l-3 border-primary/30 pl-2.5 text-left text-[13px] text-muted-foreground hover:text-foreground">{m.reply.by}: {m.reply.text}</button>}

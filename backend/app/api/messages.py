@@ -123,6 +123,7 @@ def _unread(ctx: Ctx):
 
 @router.get("/unread")
 def unread(ctx: Ctx = Depends(_staff)):
+    chat.delivered(ctx.db, ChatMember.user_id == ctx.user.id)
     return {"count": sum(n for _, n in ctx.db.execute(_unread(ctx)).all())}
 
 
@@ -143,6 +144,7 @@ def people(client_id: int | None = None, with_client: bool = False, ctx: Ctx = D
 
 @router.get("/chats")
 def chats(ctx: Ctx = Depends(_staff)):
+    chat.delivered(ctx.db, ChatMember.user_id == ctx.user.id)
     rows = [(g, m, c) for g, m, c in ctx.db.execute(_open_to(ctx)).all()]
     ids = [g.id for g, _, _ in rows] or [0]
     new = dict(ctx.db.execute(_unread(ctx)).all())
@@ -151,6 +153,7 @@ def chats(ctx: Ctx = Depends(_staff)):
     with_file = dict(ctx.db.execute(select(ChatFile.message_id, func.min(ChatFile.filename)).where(ChatFile.message_id.in_([m.id for m in last.values()] or [0]))
                                     .group_by(ChatFile.message_id)).all())
     who = chat.names(ctx.db, ctx.firm_id)
+    tick = chat.ticks(ctx.db, [g for g, _, _ in rows if g.id in last and last[g.id].user_id == ctx.user.id])
     out = []
     for g, me, c in rows:
         partner = bool(c and c.partner_id == ctx.user.id)
@@ -164,7 +167,7 @@ def chats(ctx: Ctx = Depends(_staff)):
                     "name": other["name"] if other else g.name, "designation": other["designation"] if other else None,
                     "client_id": g.client_id, "client": c.name if c else None, "joined": me is not None, "unread": new.get(g.id, 0),
                     "last": {"by": who[chat.key(m)]["name"], "from_client": m.user_id is None, "mine": m.user_id == ctx.user.id, "text": chat.short(m, 100) or with_file.get(m.id, ""),
-                             "at": m.created_at.isoformat()} if m else None,
+                             "at": m.created_at.isoformat(), "tick": tick(m) if m.user_id == ctx.user.id and not m.deleted_at else None} if m else None,
                     "at": (m.created_at if m else g.created_at).isoformat()})
     return sorted(out, key=lambda x: x["at"], reverse=True)
 
