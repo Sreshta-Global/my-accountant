@@ -1,6 +1,7 @@
+import { useEffect } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
-import { getToken } from './lib/api'
+import { getToken, onSignedOut } from './lib/api'
 import { AdminPage } from './pages/Admin'
 import { ClientsPage } from '@/pages/Clients'
 import { useAuth } from '@/lib/auth'
@@ -31,6 +32,7 @@ import { StatementSetPage, StatementsPage } from './pages/Statements'
 import { FixedAssetsPage } from './pages/FixedAssets'
 
 function Protected({ children }: { children: React.ReactNode }) {
+  useEffect(() => onSignedOut(() => { window.location.href = '/login' }), [])
   if (getToken()) return <>{children}</>
   rememberNext()
   return <Navigate to="/login" replace />
