@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import user_access
 from app.api.auth import client_pan
 from app.core.audit import audit
 from app.core.db import get_db, set_tenant
@@ -70,6 +71,7 @@ def drop_key(ctx: Ctx = Depends(require_firm_admin)):
 class Tracker:
     db: Session
     firm_id: int
+    key: TrackerKey
     by: str  # who clicked in the tracker, as it says; kept in the audit trail only
 
     def log(self, action: str, entity_type: str, entity_id=None, client_id: int | None = None, after: dict | None = None) -> None:
@@ -91,7 +93,7 @@ def tracker(authorization: str | None = Header(None), x_tracker_user: str = Head
         raise HTTPException(401, "This key is not valid. Make a new one in My Accountant, under Connect.")
     set_tenant(db, k.firm_id)
     k.last_seen_at = utcnow()
-    return Tracker(db=db, firm_id=k.firm_id, by=x_tracker_user)
+    return Tracker(db=db, firm_id=k.firm_id, key=k, by=x_tracker_user)
 
 
 @router.get("/api/tracker/state")
@@ -272,6 +274,27 @@ def file(task_id: int, doc_id: int, t: Tracker = Depends(tracker)):
     out = files.send(d.filename, d.storage_key)
     t.log("file.download", "portal_doc", d.id, d.client_id, {"filename": d.filename})
     return out
+
+
+# ---- who opens which client ------------------------------------------------------------------------------------------
+@router.get("/api/tracker/access")
+def access(t: Tracker = Depends(tracker)):
+    return user_access.report(t.db, t.firm_id)
+
+
+@router.put("/api/tracker/access")
+def put_access(body: user_access.AccessIn, t: Tracker = Depends(tracker)):
+    """The tracker's whole list. From the first time on it rules here, and Admin only shows it."""
+    return user_access.apply(t.db, t.firm_id, t.key, body, t.log)
+
+
+@router.delete("/api/tracker/access")
+def stop_access(t: Tracker = Depends(tracker)):
+    """Everyone keeps what they have, and it is set in Admin again."""
+    if t.key.access is not None:
+        t.key.access = None
+        t.log("access.stop", "tracker_key", t.key.id)
+    return {"ok": True}
 
 
 # ---- tasks clients created -------------------------------------------------------------------------------------------

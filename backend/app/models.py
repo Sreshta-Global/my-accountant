@@ -1631,6 +1631,7 @@ class TrackerKey(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    access: Mapped[dict | None] = mapped_column(JSON)  # who and which clients follow the tracker's list (app.user_access); null = not in use
 
 
 class TrackerClient(Base):

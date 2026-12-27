@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
+from app import user_access
 from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, has_permission, require, require_firm_admin, with_access
 from app.core.config import get_settings
@@ -99,6 +100,9 @@ def update_firm(body: FirmSettingsIn, ctx: Ctx = Depends(require_firm_admin)):
 
 
 # ---- users and grants ------------------------------------------------------
+FROM_TRACKER = "This is set in Work Tracker, under Users. It comes here within a minute."
+
+
 class UserIn(BaseModel):
     email: str
     name: str
@@ -111,10 +115,11 @@ def list_users(ctx: Ctx = Depends(require_firm_admin)):
     fid = _firm_id(ctx)
     users = ctx.db.scalars(select(User).where(User.firm_id == fid).order_by(User.name))
     grants = list(ctx.db.scalars(select(Grant).where(Grant.firm_id == fid)))
+    ruled = user_access.follows(ctx.db, fid)["users"]
     return [
         {
             "id": u.id, "email": u.email, "name": u.name, "role": u.role, "is_active": u.is_active,
-            "mfa_enabled": bool(u.totp_secret), "designation": u.designation,
+            "mfa_enabled": bool(u.totp_secret), "designation": u.designation, "from_tracker": u.id in ruled,
             "grants": [{"client_id": g.client_id, "module": g.module, "action": g.action} for g in grants if g.user_id == u.id],
         }
         for u in users
@@ -148,6 +153,14 @@ def update_user(user_id: int, body: UserPatch, ctx: Ctx = Depends(require_firm_a
     u = ctx.db.get(User, user_id)
     if not u or u.firm_id != _firm_id(ctx):
         raise HTTPException(404, "User not found")
+    changes = (body.role is not None and body.role != u.role) or (body.is_active is not None and body.is_active != u.is_active)
+    if changes:
+        if u.id == ctx.user.id:
+            raise HTTPException(409, "You can't change your own role or switch yourself off")
+        if u.id in user_access.follows(ctx.db, u.firm_id)["users"]:
+            raise HTTPException(409, FROM_TRACKER)
+        if body.role == "member" or body.is_active is False:
+            user_access.check_admins_left(ctx.db, u.firm_id, u)
     before = {"role": u.role, "is_active": u.is_active, "designation": u.designation}
     if body.role is not None:
         if body.role not in ("member", "firm_admin"):
@@ -164,6 +177,18 @@ def update_user(user_id: int, body: UserPatch, ctx: Ctx = Depends(require_firm_a
     return {"ok": True}
 
 
+@router.delete("/users/{user_id}")
+def delete_user(user_id: int, ctx: Ctx = Depends(require_firm_admin)):
+    """Only someone who has done nothing here. Anyone else is switched off, which keeps their name on their work."""
+    u = ctx.db.get(User, user_id)
+    if not u or u.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "User not found")
+    if u.id == ctx.user.id:
+        raise HTTPException(409, "You can't delete yourself")
+    user_access.remove(ctx.db, ctx.user, u)
+    return {"ok": True}
+
+
 class GrantsIn(BaseModel):
     client_id: int
     permissions: list[str]  # ["reco:view", "reco:prepare", ...]
@@ -176,6 +201,9 @@ def set_grants(user_id: int, body: GrantsIn, ctx: Ctx = Depends(require_firm_adm
     c = ctx.db.get(Client, body.client_id)
     if not u or u.firm_id != fid or not c or c.firm_id != fid:
         raise HTTPException(404, "User or client not found")
+    ruled = user_access.follows(ctx.db, fid)
+    if u.id in ruled["users"] and c.id in ruled["clients"]:
+        raise HTTPException(409, FROM_TRACKER)
     pairs = set()
     for p in body.permissions:
         m, _, a = p.partition(":")
@@ -204,9 +232,10 @@ def list_clients(ctx: Ctx = Depends(require_firm_admin)):
     from app.models import ZohoConnection
 
     cs = ctx.db.scalars(select(Client).where(Client.firm_id == _firm_id(ctx)).order_by(Client.name))
+    ruled = user_access.follows(ctx.db, _firm_id(ctx))["clients"]
     linked = {c.org_id: c.zoho_org_name for c in ctx.db.scalars(select(ZohoConnection).where(ZohoConnection.firm_id == _firm_id(ctx)))}
     return [
-        {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state, "entity_type": c.entity_type, "partner_id": c.partner_id,
+        {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state, "entity_type": c.entity_type, "partner_id": c.partner_id, "from_tracker": c.id in ruled,
          "orgs": [{"id": o.id, "name": o.name, "provider": o.provider, "external_org_id": o.external_org_id, "fy_start_month": o.fy_start_month,
                    "zoho_linked": o.id in linked, "zoho_org_name": linked.get(o.id)} for o in c.orgs]}
         for c in cs

@@ -34,6 +34,12 @@ export function AdminPage() {
   const [nu, setNu] = useState({ name: '', email: '', password: '', role: 'member' })
   const addUser = useMutation({ mutationFn: () => api('/api/admin/users', { body: nu }), onSuccess: done('User added.'), onError: fail })
   const setDesignation = useMutation({ mutationFn: ({ uid, d }: { uid: number; d: string }) => api(`/api/admin/users/${uid}`, { method: 'PATCH', body: { designation: d } }), onSuccess: done('Designation saved. It shows beside the name in Messages.'), onError: fail })
+  const change = useMutation({
+    mutationFn: ({ uid, body }: { uid: number; body: { role?: string; is_active?: boolean }; said: string }) => api(`/api/admin/users/${uid}`, { method: 'PATCH', body }),
+    onSuccess: (_, v) => done(v.said)(), onError: fail,
+  })
+  const remove = useMutation({ mutationFn: ({ uid }: { uid: number; name: string }) => api(`/api/admin/users/${uid}`, { method: 'DELETE' }), onSuccess: (_, v) => done(`${v.name} deleted.`)(), onError: fail })
+  const fromTracker = users.some((u) => u.from_tracker)
   const setGrants = useMutation({
     mutationFn: ({ uid, cid, perms }: { uid: number; cid: number; perms: string[] }) => api(`/api/admin/users/${uid}/grants`, { method: 'PUT', body: { client_id: cid, permissions: perms } }),
     onSuccess: done('Permissions updated.'),
@@ -66,28 +72,44 @@ export function AdminPage() {
 
       <Card>
         <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Staff can use every module for the clients given to them, but not Connect or Admin. Prepare: view and prepare entries, sync from Zoho/Tally. Prepare, approve and post: also approve and post to Zoho/Tally. Firm admins have everything.</span></CardHeader>
+        {msg && <p role="status" className="border-b border-border px-4 py-2 text-sm">{msg}</p>}
+        {fromTracker && <p className="border-b border-border bg-primary/5 px-4 py-2 text-sm">Role and companies come from Work Tracker. To change them, open Work Tracker and go to Users. What isn't in Work Tracker is still set here.</p>}
         <datalist id="designations">{['Partner', 'Manager', 'Accountant', 'Article'].map((d) => <option key={d} value={d} />)}</datalist>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
-              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Designation</th><th className="px-4 py-2 font-medium">Role</th><th className="px-4 py-2 font-medium">All clients</th>{clients.map((c) => <th key={c.id} className="px-4 py-2 font-medium">{c.name}</th>)}</tr>
+              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Designation</th><th className="px-4 py-2 font-medium">Role</th><th className="px-4 py-2 font-medium">Login</th><th className="px-4 py-2 font-medium">All clients</th>{clients.map((c) => <th key={c.id} className="px-4 py-2 font-medium">{c.name}</th>)}</tr>
             </thead>
             <tbody>
               {users.map((u) => {
                 const levelOf = (cid: number) => accessLevel(u.grants.filter((g: any) => g.client_id === cid).map((g: any) => `${g.module}:${g.action}`))
                 const set = (cid: number, lv: Level) => setGrants.mutate({ uid: u.id, cid, perms: permsFor(lv) })
+                const ruled = (c: any) => u.from_tracker && c.from_tracker
                 const levels = clients.map((c) => levelOf(c.id))
                 const allSame = levels.length > 0 && levels.every((l) => l === levels[0]) ? levels[0] : ''
                 return (
-                  <tr key={u.id} className="border-t border-border">
+                  <tr key={u.id} className={`border-t border-border ${u.is_active ? '' : 'bg-muted/40'}`}>
                     <td className="px-4 py-2">{u.name}<div className="text-xs text-muted-foreground">{u.email}</div></td>
                     <td className="px-4 py-2"><Input key={u.designation ?? ''} list="designations" className="h-8 w-36 text-xs" aria-label={`Designation of ${u.name}`} placeholder="Choose or type" defaultValue={u.designation ?? ''} maxLength={60}
                       onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} onBlur={(e) => { const d = e.target.value.trim(); if (d !== (u.designation ?? '')) setDesignation.mutate({ uid: u.id, d }) }} /></td>
-                    <td className="px-4 py-2"><Badge tone={u.role === 'firm_admin' ? 'info' : 'neutral'}>{u.role === 'firm_admin' ? 'Firm admin' : 'Staff'}</Badge></td>
+                    <td className="px-4 py-2">{u.from_tracker || u.id === me?.user.id ? <Badge tone={u.role === 'firm_admin' ? 'info' : 'neutral'}>{u.role === 'firm_admin' ? 'Firm admin' : 'Staff'}</Badge> : (
+                      <Select className="h-8 w-32 text-xs" value={u.role} aria-label={`Role of ${u.name}`} onChange={(e) => {
+                        const role = e.target.value
+                        if (window.confirm(role === 'firm_admin' ? `Make ${u.name} a firm admin? They will open every client, Connect and Admin.` : `Make ${u.name} staff? They will open only the clients given to them.`)) change.mutate({ uid: u.id, body: { role }, said: 'Role changed.' })
+                      }}><option value="member">Staff</option><option value="firm_admin">Firm admin</option></Select>)}</td>
+                    <td className="whitespace-nowrap px-4 py-2">
+                      {!u.is_active && <div className="mb-1 text-xs font-medium text-danger">Switched off</div>}
+                      {u.id === me?.user.id ? <span className="text-xs text-muted-foreground">You</span> : (
+                        <div className="flex gap-1.5">
+                          {!u.from_tracker && <Button size="sm" variant="outline" onClick={() => change.mutate({ uid: u.id, body: { is_active: !u.is_active }, said: u.is_active ? `${u.name} can no longer sign in. Their work is kept.` : `${u.name} can sign in again.` })}>{u.is_active ? 'Switch off' : 'Switch on'}</Button>}
+                          <Button size="sm" variant="ghost" aria-label={`Delete ${u.name}`} onClick={() => { if (window.confirm(`Delete ${u.name}? This is only possible for someone who has done no work here, and it can't be undone.`)) remove.mutate({ uid: u.id, name: u.name }) }}>Delete</Button>
+                        </div>
+                      )}
+                    </td>
                     {u.role === 'firm_admin' ? <td colSpan={clients.length + 1} className="px-4 py-2 text-xs text-muted-foreground">Every client and module, plus Connect and Admin</td> : (
                       <>
                         <td className="px-4 py-2">
-                          <Select className="h-8 w-48 text-xs" value={allSame} aria-label={`Access to all clients for ${u.name}`} onChange={(e) => { const lv = e.target.value as Level; if (lv) clients.forEach((c) => { if (levelOf(c.id) !== lv) set(c.id, lv) }) }}>
+                          <Select className="h-8 w-48 text-xs disabled:border-transparent disabled:bg-muted disabled:opacity-100" disabled={clients.every(ruled)} value={allSame} aria-label={`Access to all clients for ${u.name}`} onChange={(e) => { const lv = e.target.value as Level; if (lv) clients.forEach((c) => { if (!ruled(c) && levelOf(c.id) !== lv) set(c.id, lv) }) }}>
                             <option value="">{allSame ? '' : 'Mixed'}</option>
                             {LEVELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                           </Select>
@@ -96,7 +118,7 @@ export function AdminPage() {
                           const lv = levelOf(c.id)
                           return (
                             <td key={c.id} className="px-4 py-2">
-                              <Select className="h-8 w-48 text-xs" value={lv} aria-label={`${u.name} on ${c.name}`} onChange={(e) => set(c.id, e.target.value as Level)}>
+                              <Select className="h-8 w-48 text-xs disabled:border-transparent disabled:bg-muted disabled:opacity-100" disabled={ruled(c)} title={ruled(c) ? 'Set in Work Tracker, under Users' : undefined} value={lv} aria-label={`${u.name} on ${c.name}`} onChange={(e) => set(c.id, e.target.value as Level)}>
                                 {lv === 'custom' && <option value="custom">Custom (older ticks)</option>}
                                 {LEVELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                               </Select>
