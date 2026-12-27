@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { FirmLogos } from '@/components/FirmLogos'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -44,13 +45,14 @@ export function AdminPage() {
       {msg && <p className="text-sm">{msg}</p>}
 
       <Card>
-        <CardHeader><CardTitle>Firm branding</CardTitle><span className="text-xs text-muted-foreground">Shown on the login page, top bar and exports</span></CardHeader>
+        <CardHeader><CardTitle>Firm branding</CardTitle><span className="text-xs text-muted-foreground">Both logos show on the login page, the client login and the staff menu</span></CardHeader>
         <CardContent className="grid gap-3 md:grid-cols-4">
           <div className="md:col-span-2"><Label>Firm name</Label><Input value={firm.name} onChange={(e) => setFirm({ ...firm, name: e.target.value })} /></div>
           <div><Label>Logo URL</Label><Input value={firm.logo_url} onChange={(e) => setFirm({ ...firm, logo_url: e.target.value })} /></div>
           <div><Label>Brand colour</Label><Input type="color" className="p-1" value={firm.primary_color} onChange={(e) => setFirm({ ...firm, primary_color: e.target.value })} /></div>
-          <div className="md:col-span-2"><Label>Sister firm, shown beside yours on the login page</Label><Input aria-label="Sister firm" value={firm.sister_name} onChange={(e) => setFirm({ ...firm, sister_name: e.target.value })} /></div>
+          <div className="md:col-span-2"><Label>Sister firm, shown beside yours</Label><Input aria-label="Sister firm" value={firm.sister_name} onChange={(e) => setFirm({ ...firm, sister_name: e.target.value })} /></div>
           <div className="md:col-span-2"><Label>Sister firm's logo URL</Label><Input aria-label="Sister firm's logo URL" value={firm.sister_logo_url} onChange={(e) => setFirm({ ...firm, sister_logo_url: e.target.value })} /></div>
+          <div className="rounded-lg border border-border bg-white px-4 py-3 md:col-span-4"><p className="mb-2 text-xs text-muted-foreground">How your logos look together</p><FirmLogos firm={{ name: firm.name, logo_url: firm.logo_url || null, sister: firm.sister_name.trim() ? { name: firm.sister_name, logo_url: firm.sister_logo_url || null } : null }} /></div>
           <div className="md:col-span-2"><Label>Work tracker address</Label><Input value={firm.tracker_url} placeholder="https://tracker.example.com" onChange={(e) => setFirm({ ...firm, tracker_url: e.target.value })} /></div>
           <p className="text-xs text-muted-foreground md:col-span-2 md:self-end md:pb-2">Adds a Work Tracker button to everyone's menu. Leave it empty for no button.</p>
           <div className="md:col-span-4 flex items-center justify-between text-xs text-muted-foreground">

@@ -228,6 +228,7 @@ def test_sister_firm_on_the_login_page(c, admin):
         return c.get("/api/branding", params={"firm": "sreshta"}).json()["sister"]
 
     assert set_to(" Test & Co ", "/brand/x.png") == {"name": "Test & Co", "logo_url": "/brand/x.png"}
+    assert c.get("/api/auth/me", headers=admin).json()["firm"]["sister"] == {"name": "Test & Co", "logo_url": "/brand/x.png"}
     assert set_to("Test & Co", "") == {"name": "Test & Co", "logo_url": None}
     assert set_to("", "") is None
     assert c.get("/api/branding", params={"firm": "nobody"}).json()["sister"] is None

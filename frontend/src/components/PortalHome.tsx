@@ -6,6 +6,7 @@ import { TasksPage, type PTask, type TaskActions, type TFile } from '@/component
 import { ShareDoc, type ShareActions } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
 import { api } from '@/lib/api'
+import { FirmLogos, SisterLogo, type Sister } from '@/components/FirmLogos'
 import { cn, fmtDate } from '@/lib/utils'
 
 export type PDoc = { id: number; request_id: number | null; category: string | null; title: string; filename: string; size: number; expires_on: string | null; admin_only: boolean; from_client: boolean; status: 'sent' | 'received' | 'again'; reply: string | null; cleared: boolean; shared_until?: string | null; created_at: string }
@@ -13,7 +14,7 @@ export type PRequest = { id: number; title: string; note: string | null; period:
 export type PBanner = { id: number; title: string; text: string | null; link_url: string | null; has_image: boolean; /** width over height */ shape: number | null }
 export type Stage = 'done' | 'review' | 'you' | 'sent' | 'progress' | 'new'
 export type PItem = { id: number; name: string; period: string; due_on: string; stage: Stage; completed_on: string | null; ack_number: string | null; reason: string | null; ask: string | null; request_id: number | null }
-export type PFirm = { name: string; logo_url: string | null }
+export type PFirm = { name: string; logo_url: string | null; sister?: Sister }
 export type PHome = { client: { id: number; name: string }; level: 'admin' | 'staff'; banners: PBanner[]; compliance: PItem[]; tasks_on: boolean; tasks: PTask[]; requests: PRequest[]; folders: PFolder[]; folder: PDoc[] }
 
 // Not .heic: without it an iPhone hands its photos over as JPG, which Bills can read. A .heic that is dropped in is still taken.
@@ -234,7 +235,10 @@ export function PortalView(p: Props) {
     <div className={cn('@container bg-white text-[15px] text-ink', embedded && 'overflow-hidden rounded-xl border border-border')}>
       <div className={cn('flex', embedded ? 'min-h-[640px]' : 'min-h-dvh')}>
         <aside className={cn('hidden w-62 shrink-0 flex-col bg-plum p-3.5 pt-5 text-white @5xl:flex', !embedded && 'sticky top-0 h-dvh')}>
-          <div className="mb-5 grid place-items-center rounded-xl bg-white px-3 py-3">{logo}</div>
+          <div className="mb-5 grid place-items-center rounded-xl bg-white px-3 py-3">
+            {logo}
+            {firm.sister && <div className="mt-3 grid w-full place-items-center border-t border-hair pt-3"><SisterLogo sister={firm.sister} className="h-auto w-44 max-w-full" /></div>}
+          </div>
           <nav aria-label="Pages" className="grid gap-1">
             {items.map(({ id, label, icon: Icon, n }) => (
               <button key={id} aria-current={at === id ? 'page' : undefined} onClick={() => go(id)}
@@ -244,12 +248,12 @@ export function PortalView(p: Props) {
               </button>
             ))}
           </nav>
-          <div className="mt-auto border-t border-[#4a3192] px-2 pt-4 text-sm"><span className="text-[#c4b5ec]">Your accountant</span><b className="block font-semibold">{firm.name}</b></div>
+          <div className="mt-auto border-t border-[#4a3192] px-2 pt-4 text-sm"><span className="text-[#c4b5ec]">Your accountant</span><b className="block font-semibold">{firm.name}</b>{firm.sister && <span className="mt-1 block text-[#d9cff5]">{firm.sister.name}</span>}</div>
         </aside>
         <div className="flex min-w-0 flex-1 flex-col">
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-10 pt-5 @2xl:px-8 @5xl:pt-7">
+            <FirmLogos firm={firm} className="mb-4 border-b border-hair pb-4 @5xl:hidden" />
             <div className="mb-6 flex items-center gap-3.5">
-              <div className="shrink-0 @5xl:hidden [&>img]:h-8 [&>img]:max-w-24">{logo}</div>
               <div className="min-w-0 flex-1"><b className="block truncate font-semibold">{data.client.name}</b><span className="text-[13.5px] text-dim">{data.level === 'admin' ? 'Admin access' : 'Staff access'}</span></div>
               {p.menu}
             </div>

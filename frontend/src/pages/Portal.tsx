@@ -7,11 +7,12 @@ import { PortalView, sizeText, type PDoc, type PHome, type PRequest } from '@/co
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label } from '@/components/ui/input'
+import { FirmLogos, type Sister } from '@/components/FirmLogos'
 import { api, download, saveBlob, getPortalToken, setPortalToken } from '@/lib/api'
 import { shrink, useUploads } from '@/lib/uploads'
 import { fmtDate } from '@/lib/utils'
 
-type FirmT = { name: string; logo_url: string | null; primary_color: string | null; slug: string | null }
+type FirmT = { name: string; logo_url: string | null; primary_color: string | null; slug: string | null; sister?: Sister }
 type PMe = { user: { name: string; email: string; mfa_enabled: boolean }; needs_mfa: boolean; firm: FirmT; companies: { id: number; name: string; level: 'admin' | 'staff' }[] }
 
 function useFirm(firm?: FirmT) {
@@ -28,8 +29,8 @@ function Shell({ firm, right, children }: { firm?: FirmT; right?: React.ReactNod
     <div className="min-h-screen">
       <header className="border-b border-border bg-card">
         <div className="mx-auto flex min-h-16 max-w-5xl flex-wrap items-center gap-3 px-4 py-2">
-          <img src={firm?.logo_url || '/brand/sreshta-logo.svg'} alt="" className="h-9 max-w-32 object-contain" />
-          <span className="font-semibold">{firm?.name}</span>
+          <FirmLogos firm={firm} />
+          {!firm?.sister && <span className="font-semibold">{firm?.name}</span>}
           <div className="ml-auto flex flex-wrap items-center gap-2">{right}</div>
         </div>
       </header>

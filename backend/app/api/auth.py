@@ -20,8 +20,9 @@ class LoginIn(BaseModel):
 
 def firm_branding(firm: Firm | None) -> dict:
     if firm is None:
-        return {"name": "My Accountant", "logo_url": None, "primary_color": None, "slug": None}
-    return {"name": firm.name, "logo_url": firm.logo_url, "primary_color": firm.primary_color, "slug": firm.slug}
+        return {"name": "My Accountant", "logo_url": None, "primary_color": None, "slug": None, "sister": None}
+    sister = {"name": firm.sister_name, "logo_url": firm.sister_logo_url} if firm.sister_name else None
+    return {"name": firm.name, "logo_url": firm.logo_url, "primary_color": firm.primary_color, "slug": firm.slug, "sister": sister}
 
 
 def client_pan(c: Client) -> str | None:
@@ -39,8 +40,7 @@ def branding(firm: str | None = None, db: Session = Depends(get_db)):
     else:
         firms = db.scalars(select(Firm).limit(2)).all()
         f = firms[0] if len(firms) == 1 else None
-    sister = {"name": f.sister_name, "logo_url": f.sister_logo_url} if f and f.sister_name else None
-    return {**firm_branding(f), "sister": sister}
+    return firm_branding(f)
 
 
 @router.post("/auth/login")

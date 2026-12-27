@@ -1,6 +1,7 @@
 import { BarChart3, Boxes, Building2, Users, ClipboardCheck, ExternalLink, FileText, Landmark, ListTodo, LogOut, Plug, Receipt, ScrollText, Settings2, ShieldCheck, ShoppingCart, UserRoundCheck } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
+import { SisterLogo } from '@/components/FirmLogos'
 import { cn } from '@/lib/utils'
 import { Select } from './ui/input'
 
@@ -32,6 +33,7 @@ export function Layout() {
           )}
           <span className="truncate text-sm font-semibold" title={me.firm.name}>{me.firm.name}</span>
         </div>
+        {me.firm.sister && <div className="border-b border-border px-4 py-3"><SisterLogo sister={me.firm.sister} className="h-auto w-44 max-w-full" /></div>}
         <nav className="flex-1 space-y-0.5 p-2">
           {NAV.map((n) => (
             <NavLink
