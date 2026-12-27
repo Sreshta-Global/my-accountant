@@ -64,6 +64,7 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(30), default="member")  # platform_admin | firm_admin | member
     totp_secret: Mapped[str | None] = mapped_column(String(64))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    designation: Mapped[str | None] = mapped_column(String(60))  # Partner, Manager, Accountant... shown in Messages; gives no access
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     firm: Mapped[Firm | None] = relationship()
@@ -84,6 +85,7 @@ class Client(Base):
     fs_profile: Mapped[dict | None] = mapped_column(JSON)  # printed on the statements: id no., address, auditor, signatories
     # fixed asset register: {"book_method": "slm"|"wdv", "book_rates": [...], "it_rates": [...], "it_opening": {"from", "wdv"}}
     fa_settings: Mapped[dict | None] = mapped_column(JSON)
+    partner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))  # the reporting partner: may open all of this client's groups
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     orgs: Mapped[list["Org"]] = relationship(back_populates="client", order_by="Org.id")
@@ -1689,3 +1691,67 @@ class ComplianceItem(Base):
     ask: Mapped[str | None] = mapped_column(String(200))
     admin_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # of what is asked, not of the status
     request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id", ondelete="SET NULL"), index=True)
+
+
+class ChatGroup(Base):
+    """A conversation among the firm's staff: two people (direct_key set), or a group. With a client_id it is about that
+    client, and only staff with access to the client can be in it. Clients are never in these."""
+
+    __tablename__ = "chat_groups"
+    __table_args__ = (UniqueConstraint("firm_id", "direct_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    name: Mapped[str | None] = mapped_column(String(80))
+    direct_key: Mapped[str | None] = mapped_column(String(40))  # "3-17": the two users' ids, smaller first
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ChatMember(Base):
+    __tablename__ = "chat_members"
+    __table_args__ = (UniqueConstraint("group_id", "user_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("chat_groups.id"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    after_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # sees only the messages after this one
+    read_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # has read up to this one
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_messages_group", "group_id", "id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("chat_groups.id"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    note: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # "Ravi added Priya", written by the app
+    body: Mapped[str] = mapped_column(Text, default="")
+    first_body: Mapped[str | None] = mapped_column(Text)  # what it said before it was corrected
+    reply_to_id: Mapped[int | None] = mapped_column(ForeignKey("chat_messages.id"))
+    mentions: Mapped[list | None] = mapped_column(JSON)  # user ids
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pinned_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class ChatFile(Base):
+    """Kept encrypted on disk, like the clients' files. The same file sent again takes no more room (storage.again)."""
+
+    __tablename__ = "chat_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("chat_groups.id"), index=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("chat_messages.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    size: Mapped[int] = mapped_column(Integer)
+    saved_to: Mapped[list | None] = mapped_column(JSON)  # master | bills | sales, where a copy went

@@ -7,13 +7,18 @@ set -uo pipefail
 umask 077  # backups hold client data: readable by the owner only
 
 copy_uploads() {
-  local from=/data/uploads to=/backups/uploads f new=0
+  local from=/data/uploads to=/backups/uploads f ino names new=0
+  local -A first=()  # a file stored under two names (hard links) is kept once here too
   mkdir -p "$to"
-  while IFS= read -r -d '' f; do
-    [[ -e "$to/$f" ]] && continue
-    mkdir -p "$to/$(dirname "$f")"
-    if cp -p "$from/$f" "$to/$f.part" && mv "$to/$f.part" "$to/$f"; then new=$((new + 1)); else echo "$(date) FILE BACKUP FAILED: $f"; fi
-  done < <(cd "$from" && find . -type f -print0)
+  while IFS=$'\t' read -r -d '' ino names f; do
+    if [[ ! -e "$to/$f" ]]; then
+      mkdir -p "$to/$(dirname "$f")"
+      if [[ -n "${first[$ino]:-}" ]] && ln "$to/${first[$ino]}" "$to/$f"; then new=$((new + 1))
+      elif cp -p "$from/$f" "$to/$f.part" && mv "$to/$f.part" "$to/$f"; then new=$((new + 1))
+      else echo "$(date) FILE BACKUP FAILED: $f"; fi
+    fi
+    if (( names > 1 )) && [[ -e "$to/$f" ]]; then first[$ino]=$f; fi
+  done < <(cd "$from" && find . -type f -printf '%i\t%n\t%p\0')
   while IFS= read -r -d '' f; do
     [[ -e "$from/$f" ]] || { mv "$to/$f" "$to/$f.gone" && touch "$to/$f.gone"; }
   done < <(cd "$to" && find . -type f ! -name '*.gone' ! -name '*.part' -print0)

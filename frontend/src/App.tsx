@@ -23,6 +23,7 @@ import { NewBankingPage } from './pages/NewBanking'
 import { NewBillsPage } from './pages/NewBills'
 import { NewRecoPage } from './pages/NewReco'
 import { MarketplaceSettingsPage, SettlementReviewPage, SettlementsPage } from './pages/Marketplace'
+import { MessagesPage } from './pages/Messages'
 import { NewSalesPage } from './pages/NewSales'
 import { RecoListPage } from './pages/RecoList'
 import { ReviewPage } from './pages/Review'
@@ -76,6 +77,7 @@ export default function App() {
         <Route path="/connect" element={<AdminOnly><ConnectPage /></AdminOnly>} />
         <Route path="/open" element={<OpenPage />} />
         <Route path="/client-portal" element={<ClientPortalPage />} />
+        <Route path="/messages" element={<MessagesPage />} />
         <Route path="/clients" element={<ClientsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

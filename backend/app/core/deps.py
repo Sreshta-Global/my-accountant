@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db, set_tenant
@@ -110,3 +110,9 @@ def visible_client_ids(ctx: Ctx, module: str | None = None, action: str = "view"
     if module:
         q = q.where(Grant.module == module)
     return list(set(ctx.db.scalars(q)))
+
+
+def with_access(db: Session, client: Client) -> set[int]:
+    """The active staff who can open this client."""
+    granted = select(Grant.user_id).where(Grant.client_id == client.id, Grant.action == "view")
+    return set(db.scalars(select(User.id).where(User.firm_id == client.firm_id, User.is_active, or_(User.role == "firm_admin", User.id.in_(granted)))))

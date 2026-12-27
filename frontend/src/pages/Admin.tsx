@@ -33,6 +33,7 @@ export function AdminPage() {
   const saveFirm = useMutation({ mutationFn: () => api('/api/admin/firm', { method: 'PATCH', body: firm }), onSuccess: done('Firm settings saved.'), onError: fail })
   const [nu, setNu] = useState({ name: '', email: '', password: '', role: 'member' })
   const addUser = useMutation({ mutationFn: () => api('/api/admin/users', { body: nu }), onSuccess: done('User added.'), onError: fail })
+  const setDesignation = useMutation({ mutationFn: ({ uid, d }: { uid: number; d: string }) => api(`/api/admin/users/${uid}`, { method: 'PATCH', body: { designation: d } }), onSuccess: done('Designation saved. It shows beside the name in Messages.'), onError: fail })
   const setGrants = useMutation({
     mutationFn: ({ uid, cid, perms }: { uid: number; cid: number; perms: string[] }) => api(`/api/admin/users/${uid}/grants`, { method: 'PUT', body: { client_id: cid, permissions: perms } }),
     onSuccess: done('Permissions updated.'),
@@ -65,10 +66,11 @@ export function AdminPage() {
 
       <Card>
         <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Staff can use every module for the clients given to them, but not Connect or Admin. Prepare: view and prepare entries, sync from Zoho/Tally. Prepare, approve and post: also approve and post to Zoho/Tally. Firm admins have everything.</span></CardHeader>
+        <datalist id="designations">{['Partner', 'Manager', 'Accountant', 'Article'].map((d) => <option key={d} value={d} />)}</datalist>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
-              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Role</th><th className="px-4 py-2 font-medium">All clients</th>{clients.map((c) => <th key={c.id} className="px-4 py-2 font-medium">{c.name}</th>)}</tr>
+              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Designation</th><th className="px-4 py-2 font-medium">Role</th><th className="px-4 py-2 font-medium">All clients</th>{clients.map((c) => <th key={c.id} className="px-4 py-2 font-medium">{c.name}</th>)}</tr>
             </thead>
             <tbody>
               {users.map((u) => {
@@ -79,6 +81,8 @@ export function AdminPage() {
                 return (
                   <tr key={u.id} className="border-t border-border">
                     <td className="px-4 py-2">{u.name}<div className="text-xs text-muted-foreground">{u.email}</div></td>
+                    <td className="px-4 py-2"><Input key={u.designation ?? ''} list="designations" className="h-8 w-36 text-xs" aria-label={`Designation of ${u.name}`} placeholder="Choose or type" defaultValue={u.designation ?? ''} maxLength={60}
+                      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} onBlur={(e) => { const d = e.target.value.trim(); if (d !== (u.designation ?? '')) setDesignation.mutate({ uid: u.id, d }) }} /></td>
                     <td className="px-4 py-2"><Badge tone={u.role === 'firm_admin' ? 'info' : 'neutral'}>{u.role === 'firm_admin' ? 'Firm admin' : 'Staff'}</Badge></td>
                     {u.role === 'firm_admin' ? <td colSpan={clients.length + 1} className="px-4 py-2 text-xs text-muted-foreground">Every client and module, plus Connect and Admin</td> : (
                       <>

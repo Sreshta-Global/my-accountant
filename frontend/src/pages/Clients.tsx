@@ -4,10 +4,11 @@ import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input, Label } from '@/components/ui/input'
+import { Input, Label, Select } from '@/components/ui/input'
 import { ClientGstin, DeleteClient } from '@/pages/Admin'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import type { PersonT } from '@/lib/messages'
 import type { ClientT, Org, ZohoConnT } from '@/lib/types'
 import { fmtDateTime } from '@/lib/utils'
 
@@ -44,6 +45,7 @@ export function ClientsPage() {
               {(c.orgs.length ? c.orgs : [null]).map((o) => <ClientRow key={o?.id ?? 0} c={c} o={o} onMsg={setMsg} />)}
               {isAdmin && fullOf(c.id) && (
                 <div className="space-y-1 px-4 pb-3 text-sm">
+                  <ReportingPartner client={fullOf(c.id)} onMsg={setMsg} />
                   <ClientGstin client={fullOf(c.id)} onMsg={setMsg} />
                   <DeleteClient client={fullOf(c.id)} onMsg={setMsg} />
                 </div>
@@ -60,6 +62,26 @@ export function ClientsPage() {
         </CardContent>
       </Card>
     </div>
+  )
+}
+
+/** The one person who may open every Messages group about this client. */
+function ReportingPartner({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const { data: people = [] } = useQuery<PersonT[]>({ queryKey: ['chat-people', client.id], queryFn: () => api(`/api/messages/people?client_id=${client.id}`) })
+  const save = useMutation({
+    mutationFn: (id: number | null) => api(`/api/admin/clients/${client.id}/partner`, { method: 'PUT', body: { user_id: id } }),
+    onSuccess: () => { onMsg(`${client.name}: reporting partner saved.`); qc.invalidateQueries({ queryKey: ['clients'] }); qc.invalidateQueries({ queryKey: ['chat-people'] }) },
+    onError: (e: Error) => onMsg(`${client.name}: ${e.message}`),
+  })
+  return (
+    <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" title="Can open every Messages group about this client">
+      Reporting partner
+      <Select className="h-8 w-48 text-xs text-foreground" value={client.partner_id ?? ''} disabled={save.isPending} onChange={(e) => save.mutate(e.target.value ? Number(e.target.value) : null)}>
+        <option value="">Not chosen</option>
+        {people.map((p) => <option key={p.id} value={p.id}>{p.name}{p.designation ? `, ${p.designation}` : ''}</option>)}
+      </Select>
+    </label>
   )
 }
 
