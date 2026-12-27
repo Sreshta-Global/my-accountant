@@ -12,6 +12,7 @@ import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { BooksFilesHome, BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
 import { GstReturnsHome } from './GstReturns'
 import { AnnualFormHome } from './AnnualForms'
+import { PageTabs } from '@/components/PageTabs'
 import { GstinSelect, regLabel, useGstin } from '@/components/GstinPicker'
 
 type CheckStat = { count: number; amount: number; tax: number }
@@ -70,19 +71,20 @@ export function TaxPage({ title, about, children }: { title: string; about?: str
         <h1 className="text-xl font-semibold">{title}</h1>
         <p className="text-sm text-muted-foreground">{about ?? `Checks run on ${client.name}'s books, read from Zoho, from Tally or from exported files. Nothing in the books is changed.`}</p>
       </div>
+      <PageTabs />
       {children}
     </div>
   )
 }
 
 export const GstChecksPage = () => <TaxPage title="GST checks"><GstHome /></TaxPage>
-export const GstReturnsPage = () => <TaxPage title="Returns vs books"><GstReturnsHome /></TaxPage>
-export const Gstr9Page = () => <TaxPage title="GSTR-9" about="The annual return for a year, from its approved returns vs books and ITC review."><AnnualFormHome form="gstr9" /></TaxPage>
-export const Gstr9cPage = () => <TaxPage title="GSTR-9C" about="The reconciliation of the annual return with the audited accounts."><AnnualFormHome form="gstr9c" /></TaxPage>
+export const GstReturnsPage = () => <TaxPage title="Annual returns"><GstReturnsHome /></TaxPage>
+export const Gstr9Page = () => <TaxPage title="Annual returns" about="GSTR-9 for a year, from its approved returns vs books and ITC review."><AnnualFormHome form="gstr9" /></TaxPage>
+export const Gstr9cPage = () => <TaxPage title="Annual returns" about="GSTR-9C for a year: the reconciliation of the annual return with the audited accounts."><AnnualFormHome form="gstr9c" /></TaxPage>
 export function BooksFilesPage() {
   const nav = useNavigate()
   const next = (v: 'checks' | 'returns') => { try { localStorage.setItem('books-source', 'upload') } catch { /* storage unavailable */ } nav(`/gst/${v}`) }
-  return <TaxPage title="Books files" about="The books as uploaded files, or as read from Tally, for GST checks and the annual returns."><BooksFilesHome onNext={next} /></TaxPage>
+  return <TaxPage title="Annual returns" about="The books as uploaded files, or as read from Tally, for GST checks and the annual returns."><BooksFilesHome onNext={next} /></TaxPage>
 }
 
 function GstHome() {

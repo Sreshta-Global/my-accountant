@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '@/lib/auth'
 import { SisterLogo } from '@/components/FirmLogos'
-import { SECTIONS, sectionOf } from '@/lib/menu'
+import { SECTIONS, itemOf, sectionOf } from '@/lib/menu'
 import { useUnread } from '@/lib/messages'
 import { cn } from '@/lib/utils'
 import { Select } from './ui/input'
@@ -16,9 +16,9 @@ const FIRST = [
 const ROW = 'flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm'
 const IDLE = 'text-muted-foreground hover:bg-muted hover:text-foreground'
 
-function Row({ to, label, icon: Icon, count = 0, opens }: { to: string; label: string; icon: LucideIcon; count?: number; /** opens a menu of its own */ opens?: boolean }) {
+function Row({ to, label, icon: Icon, count = 0, opens, on }: { to: string; label: string; icon: LucideIcon; count?: number; /** opens a menu of its own */ opens?: boolean; /** when its address alone doesn't tell */ on?: boolean }) {
   return (
-    <NavLink to={to} className={({ isActive }) => cn(ROW, isActive ? 'bg-primary/10 font-medium text-primary' : IDLE)}>
+    <NavLink to={to} className={({ isActive }) => cn(ROW, (on ?? isActive) ? 'bg-primary/10 font-medium text-primary' : IDLE)}>
       <Icon className="h-4 w-4 shrink-0" /> <span className="flex-1">{label}</span> <Count n={count} /> {opens && <ChevronRight className="h-4 w-4 opacity-60" />}
     </NavLink>
   )
@@ -34,6 +34,7 @@ export function Layout() {
   const [menu, setMenu] = useState(false) // the menu on a phone
   const [main, setMain] = useState(false) // the main menu again, with a page of a section still open
   useEffect(() => { setMenu(false); setMain(false) }, [key])
+  const here = itemOf(pathname)
   const section = main ? undefined : sectionOf(pathname)
   if (loading || !me) return <div className="p-8 text-sm text-muted-foreground">Loading…</div>
   const isAdmin = me.user.role !== 'member'
@@ -59,12 +60,7 @@ export function Layout() {
             <>
               <button type="button" className={cn(ROW, IDLE, 'cursor-pointer')} onClick={() => setMain(true)}><ArrowLeft className="h-4 w-4" /> Main menu</button>
               <NavLink to={section.to} end className={({ isActive }) => cn(ROW, 'mb-1 text-[15px] font-semibold', isActive ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted')}><section.icon className="h-4.5 w-4.5 text-primary" /> {section.label}</NavLink>
-              {section.groups.map((g, i) => (
-                <div key={i} className="space-y-0.5">
-                  {g.under && <div className="px-3 pb-1 pt-3 text-xs font-semibold text-foreground">{g.under}</div>}
-                  {g.items.map((x) => <Row key={x.to} {...x} />)}
-                </div>
-              ))}
+              {section.items.map((x) => <Row key={x.to} {...x} on={here === x} />)}
               <div className="my-2 border-t border-border" />
               <Row {...FIRST[2]} count={unread} />
             </>

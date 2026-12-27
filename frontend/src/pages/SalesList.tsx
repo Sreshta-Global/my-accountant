@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Download, Plus, Store, Users } from 'lucide-react'
+import { Download, Plus, Users } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { PageTabs } from '@/components/PageTabs'
 import { Card, CardContent } from '@/components/ui/card'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
@@ -29,10 +30,10 @@ export function SalesListPage() {
           <p className="text-sm text-muted-foreground">Sales invoices from GSTR-1 or a folder of invoices, mapped to a customer and income account, then posted to Zoho, for {client.name}.</p>
         </div>
         <div className="flex gap-2">
-          <Link to="/sales/settlements"><Button variant="outline"><Store className="h-4 w-4" /> Marketplace settlements</Button></Link>
           {can('sales:prepare') && <Link to="/sales/new"><Button><Plus className="h-4 w-4" /> New sales batch</Button></Link>}
         </div>
       </div>
+      <PageTabs />
       {org && <CustomerCount orgId={org.id} />}
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">

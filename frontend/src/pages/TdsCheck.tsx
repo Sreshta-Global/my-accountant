@@ -42,14 +42,13 @@ function useSetup(orgId: number | undefined, fy: string) {
 }
 
 // ---- Income Tax ------------------------------------------------------------------------------------
-const TITLES = { tds: 'TDS check', setup: 'TDS setup', rates: 'Limits and rates' }
-export function IncomeTaxPage({ show }: { show: keyof typeof TITLES }) {
+export function IncomeTaxPage({ show }: { show: 'tds' | 'setup' | 'rates' }) {
   const { org } = useAuth()
   const nav = useNavigate()
   const [year, setY] = useState(() => { try { return Number(sessionStorage.getItem('tds-year')) || fyNow() } catch { return fyNow() } })
   const setYear = (y: number) => { setY(y); try { sessionStorage.setItem('tds-year', String(y)) } catch { /* storage unavailable */ } }
   return (
-    <TaxPage title={TITLES[show]}>
+    <TaxPage title="TDS">
       {show !== 'rates' && (
         <Select className="w-36" value={year} onChange={(e) => setYear(Number(e.target.value))} aria-label="Financial year">
           {Array.from({ length: 5 }, (_, i) => fyNow() - i).map((y) => <option key={y} value={y}>FY {fyLabel(y)}</option>)}

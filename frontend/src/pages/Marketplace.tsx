@@ -7,6 +7,7 @@ import { PostToZoho } from '@/components/Zoho'
 import { TallyPost } from '@/components/TallyPost'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { PageTabs } from '@/components/PageTabs'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api, download } from '@/lib/api'
@@ -341,8 +342,9 @@ export function MarketplaceSettingsPage() {
   if (!data || !f) return <p className="text-sm text-muted-foreground">Loading…</p>
   const assets = data.accounts.filter((a: any) => /asset|receivable/i.test(a.account_type ?? '') || /tcs|tds/i.test(a.name))
   return (
-    <div className="mx-auto max-w-3xl space-y-4">
-      <div><h1 className="text-xl font-semibold">Marketplace settings</h1><p className="text-sm text-muted-foreground">{org.name}</p></div>
+    <div className="mx-auto max-w-6xl space-y-4 [&>*:not(nav)]:max-w-3xl">
+      <div><h1 className="text-xl font-semibold">Sales</h1><p className="text-sm text-muted-foreground">How marketplace sales and payouts of {org.name} are booked.</p></div>
+      <PageTabs />
       <Card>
         <CardHeader><CardTitle>HSN codes</CardTitle></CardHeader>
         <CardContent className="space-y-2 text-sm">
@@ -607,13 +609,13 @@ export function SettlementsPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><h1 className="text-xl font-semibold">Marketplace settlements</h1>
+        <div><h1 className="text-xl font-semibold">Sales</h1>
           <p className="text-sm text-muted-foreground">Each payout becomes a receipt against its invoices, the refunds' credit notes set off, a TCS / TDS entry, and a payment of the marketplace's charges, all from the bank it reached.</p></div>
         <div className="flex gap-2">
-          <Link to="/sales/marketplaces"><Button variant="outline"><Settings2 className="h-4 w-4" /> Settings</Button></Link>
           {can('sales:prepare') && <Button onClick={() => setOpen(!open)}><UploadCloud className="h-4 w-4" /> Upload a settlement</Button>}
         </div>
       </div>
+      <PageTabs />
       {open && (
         <Card><CardContent className="space-y-3 pt-4">
           <div className="max-w-sm"><Label>Bank account the payouts reached</Label>
