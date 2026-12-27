@@ -339,7 +339,7 @@ function Banners({ clients }: { clients: ClientT[] }) {
               <input ref={pick} hidden aria-label="Pictures" type="file" multiple accept=".jpg,.jpeg,.png,.webp" onChange={(e) => { choose(e.target.files); e.target.value = '' }} />
               <div className="flex flex-wrap items-center gap-3">
                 <Button variant="outline" onClick={() => pick.current?.click()}><ImagePlus className="h-4 w-4" /> {pics.length ? 'Add more pictures' : 'Choose pictures'}</Button>
-                <span className="text-sm text-muted-foreground">You can choose several. Best size: 1600 × 500, JPG or PNG. The whole picture is shown.</span>
+                <span className="text-sm text-muted-foreground">You can choose several. Best size: 1600 × 270, a long strip, JPG or PNG. It runs at the top of the client's home page.</span>
               </div>
               {pics.length > 0 && (
                 <div className="flex flex-wrap gap-3">

@@ -103,20 +103,20 @@ function useRotation(n: number) {
 }
 
 function Turn({ r, n, what }: { r: ReturnType<typeof useRotation>; n: number; what: string }) {
-  const round = cn('grid h-11 w-11 place-items-center rounded-full text-violet hover:bg-tint', FOCUS)
+  const round = cn('grid h-8 w-9 place-items-center rounded-full text-violet hover:bg-tint', FOCUS)
   return (
     <div className="mt-1 flex items-center justify-center">
-      <button className={round} aria-label={`Previous ${what}`} onClick={() => r.go(r.at - 1)}><ChevronLeft className="h-5 w-5" /></button>
+      <button className={round} aria-label={`Previous ${what}`} onClick={() => r.go(r.at - 1)}><ChevronLeft className="h-4.5 w-4.5" /></button>
       {Array.from({ length: n }, (_, k) => (
-        <button key={k} className={cn('grid h-11 w-6 place-items-center rounded-lg', FOCUS)} aria-label={`${what} ${k + 1} of ${n}`} aria-current={k === r.at} onClick={() => r.go(k)}><i className={cn('h-2 rounded-full transition-all', k === r.at ? 'w-5 bg-violet' : 'w-2 bg-[#cdbdf0]')} /></button>
+        <button key={k} className={cn('grid h-8 w-6 place-items-center rounded-lg', FOCUS)} aria-label={`${what} ${k + 1} of ${n}`} aria-current={k === r.at} onClick={() => r.go(k)}><i className={cn('h-2 rounded-full transition-all', k === r.at ? 'w-5 bg-violet' : 'w-2 bg-[#cdbdf0]')} /></button>
       ))}
-      <button className={round} aria-label={`Next ${what}`} onClick={() => r.go(r.at + 1)}><ChevronRight className="h-5 w-5" /></button>
+      <button className={round} aria-label={`Next ${what}`} onClick={() => r.go(r.at + 1)}><ChevronRight className="h-4.5 w-4.5" /></button>
       <button className={round} aria-label={r.paused ? `Play ${what}s` : `Pause ${what}s`} onClick={() => r.setPaused(!r.paused)}>{r.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}</button>
     </div>
   )
 }
 
-/** The firm's pictures. Each is shown whole, with nothing written over it: the picture is the message. */
+/** The firm's pictures, a slim strip above everything else. Each is shown whole, with nothing written over it: the picture is the message. */
 function Pictures({ items, imagePath }: { items: PBanner[]; imagePath: (id: number) => string }) {
   const n = items.length
   const r = useRotation(n)
@@ -126,10 +126,10 @@ function Pictures({ items, imagePath }: { items: PBanner[]; imagePath: (id: numb
   useEffect(() => { if (big) box.current?.showModal() }, [big])
   // One frame for all, in the shape most of them have, so the page doesn't jump as they turn. A picture of another shape
   // sits whole on a soft copy of itself.
-  const usual = items.map((b) => b.shape ?? 3.2).sort((x, y) => x - y)[Math.floor(n / 2)]
-  const frame = { '--wide': Math.min(Math.max(usual, 3.2), 5), '--slim': Math.min(Math.max(usual, 1.25), 4) } as CSSProperties
+  const usual = items.map((b) => b.shape ?? 6).sort((x, y) => x - y)[Math.floor(n / 2)]
+  const frame = { '--wide': Math.min(Math.max(usual, 5.9), 8), '--slim': Math.min(Math.max(usual, 3.2), 6) } as CSSProperties
   return (
-    <section aria-label="Offers and news from your accountant" aria-roledescription="carousel" className="mt-6" {...r.on}>
+    <section aria-label="Offers and news from your accountant" aria-roledescription="carousel" className="mb-5" {...r.on}>
       <div className="overflow-hidden rounded-2xl" onTouchStart={(e) => { from.current = e.touches[0].clientX }} onTouchEnd={(e) => { const d = e.changedTouches[0].clientX - from.current; if (n > 1 && Math.abs(d) > 45) r.go(r.at + (d < 0 ? 1 : -1)) }}>
         <div className="flex transition-transform duration-700 ease-out motion-reduce:transition-none" style={{ transform: `translateX(-${r.at * 100}%)` }}>
           {items.map((b, k) => {
@@ -302,6 +302,7 @@ function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: 
   const n = (todo.length + redo.length || you.length) + data.tasks.filter((t) => t.stage === 'you').length
   return (
     <>
+      {pictures.length > 0 && <Pictures items={pictures} imagePath={a.imagePath} />}
       <H1>Good {hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}. {n ? `${plural(n, 'thing')} ${n === 1 ? 'needs' : 'need'} you.` : 'Nothing is pending from your side.'}</H1>
       <section className={cn('grid overflow-hidden rounded-2xl', due.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>
         {due.length > 0 && (
@@ -332,7 +333,6 @@ function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: 
           <div className="flex items-center gap-4 bg-leaf-soft p-6 @2xl:p-7"><Tick /><div><h2 className="text-[19px] font-bold tracking-tight">You are all set</h2><p className="text-[#2c5a45]">When we need a document, it will show here. You can also send your bills any time.</p><button className={cn(BTN, 'mt-3 bg-white text-leaf hover:bg-[#f3fbf6]')} onClick={() => go('documents')}><Upload className="h-4.5 w-4.5" /> Upload documents</button>{data.tasks_on && <button className={cn('ml-4 mt-3 min-h-11 font-semibold text-leaf underline underline-offset-4', FOCUS)} onClick={() => go('tasks')}>Ask for some work</button>}</div></div>
         )}
       </section>
-      {pictures.length > 0 && <Pictures items={pictures} imagePath={a.imagePath} />}
       <div className={cn('mt-8 grid gap-8', next.length > 0 && notes.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>
         {next.length > 0 && (
           <section>
