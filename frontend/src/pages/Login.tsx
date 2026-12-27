@@ -171,7 +171,7 @@ export function LoginPage({ client = false }: { client?: boolean }) {
               </li>
             ))}
           </ol>
-          <p className="mt-8 flex gap-3 text-[#544a6b]"><ShieldCheck aria-hidden className="mt-0.5 h-5 w-5 shrink-0 text-[#5a2fb8]" /> Your files are kept encrypted, and every sign-in and download is recorded. Owners and staff at your company can have separate logins.</p>
+          <p className="mt-8 flex gap-3 text-[#544a6b]"><ShieldCheck aria-hidden className="mt-0.5 h-5 w-5 shrink-0 text-[#5a2fb8]" /> Your files travel over an encrypted connection, and every sign-in and download is recorded. Owners and staff at your company can have separate logins.</p>
         </section>
       </main>
 

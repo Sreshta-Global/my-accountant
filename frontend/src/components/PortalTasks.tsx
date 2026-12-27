@@ -11,7 +11,7 @@ export type TaskActions = { create: (t: NewTask) => Promise<unknown>; addFiles: 
 
 const LIGHT = 'bg-white text-violet shadow-[inset_0_0_0_1.5px_#cdbdf0] hover:bg-tint'
 const BOX = 'w-full rounded-xl border border-[#cfc6e2] bg-white px-4 text-base focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#a57efd]'
-const IDEAS = ['Net worth certificate', 'Turnover certificate', 'Projected financials for a loan', 'Reply to a notice']
+const IDEAS = ['Form 145 / 146', 'Provisional financials', 'Turnover certificate', 'Projected financials for a loan', 'Reply to a notice']
 const inDays = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA') }
 const open = (t: PTask) => !['done', 'cancelled', 'closed'].includes(t.stage)
 const Oops = ({ e }: { e: string }) => (e ? <p role="alert" className="rounded-xl bg-danger/10 px-4 py-3 text-danger">{e}</p> : null)

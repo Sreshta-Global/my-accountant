@@ -259,7 +259,7 @@ export function PortalView(p: Props) {
             {at === 'tasks' && <TasksPage {...p} />}
             {at === 'documents' && <FoldersPage {...p} todo={todo} at={folder} onOpen={(f) => go('documents', f)} />}
             {at === 'folder' && <FolderPage {...p} />}
-            <p className="mt-10 flex items-center gap-2 text-[13px] text-dim"><ShieldCheck className="h-4 w-4 shrink-0" /> Your files are kept encrypted, and every sign-in and download is recorded.</p>
+            <p className="mt-10 flex items-center gap-2 text-[13px] text-dim"><ShieldCheck className="h-4 w-4 shrink-0" /> Your files travel over an encrypted connection, and every sign-in and download is recorded.</p>
           </main>
           <nav aria-label="Pages" className="sticky bottom-0 z-10 flex border-t border-hair bg-white p-1.5 pb-[calc(6px+env(safe-area-inset-bottom,0px))] @5xl:hidden">
             {items.map(({ id, short, icon: Icon, n }) => (
