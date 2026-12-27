@@ -2,7 +2,7 @@ import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download,
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { FoldersPage, type FolderActions, type PFolder } from '@/components/PortalFolders'
-import { PortalMessages, type PChat } from '@/components/PortalMessages'
+import { NoMessages, PortalMessages, type PChat } from '@/components/PortalMessages'
 import { TasksPage, type PTask, type TaskActions, type TFile } from '@/components/PortalTasks'
 import { ShareDoc, type ShareActions } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
@@ -197,7 +197,7 @@ type Actions = {
   folders: FolderActions
   share?: ShareActions
   tasks?: TaskActions
-  /** Only in the client's own login; there is a page once the firm has made a group. */
+  /** Left out in "View as client": what is written is for the people in a group, not for everyone who may look at the client. */
   chats?: PChat[]
   onTaskFile: (f: TFile) => void
 }
@@ -230,14 +230,14 @@ export function PortalView(p: Props) {
   const go: Go = (x, f = null) => { setPage(x); setFolder(f); setChat(null); if (!embedded) window.scrollTo(0, 0) }
   const items: { id: Page; label: string; short: string; icon: typeof House; n?: number }[] = [
     { id: 'home', label: 'Home', short: 'Home', icon: House },
-    ...(chats.length ? [{ id: 'messages' as const, label: 'Messages', short: 'Messages', icon: MessagesSquare, n: unread }] : []),
+    { id: 'messages', label: 'Messages', short: 'Messages', icon: MessagesSquare, n: unread },
     ...(data.compliance.length ? [{ id: 'compliance' as const, label: 'Compliance', short: 'Compliance', icon: CalendarCheck }] : []),
     ...(data.tasks_on || data.tasks.length ? [{ id: 'tasks' as const, label: 'Tasks', short: 'Tasks', icon: ListTodo, n: data.tasks.filter((t) => t.stage === 'you').length }] : []),
     { id: 'documents', label: 'Documents', short: 'Documents', icon: Upload, n: todo.length + redo.length },
     { id: 'folder', label: 'Master Documents', short: 'Master', icon: Landmark },
   ]
   const at = items.some((x) => x.id === page) ? page : 'home'
-  const talking = at === 'messages' // the page is then as tall as the screen, and the conversation scrolls
+  const talking = at === 'messages' && chats.length > 0 // the page is then as tall as the screen, and the conversation scrolls
   const logo = <img src={firm.logo_url || '/brand/sreshta-logo.svg'} alt={firm.name} className="h-10 max-w-36 object-contain" />
   return (
     <div className={cn('@container bg-white text-[15px] text-ink', embedded && 'overflow-hidden rounded-xl border border-border')}>
@@ -267,6 +267,7 @@ export function PortalView(p: Props) {
             </div>
             {p.notice}
             {at === 'home' && <Home {...p} unread={unread} todo={todo} redo={redo} go={go} />}
+            {at === 'messages' && !talking && <NoMessages preview={!p.chats} />}
             {talking && <PortalMessages chats={chats} at={chat} onOpen={setChat} />}
             {at === 'compliance' && <Compliance {...p} />}
             {at === 'tasks' && <TasksPage {...p} />}

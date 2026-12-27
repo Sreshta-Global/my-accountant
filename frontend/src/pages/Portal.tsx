@@ -213,7 +213,7 @@ function Company({ id, firm, menu }: { id: number; firm: FirmT; menu: React.Reac
   const remove = useMutation({ mutationFn: (d: PDoc) => api(`/api/portal/docs/${d.id}`, { method: 'DELETE' }), ...done })
   if (!home.data) return <div className="p-8 text-sm text-muted-foreground">{home.error ? home.error.message : 'Loading…'}</div>
   return (
-    <><PortalView data={home.data} chats={chats.data} firm={firm} menu={menu} notice={err && <div className="mb-4"><Err e={err} /></div>}
+    <><PortalView data={home.data} chats={chats.data ?? []} firm={firm} menu={menu} notice={err && <div className="mb-4"><Err e={err} /></div>}
       busy={send.isPending ? send.variables.r.id : null} imagePath={(b) => `/api/portal/companies/${id}/banners/${b}/image`}
       onDownload={(d) => download(`/api/portal/docs/${d.id}/file`, d.filename).catch(setErr)}
       onSend={(r, files) => (r.folder_id ? up.add(r.folder_id, files) : send.mutate({ r, files }))} onRemove={(d) => remove.mutate(d)}

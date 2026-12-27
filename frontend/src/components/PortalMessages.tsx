@@ -50,6 +50,19 @@ export function PortalMessages({ chats, at, onOpen }: { chats: PChat[]; at: numb
   )
 }
 
+/** Before the firm has made a group with this person. */
+export function NoMessages({ preview }: { preview: boolean }) {
+  return (
+    <>
+      <H1 sub="Talk to your accountant and send files, all in one place">Messages</H1>
+      <div className="rounded-2xl bg-tint p-6 @2xl:p-8">
+        <h2 className="text-[19px] font-bold tracking-tight">{preview ? 'Messages are not shown here' : 'No messages yet'}</h2>
+        <p className="mt-1 max-w-xl text-dim">{preview ? 'Each person at the client sees the groups they are in, in their own login. Open Messages in your menu to write to the client.' : 'Your accountant starts the conversation. When they write to you, it will show here and you can reply.'}</p>
+      </div>
+    </>
+  )
+}
+
 function Talk({ chat, drafts, onBack }: { chat: PChat; drafts: Map<number, Draft>; onBack?: () => void }) {
   const qc = useQueryClient()
   const { id } = chat
