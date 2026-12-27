@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, require_any, require_firm_admin
 from app.core.storage import storage
-from app.models import Client, PortalAccess, PortalBanner, PortalDoc, PortalRequest, PortalUser, User
+from app.models import Client, ClientTaskFile, PortalAccess, PortalBanner, PortalDoc, PortalRequest, PortalUser, User
 from app.portal import compliance, files, folders, shares, view
 from app.portal.auth import new_invite
 
@@ -44,6 +44,17 @@ def preview(client_id: int, level: str = "admin", ctx: Ctx = Depends(current_ctx
     if level not in ("admin", "staff"):
         raise HTTPException(400, "Level must be admin or staff")
     return view.home(ctx.db, _client(ctx, client_id, "view"), level)
+
+
+@router.get("/portal-task-files/{file_id}")
+def task_file(file_id: int, ctx: Ctx = Depends(current_ctx)):
+    f = ctx.db.get(ClientTaskFile, file_id)
+    if f is None:
+        raise HTTPException(404, "File not found")
+    _client(ctx, f.client_id, "view")
+    out = files.send(f.filename, f.storage_key)
+    audit(ctx.db, ctx.user, "portal_doc.download", "client_task_file", f.id, client_id=f.client_id, after={"filename": f.filename})
+    return out
 
 
 # ---- logins (firm admins only) ------------------------------------------------------------------------------------

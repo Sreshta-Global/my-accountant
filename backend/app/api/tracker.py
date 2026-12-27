@@ -16,8 +16,8 @@ from app.api.auth import client_pan
 from app.core.audit import audit
 from app.core.db import get_db, set_tenant
 from app.core.deps import Ctx, require_firm_admin
-from app.models import AuditEvent, Client, ComplianceItem, PortalDoc, PortalRequest, TrackerClient, TrackerKey, utcnow
-from app.portal import compliance, files
+from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, PortalDoc, PortalRequest, TrackerClient, TrackerKey, utcnow
+from app.portal import compliance, files, tasks
 
 router = APIRouter(tags=["tracker"])
 
@@ -92,7 +92,7 @@ def tracker(authorization: str | None = Header(None), x_tracker_user: str = Head
 
 @router.get("/api/tracker/state")
 def state(t: Tracker = Depends(tracker)):
-    return compliance.state(t.db, t.firm_id)
+    return {**compliance.state(t.db, t.firm_id), "tasks": tasks.for_tracker(t.db, t.firm_id)}
 
 
 @router.get("/api/tracker/clients")
@@ -209,4 +209,26 @@ def file(task_id: int, doc_id: int, t: Tracker = Depends(tracker)):
         raise HTTPException(404, "File not found")
     out = files.send(d.filename, d.storage_key)
     t.log("file.download", "portal_doc", d.id, d.client_id, {"filename": d.filename})
+    return out
+
+
+# ---- tasks clients created -------------------------------------------------------------------------------------------
+class TasksIn(BaseModel):
+    items: list[tasks.TaskStatusIn] = Field(max_length=500)
+
+
+@router.post("/api/tracker/client-tasks")
+def task_status(body: TasksIn, t: Tracker = Depends(tracker)):
+    """How far the tracker is with each. What isn't there any more is passed over."""
+    tasks.store(t.db, t.firm_id, body.items)
+    return {"ok": True}
+
+
+@router.get("/api/tracker/client-tasks/{task_id}/files/{file_id}")
+def task_file(task_id: int, file_id: int, t: Tracker = Depends(tracker)):
+    f = t.db.get(ClientTaskFile, file_id)
+    if f is None or f.task_id != task_id or f.firm_id != t.firm_id:
+        raise HTTPException(404, "File not found")
+    out = files.send(f.filename, f.storage_key)
+    t.log("file.download", "client_task_file", f.id, f.client_id, {"filename": f.filename})
     return out

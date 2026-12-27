@@ -335,7 +335,7 @@ def test_another_firm_sees_nothing(two, alpha_admin):
 
     with db_session(firm_id=999999) as db:
         for t in ("portal_users", "portal_access", "portal_requests", "portal_docs", "portal_banners", "portal_shares", "client_contacts", "mailboxes",
-                  "inbound_items", "inbound_files", "wa_accounts", "wa_messages"):
+                  "inbound_items", "inbound_files", "wa_accounts", "wa_messages", "client_tasks", "client_task_files"):
             assert db.execute(text(f"SELECT count(*) FROM {t}")).scalar() == 0, t
 
 

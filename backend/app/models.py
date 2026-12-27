@@ -1637,6 +1637,39 @@ class TrackerClient(Base):
     synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ClientTask(Base):
+    """Work a client asks for in their login. The tracker makes a one-time task of it and owns the status from then on."""
+
+    __tablename__ = "client_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    details: Mapped[str | None] = mapped_column(Text)
+    due_on: Mapped[dt.date] = mapped_column(Date)  # what the client asked for, until the firm changes it
+    status: Mapped[str] = mapped_column(String(20), default="sent")  # app.portal.tasks: sent | the tracker's own | cancelling | cancelled | closed
+    note: Mapped[str | None] = mapped_column(String(500))  # the firm's line for the client
+    ref_number: Mapped[str | None] = mapped_column(String(80))
+    completed_on: Mapped[dt.date | None] = mapped_column(Date)
+    created_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ClientTaskFile(Base):
+    """A file sent with a client's task. Kept encrypted on disk."""
+
+    __tablename__ = "client_task_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("client_tasks.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ComplianceItem(Base):
     """One compliance of one period, as the tracker shares it with the client. The tracker owns it: every sync replaces it."""
 

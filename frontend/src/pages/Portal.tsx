@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label } from '@/components/ui/input'
 import { api, download, saveBlob, getPortalToken, setPortalToken } from '@/lib/api'
-import { useUploads } from '@/lib/uploads'
+import { shrink, useUploads } from '@/lib/uploads'
 import { fmtDate } from '@/lib/utils'
 
 type FirmT = { name: string; logo_url: string | null; primary_color: string | null; slug: string | null }
@@ -185,11 +185,18 @@ function Menu({ name, email, companies, at, onPick, onPassword, onSignOut }: { n
   )
 }
 
+async function withFiles(files: File[], fields: Record<string, string> = {}) {
+  const form = new FormData()
+  Object.entries(fields).forEach(([k, v]) => form.append(k, v))
+  for (const f of files) form.append('files', await shrink(f))
+  return form
+}
+
 function Company({ id, firm, menu }: { id: number; firm: FirmT; menu: React.ReactNode }) {
   useFirm(firm)
   const qc = useQueryClient()
   const [err, setErr] = useState<Error | null>(null)
-  const home = useQuery<PHome>({ queryKey: ['portal-home', id], queryFn: () => api(`/api/portal/companies/${id}/home`) })
+  const home = useQuery<PHome>({ queryKey: ['portal-home', id], queryFn: () => api(`/api/portal/companies/${id}/home`), refetchInterval: 60_000 })
   const done = { onError: (e: Error) => setErr(e), onSuccess: () => setErr(null), onSettled: () => qc.invalidateQueries({ queryKey: ['portal-home', id] }) }
   const send = useMutation({
     mutationFn: ({ r, files }: { r: PRequest; files: File[] }) => {
@@ -207,6 +214,12 @@ function Company({ id, firm, menu }: { id: number; firm: FirmT; menu: React.Reac
       busy={send.isPending ? send.variables.r.id : null} imagePath={(b) => `/api/portal/companies/${id}/banners/${b}/image`}
       onDownload={(d) => download(`/api/portal/docs/${d.id}/file`, d.filename).catch(setErr)}
       onSend={(r, files) => (r.folder_id ? up.add(r.folder_id, files) : send.mutate({ r, files }))} onRemove={(d) => remove.mutate(d)}
+      onTaskFile={(f) => download(`/api/portal/task-files/${f.id}`, f.filename).catch(setErr)}
+      tasks={{
+        create: async ({ files, ...t }) => change(api(`/api/portal/companies/${id}/tasks`, { form: await withFiles(files, t) })),
+        addFiles: async (t, files) => change(api(`/api/portal/tasks/${t.id}/files`, { form: await withFiles(files) })),
+        cancel: (t) => change(api(`/api/portal/tasks/${t.id}/cancel`, { method: 'POST' })),
+      }}
       share={{
         link: (d) => change(api(`/api/portal/docs/${d.id}/share`, { method: 'POST' })),
         stop: (d) => change(api(`/api/portal/docs/${d.id}/share`, { method: 'DELETE' })),

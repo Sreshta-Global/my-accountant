@@ -1,7 +1,8 @@
-import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, Landmark, Pause, Play, Share2, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, Landmark, ListTodo, Pause, Play, Share2, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FoldersPage, type FolderActions, type PFolder } from '@/components/PortalFolders'
+import { TasksPage, type PTask, type TaskActions, type TFile } from '@/components/PortalTasks'
 import { ShareDoc, type ShareActions } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
 import { api } from '@/lib/api'
@@ -13,7 +14,7 @@ export type PBanner = { id: number; title: string; text: string | null; link_url
 export type Stage = 'done' | 'review' | 'you' | 'sent' | 'progress' | 'new'
 export type PItem = { id: number; name: string; period: string; due_on: string; stage: Stage; completed_on: string | null; ack_number: string | null; reason: string | null; ask: string | null; request_id: number | null }
 export type PFirm = { name: string; logo_url: string | null }
-export type PHome = { client: { id: number; name: string }; level: 'admin' | 'staff'; banners: PBanner[]; compliance: PItem[]; requests: PRequest[]; folders: PFolder[]; folder: PDoc[] }
+export type PHome = { client: { id: number; name: string }; level: 'admin' | 'staff'; banners: PBanner[]; compliance: PItem[]; tasks_on: boolean; tasks: PTask[]; requests: PRequest[]; folders: PFolder[]; folder: PDoc[] }
 
 // Not .heic: without it an iPhone hands its photos over as JPG, which Bills can read. A .heic that is dropped in is still taken.
 export const ACCEPT = '.pdf,.png,.jpg,.jpeg,.xlsx,.xls,.docx,.doc,.csv,.txt'
@@ -67,8 +68,22 @@ const STAGE: Record<Stage, { label: string; tag: string; step: number }> = {
   new: { label: 'Not started', tag: 'bg-[#efedf4] text-[#544c69]', step: 0 },
 }
 
-function Tag({ stage, children }: { stage: Stage; children?: ReactNode }) {
+export function Tag({ stage, children }: { stage: Stage; children?: ReactNode }) {
   return <span className={cn('inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-[13px] font-semibold', STAGE[stage].tag)}>{stage === 'done' && <Check className="h-3.5 w-3.5" strokeWidth={3} />}{children ?? STAGE[stage].label}</span>
+}
+export const STEPS = ['Not started', 'In progress', 'Under review', 'Completed']
+export function Steps({ names, step }: { names: string[]; step: number }) {
+  return (
+    <ol aria-label="Progress" className="grid text-[13px] @2xl:text-[13.5px]" style={{ gridTemplateColumns: `repeat(${names.length}, minmax(0, 1fr))` }}>
+      {names.map((s, k) => (
+        <li key={s} aria-current={k === step ? 'step' : undefined} className={cn('relative pr-1.5 pt-6', k === step ? 'font-semibold text-ink' : 'text-dim')}>
+          {k < names.length - 1 && <i aria-hidden className={cn('absolute inset-x-0 top-2.5 h-[3px]', k < step ? 'bg-violet' : 'bg-[#ddd6ec]')} />}
+          <i aria-hidden className={cn('absolute left-0 top-1 h-3.5 w-3.5 rounded-full', k < step ? 'bg-violet' : k === step ? 'border-4 border-violet bg-white' : 'bg-[#ddd6ec]')} />
+          {s}
+        </li>
+      ))}
+    </ol>
+  )
 }
 export const Tick = () => <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-leaf-soft text-leaf"><Check className="h-4.5 w-4.5" strokeWidth={2.6} /></span>
 export const H2 = ({ children, note }: { children: ReactNode; note?: ReactNode }) => <div className="mb-2 flex min-h-11 items-center gap-3"><h2 className="text-lg font-semibold tracking-tight">{children}</h2>{note}</div>
@@ -124,8 +139,10 @@ type Actions = {
   busy?: number | null
   folders: FolderActions
   share?: ShareActions
+  tasks?: TaskActions
+  onTaskFile: (f: TFile) => void
 }
-type Page = 'home' | 'compliance' | 'documents' | 'folder'
+type Page = 'home' | 'compliance' | 'tasks' | 'documents' | 'folder'
 export type Props = { data: PHome; firm: PFirm; menu?: ReactNode; notice?: ReactNode; embedded?: boolean } & Actions
 
 export function SendButton({ r, onSend, busy, dark }: { r: PRequest; dark?: boolean } & Pick<Actions, 'onSend' | 'busy'>) {
@@ -152,6 +169,7 @@ export function PortalView(p: Props) {
   const items: { id: Page; label: string; short: string; icon: typeof House; n?: number }[] = [
     { id: 'home', label: 'Home', short: 'Home', icon: House },
     ...(data.compliance.length ? [{ id: 'compliance' as const, label: 'Compliance', short: 'Compliance', icon: CalendarCheck }] : []),
+    ...(data.tasks_on || data.tasks.length ? [{ id: 'tasks' as const, label: 'Tasks', short: 'Tasks', icon: ListTodo, n: data.tasks.filter((t) => t.stage === 'you').length }] : []),
     { id: 'documents', label: 'Documents', short: 'Documents', icon: Upload, n: todo.length + redo.length },
     { id: 'folder', label: 'Master Documents', short: 'Master', icon: Landmark },
   ]
@@ -183,6 +201,7 @@ export function PortalView(p: Props) {
             {p.notice}
             {at === 'home' && <Home {...p} todo={todo} redo={redo} go={go} />}
             {at === 'compliance' && <Compliance {...p} />}
+            {at === 'tasks' && <TasksPage {...p} />}
             {at === 'documents' && <FoldersPage {...p} todo={todo} at={folder} onOpen={(f) => go('documents', f)} />}
             {at === 'folder' && <FolderPage {...p} />}
             <p className="mt-10 flex items-center gap-2 text-[13px] text-dim"><ShieldCheck className="h-4 w-4 shrink-0" /> Your files are kept encrypted, and every sign-in and download is recorded.</p>
@@ -222,7 +241,8 @@ function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: 
   const need = todo[0]
   const again = need ? null : redo[0]
   const waiting = need || again ? null : you[0]
-  const n = todo.length + redo.length || you.length
+  const task = need || again || waiting ? undefined : data.tasks.find((t) => t.stage === 'you')
+  const n = (todo.length + redo.length || you.length) + data.tasks.filter((t) => t.stage === 'you').length
   return (
     <>
       <H1>Good {hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}. {n ? `${plural(n, 'thing')} ${n === 1 ? 'needs' : 'need'} you.` : 'Nothing is pending from your side.'}</H1>
@@ -235,7 +255,13 @@ function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: 
             <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[13.5px] text-[#e3dafa]">{parts.map((x) => <span key={x.label} className="flex items-center gap-2"><i className={cn('h-2.5 w-2.5 rounded-[3px]', x.bar)} />{x.n} {x.label}</span>)}</div>
           </div>
         )}
-        {need || again || waiting ? (
+        {task ? (
+          <div className="flex flex-col gap-2.5 bg-saffron p-6 text-[#2f1d00] @2xl:p-7">
+            <h2 className="text-[21px] font-bold leading-tight tracking-tight">{task.title} is waiting for you</h2>
+            <p>{task.note ?? 'We need something from you to go ahead.'}</p>
+            <button className={cn(BTN, 'mt-auto w-fit bg-[#2f1d00] text-white hover:bg-black')} onClick={() => go('tasks')}>Open the task</button>
+          </div>
+        ) : need || again || waiting ? (
           <div className="flex flex-col gap-2.5 bg-saffron p-6 text-[#2f1d00] @2xl:p-7">
             <h2 className="text-[21px] font-bold leading-tight tracking-tight">{need ? need.title : again ? `Please send ${plural(again.again, 'file')} again` : `${waiting!.name} is waiting for your documents`}</h2>
             <p>{need ? sentences([need.reply && `Please send again: ${need.reply}`, need.note, need.period && monthName(need.period), need.due_on && `Needed by ${dayMonth(need.due_on)}`]) : again ? `In ${again.name}. Open the folder to see what was wrong.` : sentences([waiting!.period, waiting!.reason])}</p>
@@ -246,7 +272,7 @@ function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: 
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-4 bg-leaf-soft p-6 @2xl:p-7"><Tick /><div><h2 className="text-[19px] font-bold tracking-tight">You are all set</h2><p className="text-[#2c5a45]">When we need a document, it will show here. You can also send your bills any time.</p><button className={cn(BTN, 'mt-3 bg-white text-leaf hover:bg-[#f3fbf6]')} onClick={() => go('documents')}><Upload className="h-4.5 w-4.5" /> Upload documents</button></div></div>
+          <div className="flex items-center gap-4 bg-leaf-soft p-6 @2xl:p-7"><Tick /><div><h2 className="text-[19px] font-bold tracking-tight">You are all set</h2><p className="text-[#2c5a45]">When we need a document, it will show here. You can also send your bills any time.</p><button className={cn(BTN, 'mt-3 bg-white text-leaf hover:bg-[#f3fbf6]')} onClick={() => go('documents')}><Upload className="h-4.5 w-4.5" /> Upload documents</button>{data.tasks_on && <button className={cn('ml-4 mt-3 min-h-11 font-semibold text-leaf underline underline-offset-4', FOCUS)} onClick={() => go('tasks')}>Ask for some work</button>}</div></div>
         )}
       </section>
       <div className={cn('mt-8 grid gap-8', next.length > 0 && data.banners.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>
@@ -323,15 +349,7 @@ function Compliance({ data, ...a }: Props) {
             </button>
             {isOpen && (
               <div className="grid gap-4.5 px-4 pb-5 pt-1 @3xl:px-5">
-                <ol aria-label="Progress" className="grid grid-cols-4 text-[13px] @2xl:text-[13.5px]">
-                  {['Not started', 'In progress', 'Under review', 'Completed'].map((s, k) => (
-                    <li key={s} aria-current={k === step ? 'step' : undefined} className={cn('relative pr-1.5 pt-6', k === step ? 'font-semibold text-ink' : 'text-dim')}>
-                      {k < 3 && <i aria-hidden className={cn('absolute inset-x-0 top-2.5 h-[3px]', k < step ? 'bg-violet' : 'bg-[#ddd6ec]')} />}
-                      <i aria-hidden className={cn('absolute left-0 top-1 h-3.5 w-3.5 rounded-full', k < step ? 'bg-violet' : k === step ? 'border-4 border-violet bg-white' : 'bg-[#ddd6ec]')} />
-                      {s}
-                    </li>
-                  ))}
-                </ol>
+                <Steps names={STEPS} step={step} />
                 {(i.reason || i.ask) && (
                   <div className={cn('grid gap-3', i.reason && i.ask && '@3xl:grid-cols-2')}>
                     {i.reason && <div className="rounded-xl bg-tint px-4 py-3.5"><b className="mb-0.5 block font-semibold">{i.stage === 'you' ? 'Why it is pending' : 'Where it stands'}</b><span className="whitespace-pre-line">{i.reason}</span></div>}

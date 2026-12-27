@@ -1,5 +1,7 @@
 """The clients' side. Every route takes portal_ctx (or signed_in while setting up), never the staff's current_ctx."""
 
+from datetime import date
+
 import segno
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
@@ -11,8 +13,8 @@ from app.core.audit import audit
 from app.core.crypto import decrypt, encrypt
 from app.core.db import get_db
 from app.core.security import hash_password, new_totp_secret, totp_uri, verify_password, verify_totp
-from app.models import Client, Firm, PortalBanner, PortalDoc, PortalFolder, PortalRequest
-from app.portal import files, folders, shares, view
+from app.models import Client, ClientTask, ClientTaskFile, Firm, PortalBanner, PortalDoc, PortalFolder, PortalRequest
+from app.portal import files, folders, shares, tasks, view
 from app.portal.auth import MIN_PASSWORD, PortalCtx, by_invite, log, make_token, now, portal_ctx, signed_in
 
 router = APIRouter(prefix="/api/portal", tags=["portal"])
@@ -123,7 +125,7 @@ def change_password(body: PasswordIn, ctx: PortalCtx = Depends(portal_ctx)):
 @router.get("/companies/{client_id}/home")
 def home(client_id: int, ctx: PortalCtx = Depends(portal_ctx)):
     level = ctx.level(client_id)
-    return view.home(ctx.db, ctx.db.get(Client, client_id), level)
+    return view.home(ctx.db, ctx.db.get(Client, client_id), level, ctx.user.id)
 
 
 @router.get("/companies/{client_id}/banners/{banner_id}/image")
@@ -276,3 +278,46 @@ def take_back(doc_id: int, ctx: PortalCtx = Depends(portal_ctx)):
         r.status = "open"
     _drop(ctx, d)
     return {"ok": True}
+
+
+# ---- tasks they create -----------------------------------------------------------------------------------------------
+def _task(ctx: PortalCtx, task_id: int) -> ClientTask:
+    t = ctx.db.scalar(select(ClientTask).where(ClientTask.id == task_id).with_for_update())
+    if t is None or not tasks.mine(t, ctx.level(t.client_id), ctx.user.id):
+        raise HTTPException(404, "Not found")
+    return t
+
+
+@router.post("/companies/{client_id}/tasks")
+async def make_task(client_id: int, title: str = Form(...), details: str = Form(""), due_on: date = Form(...),
+                    files_: list[UploadFile] = File([], alias="files"), ctx: PortalCtx = Depends(portal_ctx)):
+    ctx.level(client_id)
+    t = await tasks.create(ctx.db, ctx.db.get(Client, client_id), ctx.user.id, title, details, due_on, view.today(), files_)
+    log(ctx.db, ctx.user, "task_created", "client_task", t.id, client_id=client_id, after={"title": t.title, "files": len(files_)}, ip=ctx.ip)
+    return {"id": t.id}
+
+
+@router.post("/tasks/{task_id}/files")
+async def task_files(task_id: int, files_: list[UploadFile] = File(..., alias="files"), ctx: PortalCtx = Depends(portal_ctx)):
+    t = _task(ctx, task_id)
+    n = await tasks.add_files(ctx.db, t, files_)
+    log(ctx.db, ctx.user, "task_files_added", "client_task", t.id, client_id=t.client_id, after={"title": t.title, "files": n}, ip=ctx.ip)
+    return {"added": n}
+
+
+@router.post("/tasks/{task_id}/cancel")
+def cancel_task(task_id: int, ctx: PortalCtx = Depends(portal_ctx)):
+    t = _task(ctx, task_id)
+    tasks.cancel(ctx.db, t)
+    log(ctx.db, ctx.user, "task_cancelled", "client_task", t.id, client_id=t.client_id, after={"title": t.title}, ip=ctx.ip)
+    return {"ok": True}
+
+
+@router.get("/task-files/{file_id}")
+def task_file(file_id: int, ctx: PortalCtx = Depends(portal_ctx)):
+    f = ctx.db.get(ClientTaskFile, file_id)
+    if f is None:
+        raise HTTPException(404, "Not found")
+    _task(ctx, f.task_id)
+    log(ctx.db, ctx.user, "file_downloaded", "client_task_file", f.id, client_id=f.client_id, after={"filename": f.filename}, ip=ctx.ip)
+    return files.send(f.filename, f.storage_key)

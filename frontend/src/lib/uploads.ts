@@ -9,7 +9,7 @@ const MAX_SIDE = 2400 // enough to read a bill's small print
 const BIG = 1.5 * 1024 * 1024
 
 /** A phone's photo of a bill is 4 to 8 MB; at this size it is a tenth of that and reads the same. */
-async function shrink(f: File): Promise<File> {
+export async function shrink(f: File): Promise<File> {
   if (!/^image\/(jpeg|png)$/.test(f.type) || f.size < BIG) return f
   try {
     const img = await createImageBitmap(f)

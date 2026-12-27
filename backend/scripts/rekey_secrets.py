@@ -70,7 +70,8 @@ def main() -> int:
                     changed += 1
         # Client documents are kept encrypted on disk with the same key.
         for did, key in conn.execute(text("SELECT id, storage_key FROM portal_docs WHERE cleared_at IS NULL "
-                                          "UNION ALL SELECT id, storage_key FROM inbound_files")).all():
+                                          "UNION ALL SELECT id, storage_key FROM inbound_files "
+                                          "UNION ALL SELECT id, storage_key FROM client_task_files")).all():
             p = s.storage_dir / key
             try:
                 blob = p.read_bytes()
