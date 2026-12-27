@@ -137,7 +137,7 @@ def take(db: Session, firm_id: int, m: Message) -> InboundItem:
 
 def put(db: Session, it: InboundItem, c: Client, good: list[tuple[str, bytes]], by: User | None) -> None:
     """Into the client's folder for this month. Hidden from the client's staff at first, as an owner may mail salaries too."""
-    month = folders.get_or_make(db, c, _month(db, c), FOLDER[it.via], private=True)
+    month = folders.get_or_make(db, c, month_folder(db, c), FOLDER[it.via], private=True)
 
     def note(d: PortalDoc, r: PortalRequest | None) -> None:
         after = {"filename": d.filename, "sha256": d.sha256, "size": d.size, "from": it.sender}
@@ -152,7 +152,7 @@ def put(db: Session, it: InboundItem, c: Client, good: list[tuple[str, bytes]], 
     it.done_by = by.id if by else None
 
 
-def _month(db: Session, c: Client) -> PortalFolder:
+def month_folder(db: Session, c: Client) -> PortalFolder:
     """This month's folder that everyone at the client sees, as uploads use."""
     name = folders.month_name(view.today().strftime("%Y-%m"))
     f = next((x for x in folders.all_of(db, c.id, "staff") if x.parent_id is None and x.name.lower() == name.lower()), None)

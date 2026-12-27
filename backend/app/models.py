@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (
+    CheckConstraint,
     JSON,
     BigInteger,
     Boolean,
@@ -1694,8 +1695,9 @@ class ComplianceItem(Base):
 
 
 class ChatGroup(Base):
-    """A conversation among the firm's staff: two people (direct_key set), or a group. With a client_id it is about that
-    client, and only staff with access to the client can be in it. Clients are never in these."""
+    """A conversation: two of the staff (direct_key set), or a group. With a client_id it is about that client, and only
+    staff with access to the client can be in it. The client's own people are only ever in one made with_client, which is
+    said when it is made and never changes."""
 
     __tablename__ = "chat_groups"
     __table_args__ = (UniqueConstraint("firm_id", "direct_key"),)
@@ -1703,19 +1705,24 @@ class ChatGroup(Base):
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
     name: Mapped[str | None] = mapped_column(String(80))
+    with_client: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     direct_key: Mapped[str | None] = mapped_column(String(40))  # "3-17": the two users' ids, smaller first
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ChatMember(Base):
+    """One of the staff (user_id) or of the client's people (portal_user_id)."""
+
     __tablename__ = "chat_members"
-    __table_args__ = (UniqueConstraint("group_id", "user_id"),)
+    __table_args__ = (UniqueConstraint("group_id", "user_id"), UniqueConstraint("group_id", "portal_user_id"),
+                      CheckConstraint("num_nonnulls(user_id, portal_user_id) = 1", name="ck_chat_members_one"))
     id: Mapped[int] = mapped_column(primary_key=True)
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
     group_id: Mapped[int] = mapped_column(ForeignKey("chat_groups.id"))
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    portal_user_id: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"), index=True)
     after_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # sees only the messages after this one
     read_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # has read up to this one
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1723,17 +1730,19 @@ class ChatMember(Base):
 
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
-    __table_args__ = (Index("ix_chat_messages_group", "group_id", "id"),)
+    __table_args__ = (Index("ix_chat_messages_group", "group_id", "id"),
+                      CheckConstraint("num_nonnulls(user_id, portal_user_id) = 1", name="ck_chat_messages_one"))
     id: Mapped[int] = mapped_column(primary_key=True)
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
     group_id: Mapped[int] = mapped_column(ForeignKey("chat_groups.id"))
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    portal_user_id: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
     note: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # "Ravi added Priya", written by the app
     body: Mapped[str] = mapped_column(Text, default="")
     first_body: Mapped[str | None] = mapped_column(Text)  # what it said before it was corrected
     reply_to_id: Mapped[int | None] = mapped_column(ForeignKey("chat_messages.id"))
-    mentions: Mapped[list | None] = mapped_column(JSON)  # user ids
+    mentions: Mapped[list | None] = mapped_column(JSON)  # people as app.portal.chat numbers them: staff 5, a client's person -5
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1754,4 +1763,4 @@ class ChatFile(Base):
     storage_key: Mapped[str] = mapped_column(String(300))
     sha256: Mapped[str] = mapped_column(String(64), index=True)
     size: Mapped[int] = mapped_column(Integer)
-    saved_to: Mapped[list | None] = mapped_column(JSON)  # master | bills | sales, where a copy went
+    saved_to: Mapped[list | None] = mapped_column(JSON)  # master | folder | bills | sales, where a copy went

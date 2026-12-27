@@ -7,9 +7,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
-from app.api import messages as api
 from app.core.storage import storage
 from app.main import app
+from app.portal import chat as api
 from tests.test_portal import PDF, _staff
 
 PW = "ChangeMe-2026!"

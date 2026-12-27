@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Check, Download, FileSpreadsheet, FileText, FolderInput, Image as ImageIcon, Lock, Search, Users } from 'lucide-react'
+import { Check, Download, Eye, FileSpreadsheet, FileText, FolderInput, Image as ImageIcon, Lock, Search, Users } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Modal } from '@/components/ClientFiles'
 import { Button } from '@/components/ui/button'
@@ -9,16 +9,16 @@ import { useAuth } from '@/lib/auth'
 import { initials, size, when, type ChatDetail, type ChatFileT, type Kind, type PersonT } from '@/lib/messages'
 import { cn } from '@/lib/utils'
 
-export function Avatar({ name, kind = 'direct', small }: { name: string; kind?: Kind; small?: boolean }) {
+export function Avatar({ name, kind = 'direct', small, client }: { name: string; kind?: Kind; small?: boolean; /** a client's person */ client?: boolean }) {
   return (
-    <span aria-hidden className={cn('grid shrink-0 place-items-center bg-primary/10 font-semibold text-primary', small ? 'h-8 w-8 text-xs' : 'h-9.5 w-9.5 text-[13px]', kind === 'direct' ? 'rounded-full' : 'rounded-lg')}>
-      {kind === 'direct' ? initials(name) : kind === 'client' ? <Lock className="h-4.5 w-4.5" /> : <Users className="h-4.5 w-4.5" />}
+    <span aria-hidden className={cn('grid shrink-0 place-items-center font-semibold', client || kind === 'shared' ? 'bg-[#ece6f9] text-violet' : 'bg-primary/10 text-primary', small ? 'h-8 w-8 text-xs' : 'h-9.5 w-9.5 text-[13px]', kind === 'direct' ? 'rounded-full' : 'rounded-lg')}>
+      {kind === 'direct' ? initials(name) : kind === 'shared' ? <Eye className="h-4.5 w-4.5" /> : kind === 'client' ? <Lock className="h-4.5 w-4.5" /> : <Users className="h-4.5 w-4.5" />}
     </span>
   )
 }
 
 export function KindTag({ kind, client }: { kind: Kind; client: string | null }) {
-  return <span className="inline-block max-w-full truncate rounded bg-primary/10 px-1.5 text-xs font-medium leading-5 text-primary">{kind === 'client' ? `Internal, ${client}` : kind === 'staff' ? 'Staff group' : 'One to one'}</span>
+  return <span className={cn('inline-block max-w-full truncate rounded px-1.5 text-xs font-medium leading-5', kind === 'shared' ? 'bg-[#ece6f9] text-violet' : 'bg-primary/10 text-primary')}>{kind === 'shared' ? `${client} can see` : kind === 'client' ? `Internal, ${client}` : kind === 'staff' ? 'Staff group' : 'One to one'}</span>
 }
 
 const errText = (e: unknown) => (e ? <p role="alert" className="text-sm text-danger">{(e as Error).message}</p> : null)
@@ -30,7 +30,7 @@ function FileIcon({ name }: { name: string }) {
   return <span className={cn('grid h-9 w-9 shrink-0 place-items-center rounded-md', sheet ? 'bg-success/15 text-[oklch(0.42_0.12_150)]' : photo ? 'bg-primary/10 text-primary' : 'bg-danger/10 text-danger')}><I className="h-4.5 w-4.5" /></span>
 }
 
-const PLACES: Record<string, string> = { master: 'Master Documents', bills: 'Bills', sales: 'Sales' }
+const PLACES: Record<string, string> = { master: 'Master Documents', folder: "the client's folder", bills: 'Bills', sales: 'Sales' }
 
 export function FileCard({ f, onSave, mark }: { f: ChatFileT; onSave?: () => void; mark?: (s: string) => ReactNode }) {
   const [err, setErr] = useState('')
@@ -42,7 +42,7 @@ export function FileCard({ f, onSave, mark }: { f: ChatFileT; onSave?: () => voi
           <div className="truncate text-sm font-medium" title={f.filename}>{mark ? mark(f.filename) : f.filename}</div>
           <div className="text-xs text-muted-foreground">{size(f.size)}{f.saved_to.length > 0 && `, saved to ${f.saved_to.map((x) => PLACES[x]).join(' and ')}`}</div>
         </div>
-        {onSave && f.saved_to.length < 3 && <Button size="sm" variant="ghost" className="text-primary" onClick={onSave} title="Save to the client"><FolderInput className="h-4 w-4" /> Save to…</Button>}
+        {onSave && <Button size="sm" variant="ghost" className="text-primary" onClick={onSave} title="Save to the client"><FolderInput className="h-4 w-4" /> Save to…</Button>}
         <Button size="icon" variant="ghost" aria-label={`Download ${f.filename}`} title="Download" onClick={() => { setErr(''); download(`/api/messages/files/${f.id}`, f.filename).catch((e) => setErr(e.message)) }}><Download className="h-4 w-4" /></Button>
       </div>
       {err && <p role="alert" className="mt-1 text-xs text-danger">{err}</p>}
@@ -51,7 +51,7 @@ export function FileCard({ f, onSave, mark }: { f: ChatFileT; onSave?: () => voi
 }
 
 /** A list of people to tick, with a box to find a name. */
-export function PeoplePicker({ people, picked, onPick, one }: { people: PersonT[]; picked: number[]; onPick: (ids: number[]) => void; one?: boolean }) {
+export function PeoplePicker({ people, picked, onPick, one, none }: { people: PersonT[]; picked: number[]; onPick: (ids: number[]) => void; one?: boolean; /** said when there is nobody */ none?: string }) {
   const [q, setQ] = useState('')
   const words = q.toLowerCase().split(/\s+/)
   const shown = people.filter((p) => words.every((w) => `${p.name} ${p.designation ?? ''}`.toLowerCase().includes(w)))
@@ -66,13 +66,14 @@ export function PeoplePicker({ people, picked, onPick, one }: { people: PersonT[
               <label className="flex cursor-pointer items-center gap-3 px-1 py-2 text-sm hover:bg-muted">
                 <input type={one ? 'radio' : 'checkbox'} name="person" className="h-4 w-4 accent-[var(--color-primary)]" checked={on} onChange={() => onPick(one ? [p.id] : on ? picked.filter((x) => x !== p.id) : [...picked, p.id])} />
                 <span className="font-medium">{p.name}</span>
-                <span className="text-muted-foreground">{[p.designation, p.partner && 'reporting partner'].filter(Boolean).join(', ')}</span>
+                <span className="text-muted-foreground">{[p.designation, p.partner && 'reporting partner', p.waiting && 'has not signed in yet'].filter(Boolean).join(', ')}</span>
+                {p.client && <span className="ml-auto rounded bg-[#ece6f9] px-1.5 text-xs font-medium leading-5 text-violet">Client</span>}
               </label>
             </li>
           )
         })}
       </ul>
-      {shown.length === 0 && <p className="py-3 text-sm text-muted-foreground">{people.length ? 'Nobody by that name.' : 'Nobody else to choose. A firm admin adds staff and their access under Admin.'}</p>}
+      {shown.length === 0 && <p className="py-3 text-sm text-muted-foreground">{people.length ? 'Nobody by that name.' : none ?? 'Nobody else to choose. A firm admin adds staff and their access under Admin.'}</p>}
     </div>
   )
 }
@@ -80,7 +81,8 @@ export function PeoplePicker({ people, picked, onPick, one }: { people: PersonT[
 const HOW: { id: Kind; title: string; text: string }[] = [
   { id: 'direct', title: 'One person', text: 'A private chat between two of you.' },
   { id: 'staff', title: 'Staff group', text: 'For a team or a subject.' },
-  { id: 'client', title: "About a client", text: 'Internal. The client cannot see it.' },
+  { id: 'client', title: 'About a client', text: 'Internal. The client cannot see it.' },
+  { id: 'shared', title: 'With a client', text: 'The client’s people and your staff.' },
 ]
 
 export function NewChat({ onClose, onMade }: { onClose: () => void; onMade: (id: number) => void }) {
@@ -89,25 +91,30 @@ export function NewChat({ onClose, onMade }: { onClose: () => void; onMade: (id:
   const [client, setClient] = useState<number | ''>('')
   const [name, setName] = useState('')
   const [ids, setIds] = useState<number[]>([])
-  const cid = kind === 'client' ? client : ''
-  const ready = kind !== 'client' || client !== ''
-  const { data: people = [], error } = useQuery<PersonT[]>({ queryKey: ['chat-people', cid], queryFn: () => api(`/api/messages/people${cid ? `?client_id=${cid}` : ''}`), enabled: ready })
+  const about = kind === 'client' || kind === 'shared'
+  const cid = about ? client : ''
+  const ready = !about || client !== ''
+  const shared = kind === 'shared'
+  const { data: people = [], error } = useQuery<PersonT[]>({ queryKey: ['chat-people', cid, shared], queryFn: () => api(`/api/messages/people${cid ? `?client_id=${cid}&with_client=${shared}` : ''}`), enabled: ready })
+  const staff = people.filter((p) => !p.client && p.id !== me?.user.id)
+  const theirs = people.filter((p) => p.client)
   const make = useMutation({
-    mutationFn: () => api('/api/messages/chats', { body: { user_ids: ids, direct: kind === 'direct', name, client_id: cid || null } }),
+    mutationFn: () => api('/api/messages/chats', { body: { user_ids: ids, direct: kind === 'direct', name, client_id: cid || null, with_client: shared } }),
     onSuccess: (r) => onMade(r.id),
   })
   return (
     <Modal title="New conversation" onClose={onClose}>
       <form className="space-y-4 p-5" onSubmit={(e) => { e.preventDefault(); make.mutate() }}>
-        <div role="radiogroup" aria-label="Kind of conversation" className="grid gap-2 sm:grid-cols-3">
+        <div role="radiogroup" aria-label="Kind of conversation" className="grid grid-cols-2 gap-2">
           {HOW.map((h) => (
             <button key={h.id} type="button" role="radio" aria-checked={kind === h.id} onClick={() => { setKind(h.id); setIds([]) }}
-              className={cn('cursor-pointer rounded-lg border p-3 text-left', kind === h.id ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:bg-muted')}>
+              className={cn('cursor-pointer rounded-lg border p-3 text-left', kind !== h.id ? 'border-border hover:bg-muted' : h.id === 'shared' ? 'border-violet bg-tint ring-1 ring-violet' : 'border-primary bg-primary/5 ring-1 ring-primary')}>
               <span className="block text-sm font-semibold">{h.title}</span><span className="text-xs text-muted-foreground">{h.text}</span>
             </button>
           ))}
         </div>
-        {kind === 'client' && (
+        {shared && <p className="flex items-center gap-2 rounded-md bg-violet px-3 py-2 text-sm font-medium text-white"><Eye className="h-4 w-4 shrink-0" /> The client will see everything written in this group.</p>}
+        {about && (
           <div><Label>Client</Label>
             <Select aria-label="Client" value={client} onChange={(e) => { setClient(e.target.value ? Number(e.target.value) : ''); setIds([]) }}>
               <option value="">Choose a client</option>
@@ -115,12 +122,13 @@ export function NewChat({ onClose, onMade }: { onClose: () => void; onMade: (id:
             </Select>
           </div>
         )}
-        {kind !== 'direct' && <div><Label>Group name</Label><Input aria-label="Group name" maxLength={80} value={name} placeholder={kind === 'client' ? 'For example: GST and accounts' : 'For example: GST team'} onChange={(e) => setName(e.target.value)} /></div>}
-        {ready && <div><Label>{kind === 'direct' ? 'Who?' : kind === 'client' ? 'People with access to this client' : 'People'}</Label><PeoplePicker people={people.filter((p) => p.id !== me?.user.id)} picked={ids} onPick={setIds} one={kind === 'direct'} /></div>}
+        {kind !== 'direct' && <div><Label>Group name</Label><Input aria-label="Group name" maxLength={80} value={name} placeholder={about ? 'For example: GST and accounts' : 'For example: GST team'} onChange={(e) => setName(e.target.value)} /></div>}
+        {ready && shared && <div><Label>People from the client</Label><PeoplePicker people={theirs} picked={ids} onPick={setIds} none="Nobody at this client has a login yet. A firm admin adds one under Client login." /></div>}
+        {ready && <div><Label>{kind === 'direct' ? 'Who?' : shared ? 'People from your firm' : kind === 'client' ? 'People with access to this client' : 'People'}</Label><PeoplePicker people={staff} picked={ids} onPick={setIds} one={kind === 'direct'} /></div>}
         {errText(error ?? make.error)}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={!ids.length || (kind !== 'direct' && !name.trim()) || make.isPending}>{kind === 'direct' ? 'Start chat' : `Create group${ids.length ? ` with ${ids.length + 1} people` : ''}`}</Button>
+          <Button disabled={!ids.length || (shared && !ids.some((i) => i < 0)) || (kind !== 'direct' && !name.trim()) || make.isPending}>{kind === 'direct' ? 'Start chat' : `Create group${ids.length ? ` with ${ids.length + 1} people` : ''}`}</Button>
         </div>
       </form>
     </Modal>
@@ -130,7 +138,7 @@ export function NewChat({ onClose, onMade }: { onClose: () => void; onMade: (id:
 export function AddPeople({ chat, onClose, onDone }: { chat: ChatDetail; onClose: () => void; onDone: () => void }) {
   const [ids, setIds] = useState<number[]>([])
   const [old, setOld] = useState(false)
-  const { data: people = [] } = useQuery<PersonT[]>({ queryKey: ['chat-people', chat.client_id ?? ''], queryFn: () => api(`/api/messages/people${chat.client_id ? `?client_id=${chat.client_id}` : ''}`) })
+  const { data: people = [] } = useQuery<PersonT[]>({ queryKey: ['chat-people', chat.client_id ?? '', chat.kind === 'shared'], queryFn: () => api(`/api/messages/people${chat.client_id ? `?client_id=${chat.client_id}&with_client=${chat.kind === 'shared'}` : ''}`) })
   const add = useMutation({ mutationFn: () => api(`/api/messages/chats/${chat.id}/members`, { body: { user_ids: ids, show_old: old } }), onSuccess: () => { onDone(); onClose() } })
   return (
     <Modal title={`Add people to ${chat.name}`} onClose={onClose}>
@@ -169,11 +177,11 @@ export function Confirm({ title, text, action, onClose, run }: { title: string; 
   )
 }
 
-/** Where a file from a client's group goes: Master Documents, or Bills or Sales to be read. */
-export function SaveFile({ f, chat, onClose, onDone }: { f: ChatFileT; chat: ChatDetail; onClose: () => void; onDone: () => void }) {
+/** Where a file from a client's group goes: Master Documents, their own folders if they sent it, or Bills or Sales to be read. */
+export function SaveFile({ f, chat, fromClient, onClose, onDone }: { f: ChatFileT; fromClient: boolean; chat: ChatDetail; onClose: () => void; onDone: () => void }) {
   const { me } = useAuth()
   const orgs = me?.clients.find((c) => c.id === chat.client_id)?.orgs ?? []
-  const [to, setTo] = useState(['master', 'bills', 'sales'].find((x) => !f.saved_to.includes(x))!)
+  const [to, setTo] = useState([...(fromClient ? ['folder'] : []), 'master', 'bills', 'sales'].find((x) => !f.saved_to.includes(x)) ?? 'master')
   const [title, setTitle] = useState(f.filename.replace(/\.\w+$/, ''))
   const [category, setCategory] = useState('Other')
   const [open, setOpen] = useState(false)
@@ -183,18 +191,18 @@ export function SaveFile({ f, chat, onClose, onDone }: { f: ChatFileT; chat: Cha
   if (go.isSuccess) return (
     <Modal title="Saved" onClose={onClose}>
       <div className="space-y-4 p-5 text-sm">
-        <p className="flex items-center gap-2"><Check className="h-4 w-4 text-success" /> {f.filename} is now in {PLACES[to]} of {chat.client}.</p>
-        <div className="flex justify-end gap-2">{to !== 'master' && <a className="inline-flex h-9 items-center rounded-md border border-border px-4 text-sm font-medium hover:bg-muted" href={`/${to}/${go.data.batch_id}`}>Open it there</a>}<Button onClick={onClose}>Done</Button></div>
+        <p className="flex items-center gap-2"><Check className="h-4 w-4 text-success" /> {f.filename} is now in {PLACES[to]}{to === 'folder' ? '' : ` of ${chat.client}`}.</p>
+        <div className="flex justify-end gap-2">{(to === 'bills' || to === 'sales') && <a className="inline-flex h-9 items-center rounded-md border border-border px-4 text-sm font-medium hover:bg-muted" href={`/${to}/${go.data.batch_id}`}>Open it there</a>}<Button onClick={onClose}>Done</Button></div>
       </div>
     </Modal>
   )
   return (
     <Modal title={`Save ${f.filename}`} onClose={onClose}>
       <form className="space-y-4 p-5" onSubmit={(e) => { e.preventDefault(); go.mutate() }}>
-        <div role="radiogroup" aria-label="Where to" className="grid grid-cols-3 gap-2">
-          {Object.entries(PLACES).map(([id, l]) => (
+        <div role="radiogroup" aria-label="Where to" className={cn('grid gap-2', fromClient ? 'grid-cols-2' : 'grid-cols-3')}>
+          {Object.entries(PLACES).filter(([id]) => fromClient || id !== 'folder').map(([id, l]) => (
             <button key={id} type="button" role="radio" aria-checked={to === id} disabled={f.saved_to.includes(id)} onClick={() => setTo(id)}
-              className={cn('cursor-pointer rounded-lg border p-2.5 text-sm font-medium disabled:opacity-50', to === id ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:bg-muted')}>{l}{f.saved_to.includes(id) && <span className="block text-xs font-normal">Saved</span>}</button>
+              className={cn('cursor-pointer rounded-lg border p-2.5 text-sm font-medium disabled:opacity-50', to === id ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:bg-muted')}>{l[0].toUpperCase() + l.slice(1)}{f.saved_to.includes(id) && <span className="block text-xs font-normal">Saved</span>}</button>
           ))}
         </div>
         {to === 'master' ? (
@@ -204,7 +212,7 @@ export function SaveFile({ f, chat, onClose, onDone }: { f: ChatFileT; chat: Cha
             <p className="rounded-md bg-warning/15 px-3 py-2 text-sm">The client's admin will see this file in their Master Documents.</p>
             <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-[var(--color-primary)]" checked={open} onChange={(e) => setOpen(e.target.checked)} /> The client's staff can see it too</label>
           </>
-        ) : (
+        ) : to === 'folder' ? <p className="text-sm text-muted-foreground">It goes into this month's folder, under “Sent in Messages”, with the other files the client sent. The client's admin sees it there.</p> : (
           <>
             <p className="text-sm text-muted-foreground">It goes in as a new batch and is read like any uploaded {to === 'bills' ? 'bill' : 'invoice'}. The client is not told.</p>
             {orgs.length > 1 && <div><Label>Books</Label><Select aria-label="Books" value={org} onChange={(e) => setOrg(Number(e.target.value))}><option value="">Choose</option>{orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</Select></div>}

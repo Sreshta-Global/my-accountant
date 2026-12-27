@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
 
-export type Kind = 'direct' | 'staff' | 'client'
-export type PersonT = { id: number; name: string; designation: string | null; partner?: boolean }
+/** shared: a client's own people are in it. client: about a client, among the staff. */
+export type Kind = 'direct' | 'staff' | 'client' | 'shared'
+/** A client's person has a number below zero. waiting: has not opened the login yet. */
+export type PersonT = { id: number; name: string; designation: string | null; client?: boolean; partner?: boolean; waiting?: boolean }
 export type ChatRow = {
   id: number; kind: Kind; name: string; designation: string | null; client_id: number | null; client: string | null; joined: boolean; unread: number
-  last: { by: string; mine: boolean; text: string; at: string } | null; at: string
+  last: { by: string; from_client: boolean; mine: boolean; text: string; at: string } | null; at: string
 }
 export type ChatFileT = { id: number; filename: string; size: number; saved_to: string[] }
 export type Msg = {

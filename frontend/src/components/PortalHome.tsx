@@ -1,7 +1,8 @@
-import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, Landmark, ListTodo, Pause, Play, Share2, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { CalendarCheck, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, House, Landmark, ListTodo, MessagesSquare, Pause, Play, Share2, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { FoldersPage, type FolderActions, type PFolder } from '@/components/PortalFolders'
+import { PortalMessages, type PChat } from '@/components/PortalMessages'
 import { TasksPage, type PTask, type TaskActions, type TFile } from '@/components/PortalTasks'
 import { ShareDoc, type ShareActions } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
@@ -196,9 +197,11 @@ type Actions = {
   folders: FolderActions
   share?: ShareActions
   tasks?: TaskActions
+  /** Only in the client's own login; there is a page once the firm has made a group. */
+  chats?: PChat[]
   onTaskFile: (f: TFile) => void
 }
-type Page = 'home' | 'compliance' | 'tasks' | 'documents' | 'folder'
+type Page = 'home' | 'messages' | 'compliance' | 'tasks' | 'documents' | 'folder'
 export type Props = { data: PHome; firm: PFirm; menu?: ReactNode; notice?: ReactNode; embedded?: boolean } & Actions
 
 export function SendButton({ r, onSend, busy, dark }: { r: PRequest; dark?: boolean } & Pick<Actions, 'onSend' | 'busy'>) {
@@ -221,15 +224,20 @@ export function PortalView(p: Props) {
   const todo = data.requests.filter((r) => r.status === 'open')
   const redo = data.folders.filter((f) => f.again && !todo.some((r) => r.folder_id === f.id))
   const [folder, setFolder] = useState<number | null>(null)
-  const go: Go = (x, f = null) => { setPage(x); setFolder(f); if (!embedded) window.scrollTo(0, 0) }
+  const [chat, setChat] = useState<number | null>(null)
+  const chats = p.chats ?? []
+  const unread = chats.reduce((n, c) => n + c.unread, 0)
+  const go: Go = (x, f = null) => { setPage(x); setFolder(f); setChat(null); if (!embedded) window.scrollTo(0, 0) }
   const items: { id: Page; label: string; short: string; icon: typeof House; n?: number }[] = [
     { id: 'home', label: 'Home', short: 'Home', icon: House },
+    ...(chats.length ? [{ id: 'messages' as const, label: 'Messages', short: 'Messages', icon: MessagesSquare, n: unread }] : []),
     ...(data.compliance.length ? [{ id: 'compliance' as const, label: 'Compliance', short: 'Compliance', icon: CalendarCheck }] : []),
     ...(data.tasks_on || data.tasks.length ? [{ id: 'tasks' as const, label: 'Tasks', short: 'Tasks', icon: ListTodo, n: data.tasks.filter((t) => t.stage === 'you').length }] : []),
     { id: 'documents', label: 'Documents', short: 'Documents', icon: Upload, n: todo.length + redo.length },
     { id: 'folder', label: 'Master Documents', short: 'Master', icon: Landmark },
   ]
   const at = items.some((x) => x.id === page) ? page : 'home'
+  const talking = at === 'messages' // the page is then as tall as the screen, and the conversation scrolls
   const logo = <img src={firm.logo_url || '/brand/sreshta-logo.svg'} alt={firm.name} className="h-10 max-w-36 object-contain" />
   return (
     <div className={cn('@container bg-white text-[15px] text-ink', embedded && 'overflow-hidden rounded-xl border border-border')}>
@@ -250,25 +258,26 @@ export function PortalView(p: Props) {
           </nav>
           <div className="mt-auto border-t border-[#4a3192] px-2 pt-4 text-sm"><span className="text-[#c4b5ec]">Your accountant</span><b className="block font-semibold">{firm.name}</b>{firm.sister && <span className="mt-1 block text-[#d9cff5]">{firm.sister.name}</span>}</div>
         </aside>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-10 pt-5 @2xl:px-8 @5xl:pt-7">
-            <FirmLogos firm={firm} className="mb-4 border-b border-hair pb-4 @5xl:hidden" />
-            <div className="mb-6 flex items-center gap-3.5">
+        <div className={cn('flex min-w-0 flex-1 flex-col', talking && 'h-dvh')}>
+          <main className={cn('mx-auto w-full max-w-6xl flex-1 px-4 pt-5 @2xl:px-8 @5xl:pt-7', talking ? 'flex min-h-0 flex-col @5xl:pb-5' : 'pb-10')}>
+            <FirmLogos firm={firm} className={cn('mb-4 border-b border-hair pb-4 @5xl:hidden', talking && '[@media(max-height:560px)]:hidden')} />
+            <div className={cn('flex items-center gap-3.5', talking ? 'mb-4 [@media(max-height:560px)]:hidden' : 'mb-6')}>
               <div className="min-w-0 flex-1"><b className="block truncate font-semibold">{data.client.name}</b><span className="text-[13.5px] text-dim">{data.level === 'admin' ? 'Admin access' : 'Staff access'}</span></div>
               {p.menu}
             </div>
             {p.notice}
-            {at === 'home' && <Home {...p} todo={todo} redo={redo} go={go} />}
+            {at === 'home' && <Home {...p} unread={unread} todo={todo} redo={redo} go={go} />}
+            {talking && <PortalMessages chats={chats} at={chat} onOpen={setChat} />}
             {at === 'compliance' && <Compliance {...p} />}
             {at === 'tasks' && <TasksPage {...p} />}
             {at === 'documents' && <FoldersPage {...p} todo={todo} at={folder} onOpen={(f) => go('documents', f)} />}
             {at === 'folder' && <FolderPage {...p} />}
-            <p className="mt-10 flex items-center gap-2 text-[13px] text-dim"><ShieldCheck className="h-4 w-4 shrink-0" /> Your files travel over an encrypted connection, and every sign-in and download is recorded.</p>
+            {!talking && <p className="mt-10 flex items-center gap-2 text-[13px] text-dim"><ShieldCheck className="h-4 w-4 shrink-0" /> Your files travel over an encrypted connection, and every sign-in and download is recorded.</p>}
           </main>
           <nav aria-label="Pages" className="sticky bottom-0 z-10 flex border-t border-hair bg-white p-1.5 pb-[calc(6px+env(safe-area-inset-bottom,0px))] @5xl:hidden">
             {items.map(({ id, short, icon: Icon, n }) => (
               <button key={id} aria-current={at === id ? 'page' : undefined} onClick={() => go(id)}
-                className={cn('relative grid flex-1 justify-items-center gap-0.5 rounded-xl py-1.5 text-[13px] font-medium', FOCUS, at === id ? 'bg-tint text-violet' : 'text-dim')}>
+                className={cn('relative grid flex-1 justify-items-center gap-0.5 rounded-xl py-1.5 text-[13px] font-medium', items.length > 5 && 'text-[9.5px] @[22rem]:text-[11px] @md:text-[13px]', FOCUS, at === id ? 'bg-tint text-violet' : 'text-dim')}>
                 <Icon className="h-5 w-5" /> {short}
                 {!!n && <span className="absolute left-[calc(50%+6px)] top-0 min-w-5 rounded-full bg-saffron px-1 text-center text-xs font-bold leading-5 text-saffron-ink">{n}</span>}
               </button>
@@ -284,7 +293,7 @@ export const H1 = ({ children, sub }: { children: ReactNode; sub?: ReactNode }) 
 
 type Go = (p: Page, folder?: number | null) => void
 
-function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: PFolder[]; go: Go }) {
+function Home({ data, todo, redo, go, unread, ...a }: Props & { unread: number; todo: PRequest[]; redo: PFolder[]; go: Go }) {
   const today = isoToday()
   const month = today.slice(0, 7)
   const due = data.compliance.filter((i) => i.due_on.startsWith(month))
@@ -308,6 +317,11 @@ function Home({ data, todo, redo, go, ...a }: Props & { todo: PRequest[]; redo: 
     <>
       {pictures.length > 0 && <Pictures items={pictures} imagePath={a.imagePath} />}
       <H1>Good {hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}. {n ? `${plural(n, 'thing')} ${n === 1 ? 'needs' : 'need'} you.` : 'Nothing is pending from your side.'}</H1>
+      {unread > 0 && (
+        <button className={cn('mb-4 flex min-h-13 w-full items-center gap-3 rounded-2xl bg-tint px-5 py-3 text-left hover:bg-[#e9e1fa]', FOCUS)} onClick={() => go('messages')}>
+          <MessagesSquare className="h-5 w-5 shrink-0 text-violet" /><span className="flex-1 font-semibold">{plural(unread, 'new message')}</span><ChevronRight className="h-5 w-5 shrink-0 text-violet" />
+        </button>
+      )}
       <section className={cn('grid overflow-hidden rounded-2xl', due.length > 0 && '@3xl:grid-cols-[1.25fr_1fr]')}>
         {due.length > 0 && (
           <div className="flex flex-col gap-4.5 bg-plum p-6 text-white @2xl:p-8">

@@ -1,0 +1,149 @@
+"""What the staff's and the client's side of Messages share.
+
+People are numbered together: one of the staff by their id, one of a client's people by minus theirs."""
+
+from datetime import timedelta
+
+from fastapi import HTTPException, UploadFile
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.storage import storage
+from app.models import ChatFile, ChatGroup, ChatMember, ChatMessage, PortalAccess, PortalDoc, PortalUser, User, utcnow
+from app.portal import files, folders
+
+PAGE, WINDOW = 50, 300
+MAX_BODY, MAX_FILES = 8000, 10
+EDIT_FOR = timedelta(minutes=15)
+
+
+def key(row: ChatMember | ChatMessage) -> int:
+    return row.user_id if row.user_id is not None else -row.portal_user_id
+
+
+def names(db: Session, firm_id: int) -> dict[int, dict]:
+    """Everyone who may have written something, by their number."""
+    out = {u.id: {"id": u.id, "name": u.name, "designation": u.designation, "client": False} for u in db.scalars(select(User).where(User.firm_id == firm_id))}
+    for i, name in db.execute(select(PortalUser.id, PortalUser.name).where(PortalUser.firm_id == firm_id)).all():
+        out[-i] = {"id": -i, "name": name, "designation": None, "client": True}
+    return out
+
+
+def clients_people(db: Session, client_id: int) -> dict[int, tuple[PortalUser, str]]:
+    """Who has a login for this client now, and as what."""
+    return {u.id: (u, lv) for u, lv in db.execute(
+        select(PortalUser, PortalAccess.level).join(PortalAccess, PortalAccess.portal_user_id == PortalUser.id)
+        .where(PortalAccess.client_id == client_id, PortalUser.is_active).order_by(PortalUser.name)).all()}
+
+
+def members(db: Session, g: ChatGroup) -> list[ChatMember]:
+    return list(db.scalars(select(ChatMember).where(ChatMember.group_id == g.id, ChatMember.left_at.is_(None)).order_by(ChatMember.id)))
+
+
+def last_id(db: Session, g: ChatGroup) -> int:
+    return db.scalar(select(func.max(ChatMessage.id)).where(ChatMessage.group_id == g.id)) or 0
+
+
+def short(m: ChatMessage, n: int = 160) -> str:
+    return "Deleted message" if m.deleted_at else " ".join(m.body.split())[:n]
+
+
+def file_out(f: ChatFile) -> dict:
+    return {"id": f.id, "filename": f.filename, "size": f.size}
+
+
+def page(db: Session, g: ChatGroup, after: int, start: int | None, me: int, who: dict[int, dict], *, for_firm: bool, keeps: bool = False) -> dict:
+    """The latest messages, or those from `start` on. `older` is where to start for one more page above. What a file was
+    saved to is told only to the firm, and what a message said before it was changed or deleted only to who `keeps` that."""
+    base = select(ChatMessage).where(ChatMessage.group_id == g.id, ChatMessage.id > after)
+    if start is None:
+        ms = list(db.scalars(base.order_by(ChatMessage.id.desc()).limit(PAGE)))[::-1]
+        more = False
+    else:
+        ms = list(db.scalars(base.where(ChatMessage.id >= start).order_by(ChatMessage.id).limit(WINDOW + 1)))
+        more, ms = len(ms) > WINDOW, ms[:WINDOW]
+    above = list(db.scalars(base.with_only_columns(ChatMessage.id).where(ChatMessage.id < ms[0].id).order_by(ChatMessage.id.desc()).limit(PAGE))) if ms else []
+    fs: dict[int, list[ChatFile]] = {}
+    for f in db.scalars(select(ChatFile).where(ChatFile.message_id.in_([m.id for m in ms] or [0])).order_by(ChatFile.id)):
+        fs.setdefault(f.message_id, []).append(f)
+    quoted = {m.id: m for m in db.scalars(select(ChatMessage).where(ChatMessage.id.in_({m.reply_to_id for m in ms} - {None} or {0}), ChatMessage.id > after))}
+
+    def out(m: ChatMessage) -> dict:
+        gone, q = m.deleted_at is not None, quoted.get(m.reply_to_id)
+        mine = key(m) == me and not m.note
+        d = {"id": m.id, "note": m.note, "user": who[key(m)], "mine": mine, "body": "" if gone else m.body,
+             "reply": {"id": q.id, "by": who[key(q)]["name"], "text": short(q) or "File"} if q and not gone else None,
+             "files": [] if gone else [{**file_out(f), **({"saved_to": f.saved_to or []} if for_firm else {})} for f in fs.get(m.id, [])],
+             "mentions": [] if gone else m.mentions or [], "at": m.created_at.isoformat(), "edited": m.edited_at is not None, "deleted": gone,
+             "can_edit": mine and not gone and utcnow() - m.created_at < EDIT_FOR}
+        if for_firm:
+            d["pinned"] = m.pinned_at is not None and not gone
+            d["was"] = (m.first_body or m.body) if keeps and gone else m.first_body if keeps and m.edited_at else None
+        return d
+
+    return {"messages": [out(m) for m in ms], "older": above[-1] if above else None, "newer": more}
+
+
+def check(body: str, n_files: int, uploads: int) -> str:
+    body = body.strip()
+    if len(body) > MAX_BODY:
+        raise HTTPException(400, f"A message holds at most {MAX_BODY:,} letters. Send the rest as a file.")
+    if not body and not n_files:
+        raise HTTPException(400, "Write something or add a file")
+    if n_files > MAX_FILES:
+        raise HTTPException(400, f"At most {MAX_FILES} files in one message")
+    if uploads and folders.full():
+        raise HTTPException(507, "The server's storage is full, so files can't be sent just now.")
+    return body
+
+
+async def read_all(uploads: list[UploadFile]) -> list[tuple[str, bytes]]:
+    """All are checked before any is kept."""
+    return [await files.read(u) for u in uploads]
+
+
+def _same_file(db: Session, firm_id: int, sha: str) -> str | None:
+    """A stored file with the same contents, in Messages or in a client's folder."""
+    for t, extra in ((ChatFile, []), (PortalDoc, [PortalDoc.cleared_at.is_(None)])):
+        k = db.scalar(select(t.storage_key).where(t.firm_id == firm_id, t.sha256 == sha, *extra).limit(1))
+        if k and storage.path(k).exists():
+            return k
+    return None
+
+
+def keep(db: Session, firm_id: int, name: str, data: bytes) -> dict:
+    kept = files.save(firm_id, name, data)
+    old = _same_file(db, firm_id, kept["sha256"])
+    if old:
+        files.remove([kept["storage_key"]])
+        kept["storage_key"] = storage.again(old)
+    return kept
+
+
+def attach(db: Session, m: ChatMessage, kept: list[dict]) -> None:
+    for k in kept:
+        db.add(ChatFile(firm_id=m.firm_id, client_id=m.client_id, group_id=m.group_id, message_id=m.id, **k))
+
+
+def own(m: ChatMessage, me: int) -> ChatMessage:
+    if key(m) != me:
+        raise HTTPException(403, "You can change only your own messages")
+    if m.deleted_at:
+        raise HTTPException(409, "This message was deleted")
+    return m
+
+
+def correct(m: ChatMessage, text: str) -> None:
+    if utcnow() - m.created_at >= EDIT_FOR:
+        raise HTTPException(409, "A message can be corrected for 15 minutes. Send a new one instead.")
+    text = text.strip()
+    if not text:
+        raise HTTPException(400, "Write something, or delete the message")
+    if text != m.body:
+        m.first_body = m.body if m.first_body is None else m.first_body
+        m.body, m.edited_at = text, utcnow()
+
+
+def hide(m: ChatMessage) -> None:
+    """From everyone in the group. What it said stays for the reporting partner and firm admins in the group."""
+    m.deleted_at, m.pinned_at, m.pinned_by = utcnow(), None, None
