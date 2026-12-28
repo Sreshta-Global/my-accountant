@@ -1958,7 +1958,7 @@ class RegItem(Base):
 
 
 class RegFile(Base):
-    """A file on a checklist item. Kept encrypted; of its text only what was found is kept."""
+    """A file on a checklist item, kept encrypted, or one that stays in the work tracker. Of its text only what was found is kept."""
 
     __tablename__ = "registration_files"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -1966,12 +1966,12 @@ class RegFile(Base):
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
     item_id: Mapped[int] = mapped_column(ForeignKey("registration_items.id"), index=True)
     filename: Mapped[str] = mapped_column(String(300))
-    storage_key: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str | None] = mapped_column(String(300))  # none: it is in the work tracker
     sha256: Mapped[str] = mapped_column(String(64))
     size: Mapped[int] = mapped_column(Integer)
     state: Mapped[str] = mapped_column(String(10), default="reading", server_default="reading")  # reading | ready
     found: Mapped[dict | None] = mapped_column(JSON)  # app.registration.check
-    from_tracker: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # attached in the work tracker
+    tracker_file_id: Mapped[int | None] = mapped_column(ForeignKey("registration_tracker_files.id"), index=True)
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
@@ -1979,8 +1979,8 @@ class RegFile(Base):
 
 
 class RegTrackerFile(Base):
-    """A file attached to the registration in the work tracker, and where it went here. One that nobody can place by its name or
-    text waits for a person."""
+    """A file attached to the registration in the work tracker. Only that it is there: the file itself stays there. One that can't be
+    placed by its name or text waits for a person."""
 
     __tablename__ = "registration_tracker_files"
     __table_args__ = (UniqueConstraint("firm_id", "tracker_id"),)
@@ -1991,10 +1991,10 @@ class RegTrackerFile(Base):
     tracker_id: Mapped[int] = mapped_column(Integer)  # the file's number there
     label: Mapped[str] = mapped_column(String(200))  # the document it was attached to there
     filename: Mapped[str] = mapped_column(String(300))
-    storage_key: Mapped[str | None] = mapped_column(String(300))  # none once it is placed: the checklist has the file then
-    sha256: Mapped[str] = mapped_column(String(64))
+    key: Mapped[str] = mapped_column(String(400))  # encrypted: opens this one file there
     size: Mapped[int] = mapped_column(Integer)
     private: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # an Aadhaar by its name
     state: Mapped[str] = mapped_column(String(10), default="new", server_default="new")  # new | sorting | placed | aside
+    tried: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # it was read, and the app could not tell
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

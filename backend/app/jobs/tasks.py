@@ -212,15 +212,14 @@ def draft_read_failed(db, job_id: int, message: str) -> None:
 def registration_read(db, job_id: int, progress) -> dict:
     """What a paper for a GST registration says, against the answers. Only what was found is kept, not the text."""
     from app.models import RegFile, RegItem, Registration
-    from app.portal import files
     from app.portal.view import today
-    from app.registration import check
+    from app.registration import check, source
 
     f = db.scalar(select(RegFile).where(RegFile.job_id == job_id))
     if f is None:  # removed meanwhile, or being read again
         return {}
     i = db.get(RegItem, f.item_id)
-    f.found = check.check(i, db.get(Registration, i.registration_id).details, f.filename, files.load(f.storage_key), today())
+    f.found = check.check(i, db.get(Registration, i.registration_id).details, f.filename, source.data(db, f), today())
     f.state = "ready"
     return {"say": f.found["say"]}
 
@@ -229,18 +228,10 @@ def registration_read(db, job_id: int, progress) -> dict:
 def registration_sort(db, job_id: int, progress) -> dict:
     """Puts a file from the work tracker under its document, when it is clear which."""
     from app.models import RegTrackerFile
-    from app.portal import files
     from app.registration import sort
 
     f = db.scalar(select(RegTrackerFile).where(RegTrackerFile.job_id == job_id, RegTrackerFile.state == "sorting").with_for_update())
-    if f is None:
-        return {}
-    n = len(sort.sort(db, f))
-    if n:  # the checklist has it now, under a name of its own
-        key, f.storage_key = f.storage_key, None
-        db.commit()
-        files.remove([key])
-    return {"placed": n}
+    return {"placed": len(sort.sort(db, f))} if f else {}
 
 
 @task("registration_sort:failed")
@@ -249,7 +240,7 @@ def registration_sort_failed(db, job_id: int, message: str) -> None:
 
     f = db.scalar(select(RegTrackerFile).where(RegTrackerFile.job_id == job_id, RegTrackerFile.state == "sorting"))
     if f:
-        f.state = "new"  # a person places it
+        f.state = "new"  # a person can place it; it is tried again with the tracker's next round
 
 
 @task("registration_read:failed")

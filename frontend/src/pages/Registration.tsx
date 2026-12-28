@@ -120,7 +120,7 @@ function DetailsTab({ r, edit, setEdit, next }: { r: Reg; edit: Edit | null; set
       <div className="min-w-0 space-y-4">
         {r.answered_at && !r.confirmed && <p className="rounded-lg bg-primary/8 px-4 py-3 text-sm">The client has answered. Check each answer with the papers, then save.</p>}
         {(known || edit?.known) && <p className="rounded-lg bg-primary/8 px-4 py-3 text-sm"><b className="font-medium">Filled in from Work Tracker:</b> {(known?.what ?? edit?.known ?? []).join(', ')}. Check them, then save.</p>}
-        {!r.confirmed && r.tracker_files.length > 0 && <p className="rounded-lg bg-primary/8 px-4 py-3 text-sm"><b className="font-medium">{r.tracker_files.length} {r.tracker_files.length === 1 ? 'file' : 'files'} from Work Tracker:</b> they go under their documents once you press Save and see the checklist.</p>}
+        {!r.confirmed && r.tracker_files.length > 0 && <p className="rounded-lg bg-primary/8 px-4 py-3 text-sm"><b className="font-medium">{r.tracker_files.length} {r.tracker_files.length === 1 ? 'file' : 'files'} from Work Tracker:</b> they show under their documents once you press Save and see the checklist.</p>}
         {choices && <RegForm d={d} set={(x) => put({ d: x })} choices={choices} off={off} />}
         {!off && (
           <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-3 border-t border-border bg-background/95 py-3">

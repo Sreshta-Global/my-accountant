@@ -5,23 +5,17 @@ its place only when one place fits; otherwise a person chooses. Placed files are
 
 from __future__ import annotations
 
-import base64
-import binascii
 import re
 
-from fastapi import HTTPException
-from pydantic import Field
 from rapidfuzz import fuzz
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.storage import storage
+from app.core.crypto import decrypt, encrypt
 from app.models import Job, RegFile, RegItem, Registration, RegTrackerFile
-from app.portal import files
 from app.portal.view import today
-from app.registration import check, service
+from app.registration import check, service, source
 
-AT_ONCE = 60  # files asked for in one round
 # words in the document's or the file's name, and the rules they can stand for
 KINDS = (
     (r"aadh?aar|adhaar|adhar", ("aadhaar",)),
@@ -40,10 +34,6 @@ KINDS = (
     (r"\bsez\b|letter of approval", ("sez",)),
     (r"\bddo\b|disbursing", ("ddo",)),
 )
-
-
-class SentIn(service.TrackerRegFileIn):
-    data: str = Field(max_length=30_000_000)  # base64
 
 
 def _words(v: str) -> str:
@@ -118,34 +108,36 @@ def rows_of(db: Session, r: Registration) -> list[RegTrackerFile]:
     return list(db.scalars(select(RegTrackerFile).where(RegTrackerFile.registration_id == r.id).order_by(RegTrackerFile.id)))
 
 
-def wanted(db: Session, r: Registration, there: list[service.TrackerRegFileIn]) -> list[int]:
-    """The files that haven't come yet. One deleted there goes from here too, unless it is on the checklist by now."""
+def held(db: Session, r: Registration, items: list[RegItem]) -> list[int]:
+    """The files that must stay in the tracker: a person has ticked their document here, or the application is filed with them."""
+    if r.closed_at:
+        return []
+    of = {i.id for i in items if i.status == "ok" or r.arn or r.gstin}
+    return sorted(set(db.scalars(select(RegTrackerFile.tracker_id).join(RegFile, RegFile.tracker_file_id == RegTrackerFile.id).where(RegFile.item_id.in_(of or {0})))))
+
+
+def arrive(db: Session, r: Registration, there: list[service.TrackerRegFileIn]) -> list[Job]:
+    """What is attached there now. One removed there goes from here too, unless a person has ticked it. Those not tried yet are
+    to be put in place; the caller starts the jobs."""
     have = {f.tracker_id: f for f in rows_of(db, r)}
     named = {x.id for x in there}
-    gone = [f for k, f in have.items() if k not in named and f.state in ("new", "aside")]
-    for f in gone:
+    items = service.items_of(db, r)
+    stay = set(held(db, r, items))
+    for f in [f for k, f in have.items() if k not in named and k not in stay]:
+        for g in db.scalars(select(RegFile).where(RegFile.tracker_file_id == f.id)).all():
+            service.drop(db, next(i for i in items if i.id == g.item_id), g)
         db.delete(f)
+        db.flush()
+    over = bool(r.arn or r.gstin or r.closed_at)
+    for x in there:
+        f = have.get(x.id)
+        if f is None and not over and not db.scalar(select(RegTrackerFile.id).where(RegTrackerFile.firm_id == r.firm_id, RegTrackerFile.tracker_id == x.id)):
+            db.add(RegTrackerFile(firm_id=r.firm_id, client_id=r.client_id, registration_id=r.id, tracker_id=x.id, label=x.label, filename=x.filename, size=x.size,
+                                  key=encrypt(x.key), private=is_aadhaar(x.label, x.filename)))
+        elif f is not None and decrypt(f.key) != x.key:
+            f.key = encrypt(x.key)
     db.flush()
-    files.remove([f.storage_key for f in gone if f.storage_key])
-    if r.arn or r.gstin or r.closed_at:
-        return []
-    return [x.id for x in there if x.id not in have]
-
-
-def take(db: Session, r: Registration, x: SentIn) -> tuple[RegTrackerFile, Job | None]:
-    old = db.scalar(select(RegTrackerFile).where(RegTrackerFile.firm_id == r.firm_id, RegTrackerFile.tracker_id == x.id))
-    if old:
-        return old, None
-    try:
-        data = base64.b64decode(x.data, validate=True)
-    except (binascii.Error, ValueError) as e:
-        raise HTTPException(400, "The file did not arrive whole") from e
-    name, data = files.check(x.filename, data)
-    kept = files.save(r.firm_id, name, data)
-    f = RegTrackerFile(firm_id=r.firm_id, client_id=r.client_id, registration_id=r.id, tracker_id=x.id, label=x.label or name, private=is_aadhaar(x.label, name), **kept)
-    db.add(f)
-    db.flush()
-    return f, queue(db, r, [f])[0] if r.confirmed_at else None
+    return queue(db, r, [f for f in rows_of(db, r) if f.state == "new" and not f.tried]) if r.confirmed_at and not over else []
 
 
 def queue(db: Session, r: Registration, rows: list[RegTrackerFile], user_id: int | None = None) -> list[Job]:
@@ -161,15 +153,14 @@ def queue(db: Session, r: Registration, rows: list[RegTrackerFile], user_id: int
     return out
 
 
-def place(db: Session, r: Registration, f: RegTrackerFile, items: list[RegItem], read=None, **by) -> list[RegFile]:
-    """Moves it onto the checklist. What was read already is checked against the answers here; else the caller has it read."""
+def place(db: Session, r: Registration, f: RegTrackerFile, items: list[RegItem], got=None, **by) -> list[RegFile]:
+    """Puts it on the checklist. What was read already is checked against the answers here; else the caller has it read."""
     out = []
     for i in items:
-        kept = {"storage_key": storage.again(f.storage_key), "sha256": f.sha256, "size": f.size}
-        n = service.keep(db, i, f.filename, kept, from_tracker=True, **by)
+        n = service.keep(db, i, f.filename, {"storage_key": None, "sha256": "", "size": f.size}, tracker_file_id=f.id, **by)
         if n:
-            if read:
-                n.found, n.state = check.check(i, r.details, f.filename, files.load(f.storage_key), today(), read), "ready"
+            if got:
+                n.found, n.state = check.check(i, r.details, f.filename, got[0], today(), got[1]), "ready"
             out.append(n)
     f.state = "placed"
     db.flush()
@@ -184,12 +175,15 @@ def sort(db: Session, f: RegTrackerFile) -> list[str]:
     items = service.items_of(db, r)
     f.state = "new"
     if not candidates(items, f.label, f.filename):
+        f.tried = True
         return []
-    read = extract.read(f.filename, files.load(f.storage_key))
+    data = source.data(db, f)
+    read = extract.read(f.filename, data)
+    f.tried = True
     to = decide(items, r.details, f.label, f.filename, read.text)
     if not to or any(i.status == "ok" for i in to):
         return []
-    place(db, r, f, to, read)
+    place(db, r, f, to, (data, read))
     return [i.name for i in to]
 
 

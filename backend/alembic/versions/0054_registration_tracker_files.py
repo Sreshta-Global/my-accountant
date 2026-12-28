@@ -26,9 +26,13 @@ def upgrade() -> None:
     op.execute(f"CREATE POLICY tenant_isolation ON {t} USING ({IS_ADMIN} OR firm_id = {FIRM}) WITH CHECK ({IS_ADMIN} OR firm_id = {FIRM})")
     op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {t} TO myacc_app")
     op.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO myacc_app")
-    op.execute("ALTER TABLE registration_files ADD COLUMN IF NOT EXISTS from_tracker BOOLEAN NOT NULL DEFAULT false")
+    op.execute(f"ALTER TABLE registration_files ADD COLUMN IF NOT EXISTS tracker_file_id INTEGER REFERENCES {t} (id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_registration_files_tracker_file_id ON registration_files (tracker_file_id)")
+    op.execute("ALTER TABLE registration_files ALTER COLUMN storage_key DROP NOT NULL")
 
 
 def downgrade() -> None:
-    op.drop_column("registration_files", "from_tracker")
+    op.execute("DELETE FROM registration_files WHERE storage_key IS NULL")
+    op.drop_column("registration_files", "tracker_file_id")
+    op.alter_column("registration_files", "storage_key", nullable=False)
     RegTrackerFile.__table__.drop(op.get_bind(), checkfirst=True)

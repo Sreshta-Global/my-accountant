@@ -1,14 +1,14 @@
 """Files attached to a registration in the work tracker, and the document each goes under here."""
 
-import base64
 import time
 from datetime import date
 from types import SimpleNamespace
 
 import pytest
 
-from app.core.storage import storage
-from app.registration import rules, sort
+from fastapi import HTTPException
+
+from app.registration import rules, sort, source
 from test_drafting import make_pdf
 from test_registration import ANSWERS, PEOPLE, admin, c, full, get, key, photo  # noqa: F401
 
@@ -54,14 +54,28 @@ def reg(c, admin, key):  # noqa: F811
     return co
 
 
+THERE: dict[int, bytes] = {}  # the files as the work tracker has them
+
+
+@pytest.fixture(autouse=True)
+def tracker_files(monkeypatch):
+    def fetch(base, tracker_id, k):
+        if k != f"key-of-file-number-{tracker_id}" or tracker_id not in THERE:
+            raise HTTPException(404, "This file is not in Work Tracker any more")
+        return THERE[tracker_id]
+
+    monkeypatch.setattr(source, "_fetch", fetch)
+
+
 def put(c, key, *files, **kw):  # noqa: F811
-    r = c.put("/api/tracker/registrations", headers=key, json={"clients": [{"id": 5001, "pan": "AAAFT4321D", "registrations": [{"id": 901, "status": "wip", "files": [dict(id=a, label=b, filename=n) for a, b, n in files], **kw}]}]})
+    r = c.put("/api/tracker/registrations", headers=key, json={"clients": [{"id": 5001, "pan": "AAAFT4321D", "registrations": [
+        {"id": 901, "status": "wip", "files": [dict(id=a, label=b, filename=n, size=len(THERE.get(a, b"")), key=f"key-of-file-number-{a}") for a, b, n in files], **kw}]}]})
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def send(c, key, n, label, name, data):  # noqa: F811
-    return c.put("/api/tracker/registrations/901/files", headers=key, json={"id": n, "label": label, "filename": name, "data": base64.b64encode(data).decode()})
+def held(c, key):  # noqa: F811
+    return next(x for x in c.get("/api/tracker/state", headers=key).json()["registrations"]["known"] if x["tracker_id"] == 901)["held"]
 
 
 def settled(c, admin, rid):  # noqa: F811
@@ -75,17 +89,10 @@ def settled(c, admin, rid):  # noqa: F811
 
 def test_they_come_and_go_to_their_places(c, admin, key, reg):  # noqa: F811
     all_ = [(1, PAN, "PAN card.pdf"), (2, PERSON, "Aadhaar Anil.pdf"), (3, BILL, "bill.pdf"), (4, "Photograph of proprietor / partners / directors", "IMG_7.jpg"), (5, "Something else", "notes.pdf")]
-    got = put(c, key, *all_)
-    rid = got["here"]["901"]
-    assert [w["file"] for w in got["want"]] == [1, 2, 3, 4, 5] and got["want"][0]["registration"] == 901 and not got["more"]
     data = {1: make_pdf(["INCOME TAX DEPARTMENT", "Sorted Associates", "AAAFT4321D"]), 2: make_pdf(["Anil Sample", "1234 5678 9012"]), 3: make_pdf(["Electricity bill", "Ramesh Sample"]), 4: photo(), 5: make_pdf(["notes"])}
-    for n, label, name in all_:
-        assert send(c, key, n, label, name, data[n]).status_code == 200
-    assert send(c, key, 1, PAN, "PAN card.pdf", data[1]).status_code == 200  # again, and it changes nothing
-    assert put(c, key, *all_)["want"] == []
-    assert c.put("/api/tracker/registrations/999/files", headers=key, json={"id": 9, "label": "x", "filename": "x.pdf", "data": ""}).status_code == 404
-    assert send(c, key, 6, PAN, "bad.exe", b"MZ").status_code == 400
-
+    THERE.update(data)
+    rid = put(c, key, *all_)["here"]["901"]
+    put(c, key, *all_)  # again, and it changes nothing
     x = get(c, admin, rid)
     assert [f["state"] for f in x["tracker_files"]] == ["new"] * 5 and x["items"] == []  # waiting for the answers
     assert c.get(f"/api/registrations/tracker-files/{x['tracker_files'][0]['id']}", headers=admin).content == data[1]
@@ -118,17 +125,17 @@ def test_they_come_and_go_to_their_places(c, admin, key, reg):  # noqa: F811
     moved = next(i for i in x["items"] if i["key"] == "photo:p1")["files"][0]
     assert moved["from_tracker"] and c.get(f"/api/registrations/files/{moved['id']}", headers=admin).content == data[4]
 
-    # removed here: it doesn't come back. Removed there: a placed one stays, one set aside goes
+    # removed here: it doesn't come back. Removed there: it goes here too
     pan = next(i for i in x["items"] if i["key"] == "pan")["files"][0]
     assert c.delete(f"/api/registrations/files/{pan['id']}", headers=admin).status_code == 200
-    assert put(c, key, *all_[:3])["want"] == []
+    put(c, key, *all_[:3])
     x = get(c, admin, rid)
     assert x["tracker_files"] == [] and not next(i for i in x["items"] if i["key"] == "pan")["files"]
     assert next(i for i in x["items"] if i["key"] == "aadhaar:p1")["files"]
 
     # one that comes later goes to its place at once
-    assert [w["file"] for w in put(c, key, *all_[:3], (7, PAN, "PAN Sunita.pdf"))["want"]] == [7]
-    assert send(c, key, 7, PAN, "PAN Sunita.pdf", make_pdf(["Sunita Sample ABCPR9876L"])).status_code == 200
+    THERE[7] = make_pdf(["Sunita Sample ABCPR9876L"])
+    put(c, key, *all_[:3], (7, PAN, "PAN Sunita.pdf"))
     x = settled(c, admin, rid)
     assert x["tracker_files"] == [] and next(i for i in x["items"] if i["key"] == "person_pan:p2")["files"]
 
@@ -144,19 +151,66 @@ def test_scans_are_drawn_one_at_a_time():
     assert len(got) == 48 and all(x and x[0][0] > 500 for x in got)
 
 
-def test_deleting_the_client_takes_its_files(c, admin, key, reg):  # noqa: F811
+def test_a_ticked_one_is_held_and_the_rest_follow_the_tracker(c, admin, key, reg):  # noqa: F811
     from sqlalchemy import select
 
     from app.core.db import db_session
-    from app.models import Client, RegTrackerFile
+    from app.models import Client, RegFile
 
-    put(c, key, (8, "Else", "left.pdf"))
-    assert send(c, key, 8, "Else", "left.pdf", make_pdf(["left"])).status_code == 200
+    rid = put(c, key, (2, PERSON, "Aadhaar Anil.pdf"), (7, PAN, "PAN Sunita.pdf"))["here"]["901"]
+    of = lambda k: next(i for i in get(c, admin, rid)["items"] if i["key"] == k)  # noqa: E731
+    card = of("person_pan:p2")
     with db_session(None, True) as db:
         firm = db.get(Client, reg).firm_id
     with db_session(firm) as db:
-        path = storage.path(db.scalar(select(RegTrackerFile.storage_key).where(RegTrackerFile.client_id == reg, RegTrackerFile.tracker_id == 8)))
-    assert path.exists()
+        assert db.get(RegFile, card["files"][0]["id"]).storage_key is None  # nothing is kept here
+        assert db.scalars(select(RegFile.storage_key).where(RegFile.client_id == reg)).all() == [None, None]
+    assert held(c, key) == []
+    assert c.post(f"/api/registrations/items/{card['id']}/ok", headers=admin, json={}).status_code == 200
+    assert held(c, key) == [7]
+    put(c, key)  # both are gone there: only the ticked one is still named here
+    assert of("person_pan:p2")["files"] and not of("aadhaar:p1")["files"] and of("aadhaar:p1")["status"] == "missing"
+    gone = THERE.pop(7)
+    r = c.get(f"/api/registrations/files/{card['files'][0]['id']}", headers=admin)
+    assert r.status_code == 404 and "Work Tracker" in r.json()["detail"]
+    THERE[7] = gone
+    assert c.post(f"/api/registrations/items/{card['id']}/undo", headers=admin).status_code == 200
+    put(c, key)
+    assert not of("person_pan:p2")["files"] and held(c, key) == []
+
+
+def test_one_that_could_not_be_reached_is_tried_again(c, admin, key, reg):  # noqa: F811
+    one = (11, PAN, "PAN Anil.pdf")
+    rid = put(c, key, one)["here"]["901"]
+    x = settled(c, admin, rid)
+    assert [f["state"] for f in x["tracker_files"]] == ["new"]
+    THERE[11] = make_pdf(["Anil Sample ABCPS1234K"])
+    put(c, key, one)
+    assert settled(c, admin, rid)["tracker_files"] == []
+
+
+def test_fetching(monkeypatch):
+    import httpx
+
+    monkeypatch.undo()
+    with pytest.raises(HTTPException) as e:
+        source._fetch("", 1, "k")
+    assert e.value.status_code == 409
+    seen = []
+
+    def stream(method, url, **kw):
+        seen.append((url, kw["headers"], kw["follow_redirects"]))
+        return httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(302 if url.endswith("/2") else 200, content=b"abc"))).stream(method, url)
+
+    monkeypatch.setattr(source.httpx, "stream", stream)
+    assert source._fetch("https://t.example.com", 1, "k") == b"abc"
+    assert seen == [("https://t.example.com/my-accountant/files/1", {"X-File-Key": "k"}, False)]
+    with pytest.raises(HTTPException) as e:
+        source._fetch("https://t.example.com", 2, "k")
+    assert e.value.status_code == 502
+
+
+def test_deleting_the_client(c, admin, key, reg):  # noqa: F811
+    put(c, key, (8, "Else", "left.pdf"))
     r = c.post(f"/api/admin/clients/{reg}/delete", headers=admin, json={"confirm_name": "Sorted Associates"})
     assert r.status_code == 200, r.text
-    assert not path.exists()

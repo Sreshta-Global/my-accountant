@@ -23,7 +23,7 @@ from app.models import (ChatGroup, ChatMember, ChatMessage, Client, ClientContac
                         utcnow)
 from app.portal import files, folders
 from app.portal.view import today
-from app.registration import fit, form, known, letters, rules, service, sort
+from app.registration import fit, form, known, letters, rules, service, sort, source
 
 router = APIRouter(prefix="/api/registrations", tags=["registrations"])
 MODULES = ("reco", "banking", "bills", "sales", "compliance")
@@ -211,7 +211,7 @@ def _out(ctx: Ctx, r: Registration) -> dict:
         return {"id": i.id, "key": i.key, "name": i.name, "help": i.help, "must": i.must, "private": i.private, "photo": i.photo, "upload": i.upload, "paper": i.paper, "off": i.off,
                 "own": i.key.startswith("own:"), "status": i.status, "reply": i.reply, "checked_by": names.get(i.checked_by), "locked": i.private and not inside,
                 "letter": text, "draft_id": i.draft_id, "draft": drafts.get(i.draft_id), "sent_at": i.sent_at.isoformat() if i.sent_at else None,
-                "files": [{"id": f.id, "filename": f.filename, "size": f.size, "state": f.state, "found": f.found, "from_client": f.uploaded_by_portal is not None, "from_tracker": f.from_tracker,
+                "files": [{"id": f.id, "filename": f.filename, "size": f.size, "state": f.state, "found": f.found, "from_client": f.uploaded_by_portal is not None, "from_tracker": f.tracker_file_id is not None,
                            "at": f.created_at.isoformat()} for f in got.get(i.id, [])]}
 
     edits = _edits(ctx, r) and not r.closed_at
@@ -503,8 +503,9 @@ def _tracker_file(ctx: Ctx, tid: int, action: str = "prepare") -> tuple[Registra
 @router.get("/tracker-files/{tid}")
 def tracker_file(tid: int, ctx: Ctx = Depends(current_ctx)):
     r, f = _tracker_file(ctx, tid, "view")
+    out = files.give(f.filename, source.data(ctx.db, f))
     _log(ctx, r, "file_opened", file=f.filename)
-    return files.send(f.filename, f.storage_key)
+    return out
 
 
 class PlaceIn(BaseModel):
@@ -526,12 +527,9 @@ def place_tracker_file(tid: int, body: PlaceIn, ctx: Ctx = Depends(current_ctx))
         f.state = "aside"
         _log(ctx, r, "file_aside", file=f.filename)
         return {"ok": True}
-    key = f.storage_key
     new = sort.place(ctx.db, r, f, items, uploaded_by=ctx.user.id)
-    f.storage_key = None
     _log(ctx, r, "file_added", item=", ".join(i.name for i in items), files=[f.filename])
     _run(ctx, [_read(ctx, n) for n in new])
-    files.remove([key])
     return {"ok": True}
 
 
@@ -549,7 +547,7 @@ def move_file(fid: int, body: MoveIn, ctx: Ctx = Depends(current_ctx)):
     if r.arn:
         raise HTTPException(409, "The application is filed, so its papers stay")
     _locked(ctx, r, to)
-    n = service.keep(ctx.db, to, f.filename, {"storage_key": storage.again(f.storage_key), "sha256": f.sha256, "size": f.size}, from_tracker=f.from_tracker, uploaded_by=f.uploaded_by,
+    n = service.keep(ctx.db, to, f.filename, {"storage_key": storage.again(f.storage_key) if f.storage_key else None, "sha256": f.sha256, "size": f.size}, tracker_file_id=f.tracker_file_id, uploaded_by=f.uploaded_by,
                      uploaded_by_portal=f.uploaded_by_portal)
     key = service.drop(ctx.db, i, f)
     _log(ctx, r, "file_moved", item=i.name, to=to.name, file=f.filename)
@@ -573,7 +571,7 @@ def _reg_file(ctx: Ctx, fid: int, action: str = "prepare") -> tuple[Registration
 @router.get("/files/{fid}")
 def get_file(fid: int, ctx: Ctx = Depends(current_ctx)):
     r, i, f = _reg_file(ctx, fid, "view")
-    out = files.send(f.filename, f.storage_key)
+    out = files.give(f.filename, source.data(ctx.db, f))
     _log(ctx, r, "file_opened", item=i.name, file=f.filename)
     return out
 
@@ -693,7 +691,7 @@ def _uploads(ctx: Ctx, r: Registration) -> list[RegItem]:
 
 def _made(ctx: Ctx, r: Registration, i: RegItem) -> tuple[str, bytes, bool]:
     _locked(ctx, r, i)
-    return fit.ready(_plain(i), i.photo, [(f.filename, files.load(f.storage_key)) for f in service.files_of(ctx.db, [i]).get(i.id, [])])
+    return fit.ready(_plain(i), i.photo, [(f.filename, source.data(ctx.db, f)) for f in service.files_of(ctx.db, [i]).get(i.id, [])])
 
 
 @router.get("/{rid}/uploads")

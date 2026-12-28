@@ -160,7 +160,7 @@ function FromTracker({ r }: { r: Reg }) {
   return (
     <Card className="text-sm">
       {wait.length > 0 && <>
-        <div className="border-b border-border px-4 py-3"><p className="font-medium">From Work Tracker ({wait.length})</p><p className="text-muted-foreground">{r.confirmed ? 'The app could not tell where these belong. Open each one and choose its document.' : 'These files have come from Work Tracker. They go under their documents by themselves once the details are saved.'}</p></div>
+        <div className="border-b border-border px-4 py-3"><p className="font-medium">From Work Tracker ({wait.length})</p><p className="text-muted-foreground">{r.confirmed ? 'The app could not tell where these belong. Open each one and choose its document.' : 'These files are attached in Work Tracker. They show under their documents by themselves once the details are saved.'}</p></div>
         <ul className="divide-y divide-border">{wait.map(row)}</ul>
       </>}
       {aside.length > 0 && <details className={wait.length ? 'border-t border-border' : ''}><summary className="cursor-pointer px-4 py-3 text-muted-foreground">Not needed, from Work Tracker ({aside.length})</summary><ul className="divide-y divide-border border-t border-border">{aside.map(row)}</ul></details>}

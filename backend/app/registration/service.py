@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt, encrypt
 from app.core.db import set_tenant
-from app.models import Client, Draft, RegFile, RegItem, Registration, RegRules, TrackerClient, utcnow
+from app.models import Client, Draft, Job, RegFile, RegItem, Registration, RegRules, TrackerClient, utcnow
 from app.portal import files
 from app.portal.view import today
 from app.registration import form, letters, rules
@@ -143,8 +143,8 @@ def about(d: dict) -> str:
 # ---- files ----------------------------------------------------------------------------------------------------------
 def keep(db: Session, i: RegItem, name: str, kept: dict, **by) -> RegFile | None:
     """A file on an item, to be read next. The same file twice is kept once."""
-    rows = list(db.execute(select(RegFile.sha256).where(RegFile.item_id == i.id)))
-    if kept["sha256"] in {x for (x,) in rows}:
+    rows = list(db.execute(select(RegFile.sha256, RegFile.tracker_file_id).where(RegFile.item_id == i.id)))
+    if any(kept["sha256"] == a if kept["storage_key"] else by["tracker_file_id"] == b for a, b in rows):
         files.remove([kept["storage_key"]])
         return None
     if len(rows) >= MAX_FILES:
@@ -157,7 +157,7 @@ def keep(db: Session, i: RegItem, name: str, kept: dict, **by) -> RegFile | None
     return f
 
 
-def drop(db: Session, i: RegItem, f: RegFile) -> str:
+def drop(db: Session, i: RegItem, f: RegFile) -> str | None:
     """Takes the file away; the caller removes it from the disk after saving."""
     db.delete(f)
     db.flush()
@@ -262,6 +262,8 @@ def for_tracker(db: Session, firm_id: int) -> dict:
     """How far each of its registrations is here, and the ones started here that it doesn't have yet."""
     from app.api.auth import client_pan
 
+    from app.registration import sort
+
     known, new = [], []
     link = dict(db.execute(select(TrackerClient.client_id, TrackerClient.tracker_id).where(TrackerClient.firm_id == firm_id)).all())
     for r in db.scalars(select(Registration).where(Registration.firm_id == firm_id).order_by(Registration.id)):
@@ -272,7 +274,8 @@ def for_tracker(db: Session, firm_id: int) -> dict:
                 new.append({"id": r.id, "client": link.get(r.client_id), "pan": client_pan(db.get(Client, r.client_id)), "needed_by": _iso(r.needed_by),
                             "from_client": r.source == "client"})
             continue
-        known.append({"tracker_id": r.tracker_id, "id": r.id, "stage": st, "now": NOW[st], "next": next_step(r, items)[:300], "arn": r.arn, "gstin": r.gstin})
+        known.append({"tracker_id": r.tracker_id, "id": r.id, "stage": st, "now": NOW[st], "next": next_step(r, items)[:300], "arn": r.arn, "gstin": r.gstin,
+                      "held": sort.held(db, r, items)})
     return {"known": known, "new": new}
 
 
@@ -280,6 +283,8 @@ class TrackerRegFileIn(BaseModel):
     id: int = Field(gt=0)
     label: str = Field(max_length=200)  # the document it is attached to there
     filename: str = Field(max_length=300)
+    size: int = Field(ge=0)
+    key: str = Field(min_length=20, max_length=200)  # opens this one file there
 
 
 class TrackerRegIn(BaseModel):
@@ -290,7 +295,7 @@ class TrackerRegIn(BaseModel):
     arn: str | None = Field(None, max_length=80)
     number: str | None = Field(None, max_length=80)
     started_here: int | None = None  # the registration here that it was made for
-    files: list[TrackerRegFileIn] = Field(default_factory=list, max_length=300)
+    files: list[TrackerRegFileIn] | None = Field(None, max_length=300)  # None: a tracker that doesn't say
 
 
 class TrackerRegClientIn(BaseModel):
@@ -299,8 +304,9 @@ class TrackerRegClientIn(BaseModel):
     registrations: list[TrackerRegIn] = Field(max_length=200)
 
 
-def store(db: Session, firm_id: int, rows: list[TrackerRegClientIn]) -> dict:
-    """The tracker's GST registrations. Its clients are matched as they are linked, or by the same PAN; none is ever added."""
+def store(db: Session, firm_id: int, rows: list[TrackerRegClientIn]) -> tuple[dict, list[Job]]:
+    """The tracker's GST registrations. Its clients are matched as they are linked, or by the same PAN; none is ever added.
+    Also the jobs for the files that came with them, to be started after saving."""
     from app.api.auth import client_pan
     from app.api.registration import begin
     from app.registration import sort
@@ -310,7 +316,7 @@ def store(db: Session, firm_id: int, rows: list[TrackerRegClientIn]) -> dict:
         if client_pan(c):
             by_pan.setdefault(client_pan(c), []).append(c)
     link = dict(db.execute(select(TrackerClient.tracker_id, TrackerClient.client_id).where(TrackerClient.firm_id == firm_id)).all())
-    here, want = {}, []
+    here, jobs = {}, []
     for row in rows:
         same = by_pan.get((row.pan or "").strip().upper(), [])
         c = db.get(Client, link[row.id]) if row.id in link else same[0] if len(same) == 1 else None
@@ -331,5 +337,6 @@ def store(db: Session, firm_id: int, rows: list[TrackerRegClientIn]) -> dict:
                 r.gstin, r.gstin_on = number, today()
             db.flush()
             here[x.id] = r.id
-            want += [{"registration": x.id, "file": n} for n in sort.wanted(db, r, x.files)]
-    return {"here": here, "want": want[:sort.AT_ONCE], "more": len(want) > sort.AT_ONCE}
+            if x.files is not None:
+                jobs += sort.arrive(db, r, x.files)
+    return {"here": here}, jobs

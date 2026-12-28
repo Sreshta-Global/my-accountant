@@ -65,13 +65,16 @@ def load(storage_key: str) -> bytes:
 
 def send(filename: str, storage_key: str) -> Response:
     """Always as a download, never opened inside the app's own address."""
-    data = load(storage_key)
+    return give(filename, load(storage_key))
+
+
+def give(filename: str, data: bytes) -> Response:
     return Response(data, media_type="application/octet-stream",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}", "Cache-Control": "no-store"})
 
 
-def remove(keys: list[str]) -> None:
-    for k in keys:
+def remove(keys: list[str | None]) -> None:
+    for k in filter(None, keys):
         try:
             storage.path(k).unlink(missing_ok=True)
         except (OSError, ValueError):
