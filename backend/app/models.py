@@ -86,6 +86,7 @@ class Client(Base):
     fs_profile: Mapped[dict | None] = mapped_column(JSON)  # printed on the statements: id no., address, auditor, signatories
     # fixed asset register: {"book_method": "slm"|"wdv", "book_rates": [...], "it_rates": [...], "it_opening": {"from", "wdv"}}
     fa_settings: Mapped[dict | None] = mapped_column(JSON)
+    tracker_details: Mapped[dict | None] = mapped_column(JSON)  # what the work tracker has of it (app.registration.known)
     partner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))  # the reporting partner: may open all of this client's groups
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

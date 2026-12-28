@@ -21,7 +21,7 @@ export type RegItem = {
 export type Otp = { wanted: 'mobile' | 'email' | 'both'; until: string; mobile: string | null; email: string | null }
 export type Reg = {
   id: number; client_id: number; client: string; title: string; about: string; type: string | null; stage: Stage; now: string; next: string; source: string; handler_id: number | null; handler: string | null
-  needed_by: string | null; details: Details; rev: number; gaps: string[]; open_to_client: boolean; answered_at: string | null; confirmed: boolean; list_sent_at: string | null; items: RegItem[]
+  needed_by: string | null; details: Details; filled: { details: Details; what: string[]; gaps: string[] } | null; rev: number; gaps: string[]; open_to_client: boolean; answered_at: string | null; confirmed: boolean; list_sent_at: string | null; items: RegItem[]
   ready: number; needed: number; changed: { new: string[]; gone: string[]; other: string[] } | null; basis: string; login: boolean; address: string
   sheet: { title: string; note: string | null; rows: { label: string; value: string }[] }[]; otp: Otp | null; can_edit: boolean; closed: boolean; closed_note: string | null; tracker_url: string | null; signs_by: string
   trn: string | null; arn: string | null; gstin: string | null; query_note: string | null; trn_on: string | null; arn_on: string | null; query_on: string | null; replied_on: string | null; gstin_on: string | null; bank_added_on: string | null

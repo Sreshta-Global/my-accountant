@@ -23,7 +23,7 @@ from app.models import (ChatGroup, ChatMember, ChatMessage, Client, ClientContac
                         utcnow)
 from app.portal import files, folders
 from app.portal.view import today
-from app.registration import fit, form, letters, rules, service
+from app.registration import fit, form, known, letters, rules, service
 
 router = APIRouter(prefix="/api/registrations", tags=["registrations"])
 MODULES = ("reco", "banking", "bills", "sales", "compliance")
@@ -112,9 +112,7 @@ class NewIn(BaseModel):
 
 def begin(db, c: Client, **kw) -> Registration:
     """Starts with what is on record of the client."""
-    d = form.blank()
-    d.update(legal_name=c.name, pan=(c.pan or "").upper(), state=next((s for s in form.STATES if c.state and s.lower() == c.state.strip().lower()), ""))
-    r = Registration(firm_id=c.firm_id, client_id=c.id, details=d, **kw)
+    r = Registration(firm_id=c.firm_id, client_id=c.id, details=known.start(c), **kw)
     db.add(r)
     db.flush()
     return r
@@ -215,12 +213,14 @@ def _out(ctx: Ctx, r: Registration) -> dict:
                 "files": [{"id": f.id, "filename": f.filename, "size": f.size, "state": f.state, "found": f.found, "from_client": f.uploaded_by_portal is not None,
                            "at": f.created_at.isoformat()} for f in got.get(i.id, [])]}
 
-    return {"id": r.id, "client_id": r.client_id, "client": c.name, "title": service.title(r), "about": service.about(r.details), "type": form.TYPES.get(r.details.get("reg_type") or ""),
+    edits = _edits(ctx, r) and not r.closed_at
+    full, filled = known.fill(r.details, c.tracker_details) if edits and not r.arn else (None, [])
+    return {"id": r.id, "client_id": r.client_id, "client": c.name, "filled": {"details": full, "what": filled, "gaps": form.gaps(full)} if filled else None, "title": service.title(r), "about": service.about(r.details), "type": form.TYPES.get(r.details.get("reg_type") or ""),
             "stage": st, "now": service.NOW[st], "next": service.next_step(r, items), "source": r.source, "handler_id": r.handler_id, "handler": names.get(r.handler_id) or r.tracker_handler,
             "needed_by": r.needed_by.isoformat() if r.needed_by else None, "details": r.details, "rev": r.rev, "gaps": form.gaps(r.details), "open_to_client": r.open_to_client,
             "answered_at": service._iso(r.answered_at), "confirmed": r.confirmed_at is not None, "list_sent_at": service._iso(r.list_sent_at), "items": [item(i) for i in items],
             "ready": ok, "needed": n, "changed": service.changed(r, items, rl["items"]), "basis": rl["basis"], "login": login, "address": form.address(r.details),
-            "sheet": form.sheet(r.details) if st not in ("details",) else [], "otp": service.otp(r), "can_edit": _edits(ctx, r) and not r.closed_at, "closed": r.closed_at is not None,
+            "sheet": form.sheet(r.details) if st not in ("details",) else [], "otp": service.otp(r), "can_edit": edits, "closed": r.closed_at is not None,
             "closed_note": r.closed_note, "tracker_url": f"{base}/registrations/{r.tracker_id}" if base and r.tracker_id else None,
             "signs_by": "digital signature (DSC)" if r.details.get("entity") in ("company", "opc", "llp") else "DSC, e-sign or EVC",
             **{k: service._iso(v) for k, v in service.dates(r).items()},

@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils'
 import { PortalLink, Problem } from '@/pages/Registrations'
 
 type Tab = 'details' | 'documents' | 'papers' | 'register'
-type Edit = { d: Details; by: string; rev: number }
+type Edit = { d: Details; by: string; rev: number; known?: string[] }
 const START: Record<Reg['stage'], Tab> = { details: 'details', documents: 'documents', ready: 'register', applied: 'register', query: 'register', done: 'register', closed: 'details' }
 const Side = ({ title, children }: { title: string; children: ReactNode }) => <Card><CardContent className="space-y-3 text-sm"><h2 className="font-semibold">{title}</h2>{children}</CardContent></Card>
 const Split = ({ children }: { children: ReactNode }) => <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_21rem]">{children}</div>
@@ -103,26 +103,30 @@ function Reopen({ r }: { r: Reg }) {
 function DetailsTab({ r, edit, setEdit, next }: { r: Reg; edit: Edit | null; setEdit: (e: Edit | null) => void; next: () => void }) {
   const qc = useQueryClient()
   const { data: choices } = useQuery<Choices>({ queryKey: ['reg-choices'], queryFn: () => api('/api/registrations/choices'), staleTime: Infinity })
-  const d = edit?.d ?? r.details
+  const known = edit || r.arn ? null : r.filled // empty answers that Work Tracker has; kept when a person saves
+  const d = edit?.d ?? known?.details ?? r.details
+  const unsaved = !!edit || !!known
   const by = edit?.by ?? r.needed_by ?? ''
   const off = !r.can_edit || !!r.arn
-  const put = (x: Partial<Edit>) => setEdit({ d, by, rev: edit?.rev ?? r.rev, ...x })
+  const put = (x: Partial<Edit>) => setEdit({ d, by, rev: edit?.rev ?? r.rev, known: edit ? edit.known : known?.what, ...x })
   const save = useMutation({
     mutationFn: (confirm: boolean) => api(`/api/registrations/${r.id}/details`, { method: 'PUT', body: { details: d, needed_by: by || null, rev: edit?.rev ?? r.rev, confirm } }),
     onSuccess: async (_, confirm) => { await qc.invalidateQueries({ queryKey: ['registration', r.id] }); setEdit(null); if (confirm) { next(); window.scrollTo(0, 0) } },
   })
+  const gaps = known?.gaps ?? r.gaps
   const moved = !!edit && edit.rev !== r.rev
   return (
     <Split>
       <div className="min-w-0 space-y-4">
         {r.answered_at && !r.confirmed && <p className="rounded-lg bg-primary/8 px-4 py-3 text-sm">The client has answered. Check each answer with the papers, then save.</p>}
+        {(known || edit?.known) && <p className="rounded-lg bg-primary/8 px-4 py-3 text-sm"><b className="font-medium">Filled in from Work Tracker:</b> {(known?.what ?? edit?.known ?? []).join(', ')}. Check them, then save.</p>}
         {choices && <RegForm d={d} set={(x) => put({ d: x })} choices={choices} off={off} />}
         {!off && (
           <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-3 border-t border-border bg-background/95 py-3">
             {moved && <p role="alert" className="mr-auto max-w-md text-sm text-danger">These answers were changed by the client or someone else meanwhile. Copy what you typed, then <button type="button" className="cursor-pointer underline" onClick={() => setEdit(null)}>show the new answers</button>.</p>}
             <Problem e={save.error} />
-            {edit && !r.confirmed && <Button variant="outline" disabled={save.isPending} onClick={() => save.mutate(false)}>Save for later</Button>}
-            <Button disabled={save.isPending || (r.confirmed && !edit)} onClick={() => save.mutate(true)}>{save.isPending && <Loader2 className="h-4 w-4 animate-spin" />}{r.confirmed ? 'Save the changes' : 'Save and see the checklist'}</Button>
+            {unsaved && !r.confirmed && <Button variant="outline" disabled={save.isPending} onClick={() => save.mutate(false)}>Save for later</Button>}
+            <Button disabled={save.isPending || (r.confirmed && !unsaved)} onClick={() => save.mutate(true)}>{save.isPending && <Loader2 className="h-4 w-4 animate-spin" />}{r.confirmed ? 'Save the changes' : 'Save and see the checklist'}</Button>
           </div>
         )}
       </div>
@@ -130,11 +134,11 @@ function DetailsTab({ r, edit, setEdit, next }: { r: Reg; edit: Edit | null; set
         {!r.confirmed && r.can_edit && (
           <Side title="Let the client answer">
             <p className="text-muted-foreground">{r.open_to_client ? r.answered_at ? 'They have answered. You confirm the answers here.' : 'The questions are open in the client login. What they save shows here.' : 'The same questions open in the client login. You confirm the answers.'}</p>
-            {edit ? <p className="text-xs text-muted-foreground">Save what you typed first.</p> : <SendMenu r={r} what="questions" label={r.open_to_client ? 'Remind them' : 'Send the questions'} outline />}
+            {unsaved ? <p className="text-xs text-muted-foreground">{edit ? 'Save what you typed first.' : 'Save what was filled in first.'}</p> : <SendMenu r={r} what="questions" label={r.open_to_client ? 'Remind them' : 'Send the questions'} outline />}
           </Side>
         )}
         <Side title="Needed by"><Input type="date" aria-label="Needed by" disabled={off} value={by} onChange={(e) => put({ by: e.target.value })} /></Side>
-        {r.gaps.length > 0 && !edit && <Side title={`${r.gaps.length} still open`}><ul className="max-h-80 list-disc space-y-1 overflow-y-auto pl-4 text-muted-foreground">{r.gaps.map((g) => <li key={g}>{g}</li>)}</ul></Side>}
+        {gaps.length > 0 && !edit && <Side title={`${gaps.length} still open`}><ul className="max-h-80 list-disc space-y-1 overflow-y-auto pl-4 text-muted-foreground">{gaps.map((g) => <li key={g}>{g}</li>)}</ul></Side>}
         {r.arn && <Side title="Filed"><p className="text-muted-foreground">The application is filed, so these answers stay as they were.</p></Side>}
       </div>
     </Split>
