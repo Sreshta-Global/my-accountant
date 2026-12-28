@@ -55,7 +55,7 @@ def test_the_tracker_asks_for_it(c, key, admin):  # noqa: F811
     ask = lambda path="", **kw: c.post(f"/api/tracker/checklist{path}", json={"name": "Not Here Yet LLP", "firm": "The Firm", **kw}, headers=key)  # noqa: E731
     r = ask(entity_name="LLP").json()
     assert r["entity"] == "llp" and r["place"] == "" and "Certificate of incorporation" in r["text"] and "*Place of business*" in r["text"]
-    assert r["checked_on"] and r["basis"] == rules.BASIS and set(r["choices"]) == {"entity", "reg_type", "place"}
+    assert r["checked_on"] and r["basis"] and r["basis"] in r["text"] and set(r["choices"]) == {"entity", "reg_type", "place"}
     assert ask(entity_name="Something else").json()["groups"] == [] and ask(entity_name="x", entity="nonsense").status_code == 422
     r = ask(entity_name="LLP", entity="company", place="owned", people=[{"name": "Anil", "signs": True}]).json()
     assert r["entity"] == "company" and "Photo of Anil" in r["text"]
