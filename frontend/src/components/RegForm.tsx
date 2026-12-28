@@ -71,12 +71,12 @@ function Small({ onClick, danger, children, label }: { onClick: () => void; dang
 }
 
 const EMPTY: Omit<Person, 'id'> = { name: '', father: '', dob: null, gender: '', role: '', member: true, signs: false, pan: '', din: '', mobile: '', email: '', address: '' }
-const PEOPLE: Record<string, [string, string]> = { proprietor: ['Proprietor', ''], partnership: ['Partners', 'partner'], llp: ['Designated partners', 'partner'], company: ['Directors', 'director'], opc: ['Director', 'director'], huf: ['Karta', ''], trust: ['Trustees or committee members', 'person'] }
+const PEOPLE: Record<string, [string, string]> = { proprietor: ['Proprietor', ''], partnership: ['Partners', 'partner'], llp: ['Designated partners', 'partner'], company: ['Directors', 'director'], opc: ['Director', 'director'], huf: ['Karta', ''], trust: ['Trustees or committee members', 'person'], government: ['Drawing and disbursing officer', 'person'] }
 
 export function RegForm({ d, set, choices: c, client = false, off = false }: { d: Details; set: (d: Details) => void; choices: Choices; client?: boolean; off?: boolean }) {
   const put = (x: Partial<Details>) => set({ ...d, ...x })
   const adr = (x: Partial<Address>) => put({ address: { ...d.address, ...x } })
-  const one = d.entity === 'proprietor' || d.entity === 'huf' || d.entity === 'opc' // one owner or head
+  const one = d.entity === 'proprietor' || d.entity === 'huf' || d.entity === 'opc' || d.entity === 'government' // one owner or head
   const corporate = ['company', 'opc', 'llp'].includes(d.entity)
   const [many, single] = PEOPLE[d.entity] ?? ['Owners', 'person']
   const add = (member: boolean) => {
@@ -92,7 +92,7 @@ export function RegForm({ d, set, choices: c, client = false, off = false }: { d
   }
   const other = d.people.some((p) => !p.member)
   const consent = d.premises === 'consent'
-  const who = d.premises === 'rented' ? 'Landlord' : d.premises === 'cowork' ? 'Co-working provider' : 'Owner'
+  const who = d.premises === 'rented' ? 'Landlord' : d.premises === 'cowork' ? 'Co-working provider' : d.premises === 'inherited' ? 'Late owner' : 'Owner'
   return (
     <LookCtx.Provider value={{ client, off }}>
       <Part title="What is being registered" about="The documents depend on these answers.">
@@ -103,7 +103,7 @@ export function RegForm({ d, set, choices: c, client = false, off = false }: { d
         {d.reg_type === 'casual' && <Two><Text type="date" label="From" value={d.casual_from} onChange={(v) => put({ casual_from: v || null })} /><Text type="date" label="To" value={d.casual_to} onChange={(v) => put({ casual_to: v || null })} /></Two>}
         <Pills label="Type of entity" options={Object.entries(c.entities)} value={[d.entity]} onChange={entity} />
         <Pills label="Place of business" options={Object.entries(c.premises)} value={[d.premises]} onChange={(k) => put({ premises: k, agreement: k === 'rented' ? d.agreement : '' })}
-          hint={consent ? 'For a place that belongs to a relative, partner, director or friend, and no rent is paid.' : d.premises === 'owned' ? 'Only when the papers are in the name of the business itself, or of the proprietor.' : undefined} />
+          hint={consent ? 'For a place that belongs to a relative, partner, director or friend, and no rent is paid.' : d.premises === 'owned' ? 'Only when the papers are in the name of the business itself, or of the proprietor.' : d.premises === 'inherited' ? 'When no paper is in the name of the applicant yet.' : undefined} />
         {d.premises === 'rented' && <Pills label="Is there a rent agreement?" options={Object.entries(c.agreements)} value={[d.agreement]} onChange={(agreement) => put({ agreement })} />}
       </Part>
 
@@ -141,7 +141,7 @@ export function RegForm({ d, set, choices: c, client = false, off = false }: { d
           <Text label="PIN code" mode="numeric" max={6} value={d.address.pin} onChange={(pin) => adr({ pin: pin.replace(/\D/g, '') })} />
           <Pick label="State" value={d.state} options={c.states} onChange={(state) => put({ state })} />
         </Two>
-        {d.premises && d.premises !== 'owned' && (
+        {d.premises && !['owned', 'sez'].includes(d.premises) && (
           <Two>
             <Text label={consent ? 'Owner of the premises' : `Name of the ${who.toLowerCase()}`} hint={consent || d.premises === 'rented' ? 'All the owners, if there is more than one' : undefined} wide={!consent} value={d.owner_name} onChange={(owner_name) => put({ owner_name })} />
             {consent && <>

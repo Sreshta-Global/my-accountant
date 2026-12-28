@@ -121,8 +121,8 @@ def test_every_case_has_a_list_with_its_premises_and_signature():
             prem, _, ag = p.partition("_")
             k = keys(full(entity=e, premises=prem, agreement=ag))
             assert any(x.startswith("photo:") for x in k), (e, p)
-            assert {"own_proof", "agreement", "undertaking", "noc", "desk"} & set(k), (e, p)
-            assert e == "proprietor" or {"authority", "resolution"} & set(k), (e, p)
+            assert {"own_proof", "agreement", "undertaking", "noc", "desk", "heir_affidavit", "sez"} & set(k), (e, p)
+            assert e in ("proprietor", "huf") or {"authority", "resolution"} & set(k), (e, p)
 
 
 def test_a_rule_starts_and_ends_on_its_day():

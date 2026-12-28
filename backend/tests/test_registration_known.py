@@ -44,7 +44,7 @@ def test_what_does_not_fit_stays_out():
 
 
 @pytest.mark.parametrize("name,entity", [("LLP", "llp"), ("Limited Liability Partnership", "llp"), ("Partnership Firm", "partnership"), ("One Person Company", "opc"), ("Public Limited Company", "company"),
-                                         ("Individual", "proprietor"), ("HUF", "huf"), ("Society", "trust"), ("Government Body", "")])
+                                         ("Individual", "proprietor"), ("HUF", "huf"), ("Society", "trust"), ("AOP / BOI", "trust"), ("Government Body", "government")])
 def test_entity_types_of_the_tracker(name, entity):
     assert known.fill(form.blank(), {**K, "entity": name})[0]["entity"] == entity
 

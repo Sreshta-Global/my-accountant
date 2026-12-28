@@ -18,7 +18,11 @@ from app.registration import form
 PERSON = {"father": "Father's name", "dob": "Date of birth", "gender": "Gender", "pan": "PAN", "din": "DIN", "mobile": "Mobile", "email": "Email", "address": "Home address"}
 # by a word in the tracker's entity type, which each firm names itself; the first that fits
 ENTITIES = (("llp", ("llp", "limited liability")), ("partnership", ("partner",)), ("opc", ("one person", "opc")), ("company", ("company", "limited", "section 8")),
-            ("proprietor", ("propriet", "individual")), ("huf", ("huf", "hindu")), ("trust", ("trust", "society")))
+            ("proprietor", ("propriet", "individual")), ("huf", ("huf", "hindu")), ("trust", ("trust", "society", "club", "aop", "association")), ("government", ("government", "local authority")))
+
+
+def entity_of(name: str) -> str:
+    return next((e for e, words in ENTITIES if any(w in name.lower() for w in words)), "")
 
 
 class PersonIn(BaseModel):
@@ -80,7 +84,7 @@ def fill(details: dict, known: dict | None) -> tuple[dict, list[str]]:
     if not known:
         return details, []
     d, said = copy.deepcopy(details), []
-    entity = next((e for e, words in ENTITIES if any(w in known["entity"].lower() for w in words)), "")
+    entity = entity_of(known["entity"])
     if entity and not d["entity"]:
         d["entity"] = entity
         said.append("Type of entity")

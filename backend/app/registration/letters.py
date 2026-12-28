@@ -26,13 +26,19 @@ I give this consent voluntarily, of my own free will.
 
 Signature of the owner:
 
-Name: {owner}"""
+Name: {owner}
+
+PAN: ____________________
+
+Contact number: ____________________"""
 
 UNDERTAKING = """Date: {date}
 
 UNDERTAKING
 
 I, {person}, son/daughter of {person_father}, aged {age} years, residing at {person_address}, state as follows for {applicant}.
+
+I am an Indian citizen. I am the proprietor, promoter or authorised signatory of {applicant}.
 
 {applicant} carries on its business at {premises}. The landlord of these premises is {owner}.
 

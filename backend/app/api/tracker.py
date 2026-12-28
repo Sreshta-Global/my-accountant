@@ -20,9 +20,10 @@ from app.core.audit import audit
 from app.core.db import get_db, set_tenant
 from app.core.deps import Ctx, require_firm_admin
 from app.drafting import doc, notices
-from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, Draft, PortalDoc, PortalRequest, TrackerClient, TrackerKey, own_books, utcnow
+from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, Draft, PortalDoc, PortalRequest, RegItem, Registration, TrackerClient, TrackerKey, own_books, utcnow
 from app.portal import compliance, files, tasks
-from app.registration import known
+from app.portal.view import today
+from app.registration import form, known, outline
 from app.registration import service as registration
 
 router = APIRouter(tags=["tracker"])
@@ -275,6 +276,45 @@ def file(task_id: int, doc_id: int, t: Tracker = Depends(tracker)):
     out = files.send(d.filename, d.storage_key)
     t.log("file.download", "portal_doc", d.id, d.client_id, {"filename": d.filename})
     return out
+
+
+# ---- the list of documents for a GST registration --------------------------------------------------------------------
+def _outline(t: Tracker, body: outline.OutlineIn) -> tuple[dict, list[dict], dict]:
+    r = t.db.scalar(select(Registration).where(Registration.firm_id == t.firm_id, Registration.tracker_id == body.registration)) if body.registration else None
+    had = r.details if r else form.blank()
+    entity = had["entity"] or known.entity_of(body.entity_name) if body.entity is None else body.entity
+    reg_type = had["reg_type"] if body.reg_type is None else body.reg_type
+    # rented without saying if there is an agreement isn't decided yet
+    place = (form.place(had) if had["premises"] != "rented" or had["agreement"] else "") if body.place is None else body.place
+    if entity and entity not in form.ENTITIES or reg_type and reg_type not in form.TYPES or place and place not in form.PLACES:
+        raise HTTPException(422, "Unknown choice")
+    named = [p for p in had["people"] if p["name"]] or [{"name": p.name, "signs": p.signs, "member": True} for p in body.people]
+    premises, _, agreement = place.partition("_")
+    d = {**had, "entity": entity, "reg_type": reg_type, "premises": premises, "agreement": agreement, "people": named}
+    rl = registration.rules_of(t.db, t.firm_id)
+    groups = outline.outline(rl["items"], d, today()) if entity else []
+    if r and groups:  # what staff added to this one by hand
+        own = t.db.scalars(select(RegItem).where(RegItem.registration_id == r.id, RegItem.key.startswith("own:"), RegItem.off.is_(False)).order_by(RegItem.id))
+        groups[0]["items"] += [{"name": i.name, "help": i.help or "", "must": i.must, "paper": False} for i in own]
+    return d, groups, rl
+
+
+@router.post("/api/tracker/checklist")
+def checklist(body: outline.OutlineIn, t: Tracker = Depends(tracker)):
+    """Nothing is saved or sent here: a person sends it from the tracker. The client need not be in this app."""
+    d, groups, rl = _outline(t, body)
+    return {"entity": d["entity"], "reg_type": d["reg_type"], "place": form.place(d), "groups": groups, "text": outline.text(body.name, body.firm, d, groups, rl["basis"]) if groups else "", "subject": f"Documents for GST registration, {body.name}",
+            "basis": rl["basis"], "checked_on": rl["checked_on"].isoformat(), "overdue": rl["check_due"] < today(),
+            "choices": {"entity": form.ENTITIES, "reg_type": form.TYPES, "place": form.PLACES}}
+
+
+@router.post("/api/tracker/checklist.pdf")
+def checklist_pdf(body: outline.OutlineIn, t: Tracker = Depends(tracker)):
+    d, groups, rl = _outline(t, body)
+    if not groups:
+        raise HTTPException(400, "Choose the type of entity first")
+    page = outline.html(body.name, body.firm, d, groups, rl["basis"], today())
+    return Response(doc.pdf(doc.blocks(page), "Documents for GST registration"), media_type="application/pdf")
 
 
 # ---- who opens which client ------------------------------------------------------------------------------------------

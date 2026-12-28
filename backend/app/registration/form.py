@@ -9,13 +9,14 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 TYPES = {"regular": "Regular", "composition": "Composition", "small": "Small taxpayer, 3-day approval", "casual": "Casual"}
-ENTITIES = {"proprietor": "Proprietor", "partnership": "Partnership", "llp": "LLP", "company": "Company", "opc": "One person company", "huf": "HUF", "trust": "Trust or society"}
-WORD = {"proprietor": "proprietor", "partnership": "firm", "llp": "LLP", "company": "company", "opc": "company", "huf": "HUF", "trust": "trust or society"}
-MEMBER = {"proprietor": "Proprietor", "partnership": "Partner", "llp": "Designated partner", "company": "Director", "opc": "Director", "huf": "Karta", "trust": "Trustee or committee member"}
-PREMISES = {"owned": "Owned", "rented": "Rented", "consent": "Used with the owner's consent", "cowork": "Co-working"}
+ENTITIES = {"proprietor": "Proprietor", "partnership": "Partnership", "llp": "LLP", "company": "Company", "opc": "One person company", "huf": "HUF", "trust": "Trust, society or AOP", "government": "Government body"}
+WORD = {"proprietor": "proprietor", "partnership": "firm", "llp": "LLP", "company": "company", "opc": "company", "huf": "HUF", "trust": "trust or society", "government": "department"}
+MEMBER = {"proprietor": "Proprietor", "partnership": "Partner", "llp": "Designated partner", "company": "Director", "opc": "Director", "huf": "Karta", "trust": "Trustee or committee member", "government": "Drawing and disbursing officer"}
+PREMISES = {"owned": "Owned", "rented": "Rented", "consent": "Used with the owner's consent", "cowork": "Co-working", "inherited": "In the name of a late parent or ancestor", "sez": "In an SEZ"}
 AGREEMENTS = {"registered": "Yes, registered", "unregistered": "Yes, not registered", "none": "No written agreement"}
 PLACES = {"owned": "Owned", "rented_registered": "Rented, registered agreement", "rented_unregistered": "Rented, agreement not registered",
-          "rented_none": "Rented, no agreement", "consent": "Used with the owner's consent", "cowork": "Co-working"}
+          "rented_none": "Rented, no agreement", "consent": "Used with the owner's consent", "cowork": "Co-working",
+          "inherited": "In the name of a late parent or ancestor", "sez": "In an SEZ"}
 STATES = ["Andaman and Nicobar Islands", "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chandigarh", "Chhattisgarh",
           "Dadra and Nagar Haveli and Daman and Diu", "Delhi", "Goa", "Gujarat", "Haryana", "Himachal Pradesh", "Jammu and Kashmir", "Jharkhand", "Karnataka", "Kerala",
           "Ladakh", "Lakshadweep", "Madhya Pradesh", "Maharashtra", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Odisha", "Puducherry", "Punjab", "Rajasthan",
@@ -216,6 +217,8 @@ def gaps(d: dict) -> list[str]:
         want(d["small_ok"], "Confirmation for the 3-day approval")
     if place(d) in ("consent", "rented_none", "rented_unregistered", "rented_registered", "cowork"):
         want(d["owner_name"], "Name of the owner of the premises")
+    if place(d) == "inherited":
+        want(d["owner_name"], "Name of the late owner of the premises")
     if place(d) == "consent":
         want(d["owner_father"], "Owner's father's or mother's name")
         want(d["owner_address"], "Owner's address")
@@ -244,7 +247,7 @@ def sheet(d: dict) -> list[dict]:
     """Every answer in the order the portal asks. A copy button stands next to each."""
     a = d["address"]
     kind = place(d)
-    given = {"owned": "Own", "consent": "Consent", "cowork": "Shared", "": ""}.get(kind, "Rented")
+    given = {"owned": "Own", "consent": "Consent", "cowork": "Shared", "inherited": "Own", "sez": "Others", "": ""}.get(kind, "Rented")
     out: list[dict] = []
 
     def part(title: str, *rows: tuple[str, str | None], note: str | None = None) -> None:
