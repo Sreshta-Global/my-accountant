@@ -20,10 +20,11 @@ from app.core.audit import audit
 from app.core.db import get_db, set_tenant
 from app.core.deps import Ctx, require_firm_admin
 from app.drafting import doc, notices
+from app.jobs.runner import enqueue
 from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, Draft, PortalDoc, PortalRequest, RegItem, Registration, TrackerClient, TrackerKey, own_books, utcnow
 from app.portal import compliance, files, tasks
 from app.portal.view import today
-from app.registration import form, known, outline
+from app.registration import form, known, outline, sort
 from app.registration import service as registration
 
 router = APIRouter(tags=["tracker"])
@@ -397,6 +398,21 @@ class RegistrationsIn(BaseModel):
 def put_registrations(body: RegistrationsIn, t: Tracker = Depends(tracker)):
     """Every GST registration the tracker has. Its status there stays its own; here the papers are gathered."""
     return registration.store(t.db, t.firm_id, body.clients)
+
+
+@router.put("/api/tracker/registrations/{tracker_id}/files")
+def put_registration_file(tracker_id: int, body: sort.SentIn, t: Tracker = Depends(tracker)):
+    """A file attached to the registration there. It goes under its document here, or waits for a person to place it."""
+    r = t.db.scalar(select(Registration).where(Registration.firm_id == t.firm_id, Registration.tracker_id == tracker_id).with_for_update())
+    if r is None:
+        raise HTTPException(404, "This registration is not here")
+    f, job = sort.take(t.db, r, body)
+    t.log("registration.file", "registration", r.id, r.client_id, {"file": f.filename})
+    t.db.commit()
+    if job:
+        set_tenant(t.db, t.firm_id)
+        enqueue(job.id, job.firm_id)
+    return {"ok": True}
 
 
 class DetailsIn(BaseModel):

@@ -19,11 +19,11 @@ from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, has_permission, require_any, require_firm_admin, visible_client_ids
 from app.core.storage import storage
 from app.drafting import doc
-from app.models import (ChatGroup, ChatMember, ChatMessage, Client, ClientContact, Draft, Firm, Job, PortalAccess, PortalDoc, RegFile, RegItem, Registration, RegRules, User,
+from app.models import (ChatGroup, ChatMember, ChatMessage, Client, ClientContact, Draft, Firm, Job, PortalAccess, PortalDoc, RegFile, RegItem, Registration, RegRules, RegTrackerFile, User,
                         utcnow)
 from app.portal import files, folders
 from app.portal.view import today
-from app.registration import fit, form, known, letters, rules, service
+from app.registration import fit, form, known, letters, rules, service, sort
 
 router = APIRouter(prefix="/api/registrations", tags=["registrations"])
 MODULES = ("reco", "banking", "bills", "sales", "compliance")
@@ -196,6 +196,7 @@ def one(rid: int, ctx: Ctx = Depends(current_ctx)):
 
 def _out(ctx: Ctx, r: Registration) -> dict:
     db = ctx.db
+    came = sort.rows_of(db, r)  # first: one that is placed meanwhile shows as still being read, not as gone
     c, items, rl = db.get(Client, r.client_id), service.items_of(db, r), service.rules_of(db, r.firm_id)
     got = service.files_of(db, items)
     st, inside = service.stage(r, items), _handles(ctx, r)
@@ -210,7 +211,7 @@ def _out(ctx: Ctx, r: Registration) -> dict:
         return {"id": i.id, "key": i.key, "name": i.name, "help": i.help, "must": i.must, "private": i.private, "photo": i.photo, "upload": i.upload, "paper": i.paper, "off": i.off,
                 "own": i.key.startswith("own:"), "status": i.status, "reply": i.reply, "checked_by": names.get(i.checked_by), "locked": i.private and not inside,
                 "letter": text, "draft_id": i.draft_id, "draft": drafts.get(i.draft_id), "sent_at": i.sent_at.isoformat() if i.sent_at else None,
-                "files": [{"id": f.id, "filename": f.filename, "size": f.size, "state": f.state, "found": f.found, "from_client": f.uploaded_by_portal is not None,
+                "files": [{"id": f.id, "filename": f.filename, "size": f.size, "state": f.state, "found": f.found, "from_client": f.uploaded_by_portal is not None, "from_tracker": f.from_tracker,
                            "at": f.created_at.isoformat()} for f in got.get(i.id, [])]}
 
     edits = _edits(ctx, r) and not r.closed_at
@@ -219,6 +220,7 @@ def _out(ctx: Ctx, r: Registration) -> dict:
             "stage": st, "now": service.NOW[st], "next": service.next_step(r, items), "source": r.source, "handler_id": r.handler_id, "handler": names.get(r.handler_id) or r.tracker_handler,
             "needed_by": r.needed_by.isoformat() if r.needed_by else None, "details": r.details, "rev": r.rev, "gaps": form.gaps(r.details), "open_to_client": r.open_to_client,
             "answered_at": service._iso(r.answered_at), "confirmed": r.confirmed_at is not None, "list_sent_at": service._iso(r.list_sent_at), "items": [item(i) for i in items],
+            "tracker_files": sort.shown(came, items, inside),
             "ready": ok, "needed": n, "changed": service.changed(r, items, rl["items"]), "basis": rl["basis"], "login": login, "address": form.address(r.details),
             "sheet": form.sheet(r.details) if st not in ("details",) else [], "otp": service.otp(r), "can_edit": edits, "closed": r.closed_at is not None,
             "closed_note": r.closed_note, "tracker_url": f"{base}/registrations/{r.tracker_id}" if base and r.tracker_id else None,
@@ -250,6 +252,7 @@ def put_details(rid: int, body: DetailsPut, ctx: Ctx = Depends(current_ctx)):
         r.confirmed_at, r.open_to_client = r.confirmed_at or utcnow(), False
         service.sync(ctx.db, r, service.rules_of(ctx.db, r.firm_id)["items"])
         _recheck(ctx, r, old)
+        _sort(ctx, r)
     _log(ctx, r, "confirm" if body.confirm else "details", changed=[k for k in d if d[k] != old.get(k)])
     return {"rev": r.rev, "gaps": form.gaps(d)}
 
@@ -260,6 +263,13 @@ def _recheck(ctx: Ctx, r: Registration, old: dict) -> None:
         return
     items = [i for i in service.items_of(ctx.db, r) if i.status == "check" and not i.off]
     jobs = [_read(ctx, f) for fs in service.files_of(ctx.db, items).values() for f in fs]
+    if jobs:
+        _run(ctx, jobs)
+
+
+def _sort(ctx: Ctx, r: Registration) -> None:
+    """Files from the work tracker that have no place yet are tried again with the list as it is now."""
+    jobs = sort.queue(ctx.db, r, [f for f in sort.rows_of(ctx.db, r) if f.state == "new"], ctx.user.id)
     if jobs:
         _run(ctx, jobs)
 
@@ -282,6 +292,7 @@ def update_list(rid: int, ctx: Ctx = Depends(current_ctx)):
     if diff:
         service.sync(ctx.db, r, rl)
         _log(ctx, r, "list_updated", **diff)
+        _sort(ctx, r)
     return {"ok": True}
 
 
@@ -476,6 +487,77 @@ def pick(iid: int, body: PickIn, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(409, "This file is there already")
     _log(ctx, r, "file_added", item=i.name, files=[f.filename])
     _run(ctx, [_read(ctx, f)])
+    return {"ok": True}
+
+
+def _tracker_file(ctx: Ctx, tid: int, action: str = "prepare") -> tuple[Registration, RegTrackerFile]:
+    f = ctx.db.get(RegTrackerFile, tid)
+    if f is None or f.state == "placed":
+        raise HTTPException(404, "File not found. It may have been placed already.")
+    r = _reg(ctx, f.registration_id, action)
+    if f.private and not _handles(ctx, r):
+        raise HTTPException(403, "Only the person handling this registration, the reporting partner and firm admins can open an Aadhaar")
+    return r, f
+
+
+@router.get("/tracker-files/{tid}")
+def tracker_file(tid: int, ctx: Ctx = Depends(current_ctx)):
+    r, f = _tracker_file(ctx, tid, "view")
+    _log(ctx, r, "file_opened", file=f.filename)
+    return files.send(f.filename, f.storage_key)
+
+
+class PlaceIn(BaseModel):
+    item_ids: list[int] = Field(max_length=40)  # empty: not needed here
+
+
+@router.post("/tracker-files/{tid}/place")
+def place_tracker_file(tid: int, body: PlaceIn, ctx: Ctx = Depends(current_ctx)):
+    """A person says which documents it is, or that it isn't needed."""
+    r, f = _tracker_file(ctx, tid)
+    items = [i for i in service.items_of(ctx.db, r) if i.id in body.item_ids and not i.off]
+    if len(items) != len(set(body.item_ids)):
+        raise HTTPException(404, "Document not found")
+    if f.state == "sorting":
+        raise HTTPException(409, "The app is still reading this file")
+    for i in items:
+        _locked(ctx, r, i)
+    if not items:
+        f.state = "aside"
+        _log(ctx, r, "file_aside", file=f.filename)
+        return {"ok": True}
+    key = f.storage_key
+    new = sort.place(ctx.db, r, f, items, uploaded_by=ctx.user.id)
+    f.storage_key = None
+    _log(ctx, r, "file_added", item=", ".join(i.name for i in items), files=[f.filename])
+    _run(ctx, [_read(ctx, n) for n in new])
+    files.remove([key])
+    return {"ok": True}
+
+
+class MoveIn(BaseModel):
+    item_id: int
+
+
+@router.post("/files/{fid}/move")
+def move_file(fid: int, body: MoveIn, ctx: Ctx = Depends(current_ctx)):
+    """It came under the wrong document."""
+    r, i, f = _reg_file(ctx, fid)
+    to = ctx.db.get(RegItem, body.item_id)
+    if to is None or to.registration_id != r.id or to.off or to.id == i.id:
+        raise HTTPException(404, "Document not found")
+    if r.arn:
+        raise HTTPException(409, "The application is filed, so its papers stay")
+    _locked(ctx, r, to)
+    n = service.keep(ctx.db, to, f.filename, {"storage_key": storage.again(f.storage_key), "sha256": f.sha256, "size": f.size}, from_tracker=f.from_tracker, uploaded_by=f.uploaded_by,
+                     uploaded_by_portal=f.uploaded_by_portal)
+    key = service.drop(ctx.db, i, f)
+    _log(ctx, r, "file_moved", item=i.name, to=to.name, file=f.filename)
+    if n:
+        _run(ctx, [_read(ctx, n)])
+    else:
+        ctx.db.commit()
+    files.remove([key])
     return {"ok": True}
 
 

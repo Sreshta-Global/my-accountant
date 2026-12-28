@@ -276,6 +276,12 @@ def for_tracker(db: Session, firm_id: int) -> dict:
     return {"known": known, "new": new}
 
 
+class TrackerRegFileIn(BaseModel):
+    id: int = Field(gt=0)
+    label: str = Field(max_length=200)  # the document it is attached to there
+    filename: str = Field(max_length=300)
+
+
 class TrackerRegIn(BaseModel):
     id: int = Field(gt=0)
     expected: date | None = None
@@ -284,6 +290,7 @@ class TrackerRegIn(BaseModel):
     arn: str | None = Field(None, max_length=80)
     number: str | None = Field(None, max_length=80)
     started_here: int | None = None  # the registration here that it was made for
+    files: list[TrackerRegFileIn] = Field(default_factory=list, max_length=300)
 
 
 class TrackerRegClientIn(BaseModel):
@@ -296,13 +303,14 @@ def store(db: Session, firm_id: int, rows: list[TrackerRegClientIn]) -> dict:
     """The tracker's GST registrations. Its clients are matched as they are linked, or by the same PAN; none is ever added."""
     from app.api.auth import client_pan
     from app.api.registration import begin
+    from app.registration import sort
 
     by_pan: dict[str, list[Client]] = {}
     for c in db.scalars(select(Client).where(Client.firm_id == firm_id)):
         if client_pan(c):
             by_pan.setdefault(client_pan(c), []).append(c)
     link = dict(db.execute(select(TrackerClient.tracker_id, TrackerClient.client_id).where(TrackerClient.firm_id == firm_id)).all())
-    here = {}
+    here, want = {}, []
     for row in rows:
         same = by_pan.get((row.pan or "").strip().upper(), [])
         c = db.get(Client, link[row.id]) if row.id in link else same[0] if len(same) == 1 else None
@@ -323,4 +331,5 @@ def store(db: Session, firm_id: int, rows: list[TrackerRegClientIn]) -> dict:
                 r.gstin, r.gstin_on = number, today()
             db.flush()
             here[x.id] = r.id
-    return {"here": here}
+            want += [{"registration": x.id, "file": n} for n in sort.wanted(db, r, x.files)]
+    return {"here": here, "want": want[:sort.AT_ONCE], "more": len(want) > sort.AT_ONCE}

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.bills import reader
+from app.core.pdf import pictures
 
 MAX_PAGES = 60
 MAX_ROWS = 3000  # of a sheet
@@ -67,18 +68,14 @@ def _pdf(data: bytes) -> Read:
     scans = [i for i, t in enumerate(pages) if sum(ch.isalnum() for ch in t) < reader.MIN_TEXT]
     done = False
     if scans and reader.tesseract_cmd():
-        import pypdfium2 as pdfium
-
-        doc = pdfium.PdfDocument(data)
-        for i in scans:
+        for i, shot in zip(scans, pictures(data, 250, scans)):
             try:
-                got = reader.ocr_image(doc[i].render(scale=250 / 72).to_pil())
+                got = reader.ocr_image(shot)
             except Exception:  # noqa: BLE001
                 warnings.append(f"Page {i + 1} could not be read")
                 continue
             if sum(ch.isalnum() for ch in got) > sum(ch.isalnum() for ch in pages[i]):
                 pages[i], done = got, True
-        doc.close()
     elif scans and len(scans) == len(pages):
         warnings.append("This is a scan, and reading scans is not set up on this server")
     text = "\n\n".join(t.strip() for t in pages if t.strip())

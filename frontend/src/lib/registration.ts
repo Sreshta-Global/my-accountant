@@ -12,7 +12,8 @@ export type Choices = {
 export type Stage = 'details' | 'documents' | 'ready' | 'applied' | 'query' | 'done' | 'closed'
 export type RegRow = { id: number; client_id: number; client: string; about: string; type: string | null; stage: Stage; now: string; next: string; handler: string | null; source: 'staff' | 'client' | 'tracker'; needed_by: string | null }
 export type Found = { lines: { ok: boolean | null; text: string }[]; say: 'ok' | 'look' | 'none'; address: string }
-export type RegFile = { id: number; filename: string; size: number; state: 'reading' | 'ready'; found: Found | null; from_client: boolean; at: string }
+export type RegFile = { id: number; filename: string; size: number; state: 'reading' | 'ready'; found: Found | null; from_client: boolean; from_tracker: boolean; at: string }
+export type TrackerFile = { id: number; filename: string; label: string; size: number; state: 'new' | 'sorting' | 'aside'; locked: boolean; at: string; fits: number[] }
 export type RegItem = {
   id: number; key: string; name: string; help: string | null; must: boolean; private: boolean; photo: boolean; upload: boolean; paper: 'noc' | 'undertaking' | 'resolution' | 'authority' | null
   off: boolean; own: boolean; status: 'missing' | 'check' | 'again' | 'ok'; reply: string | null; checked_by: string | null; locked: boolean
@@ -21,7 +22,7 @@ export type RegItem = {
 export type Otp = { wanted: 'mobile' | 'email' | 'both'; until: string; mobile: string | null; email: string | null }
 export type Reg = {
   id: number; client_id: number; client: string; title: string; about: string; type: string | null; stage: Stage; now: string; next: string; source: string; handler_id: number | null; handler: string | null
-  needed_by: string | null; details: Details; filled: { details: Details; what: string[]; gaps: string[] } | null; rev: number; gaps: string[]; open_to_client: boolean; answered_at: string | null; confirmed: boolean; list_sent_at: string | null; items: RegItem[]
+  needed_by: string | null; details: Details; filled: { details: Details; what: string[]; gaps: string[] } | null; rev: number; gaps: string[]; open_to_client: boolean; answered_at: string | null; confirmed: boolean; list_sent_at: string | null; items: RegItem[]; tracker_files: TrackerFile[]
   ready: number; needed: number; changed: { new: string[]; gone: string[]; other: string[] } | null; basis: string; login: boolean; address: string
   sheet: { title: string; note: string | null; rows: { label: string; value: string }[] }[]; otp: Otp | null; can_edit: boolean; closed: boolean; closed_note: string | null; tracker_url: string | null; signs_by: string
   trn: string | null; arn: string | null; gstin: string | null; query_note: string | null; trn_on: string | null; arn_on: string | null; query_on: string | null; replied_on: string | null; gstin_on: string | null; bank_added_on: string | null

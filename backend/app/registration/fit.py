@@ -8,6 +8,8 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from app.core import pdf
+
 PHOTO_KB, PAPER_KB = 100, 1000  # a little under the portal's 1 MB
 
 
@@ -71,16 +73,14 @@ def paper(files: list[tuple[str, bytes]], kb: int = PAPER_KB) -> tuple[bytes, bo
 
 
 def _pictures(data: bytes, kb: int) -> bytes:
-    import pypdfium2 as pdfium
     from PIL import Image
 
-    doc = pdfium.PdfDocument(data)
-    n = len(doc)
+    n = pdf.count(data)
     room = max(18, (kb - 20) // n)
     pages = []
-    for i in range(n):
+    for page in pdf.pictures(data, 150, range(n)):
         shot = io.BytesIO()
-        doc[i].render(scale=150 / 72).to_pil().convert("RGB").save(shot, "JPEG", quality=90)
+        page.convert("RGB").save(shot, "JPEG", quality=90)
         pages.append(Image.open(io.BytesIO(picture(shot.getvalue(), room, 1754))))
     out = io.BytesIO()
     # already JPG inside; saved again at the same quality so that the size holds

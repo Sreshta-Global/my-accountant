@@ -93,11 +93,11 @@ def _no(t: str) -> dict:
     return {"ok": False, "text": t}
 
 
-def check(item, d: dict, filename: str, data: bytes, today: date) -> dict:
+def check(item, d: dict, filename: str, data: bytes, today: date, read=None) -> dict:
     """{"lines": [{ok, text}], "say": ok|look|none, "address": what the paper says}. Nothing else of the text is kept."""
     from app.drafting import extract
 
-    r = extract.read(filename, data)
+    r = read or extract.read(filename, data)
     text = r.text
     if item.photo:
         if Path(filename).suffix.lower() not in PICTURES:

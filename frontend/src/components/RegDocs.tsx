@@ -9,7 +9,7 @@ import { Card } from '@/components/ui/card'
 import { Input, Label } from '@/components/ui/input'
 import { api, download, saveBlob } from '@/lib/api'
 import { dmy } from '@/lib/drafting'
-import type { Found, Reg, RegFile, RegItem } from '@/lib/registration'
+import type { Found, Reg, RegFile, RegItem, TrackerFile } from '@/lib/registration'
 import { cn } from '@/lib/utils'
 import { Dialog, Problem } from '@/pages/Registrations'
 
@@ -60,7 +60,12 @@ export function Documents({ r, toPapers }: { r: Reg; toPapers: () => void }) {
   const list = r.items.filter((i) => !i.off)
   const gone = r.items.filter((i) => i.off)
   const at = r.items.find((i) => i.id === open)
-  if (!r.confirmed) return <Card className="p-6 text-sm text-muted-foreground">Fill in Details and press Save and see the checklist. The list depends on those answers.</Card>
+  if (!r.confirmed) return (
+    <div className="space-y-4">
+      <Card className="p-6 text-sm text-muted-foreground">Fill in Details and press Save and see the checklist. The list depends on those answers.</Card>
+      <FromTracker r={r} />
+    </div>
+  )
   return (
     <div className="space-y-4">
       {r.can_edit && (
@@ -80,6 +85,7 @@ export function Documents({ r, toPapers }: { r: Reg; toPapers: () => void }) {
           <Problem e={update.error} />
         </Card>
       )}
+      <FromTracker r={r} />
       <Card className="overflow-x-auto">
         <table className="w-full min-w-3xl text-sm">
           <thead><tr className="border-b border-border text-left text-xs text-muted-foreground [&>th]:px-4 [&>th]:py-2.5 [&>th]:font-medium"><th className="w-10"><span className="sr-only">Ready</span></th><th className="w-[36%]">Document</th><th>What the app found</th><th className="w-64"><span className="sr-only">Action</span></th></tr></thead>
@@ -115,6 +121,69 @@ export function Documents({ r, toPapers }: { r: Reg; toPapers: () => void }) {
       {pick && <PickFile r={r} i={pick} close={() => setPick(null)} />}
       {adding && <AddItem r={r} close={() => setAdding(false)} />}
     </div>
+  )
+}
+
+function PlaceSelect({ r, not, fits = [], label, disabled, go }: { r: Reg; not?: number; fits?: number[]; label: string; disabled: boolean; go: (id: number) => void }) {
+  const on = r.items.filter((i) => !i.off && !i.locked && i.id !== not)
+  const first = on.filter((i) => fits.includes(i.id)), rest = on.filter((i) => !fits.includes(i.id))
+  return (
+    <label className="block text-xs text-muted-foreground">{label}
+      <select aria-label={label} disabled={disabled} value="" onChange={(e) => e.target.value && go(Number(e.target.value))} className="mt-1 block h-9 w-full min-w-0 rounded-md border border-border bg-background px-2 text-sm text-foreground outline-none focus:border-primary">
+        <option value="">Choose the document</option>
+        {first.length > 0 && <optgroup label="Likely">{first.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</optgroup>}
+        <optgroup label={first.length ? 'All others' : 'Documents'}>{rest.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</optgroup>
+      </select>
+    </label>
+  )
+}
+
+/** Files attached to the registration in Work Tracker that have no place on the checklist yet. */
+function FromTracker({ r }: { r: Reg }) {
+  const done = useReg(r)
+  const place = useMutation({ mutationFn: (x: { id: number; item_ids: number[] }) => api(`/api/registrations/tracker-files/${x.id}/place`, { body: { item_ids: x.item_ids } }), onSuccess: done })
+  const [open, setOpen] = useState<TrackerFile | null>(null)
+  const wait = r.tracker_files.filter((f) => f.state !== 'aside'), aside = r.tracker_files.filter((f) => f.state === 'aside')
+  if (!r.tracker_files.length) return null
+  const row = (f: TrackerFile) => (
+    <li key={f.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+      <span className="min-w-0 flex-1 basis-60"><span className="block break-words font-medium">{f.filename}{f.locked && <Lock aria-label="Private" className="ml-1.5 inline h-3 w-3 text-muted-foreground" />}</span><span className="block text-xs text-muted-foreground">Attached there as {f.label}, {kb(f.size)}</span></span>
+      {f.state === 'sorting' ? <span className="flex items-center gap-1.5 text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading</span>
+        : f.locked ? <span className="text-xs text-muted-foreground">Only the person handling it can open this</span>
+          : <span className="flex flex-wrap items-end gap-2">
+              <Button size="sm" variant="outline" className="h-9" onClick={() => setOpen(f)}>Open</Button>
+              {r.confirmed && r.can_edit && <><span className="w-60"><PlaceSelect r={r} fits={f.fits} label="Put it under" disabled={place.isPending} go={(x) => place.mutate({ id: f.id, item_ids: [x] })} /></span>
+                {f.state !== 'aside' && <Button size="sm" variant="ghost" className="h-9" disabled={place.isPending} onClick={() => place.mutate({ id: f.id, item_ids: [] })}>Not needed</Button>}</>}
+            </span>}
+    </li>
+  )
+  return (
+    <Card className="text-sm">
+      {wait.length > 0 && <>
+        <div className="border-b border-border px-4 py-3"><p className="font-medium">From Work Tracker ({wait.length})</p><p className="text-muted-foreground">{r.confirmed ? 'The app could not tell where these belong. Open each one and choose its document.' : 'These files have come from Work Tracker. They go under their documents by themselves once the details are saved.'}</p></div>
+        <ul className="divide-y divide-border">{wait.map(row)}</ul>
+      </>}
+      {aside.length > 0 && <details className={wait.length ? 'border-t border-border' : ''}><summary className="cursor-pointer px-4 py-3 text-muted-foreground">Not needed, from Work Tracker ({aside.length})</summary><ul className="divide-y divide-border border-t border-border">{aside.map(row)}</ul></details>}
+      <div className="px-4 empty:hidden"><Problem e={place.error} /></div>
+      {open && <TrackerLook f={open} close={() => setOpen(null)} />}
+    </Card>
+  )
+}
+
+function TrackerLook({ f, close }: { f: TrackerFile; close: () => void }) {
+  const kind = KIND[f.filename.split('.').pop()?.toLowerCase() ?? ''] ?? ''
+  const [x, setX] = useState<{ url: string; blob: Blob } | null>(null)
+  const [err, setErr] = useState<Error | null>(null)
+  useEffect(() => {
+    let live = true, made = ''
+    api<Blob>(`/api/registrations/tracker-files/${f.id}`).then((b) => { if (live) { made = URL.createObjectURL(new Blob([b], { type: kind || 'application/octet-stream' })); setX({ url: made, blob: b }) } }, (e) => live && setErr(e))
+    return () => { live = false; if (made) URL.revokeObjectURL(made) }
+  }, [f.id, kind])
+  return (
+    <Dialog wide title={f.filename} close={close}>
+      <div className="overflow-hidden rounded-md border border-border">{err ? <p className="p-4 text-sm text-danger">{err.message}</p> : <DocFrame url={x?.url ?? null} kind={kind} text="" title={f.filename} empty={<p className="p-4 text-sm">This file can't be shown here. Download it to look at it.</p>} />}</div>
+      <Button size="sm" variant="outline" className="mt-3" disabled={!x} onClick={() => x && saveBlob(x.blob, f.filename)}><Download className="h-3.5 w-3.5" /> Download</Button>
+    </Dialog>
   )
 }
 
@@ -179,6 +248,7 @@ function Look({ r, i, close }: { r: Reg; i: RegItem; close: () => void }) {
   const undo = useMutation({ mutationFn: () => act(`items/${i.id}/undo`), onSuccess: done })
   const again = useMutation({ mutationFn: () => act(`items/${i.id}/again`, { reply }), onSuccess: async () => { await done(); setReply(null) } })
   const drop = useMutation({ mutationFn: (fid: number) => act(`files/${fid}`, undefined, 'DELETE'), onSuccess: async () => { await done(); setN(0); if (i.files.length === 1) close() } })
+  const move = useMutation({ mutationFn: (item_id: number) => act(`files/${f.id}/move`, { item_id }), onSuccess: async () => { await done(); setN(0); if (i.files.length === 1) close() } })
   if (!f) return null
   const bad = f.found?.lines.find((l) => l.ok === false)
   const all = !i.paper || Object.keys(SIGNED).every((k) => seen.includes(k))
@@ -192,7 +262,7 @@ function Look({ r, i, close }: { r: Reg; i: RegItem; close: () => void }) {
           </div>
         </div>
         <div className="space-y-4 text-sm">
-          <div><p className="break-words font-medium">{f.filename}</p><p className="text-xs text-muted-foreground">{kb(f.size)}, {f.from_client ? 'sent by the client' : 'added by your team'} on {dmy(f.at)}</p></div>
+          <div><p className="break-words font-medium">{f.filename}</p><p className="text-xs text-muted-foreground">{kb(f.size)}, {f.from_tracker ? 'from Work Tracker' : f.from_client ? 'sent by the client' : 'added by your team'} on {dmy(f.at)}</p></div>
           <div><h3 className="mb-1.5 font-semibold">What the app found</h3>{f.state === 'reading' ? <p className="text-muted-foreground">Reading it…</p> : f.found?.lines.length ? <FoundLines f={f.found} /> : <p className="text-muted-foreground">Nothing could be read. Please look at it yourself.</p>}</div>
           {f.found?.address && <dl className="space-y-2 rounded-md bg-muted p-3"><div><dt className="text-xs text-muted-foreground">Address on the paper</dt><dd>{f.found.address}</dd></div><div><dt className="text-xs text-muted-foreground">Address in Details</dt><dd>{r.address}</dd></div></dl>}
           {r.can_edit && !i.off && i.status !== 'ok' && (reply === null ? (
@@ -208,7 +278,8 @@ function Look({ r, i, close }: { r: Reg; i: RegItem; close: () => void }) {
             </form>
           ))}
           {i.status === 'ok' && <p className="flex items-center gap-2 border-t border-border pt-4"><Badge tone="high">OK</Badge> {i.checked_by && `Checked by ${i.checked_by}`}{r.can_edit && !r.arn && <button type="button" onClick={() => undo.mutate()} className="ml-auto cursor-pointer text-primary hover:underline">Undo</button>}</p>}
-          <Problem e={ok.error ?? again.error ?? drop.error ?? undo.error} />
+          <Problem e={ok.error ?? again.error ?? drop.error ?? undo.error ?? move.error} />
+          {r.can_edit && !r.arn && i.status !== 'ok' && <PlaceSelect r={r} not={i.id} label="In the wrong place? Move it to" disabled={move.isPending} go={(x) => move.mutate(x)} />}
           <div className="flex flex-wrap gap-2 border-t border-border pt-4">
             <Button size="sm" variant="outline" disabled={url?.id !== f.id} onClick={() => url && saveBlob(url.blob, f.filename)}><Download className="h-3.5 w-3.5" /> Download</Button>
             {r.can_edit && !i.off && <UploadButton r={r} i={i} label="Add another file" />}

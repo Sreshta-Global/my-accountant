@@ -225,6 +225,33 @@ def registration_read(db, job_id: int, progress) -> dict:
     return {"say": f.found["say"]}
 
 
+@task("registration_sort")
+def registration_sort(db, job_id: int, progress) -> dict:
+    """Puts a file from the work tracker under its document, when it is clear which."""
+    from app.models import RegTrackerFile
+    from app.portal import files
+    from app.registration import sort
+
+    f = db.scalar(select(RegTrackerFile).where(RegTrackerFile.job_id == job_id, RegTrackerFile.state == "sorting").with_for_update())
+    if f is None:
+        return {}
+    n = len(sort.sort(db, f))
+    if n:  # the checklist has it now, under a name of its own
+        key, f.storage_key = f.storage_key, None
+        db.commit()
+        files.remove([key])
+    return {"placed": n}
+
+
+@task("registration_sort:failed")
+def registration_sort_failed(db, job_id: int, message: str) -> None:
+    from app.models import RegTrackerFile
+
+    f = db.scalar(select(RegTrackerFile).where(RegTrackerFile.job_id == job_id, RegTrackerFile.state == "sorting"))
+    if f:
+        f.state = "new"  # a person places it
+
+
 @task("registration_read:failed")
 def registration_read_failed(db, job_id: int, message: str) -> None:
     from app.models import RegFile
