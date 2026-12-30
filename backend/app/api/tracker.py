@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import user_access
+from app import signin, user_access
 from app.api.auth import client_pan
 from app.core.audit import audit
 from app.core.db import get_db, set_tenant
@@ -102,7 +102,7 @@ def tracker(authorization: str | None = Header(None), x_tracker_user: str = Head
 @router.get("/api/tracker/state")
 def state(t: Tracker = Depends(tracker)):
     return {**compliance.state(t.db, t.firm_id), "tasks": tasks.for_tracker(t.db, t.firm_id),
-            "drafts": notices.drafts_for_tracker(t.db, t.firm_id), "details": True, "registrations": registration.for_tracker(t.db, t.firm_id),
+            "drafts": notices.drafts_for_tracker(t.db, t.firm_id), "details": True, "people": True, "registrations": registration.for_tracker(t.db, t.firm_id),
             "pans": sorted({p for c in t.db.scalars(select(Client).where(Client.firm_id == t.firm_id)) if (p := client_pan(c))})}
 
 
@@ -316,6 +316,17 @@ def checklist_pdf(body: outline.OutlineIn, t: Tracker = Depends(tracker)):
         raise HTTPException(400, "Choose the type of entity first")
     page = outline.html(body.name, body.firm, d, groups, rl["basis"], today())
     return Response(doc.pdf(doc.blocks(page), "Documents for GST registration"), media_type="application/pdf")
+
+
+# ---- who may use this app, and signing in with the tracker (app.signin) ----------------------------------------------
+@router.put("/api/tracker/people")
+def put_people(body: signin.PeopleIn, t: Tracker = Depends(tracker)):
+    return {"people": signin.people(t.db, t.firm_id, body, t.log)}
+
+
+@router.post("/api/tracker/sign-in")
+def sign_in(body: signin.AskIn, t: Tracker = Depends(tracker)):
+    return {"code": signin.ask(t.db, t.firm_id, body)}
 
 
 # ---- who opens which client ------------------------------------------------------------------------------------------

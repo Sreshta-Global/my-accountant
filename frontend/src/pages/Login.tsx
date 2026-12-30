@@ -93,6 +93,13 @@ export function LoginPage({ client = false }: { client?: boolean }) {
                 ))}
               </nav>
               <h2 className="mb-4 text-center text-lg font-semibold">{client ? 'Sign in to see your company' : 'Sign in to your workspace'}</h2>
+              {!client && brand?.tracker_login && (
+                <>
+                  <Link to={{ pathname: '/work-tracker', search: params.toString() }} className="grid h-12 w-full place-items-center rounded-lg bg-gradient-to-r from-[#6d43d6] to-[#472596] text-sm font-semibold text-white shadow-md shadow-[#472596]/25 transition hover:brightness-110 focus:outline-none focus-visible:ring-4 focus-visible:ring-[#a57efd]/40">Sign in with Work Tracker</Link>
+                  <p className="mt-2.5 text-center text-xs text-[#6b6283]">Use the same email and password as in Work Tracker.</p>
+                  <div className="my-5 flex items-center gap-3 text-xs text-[#6b6283] before:h-px before:flex-1 before:bg-[#e4ddf5] after:h-px after:flex-1 after:bg-[#e4ddf5]">or, for firm admins and others with a login here</div>
+                </>
+              )}
               <form onSubmit={submit} className="space-y-3.5">
                 <label className="block space-y-1.5">
                   <span className="text-xs font-medium text-[#4a4160]">Email</span>
@@ -114,7 +121,7 @@ export function LoginPage({ client = false }: { client?: boolean }) {
                   </label>
                 )}
                 {err && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 ring-1 ring-red-100">{err}</p>}
-                <button disabled={busy} className="h-11 w-full cursor-pointer rounded-lg bg-gradient-to-r from-[#6d43d6] to-[#472596] text-sm font-semibold text-white shadow-md shadow-[#472596]/25 transition hover:brightness-110 focus:outline-none focus:ring-4 focus:ring-[#a57efd]/40 disabled:cursor-wait disabled:opacity-70">
+                <button disabled={busy} className={`h-11 w-full cursor-pointer rounded-lg text-sm font-semibold transition ${!client && brand?.tracker_login ? 'bg-white text-[#472596] ring-1 ring-[#cbbcf0] hover:bg-[#f5f0ff]' : 'bg-gradient-to-r from-[#6d43d6] to-[#472596] text-white shadow-md shadow-[#472596]/25 hover:brightness-110'} focus:outline-none focus:ring-4 focus:ring-[#a57efd]/40 disabled:cursor-wait disabled:opacity-70`}>
                   {busy ? 'Signing in…' : 'Sign in'}
                 </button>
               </form>

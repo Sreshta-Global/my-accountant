@@ -64,7 +64,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   }
   const res = await fetch(path, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body })
   // A staff page left open after signing out in another tab has no token any more: it needs the sign-in page too.
-  if (res.status === 401 && (token || (!portal && path !== '/api/auth/login'))) {
+  if (res.status === 401 && (token || (!portal && path !== '/api/auth/login' && path !== '/api/auth/tracker'))) {
     if (portal) setPortalToken(null)
     else setToken(null)
     if (!portal) rememberNext()

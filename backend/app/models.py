@@ -66,6 +66,8 @@ class User(Base):
     totp_secret: Mapped[str | None] = mapped_column(String(64))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     designation: Mapped[str | None] = mapped_column(String(60))  # Partner, Manager, Accountant... shown in Messages; gives no access
+    tracker_user_id: Mapped[int | None] = mapped_column(Integer)  # the same person's number in the work tracker (app.signin)
+    tracker_login: Mapped[bool | None] = mapped_column(Boolean)  # true: signs in with the tracker; false: that was stopped and there is no other way in
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     firm: Mapped[Firm | None] = relationship()
@@ -1633,6 +1635,19 @@ class TrackerKey(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     access: Mapped[dict | None] = mapped_column(JSON)  # who and which clients follow the tracker's list (app.user_access); null = not in use
+
+
+class TrackerSignin(Base):
+    """A person on their way in from the work tracker (app.signin). Lives two minutes."""
+
+    __tablename__ = "tracker_signins"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    challenge: Mapped[str] = mapped_column(String(43))  # the hash of the secret the browser keeps
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class TrackerClient(Base):

@@ -99,9 +99,10 @@ export function AdminPage() {
                       }}><option value="member">Staff</option><option value="firm_admin">Firm admin</option></Select>)}</td>
                     <td className="whitespace-nowrap px-4 py-2">
                       {!u.is_active && <div className="mb-1 text-xs font-medium text-danger">Switched off</div>}
+                      {u.tracker_login && <div className="mb-1 text-xs">Signs in with Work Tracker</div>}
                       {u.id === me?.user.id ? <span className="text-xs text-muted-foreground">You</span> : (
                         <div className="flex gap-1.5">
-                          {!u.from_tracker && <Button size="sm" variant="outline" onClick={() => change.mutate({ uid: u.id, body: { is_active: !u.is_active }, said: u.is_active ? `${u.name} can no longer sign in. Their work is kept.` : `${u.name} can sign in again.` })}>{u.is_active ? 'Switch off' : 'Switch on'}</Button>}
+                          {!u.from_tracker && !u.tracker_login && <Button size="sm" variant="outline" onClick={() => change.mutate({ uid: u.id, body: { is_active: !u.is_active }, said: u.is_active ? `${u.name} can no longer sign in. Their work is kept.` : `${u.name} can sign in again.` })}>{u.is_active ? 'Switch off' : 'Switch on'}</Button>}
                           <Button size="sm" variant="ghost" aria-label={`Delete ${u.name}`} onClick={() => { if (window.confirm(`Delete ${u.name}? This is only possible for someone who has done no work here, and it can't be undone.`)) remove.mutate({ uid: u.id, name: u.name }) }}>Delete</Button>
                         </div>
                       )}

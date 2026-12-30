@@ -9,6 +9,7 @@ import { rememberNext } from '@/lib/next'
 import { ClientPortalPage } from './pages/ClientPortal'
 import { PortalPage, SharedPage, WelcomePage } from './pages/Portal'
 import { OpenPage } from './pages/Open'
+import { TrackerSignInPage } from './pages/TrackerSignIn'
 import { ConnectPage } from './pages/Connect'
 import { AuditPage } from './pages/Audit'
 import { IncomeTaxPage, TdsRunPage } from './pages/TdsCheck'
@@ -51,6 +52,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<LoginPage key="staff" />} />
       <Route path="/client" element={<LoginPage key="client" client />} />
+      <Route path="/work-tracker" element={<TrackerSignInPage />} />
       <Route path="/portal" element={<PortalPage />} />
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/shared" element={<SharedPage />} />

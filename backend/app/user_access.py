@@ -62,7 +62,7 @@ def report(db: Session, firm_id: int) -> dict:
     for u in db.scalars(select(User).where(User.firm_id == firm_id).order_by(User.name)):
         mine = {cid: "full" if any(a in ("approve", "post") for _, a in have) else "prepare"
                 for (uid, cid), have in grants.items() if uid == u.id and cid in clients and have}
-        people.append({"email": u.email.lower(), "name": u.name, "firm_admin": u.role == "firm_admin", "is_active": u.is_active,
+        people.append({"email": u.email.lower(), "name": u.name, "firm_admin": u.role == "firm_admin", "is_active": u.is_active, "closed": u.tracker_login is False,
                        "clients": [{"name": clients[i].name, "pan": client_pan(clients[i]), "level": lv} for i, lv in mine.items()]})
     return {"people": people, "clients": [{"name": c.name, "pan": client_pan(c)} for c in clients.values()]}
 
@@ -76,11 +76,11 @@ def apply(db: Session, firm_id: int, key: TrackerKey, body: AccessIn, log) -> di
     both = [(users[e], p) for e, p in sent.items() if e in users]
     ruled = _by_pan(db, firm_id, set(body.pans))
     after = {u.id: (u.role == "firm_admin" and u.is_active) for u in users.values()}
-    after.update({u.id: p.super_admin and p.is_active for u, p in both})
+    after.update({u.id: p.super_admin and p.is_active and u.tracker_login is not False for u, p in both})
     safe = any(after.values())
     grants = _grants(db, firm_id)
     for u, p in both:
-        role, active = ("firm_admin" if p.super_admin else "member"), p.is_active
+        role, active = ("firm_admin" if p.super_admin else "member"), p.is_active and u.tracker_login is not False  # not ticked for this app any more (app.signin)
         if not safe and u.role == "firm_admin" and u.is_active:
             continue
         if (u.role, u.is_active) != (role, active):

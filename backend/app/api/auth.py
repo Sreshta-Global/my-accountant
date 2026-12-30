@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import signin
 from app.core.audit import audit
 from app.core.db import get_db, set_tenant
 from app.core.deps import Ctx, current_ctx, visible_client_ids
@@ -40,7 +41,7 @@ def branding(firm: str | None = None, db: Session = Depends(get_db)):
     else:
         firms = db.scalars(select(Firm).limit(2)).all()
         f = firms[0] if len(firms) == 1 else None
-    return firm_branding(f)
+    return {**firm_branding(f), "tracker_login": signin.address(db, f)}
 
 
 @router.post("/auth/login")
@@ -64,8 +65,16 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         if not verify_totp(user.totp_secret, body.totp):
             raise HTTPException(401, "The 6-digit code is wrong")
     set_tenant(db, user.firm_id, user.role == "platform_admin")
+    if signin.tracker_only(db, user):
+        raise HTTPException(403, signin.USE_BUTTON)
     audit(db, user, "auth.login", "user", user.id, ip=ip)
     return {"token": create_token(user.id)}
+
+
+@router.post("/auth/tracker")
+def login_with_tracker(body: signin.FinishIn, request: Request, db: Session = Depends(get_db)):
+    """The way back from the work tracker, with the code it was given."""
+    return signin.finish(db, body, request.client.host if request.client else None)
 
 
 @router.get("/auth/me")

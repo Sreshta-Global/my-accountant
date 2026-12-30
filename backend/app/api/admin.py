@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
-from app import user_access
+from app import signin, user_access
 from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, has_permission, require, require_firm_admin, with_access
 from app.core.config import get_settings
@@ -119,7 +119,7 @@ def list_users(ctx: Ctx = Depends(require_firm_admin)):
     return [
         {
             "id": u.id, "email": u.email, "name": u.name, "role": u.role, "is_active": u.is_active,
-            "mfa_enabled": bool(u.totp_secret), "designation": u.designation, "from_tracker": u.id in ruled,
+            "mfa_enabled": bool(u.totp_secret), "designation": u.designation, "from_tracker": u.id in ruled, "tracker_login": bool(u.tracker_login),
             "grants": [{"client_id": g.client_id, "module": g.module, "action": g.action} for g in grants if g.user_id == u.id],
         }
         for u in users
@@ -159,6 +159,8 @@ def update_user(user_id: int, body: UserPatch, ctx: Ctx = Depends(require_firm_a
             raise HTTPException(409, "You can't change your own role or switch yourself off")
         if u.id in user_access.follows(ctx.db, u.firm_id)["users"]:
             raise HTTPException(409, FROM_TRACKER)
+        if u.tracker_login and body.is_active is not None and signin.connected(ctx.db, u.firm_id):
+            raise HTTPException(409, FROM_TRACKER)
         if body.role == "member" or body.is_active is False:
             user_access.check_admins_left(ctx.db, u.firm_id, u)
     before = {"role": u.role, "is_active": u.is_active, "designation": u.designation}
@@ -168,8 +170,12 @@ def update_user(user_id: int, body: UserPatch, ctx: Ctx = Depends(require_firm_a
         u.role = body.role
     if body.is_active is not None:
         u.is_active = body.is_active
+        if u.is_active and u.tracker_login is False:  # let in here again, with a password of their own
+            u.tracker_login = None
     if body.designation is not None:
         u.designation = body.designation.strip()[:60] or None
+    if body.password and signin.tracker_only(ctx.db, u):
+        raise HTTPException(409, "This person signs in with Work Tracker. Reset the password there, under Users.")
     if body.password:
         u.password_hash = hash_password(body.password)
     audit(ctx.db, ctx.user, "user.update", "user", u.id, before=before,
@@ -185,6 +191,8 @@ def delete_user(user_id: int, ctx: Ctx = Depends(require_firm_admin)):
         raise HTTPException(404, "User not found")
     if u.id == ctx.user.id:
         raise HTTPException(409, "You can't delete yourself")
+    if u.tracker_login and signin.connected(ctx.db, u.firm_id):
+        raise HTTPException(409, "First untick Can use My Accountant for this person in Work Tracker, under Users. Else the login is made again.")
     user_access.remove(ctx.db, ctx.user, u)
     return {"ok": True}
 
