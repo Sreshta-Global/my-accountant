@@ -1976,6 +1976,17 @@ class Registration(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class RegRemoved(Base):
+    """A registration that a person deleted here. The work tracker may still have it, and must not bring it back."""
+
+    __tablename__ = "registration_removed"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    registration_id: Mapped[int] = mapped_column(Integer)  # the number it had here
+    tracker_id: Mapped[int | None] = mapped_column(Integer)  # None: the tracker had not made its own yet
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class RegItem(Base):
     """One paper on a registration's checklist, or one of the letters to be signed for it."""
 

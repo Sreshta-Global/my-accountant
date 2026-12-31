@@ -7,12 +7,12 @@ from datetime import date, datetime, timedelta
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt, encrypt
 from app.core.db import set_tenant
-from app.models import Client, Draft, Job, RegFile, RegItem, Registration, RegRules, TrackerClient, utcnow
+from app.models import Client, Draft, DraftFile, Job, RegFile, RegItem, Registration, RegRemoved, RegRules, RegTrackerFile, TrackerClient, utcnow
 from app.portal import files
 from app.portal.view import today
 from app.registration import form, letters, rules
@@ -166,6 +166,20 @@ def drop(db: Session, i: RegItem, f: RegFile) -> str | None:
     return f.storage_key
 
 
+def remove(db: Session, r: Registration) -> list[str | None]:
+    """The registration with its papers and the letters drafted for it. The caller removes the returned files after saving.
+    Nothing is touched in the work tracker."""
+    items = [i.id for i in items_of(db, r)] or [0]
+    drafts = [d for d in db.scalars(select(RegItem.draft_id).where(RegItem.id.in_(items))) if d] or [0]
+    keys = [*db.scalars(select(RegFile.storage_key).where(RegFile.item_id.in_(items))), *db.scalars(select(DraftFile.storage_key).where(DraftFile.draft_id.in_(drafts)))]
+    db.add(RegRemoved(firm_id=r.firm_id, registration_id=r.id, tracker_id=r.tracker_id))
+    for t, where in ((RegFile, RegFile.item_id.in_(items)), (RegTrackerFile, RegTrackerFile.registration_id == r.id), (RegItem, RegItem.id.in_(items)), (DraftFile, DraftFile.draft_id.in_(drafts)), (Draft, Draft.id.in_(drafts))):
+        db.execute(delete(t).where(where))
+    db.delete(r)
+    db.flush()
+    return keys
+
+
 def letter(db: Session, r: Registration, i: RegItem) -> dict | None:
     """The text to be signed: {"html", "lost"}, or None while it is still being written."""
     if i.paper in ("noc", "undertaking"):
@@ -276,6 +290,8 @@ def for_tracker(db: Session, firm_id: int) -> dict:
             continue
         known.append({"tracker_id": r.tracker_id, "id": r.id, "stage": st, "now": NOW[st], "next": next_step(r, items)[:300], "arn": r.arn, "gstin": r.gstin,
                       "held": sort.held(db, r, items)})
+    for g in db.scalars(select(RegRemoved).where(RegRemoved.firm_id == firm_id, RegRemoved.tracker_id.is_not(None)).order_by(RegRemoved.id)):
+        known.append({"tracker_id": g.tracker_id, "id": g.registration_id, "stage": "closed", "now": "Deleted in My Accountant", "next": "press New registration there to start again", "arn": None, "gstin": None, "held": []})  # its files are free again
     return {"known": known, "new": new}
 
 
@@ -316,11 +332,16 @@ def store(db: Session, firm_id: int, rows: list[TrackerRegClientIn]) -> tuple[di
         if client_pan(c):
             by_pan.setdefault(client_pan(c), []).append(c)
     link = dict(db.execute(select(TrackerClient.tracker_id, TrackerClient.client_id).where(TrackerClient.firm_id == firm_id)).all())
+    gone = list(db.scalars(select(RegRemoved).where(RegRemoved.firm_id == firm_id)))
     here, jobs = {}, []
     for row in rows:
         same = by_pan.get((row.pan or "").strip().upper(), [])
         c = db.get(Client, link[row.id]) if row.id in link else same[0] if len(same) == 1 else None
         for x in row.registrations:
+            was = next((g for g in gone if g.tracker_id == x.id or x.started_here and g.registration_id == x.started_here), None)
+            if was:  # a person deleted it here
+                was.tracker_id = was.tracker_id or x.id
+                continue
             r = db.scalar(select(Registration).where(Registration.firm_id == firm_id, Registration.tracker_id == x.id))
             if r is None and x.started_here:
                 r = db.scalar(select(Registration).where(Registration.firm_id == firm_id, Registration.id == x.started_here, Registration.tracker_id.is_(None)))

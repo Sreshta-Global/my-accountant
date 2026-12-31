@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from app.registration import rules, sort, source
 from test_drafting import make_pdf
-from test_registration import ANSWERS, PEOPLE, admin, c, full, get, key, photo  # noqa: F401
+from test_registration import ANSWERS, PEOPLE, admin, c, full, get, key, photo, staff  # noqa: F401
 
 PAN = "PAN of the business / proprietor"
 PERSON = "Aadhaar of proprietor / partners / directors"
@@ -208,6 +208,46 @@ def test_fetching(monkeypatch):
     with pytest.raises(HTTPException) as e:
         source._fetch("https://t.example.com", 2, "k")
     assert e.value.status_code == 502
+
+
+def test_deleting_a_registration(c, admin, staff, key, reg):  # noqa: F811
+    from sqlalchemy import select
+
+    from app.core.db import db_session
+    from app.models import Client, Draft, RegFile, RegItem, Registration, RegTrackerFile, User
+
+    rid = put(c, key, (7, PAN, "PAN Sunita.pdf"))["here"]["901"]
+    x = settled(c, admin, rid)
+    card = next(i for i in x["items"] if i["key"] == "person_pan:p2")
+    assert c.post(f"/api/registrations/items/{card['id']}/ok", headers=admin, json={}).status_code == 200 and held(c, key) == [7]
+    row = next(y for y in c.get("/api/registrations", headers=admin).json() if y["id"] == rid)
+    assert row["can_delete"] and x["can_delete"]
+    assert c.delete(f"/api/registrations/{rid}", headers=staff).status_code in (403, 404)
+    with db_session(None, True) as db:
+        firm = db.get(Client, reg).firm_id
+    with db_session(firm) as db:
+        d = Draft(firm_id=firm, client_id=reg, kind="authority", title="Letter", created_by=db.scalar(select(User.id).where(User.email == "admin@sreshta.local")))
+        db.add(d)
+        db.flush()
+        db.get(RegItem, card["id"]).draft_id = did = d.id
+        db.get(Registration, rid).gstin = "29AAAFT4321D1Z5"
+    assert c.delete(f"/api/registrations/{rid}", headers=admin).status_code == 409                       # finished work stays
+    with db_session(firm) as db:
+        db.get(Registration, rid).gstin = None
+    assert c.delete(f"/api/registrations/{rid}", headers=admin).status_code == 200
+    assert c.get(f"/api/registrations/{rid}", headers=admin).status_code == 404
+    with db_session(firm) as db:
+        assert db.get(Draft, did) is None and not any(db.scalars(select(t.id).where(t.client_id == reg)).all() for t in (RegItem, RegFile, RegTrackerFile))
+    assert "901" not in put(c, key, (7, PAN, "PAN Sunita.pdf"))["here"]                                     # the tracker does not bring it back
+    assert held(c, key) == [] and not any(y["client_id"] == reg for y in c.get("/api/registrations", headers=admin).json())
+    assert "deleted" in c.get("/api/registrations/find?tracker=901", headers=admin).json()["detail"]
+    # one started here, deleted before the tracker's own number came
+    new = c.post("/api/registrations", headers=admin, json={"client_id": reg}).json()["id"]
+    assert c.delete(f"/api/registrations/{new}", headers=admin).status_code == 200
+    r = c.put("/api/tracker/registrations", headers=key, json={"clients": [{"id": 5001, "pan": "AAAFT4321D", "registrations": [{"id": 902, "status": "wip", "started_here": new}]}]})
+    assert r.json()["here"] == {}
+    s = c.get("/api/tracker/state", headers=key).json()["registrations"]
+    assert not s["new"] and next(y for y in s["known"] if y["tracker_id"] == 902)["now"] == "Deleted in My Accountant"
 
 
 def test_deleting_the_client(c, admin, key, reg):  # noqa: F811
