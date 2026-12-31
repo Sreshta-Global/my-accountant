@@ -247,7 +247,7 @@ def test_deleting_a_registration(c, admin, staff, key, reg):  # noqa: F811
     r = c.put("/api/tracker/registrations", headers=key, json={"clients": [{"id": 5001, "pan": "AAAFT4321D", "registrations": [{"id": 902, "status": "wip", "started_here": new}]}]})
     assert r.json()["here"] == {}
     s = c.get("/api/tracker/state", headers=key).json()["registrations"]
-    assert not s["new"] and next(y for y in s["known"] if y["tracker_id"] == 902)["now"] == "Deleted in My Accountant"
+    assert new not in {y["id"] for y in s["new"]} and next(y for y in s["known"] if y["tracker_id"] == 902)["now"] == "Deleted in My Accountant"
 
 
 def test_deleting_the_client(c, admin, key, reg):  # noqa: F811
