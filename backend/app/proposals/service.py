@@ -106,7 +106,7 @@ def store(p: Proposal, d: ct.Data) -> None:
 
 
 def new(db: Session, firm_id: int, e: ProposalEntity, user_id: int) -> Proposal:
-    d = ct.Data(terms=e.details.get("terms", []), gst_rate=e.details.get("gst_rate", 18), valid_until=today() + timedelta(days=VALID_DAYS))
+    d = ct.Data(terms=e.details.get("terms", []), gst_rate=e.details.get("gst_rate", 18), valid_until=today() + timedelta(days=VALID_DAYS), advance_year=True)
     p = Proposal(firm_id=firm_id, entity_id=e.id, number=take_number(db, e), data=d.model_dump(mode="json"), created_by=user_id)
     db.add(p)
     db.flush()

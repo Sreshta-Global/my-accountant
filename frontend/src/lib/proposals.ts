@@ -17,9 +17,9 @@ export type Doc = { id: string; name: string; help: string; stage: string; need:
 export type Person = { tracker_id: number | null; name: string; entity: string; contact: string; mobile: string; email: string; address: string }
 export type PData = {
   client: Person; pack: Pack | null; services: PService[]; docs: Doc[]; docs_off: string[]; docs_same: Record<string, string>; docs_apart: string[]; terms: string[]; remarks: string
-  advance: 'none' | 'half' | 'full' | 'amount'; advance_amount: string; gst_rate: string; valid_until: string | null; pages: { intro: boolean; scope: boolean; docs: boolean; payment: boolean }
+  advance: 'none' | 'half' | 'full' | 'amount'; advance_amount: string; advance_year: boolean; gst_rate: string; valid_until: string | null; pages: { intro: boolean; scope: boolean; docs: boolean; payment: boolean }
 }
-export type Sums = { once: string; month: string; quarter: string; year: string; grows: boolean; advance: string; advance_gst: string; advance_total: string; once_gst: string; once_total: string }
+export type Sums = { once: string; month: string; quarter: string; year: string; grows: boolean; advance: string; advance_gst: string; advance_total: string; advance_for: string; advance_parts: [string, string][]; once_gst: string; once_total: string }
 export type Choice = { option: string; extras: Record<string, number>; services: string[] }
 export type Status = 'draft' | 'sent' | 'opened' | 'expired' | 'accepted' | 'declined' | 'withdrawn'
 export type Answer = { name: string; designation?: string; at: string; how?: string; staff?: string | null; reason?: string; version?: number; choice?: Choice }

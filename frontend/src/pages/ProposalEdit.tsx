@@ -258,6 +258,9 @@ function ServiceCard({ s, d, setup, put, drop }: { s: PService; d: PData; setup:
 
 function SumsCard({ p, d, put }: { p: Proposal; d: PData; put: Put }) {
   const rows: [string, Sums][] = d.pack ? d.pack.options.filter((o) => !o.off && p.sums[o.key]).map((o) => [o.name, p.sums[o.key]]) : p.sums[''] ? [['', p.sums['']]] : []
+  const counted = d.advance === 'half' || d.advance === 'full'
+  const yearly = d.services.filter((s) => s.fee.kind === 'year' && Number(s.fee.amount))
+  const later = d.services.filter((s) => !['once', 'year'].includes(s.fee.kind))
   const cols = ([['once', 'One time'], ['month', 'Every month'], ['quarter', 'Every quarter'], ['year', 'Every year']] as const).filter(([k]) => rows.some(([, s]) => Number(s[k]) || (k === 'month' && s.grows)))
   return (
     <Card className="space-y-4 p-4">
@@ -265,10 +268,18 @@ function SumsCard({ p, d, put }: { p: Proposal; d: PData; put: Put }) {
       <div className="overflow-x-auto"><table className="text-sm"><thead><tr className="text-left text-xs text-muted-foreground [&>th]:pb-1 [&>th]:pr-10 [&>th]:font-medium">{d.pack && <th>Package</th>}{cols.map(([k, l]) => <th key={k}>{l}</th>)}<th>Advance with GST</th></tr></thead><tbody>{rows.map(([name, s]) => <tr key={name} className="[&>td]:whitespace-nowrap [&>td]:py-1 [&>td]:pr-10">{d.pack && <td>{name}</td>}{cols.map(([k]) => <td key={k} className="font-semibold">{k === 'month' && s.grows ? 'from ' : ''}{money(s[k])}</td>)}<td className="font-semibold">{money(s.advance_total)}</td></tr>)}</tbody></table></div>
       {d.services.some((s) => s.optional) && <p className="text-xs text-muted-foreground">With every service taken, also those that the client may leave out.</p>}
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Advance to ask for" note="The UPI QR code carries this amount."><Select value={d.advance} onChange={(e) => put({ advance: e.target.value as PData['advance'] })}><option value="half">Half of the one-time fees</option><option value="full">All of the one-time fees</option><option value="amount">An amount</option><option value="none">No advance</option></Select></Field>
+        <Field label="Advance to ask for" note="The UPI QR code carries this amount."><Select value={d.advance} onChange={(e) => put({ advance: e.target.value as PData['advance'] })}><option value="half">Half of the fees below</option><option value="full">All of the fees below</option><option value="amount">An amount</option><option value="none">No advance</option></Select></Field>
         {d.advance === 'amount' && <Field label="Advance, before GST"><Money value={d.advance_amount} onChange={(advance_amount) => put({ advance_amount })} placeholder="0" /></Field>}
         <Field label="GST, %"><Input type="number" min={0} max={40} step="0.01" value={Number(d.gst_rate)} onChange={(e) => put({ gst_rate: e.target.value || '0' })} /></Field>
       </div>
+      {counted && (
+        <div className="space-y-2 text-sm">
+          <p className="text-xs font-medium text-muted-foreground">The advance is counted on{d.pack ? `, for ${rows[0][0]}` : ''}</p>
+          <ul className="max-w-md divide-y divide-border rounded-lg border border-border">{rows[0]?.[1].advance_parts.map(([n, v], i) => <li key={i} className="flex justify-between gap-4 px-3 py-2"><span>{n}</span><span className="font-medium">{money(v)}</span></li>)}</ul>
+          {yearly.length > 0 && <Tick on={d.advance_year} set={(advance_year) => put({ advance_year })}>Count the first year of {yearly.map((s) => s.name).join(', ')}</Tick>}
+          {later.length > 0 && <p className="text-xs text-muted-foreground">Not counted, as it is paid month by month or quarter by quarter: {later.map((s) => s.name).join(', ')}.</p>}
+        </div>
+      )}
     </Card>
   )
 }
@@ -352,6 +363,7 @@ function SendStep({ w }: { w: ReturnType<typeof useDraft> }) {
   const [msg, setMsg] = useState<(Sent & { how: 'whatsapp' | 'email' }) | null>(null)
   const [sure, setSure] = useState(false)
   const saved = w.state === 'saved'
+  const bare = d.pages.scope ? d.services.filter((s) => !s.scope.some((x) => x.lines.length)) : []
   const { data, error, isFetching } = useQuery<{ pages: string[] }>({ queryKey: ['proposal-pages', p.id, p.rev, p.entity_id], queryFn: () => api(`/api/proposals/${p.id}/pages`), enabled: saved, placeholderData: (x) => x, staleTime: 0, gcTime: 0, retry: false })
   const go = useMutation({
     mutationFn: async (how: 'whatsapp' | 'email') => { if (!(await save())) throw new Error('Save it first: see the message above.'); return { ...(await api<Sent>(`/api/proposals/${p.id}/send`, { method: 'POST' })), how } },
@@ -374,6 +386,7 @@ function SendStep({ w }: { w: ReturnType<typeof useDraft> }) {
           <Field label="Email"><Input type="email" value={c.email} maxLength={200} onChange={(e) => put({ client: { ...c, email: e.target.value } })} /></Field>
           <Field label="Valid until"><Input type="date" value={d.valid_until ?? ''} onChange={(e) => put({ valid_until: e.target.value || null })} /></Field>
           {saved && p.missing.length > 0 && <ul className="list-disc space-y-1 pl-4 text-sm text-danger">{p.missing.map((m) => <li key={m}>{m}</li>)}</ul>}
+          {bare.length > 0 && <p className="text-sm text-muted-foreground">No scope is written for {bare.map((s) => s.name).join(', ')}, so only the name shows. You can add lines under Services and fees.</p>}
           <Problem e={go.error} />
           <div className="grid gap-2"><Button className="bg-wa hover:opacity-90" disabled={go.isPending || (saved && p.missing.length > 0)} onClick={() => go.mutate('whatsapp')}><MessageCircle className="h-4 w-4" /> Send on WhatsApp</Button><Button variant="outline" disabled={go.isPending || (saved && p.missing.length > 0)} onClick={() => go.mutate('email')}><Mail className="h-4 w-4" /> Send by email</Button></div>
           <p className="text-xs text-muted-foreground">WhatsApp or your email opens with the message and link ready. You press Send.</p>

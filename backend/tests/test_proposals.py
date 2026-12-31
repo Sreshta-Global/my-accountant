@@ -263,3 +263,25 @@ def test_what_stops_sending(c, admin, firm):
 def test_two_that_wait_for_each_other():
     d = ct.Data(services=[ct.Service(ref=f"onetime:{i}", kind="onetime", name=str(i), waits=f"svc:onetime:{3 - i}") for i in (1, 2)])
     assert sorted(x["waits"] for x in ct.work(d, ct.Choice())) != ["svc:onetime:1", "svc:onetime:2"]
+
+
+def test_two_services_both_show_in_scope_and_payment(c, admin, firm):
+    """One without scope text and charged yearly was left out of both."""
+    import io
+
+    import pypdfium2 as pdfium
+    p = ok(c.post("/api/proposals", json={"entity_id": firm["id"]}, headers=admin))
+    p = ok(c.get(f"/api/proposals/{p['id']}", headers=admin))
+    one = {"kind": "registration", "scope": [{"name": "", "often": "", "lines": []}]}
+    p["data"] |= {"advance": "full", "client": {**p["data"]["client"], "name": "Sample Two LLP"}, "services": [
+        {**one, "ref": "registration:1", "name": "GST Registration", "scope": [{"name": "Registration", "lines": ["Filing"]}], "fee": {"kind": "once", "amount": 5000}},
+        {**one, "ref": "registration:2", "name": "Professional Tax Registration", "fee": {"kind": "year", "amount": 5000}}]}
+    p = save(c, admin, p)
+    t = p["sums"][""]
+    assert t["advance_total"] == "11800.00" and [x for x, _ in t["advance_parts"]] == ["GST Registration", "Professional Tax Registration, first year"]
+    doc = pdfium.PdfDocument(io.BytesIO(c.get(f"/api/proposals/{p['id']}/pdf", headers=admin).content))
+    pages = [" ".join(doc[i].get_textpage().get_text_range().split()) for i in range(len(doc))]
+    for title in ("Scope of Work", "Commercials", "Payment"):
+        assert any(title in x and "GST Registration" in x and "Professional Tax Registration" in x for x in pages), title
+    p["data"]["advance_year"] = False
+    assert save(c, admin, p)["sums"][""]["advance_total"] == "5900.00"
