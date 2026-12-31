@@ -285,3 +285,25 @@ def test_two_services_both_show_in_scope_and_payment(c, admin, firm):
         assert any(title in x and "GST Registration" in x and "Professional Tax Registration" in x for x in pages), title
     p["data"]["advance_year"] = False
     assert save(c, admin, p)["sums"][""]["advance_total"] == "5900.00"
+
+
+def test_a_task_added_after_the_work_was_made(c, admin, key, firm):
+    p = ok(c.get(f"{URL}/{ok(c.post(URL, headers=admin, json={'entity_id': firm['id']}))['id']}", headers=admin))
+    p["data"] |= {"client": {**p["data"]["client"], "name": "Sample Traders", "tracker_id": 11}, "services": [
+        {"ref": "registration:1", "kind": "registration", "name": "GST Registration", "scope": [], "fee": {"kind": "once", "amount": 5000}}]}
+    p = save(c, admin, p)
+    at, new = f"{URL}/{p['id']}/task", {"title": "Letter to the bank", "due": (today() + timedelta(days=4)).isoformat(), "employee": 3, "steps": ["Draft", "Send"]}
+    assert c.post(at, headers=admin, json=new).status_code == 409                    # not accepted yet
+    _, k = send(c, admin, p)
+    ok(c.post(f"{OPEN}/accept", json={"key": k, "version": 1, "choice": {}, "name": "Asha", "agree": True}))
+    ok(c.post("/api/tracker/proposals", headers=key, json={"items": [{"id": p["id"], "client": 11, "client_name": "Sample Traders", "work": [{"key": "svc:registration:1", "status": "open", "label": "On"}]}]}))
+    mine = lambda: next((x for x in ok(c.get("/api/tracker/state", headers=key))["proposals"] if x["id"] == p["id"]), None)
+    assert mine() is None
+    for bad in ({"due": (today() - timedelta(days=1)).isoformat()}, {"employee": 77}, {"ref": "registration:99"}, {"ref": "recurring:5"}, {"title": ""}):
+        assert c.post(at, headers=admin, json={**new, **bad}).status_code == 422, bad
+    t = ok(c.post(at, headers=admin, json=new))["tracker"]
+    assert t["made"] and t["waiting"] == [{"title": "Letter to the bank", "due": new["due"]}]
+    w = mine()["work"][-1]
+    assert (w["key"], w["on"], w["employee"], w["steps"]) == ("more:1", new["due"], 3, ["Draft", "Send"])
+    ok(c.post("/api/tracker/proposals", headers=key, json={"items": [{"id": p["id"], "client": 11, "client_name": "Sample Traders", "work": [{"key": x, "status": "open", "label": "On"} for x in ("svc:registration:1", "more:1")]}]}))
+    assert mine() is None and ok(c.get(f"{URL}/{p['id']}", headers=admin))["tracker"]["waiting"] == []

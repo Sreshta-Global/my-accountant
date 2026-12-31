@@ -129,7 +129,7 @@ function PackForm({ id, data, copy, gone }: { id: number; data: Pack; copy: (p: 
 
 // ---- the firms ---------------------------------------------------------------------------------------------------------
 type What = 'logo' | 'cover' | 'intro' | 'about' | 'qr'
-type Details = { address?: string; website?: string; email?: string; phone?: string; gstin?: string; signatory?: string; designation?: string; intro?: string; about?: string; offers?: string[]; terms?: string[]; gst_rate?: number }
+type Details = { address?: string; website?: string; email?: string; phone?: string; gstin?: string; signatory?: string; designation?: string; intro?: string; about?: string; offers?: string[]; terms?: string[]; gst_rate?: number; books_org?: number | null }
 type Bank = { account_name?: string; account_no?: string; bank?: string; ifsc?: string; upi?: string; upi_name?: string; own_qr?: boolean }
 type Firm = { id: number; name: string; prefix: string; next_no: number; details: Details; bank: Bank; has: Record<What, boolean>; qr: string; updated_at: string }
 

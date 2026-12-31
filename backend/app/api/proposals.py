@@ -2,6 +2,7 @@
 
 import base64
 import io
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -18,7 +19,9 @@ from app.core.db import get_db
 from app.core.deps import Ctx, require_firm_admin
 from app.models import AuditEvent, Proposal, ProposalEntity, ProposalPackage, ProposalService, utcnow
 from app.portal import files
+from app.portal.view import today
 from app.proposals import content as ct
+from app.proposals import invoice
 from app.proposals import service as sv
 
 router = APIRouter(tags=["proposals"])
@@ -124,6 +127,7 @@ class DetailsIn(BaseModel):
     offers: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]] = Field(default_factory=list, max_length=6)
     terms: list[ct.Line] = Field(default_factory=list, max_length=30)
     gst_rate: Annotated[float, Field(ge=0, le=40)] = 18
+    books_org: int | None = None  # whose books its invoices go to
 
 
 class FirmIn(BaseModel):
@@ -375,6 +379,54 @@ def set_client(pid: int, body: AddIn, ctx: Ctx = Depends(require_firm_admin)):
         p.tracker = {**t, "problem": None, "client": None, "add": {"name": body.name, "entity_type": body.entity_type, "partner": body.partner, "employee": body.employee, **{k: c.get(k) or "" for k in ("contact", "mobile", "email", "address")}}}
     audit(ctx.db, ctx.user, "proposal.client", "proposal", p.id, after={"client": body.client, "add": body.name or None})
     return sv.out(ctx.db, p, sv.lists(ctx.db, ctx.firm_id))
+
+
+class TaskIn(BaseModel):
+    title: Name
+    ref: ct.KeyOrNone = ""
+    due: date
+    employee: int | None = None
+    steps: list[ct.Line] = Field(default_factory=list, max_length=60)
+
+
+@router.post("/api/proposals/{pid}/task")
+def add_task(pid: int, body: TaskIn, ctx: Ctx = Depends(require_firm_admin)):
+    """One more task for the tracker, beside those that acceptance made."""
+    p = _own(ctx, Proposal, pid, lock=True)
+    if p.status != "accepted":
+        raise HTTPException(409, "Tasks can be added once the client has accepted")
+    if body.due < today():
+        raise HTTPException(422, "The due date has passed. Choose today or later.")
+    d = sv.lists(ctx.db, ctx.firm_id).data or {}
+    if body.employee and body.employee not in {x["id"] for x in d.get("staff", [])}:
+        raise HTTPException(422, "This person is not in Work Tracker any more")
+    if body.ref and body.ref not in {s["ref"] for s in d.get("services", []) if s["kind"] != "recurring"}:
+        raise HTTPException(422, "This service is not in Work Tracker any more")
+    t = p.tracker or {}
+    work = t.get("work", [])
+    if len(work) >= 90:
+        raise HTTPException(422, "This proposal has too many tasks. Add it in Work Tracker.")
+    n = 1 + sum(w["key"].startswith("more:") for w in work)
+    p.tracker = {**t, "work": [*work, {"key": f"more:{n}", "ref": body.ref, "title": body.title, "steps": body.steps, "docs": [], "days": max(1, (body.due - today()).days), "due": "days", "waits": "",
+                                       "company": False, "start": None, "on": body.due.isoformat(), "employee": body.employee}]}
+    audit(ctx.db, ctx.user, "proposal.task", "proposal", p.id, after={"title": body.title, "due": body.due.isoformat()})
+    return sv.out(ctx.db, p, sv.lists(ctx.db, ctx.firm_id))
+
+
+@router.get("/api/proposals/{pid}/invoice")
+def invoice_start(pid: int, org_id: int | None = None, ctx: Ctx = Depends(require_firm_admin)):
+    """What an invoice can be made from, and the invoices made so far."""
+    p = _own(ctx, Proposal, pid)
+    return invoice.start(ctx.db, p, _own(ctx, ProposalEntity, p.entity_id), org_id)
+
+
+@router.post("/api/proposals/{pid}/invoice")
+def make_invoice(pid: int, body: invoice.InvoiceIn, ctx: Ctx = Depends(require_firm_admin)):
+    """An invoice to check in Sales. Nothing goes to Zoho or Tally from here."""
+    p = _own(ctx, Proposal, pid, lock=True)
+    inv = invoice.make(ctx.db, p, _own(ctx, ProposalEntity, p.entity_id), body, ctx.user)
+    audit(ctx.db, ctx.user, "proposal.invoice", "proposal", p.id, client_id=inv.client_id, org_id=inv.org_id, after={"batch": inv.batch_id, "invoice_no": inv.invoice_no, "total": str(inv.total)})
+    return {"batch_id": inv.batch_id, "client_id": inv.client_id, "org_id": inv.org_id}
 
 
 # ---- the client --------------------------------------------------------------------------------------------------------

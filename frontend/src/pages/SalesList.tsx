@@ -57,7 +57,7 @@ export function SalesListPage() {
             {data?.map((b) => (
               <tr key={b.id} className="border-t border-border hover:bg-muted/40">
                 <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/sales/${b.id}`}>{b.name}</Link>
-                  <div className="text-xs font-normal text-muted-foreground">{b.org_name}{b.source === 'gstr1' ? ' · from GSTR-1' : b.source === 'eco' ? ` · ${b.stats?.marketplace ?? 'marketplace'} report` : ''}</div></td>
+                  <div className="text-xs font-normal text-muted-foreground">{b.org_name}{b.source === 'gstr1' ? ' · from GSTR-1' : b.source === 'eco' ? ` · ${b.stats?.marketplace ?? 'marketplace'} report` : b.source === 'proposal' ? ' · from a proposal' : ''}</div></td>
                 <td className="px-4 py-2.5">
                   {b.status === 'running' ? <Badge tone="info">Reading {b.job?.progress ?? 0}%</Badge> : b.status === 'failed' ? <Badge tone="low">Failed</Badge> : <Badge tone="high">Ready</Badge>}
                   {b.locked && <Badge tone="info" className="ml-1">Locked</Badge>}

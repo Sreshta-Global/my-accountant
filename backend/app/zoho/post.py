@@ -638,6 +638,11 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
                 line["description"] = (ln.get("name") or ln.get("sku") or line["description"])[:2000]
             if eco and ln.get("hsn"):
                 line["hsn_or_sac"] = _eco_hsn_one(db, inv, ln["hsn"])
+            elif inv.source == "proposal":
+                line["name"] = (ln.get("description") or line["name"])[:100]
+                line["description"] = (ln.get("description") or "") if len(ln.get("description") or "") > 100 else f"Proposal {inv.order_id}"
+                if ln.get("hsn"):
+                    line["hsn_or_sac"] = ln["hsn"]
             elif len(codes) == 1:
                 line["hsn_or_sac"] = codes[0]
             lines.append(line)
@@ -679,7 +684,10 @@ def invoice_plan(db: Session, invs: list, taxes: dict | None, ops: list[dict] | 
                 it.body["reference_number"] = (getattr(inv, "ref_invoice_no", None) or "")[:50]
             continue
         it.path = "/invoices"
-        it.body["invoice_number"] = inv.invoice_no
+        if inv.invoice_no or inv.source != "proposal":
+            it.body["invoice_number"] = inv.invoice_no
+        else:
+            it.params = {}  # Zoho gives the next number of its own series
         if doc == "debit_note":
             it.body["notes"] = (f"Debit note reversing credit note {(inv.extracted or {}).get('reverses') or ''}. " + (inv.notes or "")).strip()
         if getattr(inv, "order_id", None):
@@ -710,6 +718,18 @@ def _zoho_id(d: dict) -> str | None:
         if isinstance(d.get(k), dict) and d[k].get(idk):
             return str(d[k][idk])
     return None
+
+
+def take_numbers(db: Session, items: list[Item]) -> None:
+    """The numbers that Zoho gave to invoices sent without one."""
+    from app.models import SalesInvoice
+
+    for it in items:
+        inv = db.get(SalesInvoice, it.entity_id)
+        if inv.status == "posted" and not inv.invoice_no:
+            rec = db.scalar(select(ZohoPost).where(ZohoPost.entity_type == it.entity_type, ZohoPost.entity_id == inv.id, ZohoPost.action == it.action, ZohoPost.status == "posted"))
+            inv.invoice_no = rec and (rec.response or {}).get("number")
+    db.flush()
 
 
 def _commit(db: Session, firm_id: int, platform: bool) -> None:

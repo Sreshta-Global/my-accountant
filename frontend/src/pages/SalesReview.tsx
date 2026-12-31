@@ -146,7 +146,7 @@ export function SalesReviewPage() {
         <Stat label="Invoices" value={st.invoices ?? 0} sub={money(st.total)} />
         {b.source === 'gstr1'
           ? <Stat label={`Already in ${bk}`} value={st.in_zoho ?? 0} sub={`set aside, found in ${bk}'s invoices`} />
-          : <Stat label="Read well" value={st.read_good ?? 0} sub={`${st.read_partial ?? 0} partly · ${st.unread ?? 0} to type`} tone="high" />}
+          : b.source !== 'proposal' && <Stat label="Read well" value={st.read_good ?? 0} sub={`${st.read_partial ?? 0} partly · ${st.unread ?? 0} to type`} tone="high" />}
         <Stat label="To review" value={st.draft ?? 0} sub={`${ready} ready to approve`} tone="medium" />
         <Stat label="Approved" value={st.approved ?? 0} />
         <Stat label="Possible duplicates" value={st.duplicates ?? 0} tone={st.duplicates ? 'low' : undefined} />
@@ -392,7 +392,23 @@ function NewCustomer({ inv, bid, onMade, onErr }: { inv: SalesInvoiceT; bid: str
 
 function Preview({ inv, tall }: { inv: SalesInvoiceT; tall?: boolean }) {
   if (inv.source === 'eco') return <EcoDetails inv={inv} />
+  if (inv.source === 'proposal') return <ProposalDetails inv={inv} />
   return inv.has_file ? <FilePreview inv={inv} tall={tall} /> : <Gstr1Details inv={inv} />
+}
+
+/** Made from an accepted proposal: what its lines say, as they go to the customer. */
+function ProposalDetails({ inv }: { inv: SalesInvoiceT }) {
+  const bk = useBooks()
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs"><span className="flex-1 font-medium">From proposal {inv.order_id}</span><Badge tone="info">Proposal</Badge></div>
+      <div className="space-y-3 p-3 text-sm">
+        <table className="w-full"><thead className="text-left text-xs text-muted-foreground"><tr><th className="pb-1 font-medium">Service</th><th className="pb-1 font-medium">SAC</th><th className="pb-1 text-right font-medium">Amount</th></tr></thead>
+          <tbody>{inv.lines.map((l, i) => <tr key={i} className="border-t border-border"><td className="py-2 pr-3">{l.description}</td><td className="pr-3 font-mono text-xs">{l.hsn}</td><td className="text-right tabular-nums">{money(l.taxable)}</td></tr>)}</tbody></table>
+        <p className="text-xs text-muted-foreground">{inv.status === 'posted' ? `This invoice is in ${bk}.` : bk === 'Zoho' ? 'Leave the invoice number empty and Zoho gives the next one of its own series.' : 'Tally gets the invoice number that is typed here.'}</p>
+      </div>
+    </Card>
+  )
 }
 
 function EcoDetails({ inv }: { inv: SalesInvoiceT }) {
@@ -538,6 +554,8 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
   const [note, setNote] = useState('')
   const [confirmDel, setConfirmDel] = useState(false)
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p })
+  // a customer created from the note above the list, while this form is open
+  useEffect(() => { if (inv.customer_id) setF((x) => (x.customer_id ? x : { ...x, customer_id: inv.customer_id })) }, [inv.customer_id])
   const taxable = f.lines.reduce((s, l) => s + (Number(l.taxable) || 0), 0)
   const tax = f.lines.reduce((s, l) => s + r2((Number(l.taxable) || 0) * (Number(l.rate) || 0) / 100), 0)
   const sum = r2(taxable + tax + (Number(f.cess) || 0) + (Number(f.adjustment) || 0))
@@ -591,7 +609,7 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
         <CardHeader>
           <div className="flex w-full items-center gap-2">
             <CardTitle>Sales invoice</CardTitle>
-            <span className="text-xs text-muted-foreground">{none ? '' : 'Zoho › Sales › Invoices'}</span>
+            <span className="text-xs text-muted-foreground">{none ? '' : bk === 'Tally' ? 'Tally › Sales voucher' : 'Zoho › Sales › Invoices'}</span>
             <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
               <button aria-label="Previous invoice" disabled={!nav.prev} onClick={nav.prev} className="cursor-pointer rounded p-1 hover:bg-muted disabled:opacity-30"><ChevronLeft className="h-4 w-4" /></button>
               {nav.pos}
@@ -607,7 +625,7 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
               {inv.warnings.map((w, i) => <div key={i} className="mt-0.5 flex items-start gap-1 text-[oklch(0.45_0.1_70)]"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</div>)}
             </div>
             <div>
-              <Label hint={none ? 'from the customer list' : 'from your Zoho customer list'}>Customer</Label>
+              <Label hint={none ? 'from the customer list' : `from your ${bk} customer list`}>Customer</Label>
               <CustomerPicker customers={data.customers} value={f.customer_id} onChange={(v) => set({ customer_id: v })} />
               {sc && <p className="mt-1 text-xs text-muted-foreground">Suggested: {custName(sc.id)} ({sc.score}) · {sc.reason}
                 {f.customer_id !== sc.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ customer_id: sc.id })}>use</button>}</p>}
@@ -623,7 +641,7 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
                 {f.account_id !== sa.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ account_id: sa.id })}>use</button>}</p>}
             </div>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <div><Label>Invoice number</Label><Input className="h-8 text-xs" value={f.invoice_no} onChange={(e) => set({ invoice_no: e.target.value })} aria-label="Invoice number" /></div>
+              <div><Label>Invoice number</Label><Input className="h-8 text-xs" placeholder={inv.source === 'proposal' && bk === 'Zoho' ? 'Zoho gives it' : undefined} value={f.invoice_no} onChange={(e) => set({ invoice_no: e.target.value })} aria-label="Invoice number" /></div>
               <div><Label>Invoice date</Label><Input className="h-8 text-xs" type="date" value={f.invoice_date} onChange={(e) => set({ invoice_date: e.target.value })} aria-label="Invoice date" /></div>
               <div><Label>Due date</Label><Input className="h-8 text-xs" type="date" value={f.due_date} onChange={(e) => set({ due_date: e.target.value })} aria-label="Due date" /></div>
               <div><Label>Place of supply</Label>
@@ -638,7 +656,9 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
                 <label className="ml-auto flex items-center gap-1.5 text-xs"><input type="checkbox" checked={f.inter_state} onChange={(e) => set({ inter_state: e.target.checked })} /> Inter-state (IGST)</label>
               </div>
               {f.lines.map((l, i) => (
-                <div key={i} className="mb-1.5 flex items-center gap-2">
+                <div key={i} className="mb-1.5">
+                {inv.source === 'proposal' && <div className="mb-1 truncate text-xs text-muted-foreground">{l.description ?? 'Another line'}</div>}
+                <div className="flex items-center gap-2">
                   <Input className="h-8 text-right text-xs tabular-nums" inputMode="decimal" value={l.taxable} aria-label="Taxable value"
                     onChange={(e) => set({ lines: f.lines.map((x, j) => (j === i ? { ...x, taxable: e.target.value } : x)) })} />
                   <Select className={cn('h-8 w-32 text-xs', l.rate === null && 'border-warning')} value={l.rate ?? ''} aria-label="GST rate"
@@ -648,7 +668,7 @@ function InvoicePane({ inv, data, bid, onDone, onErr, nav }: {
                   </Select>
                   <span className="w-24 text-right text-xs tabular-nums text-muted-foreground">+ {money(r2((Number(l.taxable) || 0) * (Number(l.rate) || 0) / 100))}</span>
                   {f.lines.length > 1 && <button aria-label="Remove line" className="cursor-pointer text-muted-foreground hover:text-danger" onClick={() => set({ lines: f.lines.filter((_, j) => j !== i) })}><Trash2 className="h-3.5 w-3.5" /></button>}
-                </div>
+                </div></div>
               ))}
               <button className="flex cursor-pointer items-center gap-1 text-xs text-primary hover:underline" onClick={() => set({ lines: [...f.lines, { taxable: '', rate: null }] })}><Plus className="h-3 w-3" /> another rate</button>
             </div>

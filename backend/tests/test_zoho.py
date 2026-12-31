@@ -241,11 +241,11 @@ class FakeZoho:
             self.customers.append(c)
             return ok(message="The contact has been added", contact=c)
         if p == "/invoices":
-            assert q.get("ignore_auto_number_generation") == "true"  # our own invoice numbers are kept
+            assert (q.get("ignore_auto_number_generation") == "true") == ("invoice_number" in body)  # our own invoice numbers are kept
             iid = f"SI{len(self.zinvoices) + 1}"
-            self.zinvoices.append({"invoice_id": iid, "invoice_number": body["invoice_number"], "customer_id": body["customer_id"],
+            self.zinvoices.append({"invoice_id": iid, "invoice_number": body.get("invoice_number") or f"SBFA-{len(self.zinvoices):03d}", "customer_id": body["customer_id"],
                                    "date": body["date"], "status": "sent", "total": 0})
-            return ok(message="The invoice has been created", invoice={"invoice_id": iid})
+            return ok(message="The invoice has been created", invoice={"invoice_id": iid, "invoice_number": self.zinvoices[-1]["invoice_number"]})
         if p == "/contacts":
             assert body["contact_type"] == "vendor"
             c = {"contact_id": f"VN{len(self.contacts) + 1}", "status": "active", **body}
@@ -286,6 +286,10 @@ def login(c, email):
     r = c.post("/api/auth/login", json={"email": email, "password": PW})
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def _bearer(k):
+    return {"Authorization": f"Bearer {k}"}
 
 
 @pytest.fixture(scope="module")
@@ -996,6 +1000,52 @@ def test_sales_from_gstr1_and_post(c, admin, staff, org, zoho):
     assert b2["stats"]["in_zoho"] == 3, b2["stats"]
     acts = {e["action"] for e in c.get("/api/audit", headers=admin, params={"limit": 300}).json()["events"]}
     assert {"sales.create", "sales.read", "sales_invoice.approve", "zoho.post"} <= acts
+
+
+def test_invoice_from_a_proposal(c, admin, staff, org, zoho):
+    """An accepted proposal -> an invoice to check in Sales -> Zoho, which gives the number."""
+    from tests.test_proposals import BANK, LISTS, OPEN, SETUP, URL, send
+    from tests.test_proposals import ok as good
+
+    k = _bearer(good(c.post("/api/admin/tracker/key", headers=admin))["key"])
+    good(c.put("/api/tracker/lists", headers=k, json=LISTS))
+    f = good(c.get(f"{SETUP}/firms", headers=admin))[0]
+    good(c.put(f"{SETUP}/firms/{f['id']}", headers=admin, json={**f, "bank": BANK}))
+    p = good(c.get(f"{URL}/{good(c.post(URL, headers=admin, json={'entity_id': f['id']}))['id']}", headers=admin))
+    one = {"kind": "registration", "scope": [{"name": "", "lines": ["Filing"]}]}
+    p["data"] |= {"advance": "half", "client": {**p["data"]["client"], "name": "Acme Trading Private Limited"}, "services": [
+        {**one, "ref": "registration:1", "name": "GST Registration", "fee": {"kind": "once", "amount": 5000}},
+        {"ref": "recurring:5", "kind": "recurring", "name": "Accounting", "scope": one["scope"], "fee": {"kind": "month", "amount": 8000, "setup": 1000}}]}
+    p = good(c.put(f"{URL}/{p['id']}", headers=admin, json={"rev": p["rev"], "data": p["data"]}))
+    at = f"{URL}/{p['id']}/invoice"
+    assert c.get(at, headers=admin).status_code == 409                       # not accepted yet
+    _, key = send(c, admin, p)
+    good(c.post(f"{OPEN}/accept", json={"key": key, "version": 1, "choice": {}, "name": "Asha", "agree": True}))
+    assert c.get(at, headers=staff).status_code == 403
+    s = good(c.get(f"{at}?org_id={org['org']}", headers=admin))
+    assert [(x["key"], x["fee"], x["advance"], x["sac"]) for x in s["lines"]] == [("svc:registration:1", "5000", "2500.00", "998231"), ("svc:recurring:5:setup", "1000", "500.00", "998222"), ("svc:recurring:5", "8000", "0.00", "998222")]
+    assert s["customer"] == {"name": "Acme Trading Pvt Ltd", "gstin": s["customer"]["gstin"], "place": "27", "found": True}
+    body = {"org_id": org["org"], "name": s["customer"]["name"], "gstin": s["customer"]["gstin"], "place": "27", "date": "2026-10-20", "lines": [
+        {"key": "svc:registration:1", "name": "GST Registration, advance", "sac": "998231", "amount": "2500"}, {"key": "svc:recurring:5:setup", "name": "Accounting, set-up", "sac": "998222", "amount": "0"}]}
+    assert c.post(at, headers=admin, json={**body, "place": ""}).status_code == 422 and c.post(at, headers=admin, json={**body, "org_id": 99999}).status_code == 422
+    assert c.post(at, headers=admin, json={**body, "gstin": "29ABC"}).status_code == 422 and c.post(at, headers=admin, json={**body, "lines": []}).status_code == 422
+    b = good(c.post(at, headers=admin, json=body))["batch_id"]
+    inv = good(c.get(f"/api/sales-batches/{b}/review", headers=admin))["invoices"][0]
+    assert inv["customer_id"] and inv["account_id"] and inv["problems"] == [] and inv["total"] == "2950.00" and inv["inter_state"], inv
+    assert not [x for x in zoho.posts("/invoices") if x[3] and x[3].get("reference_number") == p["number"]]          # nothing went by itself
+    good(c.put(f"/api/sales-invoices/{inv['id']}", headers=admin, json=inv))                   # saving keeps the names
+    good(c.post(f"/api/sales-batches/{b}/approve-ready", headers=admin, json={}))
+    ref = good(c.get(f"/api/sales-batches/{b}/zoho-preview", headers=admin))["items"][0]["ref"]
+    assert good(c.post(f"/api/sales-batches/{b}/zoho-post", headers=admin, json={"refs": [ref]}))["posted"] == 1
+    sent = next(x for x in zoho.posts("/invoices") if x[3] and x[3].get("reference_number") == p["number"])
+    assert "invoice_number" not in sent[3] and "ignore_auto_number_generation" not in sent[2]
+    assert [(x["name"], x["hsn_or_sac"], x["rate"], x["tax_id"]) for x in sent[3]["line_items"]] == [("GST Registration, advance", "998231", 2500.0, "TI18")]
+    s = good(c.get(at, headers=admin))                                       # the books are remembered
+    assert s["org_id"] == org["org"] and s["lines"][0]["invoiced"] == "2500.00"
+    assert [(x["status"], x["number"][:5]) for x in s["invoices"]] == [("posted", "SBFA-")]
+    # an advance that belongs to no service comes off the fees, so it is not billed twice
+    good(c.post(at, headers=admin, json={**body, "lines": [{"key": "advance", "name": "Advance", "sac": "998231", "amount": "3000"}]}))
+    assert [x["invoiced"] for x in good(c.get(at, headers=admin))["lines"]] == ["5000.00", "500.00", "0.00"]
 
 
 def test_gstr2b_excel(tmp_path):

@@ -26,7 +26,7 @@ export type Answer = { name: string; designation?: string; at: string; how?: str
 export type Proposal = {
   id: number; number: string; entity_id: number; status: Status; rev: number; version: number; data: PData; sums: Record<string, Sums>; missing: string[]; names: Record<string, string>; changed: boolean
   alike: { a: string; b: string; a_name: string; b_name: string; pair: string; a_need: string[]; b_need: string[] }[]; sent_at: string | null; opened_at: string | null; answer: Answer | null; work: number
-  tracker: { client: number | null; client_name?: string; made: boolean; add: object | null; problem?: string | null; progress?: { key: string; status: string; label: string; due: string | null }[] | null } | null
+  tracker: { client: number | null; client_name?: string; made: boolean; add: object | null; problem?: string | null; progress?: { key: string; status: string; label: string; due: string | null }[] | null; waiting?: { title: string; due: string | null }[] } | null
 }
 export type Row = {
   id: number; number: string; client: string; new: boolean; entity_id: number; entity: string; for: string[]; status: Status; sent_at: string | null; opened_at: string | null; valid_until: string | null
@@ -57,3 +57,10 @@ export const former = (d: PData) => {
   return g ? `grp:${g.key}` : s ? `svc:${s.ref}` : ''
 }
 export const linesOf = (p: { groups: { lines: { on: string[] }[] }[] }, option: string) => p.groups.flatMap((g) => g.lines).filter((x) => x.on.includes(option)).length
+
+export type InvLine = { key: string; name: string; fee: string; per: FeeKind; advance: string; invoiced: string; sac: string }
+export type InvoiceStart = {
+  number: string; firm: string; gst_rate: string; advance: string; advance_kind: PData['advance']; advance_sac: string; lines: InvLine[]; org_id: number | null; next: string; today: string
+  books: { org_id: number; client_id: number; name: string; provider: string; state: string | null }[]; customer: { name: string; gstin: string; place: string; found: boolean }; states: { code: string; name: string }[]
+  invoices: { id: number; batch_id: number; client_id: number; org_id: number; number: string | null; date: string; total: string; status: 'draft' | 'approved' | 'skipped' | 'posted'; provider: string }[]
+}

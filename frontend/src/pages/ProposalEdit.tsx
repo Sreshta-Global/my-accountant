@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Area, BinButton, Field, Lines, Link2, Money, PencilButton, Tick, useDrag, useUndo } from '@/components/proposals/bits'
 import { PackTable } from '@/components/proposals/PackTable'
+import { AddTask, Invoices } from '@/components/proposals/After'
 import { FeeFields, ScopeEditor } from '@/components/proposals/Service'
 import { waNumber } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
@@ -426,12 +427,13 @@ const TONES: Record<string, 'high' | 'medium' | 'neutral' | 'info'> = { complete
 function Finished({ p }: { p: Proposal }) {
   const qc = useQueryClient()
   const { data: setup } = useSetup()
-  const [box, setBox] = useState<'add' | 'copy' | null>(null)
+  const [box, setBox] = useState<'add' | 'copy' | 'task' | null>(null)
   const d = p.data
   const a = p.answer!
   const t = p.tracker
   const yes = p.status === 'accepted'
-  const wait = yes && !t?.made && (!!t?.client || !!t?.add) && !t?.problem
+  const more = t?.waiting ?? []
+  const wait = yes && (!t?.made || more.length > 0) && (!!t?.client || !!t?.add) && !t?.problem
   useEffect(() => { if (!wait) return; const x = setInterval(() => void qc.invalidateQueries({ queryKey: ['proposal', p.id] }), 15_000); return () => clearInterval(x) }, [wait, p.id, qc])
   const option = d.pack?.options.find((o) => o.key === a.choice?.option)
   const took = [option && `${option.name}, ${d.pack!.name}`, ...(d.pack?.extras ?? []).filter((x) => a.choice?.extras[x.key]).map((x) => `${x.name}${a.choice!.extras[x.key] > 1 ? ` x ${a.choice!.extras[x.key]}` : ''}`), ...d.services.filter((s) => !s.optional || a.choice?.services.includes(s.ref)).map((s) => s.name)].filter(Boolean)
@@ -447,12 +449,15 @@ function Finished({ p }: { p: Proposal }) {
           <Card className="p-4 text-sm"><h2 className="mb-2 font-semibold">What the client took</h2><ul className="list-disc space-y-1 pl-5">{took.map((x) => <li key={x as string}>{x}</li>)}</ul></Card>
           <Card className="space-y-3 p-4 text-sm">
             <h2 className="font-semibold">Work Tracker</h2>
-            {t?.made ? <><p>{t.client_name}</p><ul className="divide-y divide-border">{t.progress?.map((x) => <li key={x.key} className="flex items-center justify-between gap-3 py-2"><span>{x.label.replace(/: [^:]*$/, '')}{x.due && <span className="block text-xs text-muted-foreground">Due {dmy(x.due)}</span>}</span><Badge tone={TONES[x.status] ?? 'neutral'} className="shrink-0">{x.label.match(/: ([^:]*)$/)?.[1]}</Badge></li>)}</ul></>
+            {t?.made ? <><p>{t.client_name}</p>{t.problem && <p className="text-danger">{t.problem}</p>}<ul className="divide-y divide-border">{t.progress?.map((x) => <li key={x.key} className="flex items-center justify-between gap-3 py-2"><span>{x.label.replace(/: [^:]*$/, '')}{x.due && <span className="block text-xs text-muted-foreground">Due {dmy(x.due)}</span>}</span><Badge tone={TONES[x.status] ?? 'neutral'} className="shrink-0">{x.label.match(/: ([^:]*)$/)?.[1]}</Badge></li>)}{more.map((x, i) => <li key={`w${i}`} className="flex items-center justify-between gap-3 py-2"><span>{x.title}{x.due && <span className="block text-xs text-muted-foreground">Due {dmy(x.due)}</span>}</span><Badge className="shrink-0">On its way</Badge></li>)}</ul></>
               : wait ? <p>{t!.client ? `${setup?.clients.find((c) => c.id === t!.client)?.name ?? 'The client'} is chosen.` : 'The client is being added.'} Its {p.work === 1 ? 'task is' : `${p.work} tasks are`} made within about a minute.</p>
               : <><p>{t?.problem ?? 'This client is not in Work Tracker yet.'}</p><Button onClick={() => setBox('add')}>Add client and create tasks</Button></>}
+            <Button variant="outline" onClick={() => setBox('task')}><Plus className="h-4 w-4" /> Add a task</Button>
           </Card>
+          <Invoices p={p} />
         </div>
       )}
+      {box === 'task' && <AddTask id={p.id} close={() => setBox(null)} />}
       {box === 'add' && <AddClient id={p.id} name={d.client.name} close={() => setBox(null)} />}
       {box === 'copy' && <NewProposal copy={{ id: p.id, entity: p.entity_id }} close={() => setBox(null)} />}
     </div>

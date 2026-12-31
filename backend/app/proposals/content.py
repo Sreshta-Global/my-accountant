@@ -441,6 +441,36 @@ def _uncircle(tasks: list[dict]) -> None:
             seen.add(at["key"])
 
 
+PER = {"month": "monthly fee", "quarter": "quarterly fee", "year": "yearly fee", "turnover": "monthly fee", "employees": "monthly fee"}
+
+
+def fees(d: Data, c: Choice) -> list[dict]:
+    """Each fee that was accepted, for an invoice: its key, name, amount, how often, and how much of it is asked in advance."""
+    out = []
+
+    def add(key: str, name: str, fee: Decimal, per: str, counted: bool) -> None:
+        if fee or per in ("turnover", "employees"):
+            part = {"half": fee / 2, "full": fee}.get(d.advance, Decimal(0)) if counted else Decimal(0)
+            out.append({"key": key, "name": name[:200], "fee": str(fee), "per": per, "advance": str(part.quantize(PAISA, ROUND_HALF_UP))})
+
+    if d.pack:
+        for o in offered(d):
+            if o.key == c.option:
+                add("pack", f"{d.pack.name}, {o.name}", o.fee, "once", True)
+        for x in d.pack.extras:
+            if n := c.extras.get(x.key, 0):
+                add(f"extra:{x.key}", x.name + (f" x {n}" if n > 1 else ""), x.fee * n, "once", True)
+    for s in taken(d, c):
+        f = s.fee
+        if f.kind == "once":
+            add(f"svc:{s.ref}", s.name, f.amount, "once", True)
+            continue
+        if f.setup:
+            add(f"svc:{s.ref}:setup", f"{s.name}, set-up", f.setup, "once", True)
+        add(f"svc:{s.ref}", f"{s.name}, {PER[f.kind]}", f.amount, f.kind, d.advance_year and f.kind == "year")
+    return out
+
+
 def ready(d: Data) -> list[str]:
     """What is still missing before it can be sent."""
     out = []
