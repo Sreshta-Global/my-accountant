@@ -1,9 +1,9 @@
-import { BadgePercent, BarChart3, BookOpen, Boxes, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, type LucideIcon } from 'lucide-react'
+import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, FileText, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, type LucideIcon } from 'lucide-react'
 
 export type Tab = { to: string; label: string }
 /** tabs: the parts of a page, shown on top of it. */
 export type Item = { to: string; label: string; icon: LucideIcon; about: string; tabs?: Tab[] }
-export type Section = { to: string; label: string; icon: LucideIcon; about: string; items: Item[] }
+export type Section = { to: string; label: string; icon: LucideIcon; about: string; items: Item[]; /** for firm admins only */ admin?: boolean }
 
 const GST_TABS: Tab[] = [
   { to: '/gst/checks', label: 'Checks' }, { to: '/gst/returns', label: 'Returns vs books' }, { to: '/gst/books', label: 'Books files' },
@@ -43,6 +43,14 @@ export const SECTIONS: Section[] = [
       { to: '/drafting/resolutions', label: 'Resolutions', icon: Gavel, about: 'Board and members resolutions. Being built next.' },
       { to: '/drafting/letters', label: 'Letters', icon: Mail, about: 'Authorisation letters and other letters. Being built next.' },
       { to: '/drafting/other', label: 'Other documents', icon: Files, about: 'Anything else you need written. Being built next.' },
+    ],
+  },
+  {
+    to: '/proposals', label: 'Proposals', icon: Handshake, admin: true, about: 'Send proposals, and make the work in Work Tracker when the client accepts.', items: [
+      { to: '/proposals/list', label: 'All proposals', icon: FileText, about: 'Prepare, send and follow proposals.' },
+      { to: '/proposals/services', label: 'Services and fees', icon: BriefcaseBusiness, about: 'The usual scope, fee and documents of each service.' },
+      { to: '/proposals/packages', label: 'Packages', icon: Package, about: 'Basic, Standard and Premium, and what is in each.' },
+      { to: '/proposals/firms', label: 'Firm details', icon: Landmark, about: 'Letterhead, bank account, UPI and pictures of each firm.' },
     ],
   },
 ]

@@ -68,7 +68,7 @@ export function Layout() {
             <>
               {FIRST.map((x) => <Row key={x.to} {...x} count={x.to === '/messages' ? unread : 0} />)}
               <div className="my-2 border-t border-border" />
-              {SECTIONS.map((x) => <Row key={x.to} to={x.to} label={x.label} icon={x.icon} opens />)}
+              {SECTIONS.filter((x) => isAdmin || !x.admin).map((x) => <Row key={x.to} to={x.to} label={x.label} icon={x.icon} opens />)}
               <div className="my-2 border-t border-border" />
               {me.firm.tracker_url && (
                 <a href={me.firm.tracker_url} target="_blank" rel="noopener noreferrer" className={cn(ROW, IDLE)}>

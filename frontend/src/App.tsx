@@ -26,6 +26,10 @@ import { NewRecoPage } from './pages/NewReco'
 import { MarketplaceSettingsPage, SettlementReviewPage, SettlementsPage } from './pages/Marketplace'
 import { MessagesPage } from './pages/Messages'
 import { NewSalesPage } from './pages/NewSales'
+import { ProposalClientPage } from './pages/ProposalClient'
+import { ProposalEditPage } from './pages/ProposalEdit'
+import { FirmDetailsPage, PackagesPage, ServicesPage } from './pages/ProposalSetup'
+import { ProposalsPage } from './pages/Proposals'
 import { RecoListPage } from './pages/RecoList'
 import { ReviewPage } from './pages/Review'
 import { SalesListPage } from './pages/SalesList'
@@ -56,6 +60,7 @@ export default function App() {
       <Route path="/portal" element={<PortalPage />} />
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/shared" element={<SharedPage />} />
+      <Route path="/proposal" element={<ProposalClientPage />} />
       <Route element={<Protected><Layout /></Protected>}>
         <Route index element={<Navigate to="/clients" replace />} />
         <Route path="/reco" element={<RecoListPage />} />
@@ -104,6 +109,12 @@ export default function App() {
         <Route path="/audit-log" element={<AuditPage />} />
         <Route path="/admin" element={<AdminOnly><AdminPage /></AdminOnly>} />
         <Route path="/connect" element={<AdminOnly><ConnectPage /></AdminOnly>} />
+        <Route path="/proposals" element={<Navigate to="/proposals/list" replace />} />
+        <Route path="/proposals/list" element={<AdminOnly><ProposalsPage /></AdminOnly>} />
+        <Route path="/proposals/list/:id" element={<AdminOnly><ProposalEditPage /></AdminOnly>} />
+        <Route path="/proposals/services" element={<AdminOnly><ServicesPage /></AdminOnly>} />
+        <Route path="/proposals/packages" element={<AdminOnly><PackagesPage /></AdminOnly>} />
+        <Route path="/proposals/firms" element={<AdminOnly><FirmDetailsPage /></AdminOnly>} />
         <Route path="/open" element={<OpenPage />} />
         <Route path="/client-portal" element={<ClientPortalPage />} />
         <Route path="/messages" element={<MessagesPage />} />

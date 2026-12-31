@@ -2046,3 +2046,92 @@ class RegTrackerFile(Base):
     tried: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # it was read, and the app could not tell
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- proposals (app.proposals) ----------------------------------------------------------------------------------------
+class ProposalList(Base):
+    """What the firm's work tracker offers to choose from: its services, clients and people. One row a firm."""
+
+    __tablename__ = "proposal_lists"
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), primary_key=True)
+    data: Mapped[dict | None] = mapped_column(JSON)
+    at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    seeded: Mapped[bool] = mapped_column(Boolean, default=False)  # the first firm details and packages were put in once
+
+
+class ProposalEntity(Base):
+    """A firm that proposals are issued by. Its bank account and UPI ID are kept encrypted."""
+
+    __tablename__ = "proposal_entities"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    prefix: Mapped[str] = mapped_column(String(12))
+    next_no: Mapped[int] = mapped_column(Integer, default=1)
+    no_fy: Mapped[str | None] = mapped_column(String(7))  # the year next_no counts in
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    bank_enc: Mapped[str | None] = mapped_column(Text)
+    pictures: Mapped[dict] = mapped_column(JSON, default=dict)  # logo, cover, intro, about, qr: storage keys
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProposalService(Base):
+    """What the firm says about one of the tracker's services: scope, usual fee, documents."""
+
+    __tablename__ = "proposal_services"
+    __table_args__ = (UniqueConstraint("firm_id", "ref", name="uq_proposal_services_ref"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    ref: Mapped[str] = mapped_column(String(40))  # registration:3, onetime:5, recurring:7
+    setup: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class ProposalPackage(Base):
+    """A set of packages for one service, such as Basic, Standard and Premium."""
+
+    __tablename__ = "proposal_packages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Proposal(Base):
+    __tablename__ = "proposals"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("proposal_entities.id"), index=True)
+    number: Mapped[str] = mapped_column(String(40))
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # as staff have it now
+    rev: Mapped[int] = mapped_column(Integer, default=0)
+    version: Mapped[int] = mapped_column(Integer, default=0)  # the last one sent; 0 = never sent
+    status: Mapped[str] = mapped_column(String(12), default="draft")  # draft sent accepted declined withdrawn
+    valid_until: Mapped[dt.date | None] = mapped_column(Date)  # of what was sent
+    key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    key_enc: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # of this version
+    answer: Mapped[dict | None] = mapped_column(JSON)  # who accepted or declined, when, and what they chose
+    answer_pdf: Mapped[str | None] = mapped_column(String(300))
+    tracker: Mapped[dict | None] = mapped_column(JSON)  # the client and the tasks there, once accepted
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProposalVersion(Base):
+    """What was sent, word for word. Never changed."""
+
+    __tablename__ = "proposal_versions"
+    __table_args__ = (UniqueConstraint("proposal_id", "version", name="uq_proposal_versions"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    proposal_id: Mapped[int] = mapped_column(ForeignKey("proposals.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    data: Mapped[dict] = mapped_column(JSON)
+    entity: Mapped[dict] = mapped_column(JSON)
+    bank_enc: Mapped[str | None] = mapped_column(Text)
+    pdf_key: Mapped[str] = mapped_column(String(300))
+    sent_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

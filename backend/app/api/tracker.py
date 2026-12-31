@@ -24,6 +24,7 @@ from app.jobs.runner import enqueue
 from app.models import AuditEvent, Client, ClientTaskFile, ComplianceItem, Draft, PortalDoc, PortalRequest, RegItem, Registration, TrackerClient, TrackerKey, own_books, utcnow
 from app.portal import compliance, files, tasks
 from app.portal.view import today
+from app.proposals import service as proposals
 from app.registration import form, known, outline
 from app.registration import service as registration
 
@@ -103,6 +104,7 @@ def tracker(authorization: str | None = Header(None), x_tracker_user: str = Head
 def state(t: Tracker = Depends(tracker)):
     return {**compliance.state(t.db, t.firm_id), "tasks": tasks.for_tracker(t.db, t.firm_id),
             "drafts": notices.drafts_for_tracker(t.db, t.firm_id), "details": True, "people": True, "registrations": registration.for_tracker(t.db, t.firm_id),
+            "proposals": proposals.for_tracker(t.db, t.firm_id),
             "pans": sorted({p for c in t.db.scalars(select(Client).where(Client.firm_id == t.firm_id)) if (p := client_pan(c))})}
 
 
@@ -425,4 +427,23 @@ class DetailsIn(BaseModel):
 def put_details(body: DetailsIn, t: Tracker = Depends(tracker)):
     """What the tracker has on its clients, so that a GST registration doesn't ask for it again."""
     known.store(t.db, t.firm_id, body.clients)
+    return {"ok": True}
+
+
+# ---- proposals -------------------------------------------------------------------------------------------------------
+@router.put("/api/tracker/lists")
+def put_lists(body: proposals.ListsIn, t: Tracker = Depends(tracker)):
+    """The services, clients and people to choose from in a proposal."""
+    proposals.take_lists(t.db, t.firm_id, body)
+    return {"ok": True}
+
+
+class ProposalsIn(BaseModel):
+    items: list[proposals.ProgressIn] = Field(max_length=500)
+
+
+@router.post("/api/tracker/proposals")
+def put_progress(body: ProposalsIn, t: Tracker = Depends(tracker)):
+    """The work that was made for accepted proposals, and how far it is."""
+    proposals.progress(t.db, t.firm_id, body.items)
     return {"ok": True}

@@ -96,7 +96,8 @@ def _routes():
             yield method.upper(), path, re.sub(r"\{\w+\}", "1", path)
 
 
-PUBLIC = {"/api/auth/login", "/api/branding", "/api/portal/welcome", "/api/portal/welcome/check", "/api/portal/shared", "/api/portal/shared/file"}
+PUBLIC = {"/api/auth/login", "/api/branding", "/api/portal/welcome", "/api/portal/welcome/check", "/api/portal/shared", "/api/portal/shared/file",
+          *(f"/api/portal/proposal{x}" for x in ("", "/logo", "/qr", "/quote", "/pdf", "/accept", "/decline"))}  # these open with the key in the link
 
 
 def test_a_client_login_is_refused_by_every_staff_route(c, alpha_admin):
