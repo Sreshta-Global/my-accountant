@@ -215,11 +215,12 @@ def set_grants(user_id: int, body: GrantsIn, ctx: Ctx = Depends(require_firm_adm
     pairs = set()
     for p in body.permissions:
         m, _, a = p.partition(":")
-        if m not in MODULES or a not in ACTIONS:
+        if m not in MODULES or a not in ACTIONS or m == "payroll":
             raise HTTPException(400, f"Unknown permission {p}")
         pairs.add((m, a))
     before = sorted(f"{g.module}:{g.action}" for g in ctx.db.scalars(select(Grant).where(Grant.user_id == u.id, Grant.client_id == c.id)))
-    ctx.db.execute(delete(Grant).where(Grant.user_id == u.id, Grant.client_id == c.id))
+    gone = delete(Grant).where(Grant.user_id == u.id, Grant.client_id == c.id)
+    ctx.db.execute(gone.where(Grant.module != "payroll") if pairs else gone)  # Payroll is given on its own, and goes with the last of the rest
     for m, a in sorted(pairs):
         ctx.db.add(Grant(firm_id=fid, user_id=u.id, client_id=c.id, module=m, action=a))
     audit(ctx.db, ctx.user, "grants.set", "user", u.id, client_id=c.id, before={"permissions": before},

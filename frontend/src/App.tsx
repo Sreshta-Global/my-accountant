@@ -29,6 +29,13 @@ import { NewSalesPage } from './pages/NewSales'
 import { ProposalClientPage } from './pages/ProposalClient'
 import { ProposalEditPage } from './pages/ProposalEdit'
 import { FirmDetailsPage, PackagesPage, ServicesPage } from './pages/ProposalSetup'
+import { PayAttendancePage } from './pages/payroll/Attendance'
+import { PayCompaniesPage } from './pages/payroll/Companies'
+import { PayEmployeePage } from './pages/payroll/Employee'
+import { PayEmployeesPage } from './pages/payroll/Employees'
+import { PayFilesPage } from './pages/payroll/Files'
+import { PayMonthPage } from './pages/payroll/Monthly'
+import { PayRulesPage } from './pages/payroll/Rules'
 import { ProposalsPage } from './pages/Proposals'
 import { RecoListPage } from './pages/RecoList'
 import { ReviewPage } from './pages/Review'
@@ -109,6 +116,14 @@ export default function App() {
         <Route path="/audit-log" element={<AuditPage />} />
         <Route path="/admin" element={<AdminOnly><AdminPage /></AdminOnly>} />
         <Route path="/connect" element={<AdminOnly><ConnectPage /></AdminOnly>} />
+        <Route path="/payroll" element={<Navigate to="/payroll/companies" replace />} />
+        <Route path="/payroll/companies" element={<PayCompaniesPage />} />
+        <Route path="/payroll/employees" element={<PayEmployeesPage />} />
+        <Route path="/payroll/employees/:id" element={<PayEmployeePage />} />
+        <Route path="/payroll/attendance" element={<PayAttendancePage />} />
+        <Route path="/payroll/month" element={<PayMonthPage />} />
+        <Route path="/payroll/files" element={<PayFilesPage />} />
+        <Route path="/payroll/rules" element={<PayRulesPage />} />
         <Route path="/proposals" element={<Navigate to="/proposals/list" replace />} />
         <Route path="/proposals/list" element={<AdminOnly><ProposalsPage /></AdminOnly>} />
         <Route path="/proposals/list/:id" element={<AdminOnly><ProposalEditPage /></AdminOnly>} />

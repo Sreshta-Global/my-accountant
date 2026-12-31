@@ -1,9 +1,9 @@
-import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, FileText, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, type LucideIcon } from 'lucide-react'
+import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, CalendarCheck, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Users, Wallet, type LucideIcon } from 'lucide-react'
 
 export type Tab = { to: string; label: string }
 /** tabs: the parts of a page, shown on top of it. */
 export type Item = { to: string; label: string; icon: LucideIcon; about: string; tabs?: Tab[] }
-export type Section = { to: string; label: string; icon: LucideIcon; about: string; items: Item[]; /** for firm admins only */ admin?: boolean }
+export type Section = { to: string; label: string; icon: LucideIcon; about: string; items: Item[]; /** for firm admins only */ admin?: boolean; /** for those who have this permission of a client */ perm?: string }
 
 const GST_TABS: Tab[] = [
   { to: '/gst/checks', label: 'Checks' }, { to: '/gst/returns', label: 'Returns vs books' }, { to: '/gst/books', label: 'Books files' },
@@ -35,6 +35,16 @@ export const SECTIONS: Section[] = [
   {
     to: '/income-tax', label: 'Income Tax', icon: BookOpen, about: 'Check that TDS is deducted in the books as the Act asks.', items: [
       { to: '/income-tax/tds', label: 'TDS', icon: ListChecks, about: 'TDS not deducted, short, or under the wrong section.', tabs: [{ to: '/income-tax/tds', label: 'TDS check' }, { to: '/income-tax/setup', label: 'Setup' }, { to: '/income-tax/rates', label: 'Limits and rates' }] },
+    ],
+  },
+  {
+    to: '/payroll', label: 'Payroll', icon: Wallet, perm: 'payroll:view', about: 'Salaries, payslips, PF, ESI and professional tax of all clients.', items: [
+      { to: '/payroll/companies', label: 'All companies', icon: CalendarCheck, about: 'Where the salary of each client stands this month.' },
+      { to: '/payroll/employees', label: 'Employees', icon: Users, about: 'Their details, salary, and how PF, ESI and tax apply.' },
+      { to: '/payroll/attendance', label: 'Attendance', icon: ClipboardList, about: 'Unpaid days, overtime, bonus, loan recovery and TDS.' },
+      { to: '/payroll/month', label: 'Monthly pay', icon: Calculator, about: 'Check the salaries, then approve and lock the month.' },
+      { to: '/payroll/files', label: 'Files and entries', icon: FolderOutput, about: 'Payslips, bank, PF and ESI files, and the entry for the books.' },
+      { to: '/payroll/rules', label: 'Rules by state', icon: Scale, about: 'Professional tax, labour welfare fund and minimum wages.' },
     ],
   },
   {

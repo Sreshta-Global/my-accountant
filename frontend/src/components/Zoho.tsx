@@ -290,7 +290,7 @@ function PostLog({ orgId }: { orgId: number }) {
 // ---- Post to Zoho (banking sessions and bill batches) -----------------------------------
 const ACTION_LABEL: Record<string, string> = {
   customerpayments: 'Customer payment', customerpayment: 'Customer payment', vendorpayments: 'Vendor payment', expense: 'Expense', bill: 'Bill',
-  other_income: 'Other income', transfer_fund: 'Transfer', owner_contribution: "Owner's contribution", owner_drawings: 'Drawings',
+  other_income: 'Other income', salary: 'Salary', transfer_fund: 'Transfer', owner_contribution: "Owner's contribution", owner_drawings: 'Drawings',
 }
 
 export function PostToZoho({ previewUrl, postUrl, queryKey, canPost, intro, onPosted, reopen }: {

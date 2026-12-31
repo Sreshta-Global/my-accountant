@@ -36,7 +36,7 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-MODULES = ("reco", "banking", "bills", "sales", "compliance", "statements", "fixed_assets", "admin")
+MODULES = ("reco", "banking", "bills", "sales", "compliance", "statements", "fixed_assets", "payroll", "admin")
 ACTIONS = ("view", "prepare", "approve", "post")
 
 
@@ -2146,3 +2146,94 @@ class ProposalVersion(Base):
     pdf_key: Mapped[str] = mapped_column(String(300))
     sent_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- Payroll -----------------------------------------------------------------------------
+class PaySettings(Base):
+    """One company's payroll: its PF and ESI codes, which laws apply, and the ledgers of the salary entry."""
+
+    __tablename__ = "pay_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), unique=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class PayEmployee(Base):
+    __tablename__ = "pay_employees"
+    __table_args__ = (UniqueConstraint("client_id", "code"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    code: Mapped[str] = mapped_column(String(30))
+    name: Mapped[str] = mapped_column(String(120))
+    state: Mapped[str] = mapped_column(String(60))  # where the person works: professional tax and welfare fund follow it
+    joined: Mapped[dt.date] = mapped_column(Date)
+    left: Mapped[dt.date | None] = mapped_column(Date)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # designation, gender, dob, email, mobile, and how PF, ESI and tax apply
+    secret: Mapped[str | None] = mapped_column(Text)  # PAN, UAN, ESI number, bank account and IFSC, encrypted (app.core.crypto)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    salaries: Mapped[list["PaySalary"]] = relationship(cascade="all, delete-orphan", order_by="PaySalary.starts")
+
+
+class PaySalary(Base):
+    """What an employee is paid in a full month, from a date."""
+
+    __tablename__ = "pay_salaries"
+    __table_args__ = (UniqueConstraint("employee_id", "starts"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    employee_id: Mapped[int] = mapped_column(ForeignKey("pay_employees.id", ondelete="CASCADE"), index=True)
+    starts: Mapped[dt.date] = mapped_column(Date)
+    parts: Mapped[list] = mapped_column(JSON)  # [{kind, name, amount}], see app.payroll.engine.PART_KINDS
+
+
+class PayMonth(Base):
+    """A company's salary for one month: open, then calculated, then approved, which locks it."""
+
+    __tablename__ = "pay_months"
+    __table_args__ = (UniqueConstraint("client_id", "month"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    month: Mapped[dt.date] = mapped_column(Date)  # its first day
+    status: Mapped[str] = mapped_column(String(12), default="open")
+    totals: Mapped[dict | None] = mapped_column(JSON)  # set when approved
+    company: Mapped[dict | None] = mapped_column(JSON)  # the settings as they were when approved
+    done: Mapped[dict] = mapped_column(JSON, default=dict)  # what was paid or uploaded: {"pf": {at, by}}
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PayLine(Base):
+    """One employee in one month: what was typed, and, once approved, what was paid."""
+
+    __tablename__ = "pay_lines"
+    __table_args__ = (UniqueConstraint("month_id", "employee_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    month_id: Mapped[int] = mapped_column(ForeignKey("pay_months.id", ondelete="CASCADE"), index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("pay_employees.id"), index=True)
+    given: Mapped[dict] = mapped_column(JSON, default=dict)
+    result: Mapped[dict | None] = mapped_column(JSON)
+    person: Mapped[str | None] = mapped_column(Text)  # the employee's details when approved, encrypted, for the payslip and files
+
+
+class PayRule(Base):
+    """A firm's own rule for a state, or a built-in one it has checked (app.payroll.rules)."""
+
+    __tablename__ = "pay_rules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))  # pt | lwf | minwage
+    state: Mapped[str] = mapped_column(String(60))
+    starts: Mapped[dt.date | None] = mapped_column(Date)
+    data: Mapped[dict] = mapped_column(JSON)
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    source: Mapped[str | None] = mapped_column(String(500))
+    note: Mapped[str | None] = mapped_column(String(300))
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
