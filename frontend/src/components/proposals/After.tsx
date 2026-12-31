@@ -23,7 +23,7 @@ export function AddTask({ id, close }: { id: number; close: () => void }) {
   const qc = useQueryClient()
   const [v, setV] = useState({ title: '', due: day(15), employee: '', steps: '' })
   const put = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value })
-  const list = data?.services.filter((s) => s.kind !== 'recurring') ?? []
+  const list = data?.services.filter((s) => s.kind !== 'recurring' && !s.own) ?? []
   const go = useMutation({
     mutationFn: () => api<Proposal>(`/api/proposals/${id}/task`, { body: { title: v.title, ref: list.find((s) => s.name.toLowerCase() === v.title.trim().toLowerCase())?.ref ?? '', due: v.due, employee: Number(v.employee) || null, steps: v.steps.split('\n').map((x) => x.trim()).filter(Boolean) } }),
     onSuccess: (p) => { qc.setQueryData(['proposal', id], p); void qc.invalidateQueries({ queryKey: ['proposals'] }); close() },

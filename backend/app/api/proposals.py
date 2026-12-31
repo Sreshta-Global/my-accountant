@@ -2,6 +2,7 @@
 
 import base64
 import io
+import secrets
 from datetime import date
 from typing import Annotated
 
@@ -23,6 +24,7 @@ from app.portal.view import today
 from app.proposals import content as ct
 from app.proposals import invoice
 from app.proposals import service as sv
+from app.proposals import starter
 
 router = APIRouter(tags=["proposals"])
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]
@@ -44,7 +46,7 @@ def setup(ctx: Ctx = Depends(require_firm_admin)):
     own = sv.setups(ctx.db, ctx.firm_id, row)
     d = row.data or {}
     return {"at": row.at and row.at.isoformat(), "clients": d.get("clients", []), "entity_types": d.get("entity_types", []), "partners": d.get("partners", []), "staff": d.get("staff", []),
-            "services": [{**s, "setup": own[s["ref"]].model_dump(mode="json")} for s in sv.services(row)],
+            "services": [{**s, "setup": own[s["ref"]].model_dump(mode="json")} for s in [*sv.own_services(ctx.db, ctx.firm_id), *sv.services(row)]],
             "packages": [{"id": x.id, "data": x.data} for x in ctx.db.scalars(select(ProposalPackage).where(ProposalPackage.firm_id == ctx.firm_id).order_by(ProposalPackage.id))],
             "entities": [{"id": e.id, "name": e.name, "prefix": e.prefix} for e in _entities(ctx)]}
 
@@ -53,12 +55,49 @@ def _entities(ctx: Ctx):
     return list(ctx.db.scalars(select(ProposalEntity).where(ProposalEntity.firm_id == ctx.firm_id).order_by(ProposalEntity.id)))
 
 
+def _new_name(ctx: Ctx, name: str, but: str = "") -> None:
+    for s in [*sv.own_services(ctx.db, ctx.firm_id), *sv.services(sv.lists(ctx.db, ctx.firm_id))]:
+        if s["ref"] != but and " ".join(s["name"].lower().split()) == " ".join(name.lower().split()):
+            raise HTTPException(409, f"{s['name']} is already in the list" + ("" if s.get("own") else ", from Work Tracker") + ". Choose it there, or use another name.")
+
+
+@router.post("/api/proposal-setup/services")
+def add_service(body: dict, ctx: Ctx = Depends(require_firm_admin)):
+    """A service that the tracker doesn't have. It starts with the usual text for its name."""
+    own = sv.parse(ct.Own, {**body, "gone": False})
+    _new_name(ctx, own.name)
+    if len(sv.own_services(ctx.db, ctx.firm_id)) >= 200:
+        raise HTTPException(422, "There are too many services. Delete one that you don't use.")
+    x = ProposalService(firm_id=ctx.firm_id, ref=f"own:{secrets.token_hex(6)}", setup=ct.Setup(**starter.service(own.name, own.kind, "monthly", [])).model_dump(mode="json") | {"own": own.model_dump()})
+    ctx.db.add(x)
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "proposal.service.create", "proposal_service", x.ref, after={"name": own.name})
+    return {"ref": x.ref, "kind": own.kind, "name": own.name, "frequency": None, "own": True, "task": own.task, "setup": ct.Setup(**x.setup).model_dump(mode="json")}
+
+
+@router.delete("/api/proposal-setup/services/{ref}")
+def drop_service(ref: str, ctx: Ctx = Depends(require_firm_admin)):
+    """Only one of the firm's own. A proposal that has it keeps it."""
+    x = ctx.db.scalar(select(ProposalService).where(ProposalService.firm_id == ctx.firm_id, ProposalService.ref == ref))
+    if x is None or not x.setup.get("own"):
+        raise HTTPException(404, "Not found")
+    x.setup = {**x.setup, "own": {**x.setup["own"], "gone": True}}
+    audit(ctx.db, ctx.user, "proposal.service.delete", "proposal_service", ref, before={"name": x.setup["own"]["name"]})
+    return {"ok": True}
+
+
 @router.put("/api/proposal-setup/services/{ref}")
 def put_service(ref: str, body: dict, ctx: Ctx = Depends(require_firm_admin)):
     row = sv.lists(ctx.db, ctx.firm_id)
+    x = ctx.db.scalar(select(ProposalService).where(ProposalService.firm_id == ctx.firm_id, ProposalService.ref == ref))
+    if x is not None and x.setup.get("own"):
+        own = sv.parse(ct.Own, {**x.setup["own"], **(body.get("own") or {}), "gone": x.setup["own"].get("gone", False)})
+        _new_name(ctx, own.name, but=ref)
+        x.setup = sv.parse(ct.Setup, body).model_dump(mode="json") | {"own": own.model_dump()}
+        audit(ctx.db, ctx.user, "proposal.service", "proposal_service", ref, after={"name": own.name})
+        return {"ok": True}
     if ref not in {s["ref"] for s in sv.services(row)}:
         raise HTTPException(404, "This service is not in Work Tracker any more")
-    x = ctx.db.scalar(select(ProposalService).where(ProposalService.firm_id == ctx.firm_id, ProposalService.ref == ref))
     if x is None:
         x = ProposalService(firm_id=ctx.firm_id, ref=ref)
         ctx.db.add(x)

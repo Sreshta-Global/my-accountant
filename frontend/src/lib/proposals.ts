@@ -6,7 +6,7 @@ export type Scope = { name: string; often: string; lines: string[] }
 export type SetupDoc = { name: string; help: string; when: 'now' | 'start'; groups: string[] }
 export type Setup = { scope: Scope[]; fee: Fee; docs: SetupDoc[]; gives: string[]; days: number }
 export type Kind = 'registration' | 'onetime' | 'recurring'
-export type PService = { ref: string; kind: Kind; name: string; scope: Scope[]; fee: Fee; optional: boolean; waits: string; days: number; start: string | null }
+export type PService = { ref: string; kind: Kind; name: string; scope: Scope[]; fee: Fee; optional: boolean; waits: string; days: number; start: string | null; task: boolean }
 export type PackLine = { key: string; name: string; on: string[]; task: string }
 export type PackTask = { key: string; title: string; days: number; waits: string; due: 'days' | 'agm' | 'june30'; company: boolean }
 export type Group = { key: string; name: string; lines: PackLine[]; tasks: PackTask[] }
@@ -35,12 +35,17 @@ export type Row = {
 export type TClient = { id: number; name: string; entity: string | null; contact: string | null; mobile: string | null; email: string | null; address: string | null }
 export type SetupAll = {
   at: string | null; clients: TClient[]; entity_types: string[]; partners: { id: number; name: string }[]; staff: { id: number; name: string }[]
-  services: { ref: string; kind: Kind; name: string; frequency: string | null; setup: Setup }[]; packages: { id: number; data: Pack }[]; entities: { id: number; name: string; prefix: string }[]
+  services: { ref: string; kind: Kind; name: string; frequency: string | null; setup: Setup; own?: boolean; task?: boolean }[]; packages: { id: number; data: Pack }[]; entities: { id: number; name: string; prefix: string }[]
 }
 
 export const SETUP = '/api/proposal-setup'
 export const STATUS: Record<Status, [string, Tone]> = { draft: ['Draft', 'neutral'], sent: ['Sent', 'medium'], opened: ['Opened', 'info'], expired: ['Expired', 'low'], accepted: ['Accepted', 'high'], declined: ['Declined', 'low'], withdrawn: ['Withdrawn', 'neutral'] }
 export const KINDS: [Kind, string, string][] = [['recurring', 'Recurring', 'Recurring'], ['registration', 'Registrations', 'Registration'], ['onetime', 'One-time work', 'One time']]
+/** The services as they are listed: the firm's own first, then the tracker's. */
+export const grouped = (list: SetupAll['services'], find: string) => {
+  const hit = list.filter((s) => s.name.toLowerCase().includes(find.trim().toLowerCase()))
+  return [['own', 'Your own services', hit.filter((s) => s.own)] as const, ...KINDS.map(([k, t]) => [k, t, hit.filter((s) => !s.own && s.kind === k)] as const)].filter(([, , x]) => x.length)
+}
 export const FEES: [FeeKind, string][] = [['once', 'One time'], ['month', 'Every month'], ['quarter', 'Every quarter'], ['year', 'Every year'], ['turnover', 'By turnover'], ['employees', 'By number of employees']]
 
 /** A key that nothing else in the list has. */

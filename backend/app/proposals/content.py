@@ -61,6 +61,15 @@ class Setup(M):
     days: int = Field(15, ge=1, le=1500)
 
 
+class Own(M):
+    """What a service of the firm's own needs beside its set-up. It is not in the tracker."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]
+    kind: Literal["onetime", "recurring"] = "recurring"
+    task: bool = True  # a task is made in the tracker on acceptance
+    gone: bool = False  # deleted, but proposals may still have it
+
+
 class Service(M):
     ref: Key
     kind: Literal["registration", "onetime", "recurring"]
@@ -71,6 +80,7 @@ class Service(M):
     waits: KeyOrNone = ""
     days: int = Field(15, ge=1, le=1500)
     start: date | None = None
+    task: bool = True  # only a service of the firm's own can go without a task in the tracker
 
 
 class PackLine(M):
@@ -416,10 +426,14 @@ def work(d: Data, c: Choice) -> list[dict]:
         if out:
             out[0]["steps"] += [f"{x.name}{f' x {n}' if n > 1 else ''}" for x in d.pack.extras if (n := c.extras.get(x.key, 0))]
     for s in taken(d, c):
+        if not s.task:
+            continue
         k = f"svc:{s.ref}"
         first[k] = k
         out.append({"key": k, "ref": s.ref, "title": s.name, "steps": [x for g in s.scope for x in g.lines][:100], "docs": docs.get(k, []), "days": s.days, "due": "days", "waits": s.waits,
                     "company": False, "start": s.start.isoformat() if s.start else None})
+        if s.ref.startswith("own:") and s.start:  # one task there, for the day the work starts
+            out[-1]["on"] = s.start.isoformat()
     keys = {x["key"] for x in out}
     for x in out:
         w = first.get(x["waits"], x["waits"])

@@ -51,9 +51,15 @@ def services(row: ProposalList) -> list[dict]:
     return (row.data or {}).get("services", [])
 
 
+def own_services(db: Session, firm_id: int) -> list[dict]:
+    """Services that the firm added here, which the tracker does not have."""
+    rows = [(s.ref, ct.Own(**s.setup["own"])) for s in db.scalars(select(ProposalService).where(ProposalService.firm_id == firm_id).order_by(ProposalService.id)) if s.setup.get("own")]
+    return [{"ref": ref, "kind": o.kind, "name": o.name, "frequency": None, "own": True, "task": o.task} for ref, o in rows if not o.gone]
+
+
 def setups(db: Session, firm_id: int, row: ProposalList) -> dict[str, ct.Setup]:
     own = {s.ref: s.setup for s in db.scalars(select(ProposalService).where(ProposalService.firm_id == firm_id))}
-    return {s["ref"]: ct.Setup(**(own.get(s["ref"]) or starter.service(s["name"], s["kind"], s.get("frequency"), s.get("docs", [])))) for s in services(row)}
+    return {ref: ct.Setup(**x) for ref, x in own.items() if x.get("own")} | {s["ref"]: ct.Setup(**(own.get(s["ref"]) or starter.service(s["name"], s["kind"], s.get("frequency"), s.get("docs", [])))) for s in services(row)}
 
 
 def bank_of(e: ProposalEntity | ProposalVersion) -> dict:
@@ -268,7 +274,7 @@ def for_tracker(db: Session, firm_id: int) -> list[dict]:
     out = []
     for p in db.scalars(select(Proposal).where(Proposal.firm_id == firm_id, Proposal.status == "accepted").order_by(Proposal.id)):
         t = p.tracker or {}
-        if not (t.get("client") or t.get("add")) or t.get("made") and not waiting(t):
+        if not (t.get("client") or t.get("add")) or not waiting(t):
             continue
         out.append({"id": p.id, "number": p.number, "accepted_on": p.answer["on"], "accepted_by": ", ".join(x for x in (p.answer["name"], p.answer.get("designation")) if x),
                     "client": t.get("client"), "add": t.get("add"), "work": t.get("work", [])})

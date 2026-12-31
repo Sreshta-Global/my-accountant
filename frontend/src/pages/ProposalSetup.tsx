@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Copy, Search, Trash2, Upload } from 'lucide-react'
+import { Check, Copy, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Area, Field, Lines, useUndo } from '@/components/proposals/bits'
+import { AddOwn, OwnFields, type OwnValue } from '@/components/proposals/OwnService'
 import { PackTable } from '@/components/proposals/PackTable'
 import { DocsEditor, FeeFields, ScopeEditor } from '@/components/proposals/Service'
 import { Button } from '@/components/ui/button'
@@ -10,7 +11,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { api } from '@/lib/api'
-import { KINDS, SETUP, newKey, type Pack, type Setup, type SetupAll } from '@/lib/proposals'
+import { SETUP, grouped, newKey, type Pack, type Setup, type SetupAll } from '@/lib/proposals'
 import { cn } from '@/lib/utils'
 import { Problem } from '@/pages/Registrations'
 
@@ -37,21 +38,22 @@ export function ServicesPage() {
   const { data, error } = useSetup()
   const [q, setQ] = useSearchParams()
   const [find, setFind] = useState('')
+  const [adding, setAdding] = useState(false)
   const at = data?.services.find((s) => s.ref === q.get('service')) ?? data?.services[0]
   const has = (s: SetupAll['services'][0]) => s.setup.scope.some((g) => g.lines.length)
   return (
     <div className="mx-auto max-w-6xl space-y-5">
-      <Head title="Services and fees" text="The usual scope, fee and documents of each service. A proposal starts from these, and you can still change it there." />
+      <Head title="Services and fees" text="The usual scope, fee and documents of each service. A proposal starts from these, and you can still change it there."><Button disabled={!data} onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> Add your own service</Button></Head>
       <Problem e={error} />
+      {adding && <AddOwn close={() => setAdding(false)} done={(s) => setQ({ service: s.ref })} />}
       {data && !data.at && <NoLists />}
       {at && (
         <div className="grid items-start gap-4 lg:grid-cols-[17rem_1fr]">
           <Card className="lg:sticky lg:top-4">
             <div className="relative border-b border-border p-3"><Search className="absolute right-6 top-5.5 h-4 w-4 text-muted-foreground" /><Input aria-label="Search services" placeholder="Search" value={find} onChange={(e) => setFind(e.target.value)} /></div>
             <div className="max-h-[22rem] overflow-y-auto p-2 lg:max-h-[calc(100vh-11rem)]">
-              {KINDS.map(([k, title]) => {
-                const list = data!.services.filter((s) => s.kind === k && s.name.toLowerCase().includes(find.trim().toLowerCase()))
-                return !!list.length && <div key={k} className="mb-2"><p className="px-2 py-1 text-xs font-medium text-muted-foreground">{title}</p>{list.map((s) => <button key={s.ref} type="button" aria-current={s === at} onClick={() => setQ({ service: s.ref })} className={cn('flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted', s === at && 'bg-primary/10 font-medium text-primary')}><span className="flex-1">{s.name}</span>{!has(s) && <span className="text-xs font-normal text-muted-foreground">No scope</span>}</button>)}</div>
+              {grouped(data!.services, find).map(([k, title, list]) => {
+                return <div key={k} className="mb-2"><p className="px-2 py-1 text-xs font-medium text-muted-foreground">{title}</p>{list.map((s) => <button key={s.ref} type="button" aria-current={s === at} onClick={() => setQ({ service: s.ref })} className={cn('flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted', s === at && 'bg-primary/10 font-medium text-primary')}><span className="flex-1">{s.name}</span>{!has(s) && <span className="text-xs font-normal text-muted-foreground">No scope</span>}</button>)}</div>
               })}
             </div>
           </Card>
@@ -68,13 +70,17 @@ function ServiceForm({ s }: { s: SetupAll['services'][0] }) {
   const [dirty, setDirty] = useState(false)
   useKeep(dirty)
   const put = (x: Partial<Setup>) => { setV({ ...v, ...x }); setDirty(true); save.reset() }
-  const save = useMutation({ mutationFn: () => api(`${SETUP}/services/${s.ref}`, { method: 'PUT', body: v }), onSuccess: () => { setDirty(false); void qc.invalidateQueries({ queryKey: ['proposal-setup'] }) } })
+  const [own, setOwn] = useState<OwnValue>({ name: s.name, kind: s.kind === 'onetime' ? 'onetime' : 'recurring', task: s.task ?? true })
+  const [sure, setSure] = useState(false)
+  const drop = useMutation({ mutationFn: () => api(`${SETUP}/services/${s.ref}`, { method: 'DELETE' }), onSuccess: () => { setDirty(false); void qc.invalidateQueries({ queryKey: ['proposal-setup'] }) } })
+  const save = useMutation({ mutationFn: () => api(`${SETUP}/services/${s.ref}`, { method: 'PUT', body: s.own ? { ...v, own } : v }), onSuccess: () => { setDirty(false); void qc.invalidateQueries({ queryKey: ['proposal-setup'] }) } })
   const { change, undo } = useUndo(v.gives, (gives) => put({ gives }))
   return (
     <div className="min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center gap-3"><h2 className="mr-auto text-base font-semibold">{s.name}</h2><Saved show={save.isSuccess} /><Button disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</Button></div>
-      <Problem e={save.error} />
-      <Card className="space-y-3 p-4"><h3 className="text-sm font-semibold">Usual fee</h3><FeeFields fee={v.fee} set={(fee) => put({ fee })}>{s.kind !== 'recurring' && <Field label="Days to finish"><Input type="number" min={1} max={1500} value={v.days || ''} onChange={(e) => put({ days: Number(e.target.value) })} /></Field>}</FeeFields></Card>
+      <div className="flex flex-wrap items-center gap-3"><h2 className="mr-auto text-base font-semibold">{s.name}</h2><Saved show={save.isSuccess} />{s.own && (sure ? <span className="flex flex-wrap items-center gap-2 text-sm">Delete it? Proposals that have it keep it.<Button size="sm" variant="danger" disabled={drop.isPending} onClick={() => drop.mutate()}>Delete</Button><Button size="sm" variant="ghost" onClick={() => setSure(false)}>Cancel</Button></span> : <Button variant="ghost" onClick={() => setSure(true)}><Trash2 className="h-4 w-4" /> Delete</Button>)}<Button disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</Button></div>
+      <Problem e={save.error ?? drop.error} />
+      {s.own && <Card className="space-y-4 p-4"><h3 className="text-sm font-semibold">Your own service</h3><OwnFields v={own} put={(x) => { setOwn({ ...own, ...x }); setDirty(true); save.reset() }} /></Card>}
+      <Card className="space-y-3 p-4"><h3 className="text-sm font-semibold">Usual fee</h3><FeeFields fee={v.fee} set={(fee) => put({ fee })}>{(s.own ? own.kind : s.kind) !== 'recurring' && <Field label="Days to finish"><Input type="number" min={1} max={1500} value={v.days || ''} onChange={(e) => put({ days: Number(e.target.value) })} /></Field>}</FeeFields></Card>
       <Card className="space-y-3 p-4"><h3 className="text-sm font-semibold">Scope of work</h3><ScopeEditor value={v.scope} set={(scope) => put({ scope })} /></Card>
       <Card><h3 className="px-4 pt-4 text-sm font-semibold">Documents from the client</h3><DocsEditor value={v.docs} set={(docs) => put({ docs })} /></Card>
       <Card><h3 className="px-4 pt-4 text-sm font-semibold">Documents we have when it is done</h3><p className="px-4 text-xs text-muted-foreground">A later service that needs one of these doesn't ask the client for it.</p><Lines what="Document" add="Add a document" value={v.gives} set={change} />{undo && <div className="px-4 pb-3">{undo}</div>}</Card>

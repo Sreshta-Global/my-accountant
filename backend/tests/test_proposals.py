@@ -307,3 +307,42 @@ def test_a_task_added_after_the_work_was_made(c, admin, key, firm):
     assert (w["key"], w["on"], w["employee"], w["steps"]) == ("more:1", new["due"], 3, ["Draft", "Send"])
     ok(c.post("/api/tracker/proposals", headers=key, json={"items": [{"id": p["id"], "client": 11, "client_name": "Sample Traders", "work": [{"key": x, "status": "open", "label": "On"} for x in ("svc:registration:1", "more:1")]}]}))
     assert mine() is None and ok(c.get(f"{URL}/{p['id']}", headers=admin))["tracker"]["waiting"] == []
+
+
+def test_services_of_the_firms_own(c, admin, key, firm):
+    at = f"{SETUP}/services"
+    assert c.post(at, headers=admin, json={"name": "GST  registration"}).status_code == 409                    # the tracker has it
+    pay = ok(c.post(at, headers=admin, json={"name": "Payroll", "kind": "recurring"}))
+    cfo = ok(c.post(at, headers=admin, json={"name": "CFO services", "kind": "recurring", "task": False}))
+    assert pay["ref"].startswith("own:") and pay["setup"]["fee"]["kind"] == "employees" and pay["setup"]["scope"][0]["lines"]     # the usual text for payroll
+    assert c.post(at, headers=admin, json={"name": "payroll"}).status_code == 409
+    ok(c.put(f"{at}/{cfo['ref']}", headers=admin, json={**cfo["setup"], "fee": {"kind": "month", "amount": 25000}, "own": {"name": "Virtual CFO"}}))
+    mine = {s["ref"]: s for s in ok(c.get(SETUP, headers=admin))["services"]}
+    assert mine[cfo["ref"]]["name"] == "Virtual CFO" and mine[cfo["ref"]]["task"] is False and mine[cfo["ref"]]["setup"]["fee"]["amount"] == "25000"
+    ok(c.put("/api/tracker/lists", headers=key, json=LISTS))                                                      # the tracker's list does not remove them
+    assert cfo["ref"] in {s["ref"] for s in ok(c.get(SETUP, headers=admin))["services"]}
+
+    def one(*rows):
+        p = ok(c.get(f"{URL}/{ok(c.post(URL, headers=admin, json={'entity_id': firm['id']}))['id']}", headers=admin))
+        p["data"] |= {"client": {**p["data"]["client"], "name": "Sample Traders", "tracker_id": 11}, "services": list(rows)}
+        p = save(c, admin, p)
+        _, k = send(c, admin, p)
+        ok(c.post(f"{OPEN}/accept", json={"key": k, "version": 1, "choice": {}, "name": "Asha", "agree": True}))
+        return p, next((x for x in ok(c.get("/api/tracker/state", headers=key))["proposals"] if x["id"] == p["id"]), None)
+
+    a = {"ref": pay["ref"], "kind": "recurring", "name": "Payroll", "scope": pay["setup"]["scope"], "fee": {"kind": "month", "amount": 5000}, "start": "2027-04-01"}
+    b = {"ref": cfo["ref"], "kind": "recurring", "name": "Virtual CFO", "scope": [], "fee": {"kind": "month", "amount": 25000}, "task": False}
+    p, x = one(a, b)
+    assert [d["name"] for d in p["data"]["docs"]] == ["Employee details and salary structure"]
+    assert [(w["title"], w["on"]) for w in x["work"]] == [("Payroll", "2027-04-01")]
+    p, x = one(b)
+    assert x is None and ok(c.get(f"{URL}/{p['id']}", headers=admin))["work"] == 0                              # nothing to make there
+    assert [y["name"] for y in ok(c.get(f"{URL}/{p['id']}/invoice", headers=admin))["lines"]] == ["Virtual CFO, monthly fee"]
+    assert c.delete(f"{at}/registration:1", headers=admin).status_code == 404
+    d = ok(c.get(f"{URL}/{ok(c.post(URL, headers=admin, json={'entity_id': firm['id']}))['id']}", headers=admin))
+    d["data"]["services"] = [a]
+    d = save(c, admin, d)
+    ok(c.delete(f"{at}/{pay['ref']}", headers=admin))
+    assert pay["ref"] not in {s["ref"] for s in ok(c.get(SETUP, headers=admin))["services"]}
+    assert save(c, admin, d)["data"]["docs"] == d["data"]["docs"]                                                # a proposal that has it keeps its papers
+    ok(c.post(at, headers=admin, json={"name": "Payroll"}))                                                       # the name is free again
