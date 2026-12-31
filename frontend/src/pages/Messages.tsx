@@ -1,8 +1,9 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Eye, FileText, FolderOpen, Info, Lock, MessagesSquare, MoreHorizontal, Paperclip, Pin, Plus, Reply, Search, Send, UserPlus, X } from 'lucide-react'
+import { ArrowLeft, CircleHelp, Eye, FileText, FolderOpen, Info, Lock, MessagesSquare, MoreHorizontal, Paperclip, Pin, Plus, Reply, Search, Send, UserPlus, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { AddPeople, Avatar, ClientFilePicker, Confirm, FileCard, KindTag, NewChat, Rename, SaveFile, type Pick } from '@/components/ChatParts'
+import { MessagesGuide } from '@/components/MessagesGuide'
 import { Ticks } from '@/components/Ticks'
 import { WaBar, WaClient, WaClosed } from '@/components/WhatsApp'
 import { Button } from '@/components/ui/button'
@@ -26,10 +27,12 @@ export function MessagesPage() {
   const { data: chats, error } = useQuery<ChatRow[]>({ queryKey: ['chats'], queryFn: () => api('/api/messages/chats'), refetchInterval: 8000 })
   const open = (id: number, msg?: number) => setSp(msg ? { chat: String(id), at: String(msg) } : { chat: String(id) })
   const search = (v: string | null, group?: number) => setSp(v === null ? {} : { q: v, ...(group ? { in: String(group) } : {}) })
-  const showing = q !== null ? 'search' : chat ? 'chat' : 'list'
+  const guide = () => setSp({ guide: '1' })
+  const showing = sp.get('guide') ? 'guide' : q !== null ? 'search' : chat ? 'chat' : 'list'
   return (
     <div className="relative -m-4 flex h-[calc(100dvh-3.5rem)] bg-card md:-m-6">
-      <ChatList chats={chats} error={error} at={q === null ? chat : null} onOpen={open} onNew={() => setMaking(true)} onSearch={() => search('')} className={showing === 'list' ? 'flex' : 'hidden lg:flex'} />
+      <ChatList chats={chats} error={error} at={q === null ? chat : null} onOpen={open} onNew={() => setMaking(true)} onSearch={() => search('')} onGuide={guide} className={showing === 'list' ? 'flex' : 'hidden lg:flex'} />
+      {showing === 'guide' && <MessagesGuide onClose={() => setSp({})} />}
       {showing === 'search' && <SearchPane q={q!} group={Number(sp.get('in')) || null} chats={chats ?? []} onQ={(v) => search(v, Number(sp.get('in')) || undefined)} onGroup={(g) => search(q!, g ?? undefined)} onOpen={open} onClose={() => search(null)} />}
       {showing === 'chat' && <Conversation key={`${chat}:${at ?? ''}`} id={chat!} at={at} drafts={drafts.current} onBack={() => setSp({})} onLatest={() => open(chat!)} onGo={(m) => open(chat!, m)} onSearch={() => search('', chat!)} />}
       {showing === 'list' && (
@@ -37,8 +40,8 @@ export function MessagesPage() {
           <div className="max-w-sm">
             <MessagesSquare className="mx-auto mb-3 h-9 w-9 text-primary" />
             <p className="font-semibold">{chats?.length ? 'Choose a conversation' : 'Start your first conversation'}</p>
-            <p className="mb-4 mt-1 text-sm text-muted-foreground">Write to one person, make a staff group, or make a group with a client. Only a group made with a client is seen by the client.</p>
-            <Button onClick={() => setMaking(true)}><Plus className="h-4 w-4" /> New</Button>
+            <p className="mb-4 mt-1 text-sm text-muted-foreground">Write to one person, a staff group or a client. A client sees only a group made with them, or their own WhatsApp chat.</p>
+            <div className="flex justify-center gap-2"><Button onClick={() => setMaking(true)}><Plus className="h-4 w-4" /> New</Button><Button variant="outline" onClick={guide}><CircleHelp className="h-4 w-4" /> How to use Messages</Button></div>
           </div>
         </div>
       )}
@@ -49,7 +52,7 @@ export function MessagesPage() {
 
 const FILTERS = [['all', 'All'], ['client', 'Clients'], ['whatsapp', 'WhatsApp'], ['staff', 'Staff'], ['new', 'Unread']] as const
 
-function ChatList({ chats, error, at, onOpen, onNew, onSearch, className }: { chats?: ChatRow[]; error: unknown; at: number | null; onOpen: (id: number) => void; onNew: () => void; onSearch: () => void; className: string }) {
+function ChatList({ chats, error, at, onOpen, onNew, onSearch, onGuide, className }: { chats?: ChatRow[]; error: unknown; at: number | null; onOpen: (id: number) => void; onNew: () => void; onSearch: () => void; onGuide: () => void; className: string }) {
   const [f, setF] = useState<(typeof FILTERS)[number][0]>('all')
   const shown = chats?.filter((c) => (f === 'all' ? true : f === 'new' ? c.unread > 0 : f === 'whatsapp' ? c.kind === 'whatsapp' : f === 'client' ? !!c.client_id : !c.client_id && c.kind !== 'whatsapp'))
   return (
@@ -81,6 +84,7 @@ function ChatList({ chats, error, at, onOpen, onNew, onSearch, className }: { ch
         ))}
         {shown?.length === 0 && <li className="px-4 py-6 text-center text-sm text-muted-foreground">{chats?.length ? 'Nothing here.' : 'No conversations yet.'}</li>}
       </ul>
+      <button onClick={onGuide} className="flex cursor-pointer items-center gap-2 border-t border-border px-4 py-3 text-left text-sm font-medium text-primary hover:bg-muted"><CircleHelp className="h-4 w-4" /> How to use Messages</button>
     </section>
   )
 }

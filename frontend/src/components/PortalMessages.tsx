@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Download, FileText, MessagesSquare, MoreHorizontal, Paperclip, Reply, Send, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, CircleHelp, Download, FileText, MessagesSquare, MoreHorizontal, Paperclip, Reply, Send, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ACCEPT, BTN, FOCUS, H1, sizeText } from '@/components/PortalHome'
 import { Ticks } from '@/components/Ticks'
 import { api, download } from '@/lib/api'
@@ -29,7 +29,7 @@ export function PortalMessages({ chats, at, onOpen }: { chats: PChat[]; at: numb
     <div className={cn('grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]', many && '@4xl:grid-cols-[auto_minmax(0,1fr)] @4xl:gap-6')}>
       {many && (
         <section aria-label="Conversations" className={cn('min-h-0 overflow-y-auto @4xl:block @4xl:w-80', now && 'hidden')}>
-          <H1>Messages</H1>
+          <div className="flex items-start justify-between gap-2"><H1>Messages</H1><HowTo /></div>
           <ul>
             {chats.map((c) => (
               <li key={c.id}>
@@ -48,6 +48,33 @@ export function PortalMessages({ chats, at, onOpen }: { chats: PChat[]; at: numb
       )}
       {now ? <Talk key={now.id} chat={now} drafts={drafts.current} onBack={many ? () => onOpen(null) : undefined} /> : <p className="hidden place-self-center text-dim @4xl:block">Choose a conversation.</p>}
     </div>
+  )
+}
+
+/** How to use Messages, for the client's people. */
+function HowTo({ className }: { className?: string }) {
+  const box = useRef<HTMLDialogElement>(null)
+  const line = (icon: ReactNode, text: string) => <li className="flex gap-3"><span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-tint text-violet">{icon}</span><span className="pt-1.5">{text}</span></li>
+  const I = 'h-4.5 w-4.5'
+  return (
+    <>
+      <button aria-haspopup="dialog" className={cn('flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-sm font-semibold text-violet hover:bg-tint', FOCUS, className)} onClick={() => box.current?.showModal()}><CircleHelp className="h-5 w-5" /> How to use</button>
+      <dialog ref={box} aria-label="How to use Messages" className="m-auto max-h-[90dvh] w-[min(32rem,calc(100vw-2rem))] rounded-3xl bg-white p-6 text-[15px] leading-relaxed text-ink backdrop:bg-black/60" onClick={(e) => e.target === e.currentTarget && box.current?.close()}>
+        <h2 className="text-[19px] font-bold tracking-tight">How to use Messages</h2>
+        <ul className="mt-4 grid gap-3">
+          {line(<Send className={I} />, 'Write your question at the bottom and press the round button to send it.')}
+          {line(<Paperclip className={I} />, 'Send bills, statements or photos. Up to 10 files in one message.')}
+          {line(<Download className={I} />, 'Press a file your accountant sent to download it.')}
+          {line(<MoreHorizontal className={I} />, 'Press the three dots beside a message to reply to it. You can correct your own message for 15 minutes, or delete it.')}
+          {line(<MessagesSquare className={I} />, 'Press the names at the top to see everyone who can read the conversation.')}
+        </ul>
+        <h3 className="mt-5 font-semibold">Ticks on your messages</h3>
+        <ul className="mt-2 grid gap-1.5">
+          {([['sent', 'Sent'], ['delivered', 'Delivered to everyone'], ['read', 'Read by everyone']] as const).map(([t, l]) => <li key={t} className="flex items-center gap-3"><span className="w-9 text-center"><Ticks tick={t} /></span>{l}</li>)}
+        </ul>
+        <button autoFocus className={cn(BTN, 'mt-6 w-full bg-violet text-white hover:bg-violet-dark')} onClick={() => box.current?.close()}>Close</button>
+      </dialog>
+    </>
   )
 }
 
@@ -105,6 +132,7 @@ function Talk({ chat, drafts, onBack }: { chat: PChat; drafts: Map<number, Draft
           <h1 className="truncate text-[19px] font-bold tracking-tight">{chat.name}</h1>
           <button aria-expanded={people} className={cn('block max-w-full truncate rounded text-left text-[13.5px] text-dim hover:text-violet', FOCUS)} onClick={() => setPeople(!people)}>{names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]}</button>
         </div>
+        <HowTo className={onBack && 'hidden'} />
       </header>
       {people && (
         <div className="border-b border-hair bg-tint px-4 py-3 text-sm">
