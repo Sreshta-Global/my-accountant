@@ -18,6 +18,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.core import pdf
+
 PDF = {".pdf"}
 IMAGES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"}
 SHEETS = {".xlsx", ".xlsm", ".csv"}
@@ -136,11 +138,7 @@ def _read_pdf(path: Path, force_ocr: bool = False) -> ReadResult:
     if not tesseract_cmd():
         return ReadResult(text, "none", pages, warnings + ["Scanned PDF, and OCR is not installed; type the details in"])
     try:
-        import pypdfium2 as pdfium
-
-        doc = pdfium.PdfDocument(str(path))
-        out = [ocr_image(doc[i].render(scale=250 / 72).to_pil()) for i in range(min(len(doc), MAX_PAGES))]
-        doc.close()
+        out = [ocr_image(shot) for shot in pdf.pictures(path, 250, range(min(pdf.count(path), MAX_PAGES)))]
         return ReadResult("\n".join(out), "ocr", pages, warnings)
     except Exception as e:  # noqa: BLE001
         return ReadResult(text, "none", pages, warnings + [f"OCR failed: {e}"[:200]])

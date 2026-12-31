@@ -1,18 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Download, ExternalLink, Play, Plus, ShieldCheck, Trash2, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
-import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { BooksFilesHome, BooksSource, sourceOf, useBooksFiles } from './BooksFiles'
 import { GstReturnsHome } from './GstReturns'
-import { IncomeTaxArea } from './TdsCheck'
+import { AnnualFormHome } from './AnnualForms'
+import { PageTabs } from '@/components/PageTabs'
 import { GstinSelect, regLabel, useGstin } from '@/components/GstinPicker'
 
 type CheckStat = { count: number; amount: number; tax: number }
@@ -38,17 +38,6 @@ type Lut = { fy: string; lut: string; filed_on: string | null }
 type RuleT = { code: string; match: 'hsn' | 'account'; pattern: string; category: string; level: 'blocked' | 'restricted'; section: string
   note: string; builtin: boolean; is_active: boolean; id: number | null }
 
-const AREAS = [
-  { value: 'gst', label: 'GST' },
-  { value: 'income_tax', label: 'Income Tax' },
-  { value: 'labour', label: 'Labour Law' },
-  { value: 'accounting', label: 'Accounting' },
-] as const
-type Area = (typeof AREAS)[number]['value']
-const SOON: Record<string, string> = {
-  labour: 'PF, ESI and professional tax worked out against payroll, and paid on time.',
-  accounting: 'Ledger hygiene: suspense balances, negative cash, unreconciled bank and duplicate entries.',
-}
 const NOWRAP = new Set(['doc_no', 'gstin', 'hsn', 'sac', 'section', 'currency', 'fy', 'level', 'doc_type', 'lut_found', 'lut_expected', 'treatment', 'pan', 'rate'])
 const ZOHO_PATH: Record<string, string> = { bill: 'bills', invoice: 'invoices', expense: 'expenses' }
 
@@ -70,50 +59,33 @@ export function StatusBadge({ r }: { r: RunT }) {
   return <Badge tone="high">Ready</Badge>
 }
 
-// ---- the Audit home: areas, GST run form, runs, LUT numbers, credit rules -------------------------
-export function AuditChecksPage() {
+// ---- the pages of GST and Income Tax ---------------------------------------------------------------
+/** The title, once a client is picked and this person may see its checks. */
+export function TaxPage({ title, about, children }: { title: string; about?: string; children: ReactNode }) {
   const { client, can } = useAuth()
-  const [params, setParams] = useSearchParams()
-  const area: Area = AREAS.find((a) => a.value === params.get('area'))?.value ?? 'gst'
-  const setArea = (a: Area) => setParams(a === 'gst' ? {} : { area: a }, { replace: true })
   if (!client) return <p className="text-sm text-muted-foreground">Pick a client in the top bar.</p>
-  if (!can('compliance:view')) return <p className="text-sm text-muted-foreground">You do not have Audit access for {client.name}. Ask a firm admin.</p>
+  if (!can('compliance:view')) return <p className="text-sm text-muted-foreground">You do not have access to GST and Income Tax for {client.name}. Ask a firm admin.</p>
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
-        <h1 className="text-xl font-semibold">Audit</h1>
-        <p className="text-sm text-muted-foreground">Checks run on {client.name}'s books, read from Zoho, from Tally or from exported files. Nothing in the books is changed.</p>
+        <h1 className="text-xl font-semibold">{title}</h1>
+        <p className="text-sm text-muted-foreground">{about ?? `Checks run on ${client.name}'s books, from uploaded files or read from Zoho or Tally. Nothing in the books is changed.`}</p>
       </div>
-      <Tabs value={area} onChange={setArea} items={AREAS.map((a) => ({ value: a.value, label: a.value in SOON ? `${a.label} · soon` : a.label }))} />
-      {area === 'gst' ? <GstArea /> : area === 'income_tax' ? <IncomeTaxArea /> : (
-        <Card><CardContent className="p-6 text-sm text-muted-foreground">
-          <div className="mb-1 font-medium text-foreground">{AREAS.find((a) => a.value === area)?.label} checks are coming next.</div>
-          {SOON[area]}
-        </CardContent></Card>
-      )}
+      <PageTabs />
+      {children}
     </div>
   )
 }
 
-function GstArea() {
-  type Sub = 'checks' | 'returns' | 'books'
-  const [sub, setSub] = useState<Sub>(() => { const v = localGet('audit-gst-sub'); return v === 'returns' || v === 'books' ? v : 'checks' })
-  const pick = (v: Sub) => { setSub(v); localSet('audit-gst-sub', v) }
-  return (
-    <div className="space-y-4">
-      <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
-        {([['checks', 'Checks'], ['returns', 'Returns vs books'], ['books', 'Books files']] as const).map(([v, l]) => (
-          <button key={v} role="tab" aria-selected={sub === v} onClick={() => pick(v)}
-            className={cn('cursor-pointer rounded px-3 py-1', sub === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
-        ))}
-      </div>
-      {sub === 'checks' ? <GstHome /> : sub === 'returns' ? <GstReturnsHome /> : <BooksFilesHome onNext={(v) => { localSet('books-source', 'upload'); pick(v) }} />}
-    </div>
-  )
+export const GstChecksPage = () => <TaxPage title="Annual returns"><GstHome /></TaxPage>
+export const GstReturnsPage = () => <TaxPage title="Annual returns"><GstReturnsHome /></TaxPage>
+export const Gstr9Page = () => <TaxPage title="Annual returns" about="GSTR-9 for a year, from its approved returns vs books and ITC review."><AnnualFormHome form="gstr9" /></TaxPage>
+export const Gstr9cPage = () => <TaxPage title="Annual returns" about="GSTR-9C for a year: the reconciliation of the annual return with the audited accounts."><AnnualFormHome form="gstr9c" /></TaxPage>
+export function BooksFilesPage() {
+  const nav = useNavigate()
+  const next = (v: 'checks' | 'returns') => { try { localStorage.setItem('books-source', 'upload') } catch { /* storage unavailable */ } nav(`/gst/${v}`) }
+  return <TaxPage title="Annual returns" about="The books as uploaded files, or as read from Tally, for GST checks and the annual returns."><BooksFilesHome onNext={next} /></TaxPage>
 }
-
-function localGet(k: string) { try { return localStorage.getItem(k) } catch { return null } }
-function localSet(k: string, v: string) { try { localStorage.setItem(k, v) } catch { /* storage unavailable */ } }
 
 function GstHome() {
   const { client, org, can } = useAuth()
@@ -137,7 +109,7 @@ function GstHome() {
         : { period_from: `${from}-01`, period_to: lastDay(to) }
       return api<RunT>(`/api/clients/${client!.id}/audit-runs`, { body: { org_id: org!.id, area: 'gst', source: sourceOf(src, books.data), gstin: reg.gstin, ...body } })
     },
-    onSuccess: (r) => nav(`/audit/runs/${r.id}`),
+    onSuccess: (r) => nav(`/gst/checks/${r.id}`),
     onError: (e: Error) => setErr(e.message),
   })
   const years = Array.from({ length: 5 }, (_, i) => fyNow() - i)
@@ -205,7 +177,7 @@ function GstHome() {
             {runs.data?.length === 0 && <tr><td colSpan={4} className="px-4 py-6 text-muted-foreground">No GST checks run yet.</td></tr>}
             {runs.data?.map((r) => (
               <tr key={r.id} className="border-t border-border hover:bg-muted/40">
-                <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/audit/runs/${r.id}`}>{fmtDate(r.period_from)} to {fmtDate(r.period_to)}</Link>
+                <td className="px-4 py-2.5 font-medium"><Link className="hover:underline" to={`/gst/checks/${r.id}`}>{fmtDate(r.period_from)} to {fmtDate(r.period_to)}</Link>
                   <div className="text-xs font-normal text-muted-foreground">{r.org_name}{reg.several && ` · ${regLabel(reg.list, r.stats.gstin || (reg.list.find((x) => x.main)?.gstin ?? ''))}`}</div></td>
                 <td className="px-4 py-2.5"><StatusBadge r={r} /></td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{r.status === 'running' ? '' : total(r)}</td>
@@ -367,12 +339,12 @@ export function AuditRunPage() {
   const r = q.data
   const del = useMutation({
     mutationFn: () => api(`/api/audit-runs/${id}`, { method: 'DELETE' }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['audit-runs'] }); nav('/audit') },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['audit-runs'] }); nav('/gst/checks') },
     onError: (e: Error) => setErr(e.message),
   })
   const rerun = useMutation({
     mutationFn: () => api<RunT>(`/api/clients/${r!.client_id}/audit-runs`, { body: { org_id: r!.org_id, area: 'gst', period_from: r!.period_from, period_to: r!.period_to, source: r!.stats.source, gstin: r!.stats.gstin ?? '' } }),
-    onSuccess: (n) => nav(`/audit/runs/${n.id}`),
+    onSuccess: (n) => nav(`/gst/checks/${n.id}`),
     onError: (e: Error) => setErr(e.message),
   })
   const findings = useMemo(() => (r?.findings ?? []).filter((f) => f.check === tab && (!hideReviewed || !f.reviewed)), [r, tab, hideReviewed])
@@ -385,7 +357,7 @@ export function AuditRunPage() {
     <div className="mx-auto max-w-[90rem] space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <Link to="/audit" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> Audit</Link>
+          <Link to="/gst/checks" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> GST checks</Link>
           <h1 className="text-xl font-semibold">GST checks · {fmtDate(r.period_from)} to {fmtDate(r.period_to)}</h1>
           <p className="text-sm text-muted-foreground">{r.client_name} · {r.org_name}{st.gstin ? ` · ${st.gstin === '*' ? 'All GSTINs added together' : `GSTIN ${st.gstin}`}` : ''} · as on {fmtDate(r.as_of)} · {st.source === 'upload' ? 'from the uploaded books files' : 'read from Zoho'} {fmtDateTime(r.created_at)}</p>
         </div>

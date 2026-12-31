@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { useAuth, useNoBooks } from '@/lib/auth'
 import type { BankItemT, BankLineT, BankMatchT, BankReviewT, CategoryT, LedgerT } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import { Stat } from './Review'
@@ -23,6 +23,7 @@ export const bucketOf = (l: BankLineT): Bucket =>
 type Run = (path: string, body?: unknown, method?: string) => Promise<any>
 
 export function BankingReviewPage() {
+  const none = useNoBooks()
   const { id } = useParams()
   const qc = useQueryClient()
   const [tab, setTab] = useState<Tab>('receipts')
@@ -104,7 +105,7 @@ export function BankingReviewPage() {
         { value: 'others', label: 'Others', count: inBucket('others').length },
         { value: 'done', label: 'Approved / skipped', count: done.length },
         ...(s.source === 'zoho' ? [{ value: 'zoho' as Tab, label: 'Post to Zoho' }] : []),
-        { value: 'export', label: 'Zoho sheets' },
+        { value: 'export', label: none ? 'Excel sheets' : 'Zoho sheets' },
         { value: 'rules', label: 'Saved rules' },
       ]} />
       {(tab === 'expenses' || tab === 'salary' || tab === 'others') && (
@@ -159,12 +160,13 @@ function AccountSelect({ accounts, value, onChange }: { accounts: LedgerT[]; val
 
 // ---- To map ---------------------------------------------------------------------------
 const INTRO: Record<Bucket, string> = {
-  expenses: 'Payments out suggested as expenses: from how Zoho booked the same payee before, your saved rules and the narration. Lines that were always booked the same way at a similar amount are high confidence.',
+  expenses: 'Payments out suggested as expenses: from how the same payee was booked before, your saved rules and the narration. Lines that were always booked the same way at a similar amount are high confidence.',
   salary: 'Payments to people whose earlier payments went to a salary account. A payment far from the person’s usual amount, or a second one in the same month, is flagged: check whether it is an advance or a bonus.',
   others: 'Everything else: receipts no invoice explains, transfers, taxes, drawings and lines with no suggestion. Pair a line with an invoice or bill with the link button.',
 }
 
 function MapTab({ sid, lines, data, run, busy, onMsg, bucket }: { sid: string; lines: BankLineT[]; data: BankReviewT; run: Run; busy: boolean; onMsg: (m: string) => void; bucket: Bucket }) {
+  const none = useNoBooks()
   const { can } = useAuth()
   const [dir, setDir] = useState<'all' | 'CR' | 'DR'>('all')
   const [conf, setConf] = useState<'all' | 'high' | 'medium' | 'low' | 'none'>('all')
@@ -195,7 +197,7 @@ function MapTab({ sid, lines, data, run, busy, onMsg, bucket }: { sid: string; l
       </div>
       <p className="text-xs text-muted-foreground">{INTRO[bucket]}</p>
       {bucket === 'salary' && <SalaryAccounts orgId={data.session.org_id} accounts={data.accounts} chosen={data.salary_account_ids ?? []} />}
-      {data.accounts.length === 0 && <p className="text-xs text-warning">This org has no chart of accounts yet. A firm admin can upload Zoho's Chart of Accounts export in Connect › Zoho › Deposit To accounts.</p>}
+      {data.accounts.length === 0 && <p className="text-xs text-warning">This company has no list of accounts yet. A firm admin adds it in {none ? 'Connect › Without Zoho or Tally › Accounts' : 'Connect › Zoho › Deposit To accounts, from Zoho\'s Chart of Accounts export'}.</p>}
       <Card className="divide-y divide-border">
         {shown.length === 0 && <p className="p-6 text-sm text-muted-foreground">Nothing to map here.</p>}
         {shown.map((l) => <LineRow key={`${l.id}-${l.category}-${l.account_id}-${l.contact}-${l.suggestion?.score}`} l={l} data={data} sid={sid} run={run} busy={busy} />)}
@@ -238,7 +240,7 @@ function LineRow({ l, data, sid, run, busy }: { l: BankLineT; data: BankReviewT;
             can('banking:approve') && <Button size="sm" variant="success" disabled={busy || !cat || !acc} onClick={() => run(`/api/bank-lines/${l.id}/approve`)} title="Approve"><Check className="h-3.5 w-3.5" /></Button>
           )}
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPair(!pair)} title="Pair with an invoice or bill"><Link2 className="h-3.5 w-3.5" /></Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(`/api/bank-lines/${l.id}/skip`)} title="Skip (already recorded in Zoho)"><SkipForward className="h-3.5 w-3.5" /></Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(`/api/bank-lines/${l.id}/skip`)} title="Skip (already recorded in the books)"><SkipForward className="h-3.5 w-3.5" /></Button>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 text-xs md:pl-[100px]">
@@ -370,6 +372,7 @@ const WHERE: Record<string, string> = {
 }
 
 function ExportTab({ sid }: { sid: string }) {
+  const none = useNoBooks()
   const { can } = useAuth()
   const qc = useQueryClient()
   const [msg, setMsg] = useState('')
@@ -380,19 +383,19 @@ function ExportTab({ sid }: { sid: string }) {
     onSuccess: async (r: any, v) => {
       setMsg(`Created ${r.rows} rows totalling ${money(r.total)}.`)
       ;['bank-export', 'bank-exports', 'bank-review'].forEach((k) => qc.invalidateQueries({ queryKey: [k, sid] }))
-      await download(`/api/bank-exports/${r.id}/download`, `zoho_${v.kind}_${sid}_${r.id}.${v.format}`)
+      await download(`/api/bank-exports/${r.id}/download`, `${none ? '' : 'zoho_'}${v.kind}_${sid}_${r.id}.${v.format}`)
     },
     onError: (e: Error) => setMsg(e.message),
   })
   if (!prev) return <p className="text-sm text-muted-foreground">Loading…</p>
   return (
     <div className="space-y-3">
-      <p className="text-xs text-muted-foreground">Every sheet uses <span className="font-medium text-foreground">{prev.bank_account}</span> as Deposit To / Paid Through. After importing, open the account in Zoho Banking: each uncategorized line now shows the new transaction as its match. Rows are exported once only.</p>
+      <p className="text-xs text-muted-foreground">Every sheet uses <span className="font-medium text-foreground">{prev.bank_account}</span> as Deposit To / Paid Through. {none ? '' : 'After importing, open the account in Zoho Banking: each uncategorized line now shows the new transaction as its match. '}Rows are exported once only.</p>
       {msg && <p className="text-sm">{msg}</p>}
       <div className="grid gap-3 md:grid-cols-2">
         {Object.entries<any>(prev.sheets).map(([k, sh]) => (
           <Card key={k}>
-            <CardHeader><div><CardTitle>{sh.title}</CardTitle><p className="mt-0.5 text-xs text-muted-foreground">Zoho Books › {WHERE[k]}</p></div></CardHeader>
+            <CardHeader><div><CardTitle>{sh.title}</CardTitle><p className="mt-0.5 text-xs text-muted-foreground">{none ? 'In the usual import layout' : `Zoho Books › ${WHERE[k]}`}</p></div></CardHeader>
             <CardContent className="space-y-2">
               <div className="text-sm"><span className="font-semibold tabular-nums">{sh.count}</span> ready · {money(sh.total)}</div>
               {sh.problems.map((p: any) => <p key={p.ref} className="text-xs text-danger">{p.ref}: {p.message}</p>)}
@@ -413,7 +416,7 @@ function ExportTab({ sid }: { sid: string }) {
             {hist.map((b) => (
               <div key={b.id} className="flex items-center gap-3 text-sm">
                 <span className="w-40">{b.title}</span><span className="text-muted-foreground">{b.rows} rows · {money(b.total)} · {fmtDateTime(b.created_at)}</span>
-                <button className="ml-auto text-xs text-primary hover:underline cursor-pointer" onClick={() => download(`/api/bank-exports/${b.id}/download`, `zoho_${b.kind}_${sid}_${b.id}.${b.format}`)}>Download</button>
+                <button className="ml-auto text-xs text-primary hover:underline cursor-pointer" onClick={() => download(`/api/bank-exports/${b.id}/download`, `${none ? '' : 'zoho_'}${b.kind}_${sid}_${b.id}.${b.format}`)}>Download</button>
               </div>
             ))}
           </CardContent>

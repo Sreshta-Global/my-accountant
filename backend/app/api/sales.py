@@ -6,6 +6,7 @@ import io
 import mimetypes
 import re
 import zipfile
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -27,6 +28,7 @@ from app.export.zoho_bills import STATES
 from app.ingest.parser import ProfileError
 from app.jobs.runner import enqueue
 from app.models import Customer, Job, LedgerAccount, Org, SalesBatch, SalesInvoice, Upload
+from app.own_books import add_customers, unconnected
 from app.sales import gstr1, service
 from app.zoho import client as zc
 from app.zoho import post as zp
@@ -218,12 +220,19 @@ async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form
         raise HTTPException(400, "No invoices found. Accepted: PDF, Word (.docx), JPG, PNG, TIFF, WEBP, XLSX, CSV, or a zip of them")
     if len(items) > MAX_FILES:
         raise HTTPException(400, f"At most {MAX_FILES} invoices in one batch")
+    return start_batch(ctx, client_id, org, name, items, ignored)
+
+
+def start_batch(ctx: Ctx, client_id: int, org: Org, name: str, items: Iterable[tuple[str, bytes]], ignored: list[str]) -> dict:
+    """A batch of invoice files, saved and then read in the background. The files may come one at a time."""
     job = _new_job(ctx, client_id)
     b = SalesBatch(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, name=name.strip() or f"Sales {date.today():%d %b %Y}",
                    status="running", job_id=job.id, created_by=ctx.user.id, stats={"ignored": ignored})
     ctx.db.add(b)
     ctx.db.flush()
+    names = []
     for fname, blob in items:
+        names.append(fname)
         key, sha = storage.save(ctx.user.firm_id or 0, fname, blob)
         u = Upload(firm_id=ctx.user.firm_id, client_id=client_id, filename=fname, storage_key=key, sha256=sha, size=len(blob),
                    scan_status=scan_for_viruses(blob), uploaded_by=ctx.user.id)
@@ -232,7 +241,7 @@ async def create_batch(client_id: int, org_id: int = Form(...), name: str = Form
         ctx.db.add(SalesInvoice(firm_id=ctx.user.firm_id, client_id=client_id, org_id=org.id, batch_id=b.id, upload_id=u.id, filename=fname,
                                 file_sha256=sha, lines=[]))
     audit(ctx.db, ctx.user, "sales.create", "sales_batch", b.id, client_id=client_id, org_id=org.id,
-          after={"name": b.name, "files": [n for n, _ in items], "ignored": ignored})
+          after={"name": b.name, "files": names, "ignored": ignored})
     return _start(ctx, b, job)
 
 
@@ -653,7 +662,8 @@ def missing_customers(bid: int, ctx: Ctx = Depends(current_ctx)):
         st = (c.status or {}) if c else {}
         return {"customers": zcu.missing(ctx.db, b), "provider": "tally", "linked": bool(c and o.tally_company),
                 "writes": bool(st.get("writes")), "company": o.tally_company}
-    return {"customers": zcu.missing(ctx.db, b), "provider": "zoho", "linked": conn_for(ctx.db, b.org_id) is not None}
+    return {"customers": zcu.missing(ctx.db, b), "provider": "zoho", "linked": conn_for(ctx.db, b.org_id) is not None,
+            "own": unconnected(ctx.db, o)}
 
 
 class CustomerAsk(BaseModel):
@@ -668,15 +678,26 @@ class CustomersIn(BaseModel):
 
 @router.post("/sales-batches/{bid}/create-customers")
 def create_customers(bid: int, body: CustomersIn, ctx: Ctx = Depends(current_ctx)):
-    """Create the given customers in Zoho (after re-reading Zoho's list), add them to the app and pick them on the batch's invoices."""
-    b = _batch(ctx, bid, "post")
+    """Create the given customers in Zoho (after re-reading Zoho's list), add them to the app and pick them on the batch's invoices.
+    A client without Zoho or Tally has its list here only, so nothing is posted."""
+    b = _batch(ctx, bid, "view")
+    o = ctx.db.get(Org, b.org_id)
+    own = unconnected(ctx.db, o)
+    b = _batch(ctx, bid, "prepare" if own else "post")
     if b.status != "ready":
         raise HTTPException(409, f"Batch is {b.status}")
     if not body.customers or len(body.customers) > 200:
         raise HTTPException(400, "Choose the customers to create (at most 200 at a time)")
+    if own:
+        results = add_customers(ctx.db, b, [x.model_dump() for x in body.customers])
+        audit(ctx.db, ctx.user, "customers.add", "sales_batch", b.id, client_id=b.client_id, org_id=b.org_id, after={"results": results})
+        service.refresh(ctx.db, b)
+        service.mark_duplicates(ctx.db, b)
+        service.stats(ctx.db, b)
+        return {"results": results, "created": sum(1 for r in results if r["result"] == "created"),
+                "found": sum(1 for r in results if r["result"] == "found")}
     from app.zoho import customers as zcu
 
-    o = ctx.db.get(Org, b.org_id)
     if o is not None and o.provider == "tally":
         from app.tally import service as ts
 

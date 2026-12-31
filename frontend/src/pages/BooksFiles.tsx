@@ -58,7 +58,7 @@ export function BooksSource({ value, onChange }: { value: string; onChange: (v: 
     <div>
       <Label>Books from</Label>
       <Select value={v} onChange={(e) => onChange(e.target.value)} aria-label="Books from">
-        <option value="zoho" disabled={!linked}>Zoho (read through the API){linked ? '' : ': not linked'}</option>
+        {linked && <option value="zoho">Zoho (read through the API)</option>}
         <option value="upload" disabled={!files}>Uploaded books files{files ? ` (${files})` : ': none yet'}</option>
       </Select>
     </div>
@@ -108,7 +108,7 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
   })
   const send = (fs: File[]) => {
     const ok = fs.filter((f) => EXT.some((e) => f.name.toLowerCase().endsWith(e)) && !f.name.startsWith('.'))
-    if (!ok.length) { setErr('No Excel (.xlsx) or CSV files in that selection. In Zoho, pick XLSX as the export format.'); return }
+    if (!ok.length) { setErr('No Excel (.xlsx) or CSV files in that selection. Export the lists as XLSX or CSV.'); return }
     setErr(''); setMsg(null); check.mutate(ok)
   }
   const dz = useDropzone({ multiple: true, onDrop: send, disabled: !edit })
@@ -120,7 +120,7 @@ export function BooksFilesHome({ onNext }: { onNext?: (v: 'checks' | 'returns') 
       <Card>
         <CardHeader>
           <CardTitle>Books files</CardTitle>
-          <span className="text-xs text-muted-foreground">{org?.name}: for audits without reading Zoho through the API</span>
+          <span className="text-xs text-muted-foreground">{org?.name}{list.data?.zoho_linked ? ': for audits without reading Zoho through the API' : ': sales, purchases and payments from any software, in Excel'}</span>
         </CardHeader>
         <CardContent className="space-y-3">
           <button className="flex cursor-pointer items-center gap-1 text-sm font-medium" onClick={() => setHelp(!help)} aria-expanded={help}>

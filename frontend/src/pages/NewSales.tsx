@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label } from '@/components/ui/input'
 import { api } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { companyLine, useAuth, useNoBooks } from '@/lib/auth'
 import type { CustomerT, LedgerT } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { EcoSalesNew } from './Marketplace'
@@ -18,6 +18,7 @@ const R1 = ['.xlsx', '.xlsm', '.json']
 const kb = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
 
 export function NewSalesPage() {
+  const none = useNoBooks()
   const { client, org, can, me } = useAuth()
   const nav = useNavigate()
   const folder = useRef<HTMLInputElement>(null)
@@ -73,13 +74,13 @@ export function NewSalesPage() {
     <div className="mx-auto max-w-4xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">New sales batch</h1>
-        <p className="text-sm text-muted-foreground">{client?.name} · {org?.name}</p>
+        <p className="text-sm text-muted-foreground">{companyLine(client, org)}</p>
       </div>
       {(customers.length === 0 || ledgers.length === 0) && (
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            {customers.length === 0 && <div>No customer list yet, so invoices can't be matched to customers. <Link to="/sales" className="underline">Sync from {org?.provider === 'tally' ? 'Tally' : 'Zoho'} on the Sales page</Link>.</div>}
+            {customers.length === 0 && <div>{none ? 'No customer list yet. That is fine: you add the customers from the invoices once they are read.' : <>No customer list yet, so invoices can't be matched to customers. <Link to="/sales" className="underline">Sync from {org?.provider === 'tally' ? 'Tally' : 'Zoho'} on the Sales page</Link>.</>}</div>}
             {ledgers.length === 0 && <div>No chart of accounts yet, so income accounts can't be picked. {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Sync it in Connect</Link> : 'Ask a firm admin.'}</div>}
           </div>
         </div>
@@ -103,7 +104,7 @@ export function NewSalesPage() {
             </div>
             <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
               <li>Each B2B and B2CL invoice becomes a sales invoice: customer matched by GSTIN, income account suggested, then a review like Bills.</li>
-              <li>Invoices Zoho already has (same invoice number) are set aside, so nothing is entered twice. You can bring one back.</li>
+              {!none && <li>Invoices Zoho already has (same invoice number) are set aside, so nothing is entered twice. You can bring one back.</li>}
               <li>B2CS summaries, credit/debit notes and exports are listed but not posted for now.</li>
             </ul>
             <div className="max-w-sm">
@@ -142,7 +143,7 @@ export function NewSalesPage() {
               </div>
             )}
             {skipped.length > 0 && <p className="text-xs text-muted-foreground">Left out (not an invoice format): {skipped.slice(0, 8).join(', ')}{skipped.length > 8 ? ` and ${skipped.length - 8} more` : ''}</p>}
-            <p className="text-xs text-muted-foreground">The files stay in the app for review; they are not attached in Zoho.</p>
+            <p className="text-xs text-muted-foreground">The files stay in the app for review{none ? '.' : '; they are not attached in Zoho.'}</p>
             <div className="max-w-sm">
               <Label>Batch name</Label>
               <Input value={name} placeholder={`Sales ${today}`} onChange={(e) => setName(e.target.value)} />

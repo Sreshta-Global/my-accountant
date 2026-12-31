@@ -1,4 +1,4 @@
-"""TDS check setup (Audit > Income Tax): ledger mapping, TDS ledgers, who deducts, party exceptions, limits and rates, and the year's lock.
+"""TDS check setup (Income Tax): ledger mapping, TDS ledgers, who deducts, party exceptions, limits and rates, and the year's lock.
 The runs themselves go through app.api.audit (area income_tax)."""
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def ready_to_run(ctx: Ctx, org: Org, frm: date, to: date) -> str:
     if src == "zoho" and not conn_for(ctx.db, org.id):
         raise HTTPException(400, "This org isn't linked to Zoho. Link it in Connect › Zoho: the TDS check reads the ledgers, which exported files don't hold")
     if src == "tally" and not any(f.date_to >= frm and f.date_from <= to for f in tds_books.tally_months(ctx.db, org)):
-        raise HTTPException(400, f"No vouchers are read from Tally for FY {fy} with their TDS entries. Read them again under Audit › GST › Books files "
+        raise HTTPException(400, f"No vouchers are read from Tally for FY {fy} with their TDS entries. Read them again under GST › Books files "
                                  "(vouchers read before the TDS check was added don't hold them)")
     return src
 

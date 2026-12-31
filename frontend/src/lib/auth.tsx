@@ -65,3 +65,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 }
 
 export const useAuth = () => useContext(AuthCtx)
+
+/** The company in the top bar (or the given one) has neither Zoho nor Tally: its work is done from uploaded files. */
+export function useNoBooks(orgId?: number) {
+  const { me, org } = useAuth()
+  const o = orgId ? me?.clients.flatMap((c) => c.orgs).find((x) => x.id === orgId) : org
+  return !!o && o.books === null
+}
+
+/** "Client · Company", or the name once when both are the same. */
+export const companyLine = (client?: { name: string }, org?: { name: string }) => [...new Set([client?.name, org?.name].filter(Boolean))].join(' · ')

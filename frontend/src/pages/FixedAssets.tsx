@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api, download } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { companyLine, useAuth } from '@/lib/auth'
 import { cn, fmtDate } from '@/lib/utils'
 
 // ---- types ------------------------------------------------------------------------------------------
@@ -167,7 +167,7 @@ function YearByYear({ f, clsLabel, edit, onEdit }: { f: Far; clsLabel: Record<st
   const all = [...f.rows]
   const ids = new Set(all.map((r) => String(r.id)))
   const gone = f.outside_year.filter((a) => !ids.has(String(a.id)) && f.history.assets[String(a.id)] && Object.keys(f.history.assets[String(a.id)]).length)
-  if (!years.length) return <p className="text-sm text-muted-foreground">No assets in the register yet. Read them from Zoho, upload the template, or add them one by one.</p>
+  if (!years.length) return <p className="text-sm text-muted-foreground">No assets in the register yet. {f.zoho_linked ? 'Read them from Zoho, upload the template, or add them one by one.' : 'Upload the Excel template, or add them one by one.'}</p>
   const num = 'px-2 py-1.5 text-right tabular-nums whitespace-nowrap'
   const pct = (v: string | null | undefined) => (v == null ? '' : `${Number(v)}%`)
   const list = [...all.map((r) => ({ id: String(r.id), no: r.asset_no, name: r.name, cls: r.cls, put: r.put_to_use, cost: r.cost, row: r as AssetRow | null })),
@@ -221,7 +221,7 @@ function YearByYear({ f, clsLabel, edit, onEdit }: { f: Far; clsLabel: Record<st
 
 // ---- the register ------------------------------------------------------------------------------------------------
 function Register({ f, clsLabel, edit, onEdit }: { f: Far; clsLabel: Record<string, string>; edit: boolean; onEdit: (a: AssetRow) => void }) {
-  if (!f.rows.length) return <p className="text-sm text-muted-foreground">No assets in the register for this year yet. Read them from Zoho, upload the template, or add them one by one.</p>
+  if (!f.rows.length) return <p className="text-sm text-muted-foreground">No assets in the register for this year yet. {f.zoho_linked ? 'Read them from Zoho, upload the template, or add them one by one.' : 'Upload the Excel template, or add them one by one.'}</p>
   const byCls = f.classes.map((c) => ({ c, rows: f.rows.filter((r) => r.cls === c.cls) }))
   const num = 'px-2 py-1.5 text-right tabular-nums'
   return (
@@ -588,7 +588,7 @@ export function FixedAssetsPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Fixed assets</h1>
-          <p className="text-sm text-muted-foreground">Fixed asset register of {client.name} ({org.name}): depreciation under the Companies Act and the Income Tax Act.</p>
+          <p className="text-sm text-muted-foreground">Fixed asset register of {companyLine(client, org)}: depreciation under the Companies Act and the Income Tax Act.</p>
         </div>
         <div className="w-44"><Label>Year</Label>
           <Select value={yi} onChange={(e) => setYi(Number(e.target.value))}>{ys.map((x, i) => <option key={x.from} value={i}>{x.label}</option>)}</Select></div>

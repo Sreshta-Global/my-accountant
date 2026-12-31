@@ -77,8 +77,9 @@ services:
     restart: unless-stopped
     logging: *logging
     environment: *app-env
-    # Long Zoho/GST jobs run here, one or two at a time, so the screens stay quick.
-    command: celery -A app.jobs.celery_app worker --loglevel=info --concurrency=${WORKER_CONCURRENCY:-2} --max-tasks-per-child=20
+    # Long Zoho/GST jobs run here, one or two at a time, so the screens stay quick. -B also starts the timed ones
+    # (reading the bills mailbox), so keep to a single worker container.
+    command: celery -A app.jobs.celery_app worker -B -s /tmp/celerybeat-schedule --loglevel=info --concurrency=${WORKER_CONCURRENCY:-2} --max-tasks-per-child=20
     volumes: [uploads:/data/uploads]
     depends_on:
       api: { condition: service_healthy }

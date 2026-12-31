@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowRightLeft, Check, ChevronLeft, ChevronRight, Download, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, Check, ChevronLeft, ChevronRight, Download, RotateCcw, SkipForward, Trash2 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { DeleteBatch } from './BillsList'
@@ -9,18 +9,20 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
-import type { BillLineT, BillReviewT, BillT, LedgerT, VendorT } from '@/lib/types'
+import { useAuth, useNoBooks } from '@/lib/auth'
+import type { BillReviewT, BillT, VendorT } from '@/lib/types'
 import { cn, fmtDateTime, money } from '@/lib/utils'
 import { Stat } from './Review'
 import { PostToZoho } from '@/components/Zoho'
 import { CompanyGstin } from '@/components/CompanyGstin'
+import { BillItemTable, type BillRow, fromRow, r2, toRow } from '@/components/BillItemTable'
 import { TallyPost } from '@/components/TallyPost'
 import { DocFrame, LayoutSwitch, useDocLayout } from '@/components/DocView'
 
 type Tab = 'review' | 'done' | 'zoho' | 'export' | 'tally'
 
 export function BillsReviewPage() {
+  const none = useNoBooks()
   const { id } = useParams()
   const qc = useQueryClient()
   const { can } = useAuth()
@@ -83,10 +85,10 @@ export function BillsReviewPage() {
           <h1 className="text-xl font-semibold">{b.name}</h1>
           <p className="text-xs text-muted-foreground">{b.org_name} · {tally
             ? 'books in Tally: with a supplier a bill goes to Tally as a purchase voucher; without one, as a payment from the bank or cash it was paid from'
-            : 'with a vendor a bill goes to Zoho as a Bill; without one, as an Expense'}</p>
+            : none ? 'with a vendor it is kept as a bill; without one, as an expense' : 'with a vendor a bill goes to Zoho as a Bill; without one, as an Expense'}</p>
         </div>
         {can('bills:prepare') && <DeleteBatch b={b as any} onDone={() => nav('/bills')} />}
-        {tab === 'review' && can('bills:prepare') && b.source !== 'gstr2b' && <RefreshVendors bid={id!} tally={tally} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
+        {tab === 'review' && can('bills:prepare') && b.source !== 'gstr2b' && !none && <RefreshVendors bid={id!} tally={tally} onMsg={(m) => { setMsg(m); setErr('') }} onErr={setErr} />}
         {tab === 'review' && can('bills:approve') && (
           <Button size="sm" disabled={!ready || bulk.isPending} onClick={() => bulk.mutate()}><Check className="h-4 w-4" /> Approve {ready} ready</Button>
         )}
@@ -106,7 +108,7 @@ export function BillsReviewPage() {
         <Stat label="Possible duplicates" value={st.duplicates ?? 0} tone={st.duplicates ? 'low' : undefined} />
         {tally
           ? <Stat label="In Tally" value={st.posted ?? 0} sub="posted or imported" />
-          : <Stat label="In Zoho" value={(st.posted ?? 0) + (st.exported ?? 0)} sub={`${st.posted ?? 0} posted · ${st.exported ?? 0} on sheets`} />}
+          : <Stat label={none ? 'Downloaded' : 'In Zoho'} value={(st.posted ?? 0) + (st.exported ?? 0)} sub={none ? 'on Excel sheets' : `${st.posted ?? 0} posted · ${st.exported ?? 0} on sheets`} />}
       </div>
       <CompanyGstin orgId={b.org_id} />
       {b.source === 'gstr2b' && <TwoBNote stats={st} />}
@@ -118,6 +120,7 @@ export function BillsReviewPage() {
         { value: 'done', label: 'Approved / skipped', count: done.length },
         ...(tally
           ? [{ value: 'tally' as Tab, label: 'Post to Tally' }]
+          : none ? [{ value: 'export' as Tab, label: 'Excel sheets and files' }]
           : [{ value: 'zoho' as Tab, label: 'Post to Zoho' }, { value: 'export' as Tab, label: 'Zoho sheets and files' }]),
       ]} />
       {tab === 'tally' ? (
@@ -130,7 +133,7 @@ export function BillsReviewPage() {
           intro={b.source === 'gstr2b'
             ? "Approved invoices from the GSTR-2B are created in Zoho as Bills (without a vendor, as Expenses). There is no file to attach. Reverse charge invoices are marked as reverse charge. GST is taken from the org's taxes in Zoho."
             : "Approved bills with a vendor are created in Zoho as Bills; those without a vendor as Expenses. The bill's file is attached to each. GST is taken from the org's taxes in Zoho."} />
-      ) : tab === 'export' ? <ExportTab bid={id!} /> : (
+      ) : tab === 'export' ? <ExportTab bid={id!} none={none} /> : (
         <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
           <BillList bills={list} sel={sel} onSel={setSel} data={data} />
           {current ? (
@@ -229,7 +232,7 @@ function useCreateVendors(bid: string) {
 
 function MissingVendors({ bid, tally, onMsg, onErr }: { bid: string; tally: boolean; onMsg: (m: string) => void; onErr: (m: string) => void }) {
   const { can } = useAuth()
-  const { data } = useQuery<{ vendors: MissingT[]; linked: boolean; writes?: boolean | null; company?: string | null }>({ queryKey: ['missing-vendors', bid], queryFn: () => api(`/api/bill-batches/${bid}/missing-vendors`) })
+  const { data } = useQuery<{ vendors: MissingT[]; own?: boolean; linked: boolean; writes?: boolean | null; company?: string | null }>({ queryKey: ['missing-vendors', bid], queryFn: () => api(`/api/bill-batches/${bid}/missing-vendors`) })
   const createVendors = useCreateVendors(bid)
   const [open, setOpen] = useState(false)
   const [names, setNames] = useState<Record<string, string>>({})
@@ -237,6 +240,7 @@ function MissingVendors({ bid, tally, onMsg, onErr }: { bid: string; tally: bool
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
   const [results, setResults] = useState<VendorResultT[]>([])
+  const own = !!data?.own
   const rows = data?.vendors ?? []
   if (!rows.length && !results.length) return null
   const isPicked = (m: MissingT) => picked[m.key] ?? !!m.gstin
@@ -248,7 +252,7 @@ function MissingVendors({ bid, tally, onMsg, onErr }: { bid: string; tally: bool
       setResults(r.results)
       onMsg(tally
         ? `${r.queued ?? 0} supplier${r.queued === 1 ? '' : 's'} sent to Tally${r.found ? `, ${r.found} already there and picked` : ''}. Each is picked on its bills once Tally creates it, usually within a minute.`
-        : `${r.created} vendor${r.created === 1 ? '' : 's'} created in Zoho${r.found ? `, ${r.found} already there and linked` : ''}.`)
+        : `${r.created} vendor${r.created === 1 ? '' : 's'} ${own ? 'added to the list' : 'created in Zoho'}${r.found ? `, ${r.found} already there and linked` : ''}.`)
       setConfirm(false)
     } catch (e: any) {
       onErr(e.message)
@@ -261,16 +265,16 @@ function MissingVendors({ bid, tally, onMsg, onErr }: { bid: string; tally: bool
     <div className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-        <span className="flex-1">{rows.length ? `${rows.length} supplier${rows.length === 1 ? ' is' : 's are'} not in your ${tally ? 'Tally supplier ledgers' : 'Zoho vendor list'} (${gst} with a GSTIN).` : 'Vendors created.'}</span>
-        {rows.length > 0 && can('bills:post') && data?.linked && data?.writes !== false && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : tally ? 'Create in Tally…' : 'Create in Zoho…'}</Button>}
-        {rows.length > 0 && !data?.linked && <span className="text-muted-foreground">{tally ? 'Link this company to its Tally company (Connect › Tally) to create them.' : 'Link this org to Zoho (Connect › Zoho) to create them.'}</span>}
+        <span className="flex-1">{rows.length ? `${rows.length} supplier${rows.length === 1 ? ' is' : 's are'} not in your ${tally ? 'Tally supplier ledgers' : own ? 'vendor list' : 'Zoho vendor list'} (${gst} with a GSTIN).` : own ? 'Vendors added.' : 'Vendors created.'}</span>
+        {rows.length > 0 && (own ? can('bills:prepare') : can('bills:post') && data?.linked && data?.writes !== false) && <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? 'Hide' : tally ? 'Create in Tally…' : own ? 'Add to the list…' : 'Create in Zoho…'}</Button>}
+        {rows.length > 0 && !own && !data?.linked && <span className="text-muted-foreground">{tally ? 'Link this company to its Tally company (Connect › Tally) to create them.' : 'Link this org to Zoho (Connect › Zoho) to create them.'}</span>}
         {rows.length > 0 && tally && data?.linked && data?.writes === false && <span className="text-muted-foreground">The Tally connector is read only: create these ledgers in Tally under Sundry Creditors and press Sync from Tally, or switch on posting by running install.cmd again (answer Y).</span>}
       </div>
       {results.length > 0 && <ul className="mt-1 space-y-0.5">{results.map((r, i) => <li key={i} className={r.result === 'created' || r.result === 'found' ? '' : 'text-danger'}>• {r.name || r.gstin}: {r.message}</li>)}</ul>}
       {open && rows.length > 0 && (
         <div className="mt-2 space-y-2">
           <table className="w-full">
-            <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">{tally ? 'Ledger name in Tally' : 'Name in Zoho'}</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Bills</th></tr></thead>
+            <thead className="text-left text-muted-foreground"><tr><th className="w-6"></th><th className="font-normal">{tally ? 'Ledger name in Tally' : own ? 'Name' : 'Name in Zoho'}</th><th className="font-normal">GSTIN</th><th className="font-normal">GST treatment</th><th className="font-normal">State</th><th className="text-right font-normal">Bills</th></tr></thead>
             <tbody>
               {rows.map((m) => (
                 <tr key={m.key} className="border-t border-border">
@@ -284,14 +288,15 @@ function MissingVendors({ bid, tally, onMsg, onErr }: { bid: string; tally: bool
               ))}
             </tbody>
           </table>
-          <p className="text-muted-foreground">Suppliers without a GSTIN are left unticked: tick one only if it should be a vendor (created as unregistered, so its bills carry no GST). Otherwise post those bills as expenses.</p>
+          <p className="text-muted-foreground">Suppliers without a GSTIN are left unticked: tick one only if it should be a vendor (created as unregistered, so its bills carry no GST). Otherwise {own ? 'keep' : 'post'} those bills as expenses.</p>
           {confirm ? (
             <span className="flex items-center gap-1">{tally
               ? `This creates ${chosen.length} ledger${chosen.length === 1 ? '' : 's'} under Sundry Creditors in Tally company ${data?.company ?? ''}, with GSTIN and state. A supplier already read from Tally is picked instead.`
+              : own ? `This adds ${chosen.length} vendor${chosen.length === 1 ? '' : 's'} to this company's list and picks ${chosen.length === 1 ? 'it' : 'them'} on the bills.`
               : `This creates ${chosen.length} vendor${chosen.length === 1 ? '' : 's'} in Zoho Books. Zoho's list is checked first, so a vendor already there is linked instead.`}
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
-              <Button size="sm" disabled={busy} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></span>
-          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>Create {chosen.length} {tally ? `supplier${chosen.length === 1 ? '' : 's'} in Tally` : `vendor${chosen.length === 1 ? '' : 's'} in Zoho`}</Button>}
+              <Button size="sm" disabled={busy} onClick={go}>{busy ? 'Saving…' : own ? 'Yes, add' : 'Yes, create'}</Button></span>
+          ) : <Button size="sm" disabled={!chosen.length} onClick={() => setConfirm(true)}>{own ? 'Add' : 'Create'} {chosen.length} {tally ? `supplier${chosen.length === 1 ? '' : 's'} in Tally` : `vendor${chosen.length === 1 ? '' : 's'}${own ? '' : ' in Zoho'}`}</Button>}
         </div>
       )}
     </div>
@@ -316,13 +321,14 @@ function RefreshVendors({ bid, tally, onMsg, onErr }: { bid: string; tally: bool
 }
 
 function NewVendor({ bill, bid, tally, onMade, onErr }: { bill: BillT; bid: string; tally: boolean; onMade: (id: number, m: string) => void; onErr: (m: string) => void }) {
+  const none = useNoBooks()
   const createVendors = useCreateVendors(bid)
   const [open, setOpen] = useState(false)
   const [name, setName] = useState(bill.supplier_name ?? '')
   const [busy, setBusy] = useState(false)
   const [sent, setSent] = useState('')
   if (sent) return <p className="mt-1 text-xs text-success">{sent}</p>
-  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>{tally ? 'Create this supplier in Tally…' : 'Create this vendor in Zoho…'}</button>
+  if (!open) return <button className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setOpen(true)}>{tally ? 'Create this supplier in Tally…' : none ? 'Add this vendor to the list…' : 'Create this vendor in Zoho…'}</button>
   async function go() {
     setBusy(true)
     try {
@@ -341,11 +347,11 @@ function NewVendor({ bill, bid, tally, onMade, onErr }: { bill: BillT; bid: stri
   }
   return (
     <div className="mt-1 space-y-1 rounded-md border border-border p-2 text-xs">
-      <div className="flex items-center gap-2"><Label>{tally ? 'Ledger name in Tally' : 'Name in Zoho'}</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New vendor name" onChange={(e) => setName(e.target.value)} /></div>
+      <div className="flex items-center gap-2"><Label>{tally ? 'Ledger name in Tally' : none ? 'Name' : 'Name in Zoho'}</Label><Input className="h-7 flex-1 text-xs" value={name} aria-label="New vendor name" onChange={(e) => setName(e.target.value)} /></div>
       <div className="text-muted-foreground">{bill.vendor_gstin ? <>GSTIN <span className="font-mono">{bill.vendor_gstin}</span> · Registered business</> : 'No GSTIN: created as an unregistered business, so the bill carries no GST'}</div>
-      <div className="flex items-center gap-1">{tally ? 'Create it in Tally under Sundry Creditors?' : 'Create it in Zoho Books?'}
+      <div className="flex items-center gap-1">{tally ? 'Create it in Tally under Sundry Creditors?' : none ? 'Add it to this company\'s vendor list?' : 'Create it in Zoho Books?'}
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
-        <Button size="sm" disabled={busy || !name.trim()} onClick={go}>{busy ? 'Creating…' : 'Yes, create'}</Button></div>
+        <Button size="sm" disabled={busy || !name.trim()} onClick={go}>{busy ? 'Saving…' : none ? 'Yes, add' : 'Yes, create'}</Button></div>
     </div>
   )
 }
@@ -418,27 +424,21 @@ function VendorPicker({ vendors, value, onChange }: { vendors: VendorT[]; value:
   )
 }
 
-function AccountSelect({ accounts, value, onChange, empty = 'Pick from the Chart of Accounts…', warn = true }: {
-  accounts: LedgerT[]; value: number | null; onChange: (v: number | null) => void; empty?: string; warn?: boolean
-}) {
-  const groups = useMemo(() => {
-    const g: Record<string, LedgerT[]> = {}
-    accounts.filter((a) => a.is_active || a.id === value).forEach((a) => { (g[a.account_type ?? 'Other'] ??= []).push(a) })
-    const first = (t: string) => (/expense|cost of goods/i.test(t) ? 0 : /asset/i.test(t) ? 1 : 2)
-    return Object.entries(g).sort(([a], [b]) => first(a) - first(b) || a.localeCompare(b))
-  }, [accounts, value])
-  return (
-    <Select className={cn('h-8 text-xs', !value && warn && 'border-warning')} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)} aria-label="Account">
-      <option value="">{empty}</option>
-      {groups.map(([t, as]) => <optgroup key={t} label={t}>{as.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</optgroup>)}
-    </Select>
-  )
-}
-
-const r2 = (n: number) => Math.round(n * 100) / 100
-
 function OnBill({ children }: { children: ReactNode }) {
   return <p className="mt-0.5 text-[11px] text-muted-foreground">on the bill: {children}</p>
+}
+
+const fig = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+/** One line of the totals box: a label, sometimes a field, and the figure on the right. */
+function Sum({ label, note, field, children }: { label: ReactNode; note?: string; field?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="min-w-0 flex-1">{label}{note && <span className="block text-[11px] text-muted-foreground">{note}</span>}</span>
+      {field}
+      {children !== undefined && <span className="w-24 shrink-0 text-right tabular-nums">{children}</span>}
+    </div>
+  )
 }
 
 function CompanyCheck({ bill, busy, onMove, onKeep, onSkip }: {
@@ -490,6 +490,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   bill: BillT; data: BillReviewT; bid: string; onDone: (m: string) => void; onErr: (m: string) => void
   nav: { prev?: () => void; next?: () => void; pos: string }
 }) {
+  const none = useNoBooks()
   const { can } = useAuth()
   const [layout, setLayout] = useDocLayout()
   const qc = useQueryClient()
@@ -498,7 +499,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   const [f, setF] = useState({
     vendor_id: bill.vendor_id, account_id: bill.account_id, paid_through_id: bill.paid_through_id, bill_no: bill.bill_no ?? '',
     bill_date: bill.bill_date ?? '', due_date: bill.due_date ?? '', inter_state: bill.inter_state,
-    lines: (bill.lines.length ? bill.lines : [{ taxable: '', rate: null }]) as BillLineT[], cess: bill.cess, adjustment: bill.adjustment,
+    lines: (bill.lines.length ? bill.lines : [{ taxable: '', rate: null }]).map((l, i): BillRow => toRow(l, i)), cess: bill.cess, adjustment: bill.adjustment,
     total: bill.total ?? '', notes: bill.notes ?? '', duplicate_ok: bill.duplicate_ok, tds_tax_id: bill.tds_tax_id,
     reference_no: bill.reference_no ?? '', location_id: bill.location_id ?? '', reverse_charge: bill.reverse_charge,
     disc_pct: !!bill.discount_percent, discount: bill.discount_percent ?? (Number(bill.discount) ? bill.discount : ''),
@@ -523,11 +524,14 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   const discOf = (base: number) => (f.disc_pct ? r2(base * (Number(f.discount) || 0) / 100) : Number(f.discount) || 0)
   const preDisc = f.discount_before_tax ? discOf(subTotal) : 0
   let left = preDisc, taxable = 0, tax = 0
+  const byRate: Record<string, number> = {}
   nets.forEach((x, k) => {
     const share = k === nets.length - 1 ? left : subTotal ? r2(preDisc * x.n / subTotal) : 0
     left = r2(left - share)
     taxable = r2(taxable + x.n - share)
-    tax = r2(tax + r2((x.n - share) * x.r / 100))
+    const gst = r2((x.n - share) * x.r / 100)
+    tax = r2(tax + gst)
+    byRate[x.r] = r2((byRate[x.r] ?? 0) + gst)
   })
   const postDisc = f.discount_before_tax ? 0 : discOf(subTotal + tax)
   const billDisc = r2(preDisc + postDisc)
@@ -535,27 +539,34 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
   const sum = r2(taxable + (rcm ? 0 : tax) + (Number(f.cess) || 0) + (Number(f.adjustment) || 0) - postDisc)
   const diff = r2((Number(f.total) || 0) - sum)
   const both = billDisc > 0 && lineDisc > 0
+  const [lineDiscount, setLineDiscount] = useState(lineDisc > 0)
+  // Zoho takes a discount either on the bill or on its lines, so changing the level clears the other one
+  const discountLevel = (line: boolean) => {
+    setLineDiscount(line)
+    set(line ? { discount: '' } : { lines: f.lines.map((l) => ({ ...l, discount: null })) })
+  }
+  const gstRows = Object.entries(byRate).filter(([r, t]) => Number(r) && t).sort(([a], [b]) => Number(a) - Number(b)).flatMap(([r, t]) => {
+    if (f.inter_state) return [{ name: `IGST${r} [${r}%]`, amount: t }]
+    const half = Number(r) / 2, c = r2(t / 2)
+    return [{ name: `CGST${half} [${half}%]`, amount: c }, { name: `SGST${half} [${half}%]`, amount: r2(t - c) }]
+  })
   const sv = bill.suggestion?.vendor, sa = bill.suggestion?.account, st = bill.suggestion?.tds
   const lineSug = bill.suggestion?.lines ?? []
-  const many = f.lines.length > 1
   const tdsT = data.tds_taxes.find((t) => t.id === f.tds_tax_id)
   const tdsAmt = tdsT ? r2(taxable * Number(tdsT.rate) / 100) : 0
-  const setLine = (i: number, p: Partial<BillLineT>) => set({ lines: f.lines.map((x, j) => {
-    if (j !== i) return x
-    const n = { ...x, ...p }
-    if (('qty' in p || 'unit_rate' in p) && Number(n.qty) > 0 && Number(n.unit_rate) > 0) n.taxable = String(r2(Number(n.qty) * Number(n.unit_rate)))
-    return n
-  }) })
   const vendorName = (id?: number | null) => data.vendors.find((v) => v.id === id)?.name
-  const accName = (id?: number | null) => data.accounts.find((a) => a.id === id)?.name
   const ex = bill.extracted ?? {}
 
   async function save(then?: 'approve') {
     setBusy(true)
     try {
-      const body = { ...f, bill_no: f.bill_no || null, bill_date: f.bill_date || null, due_date: f.due_date || null, total: f.total || null,
+      const lines = f.lines.filter((l) => l.taxable !== '')
+      // The account remembered for this supplier: when every row has its own, the one on the largest row
+      const main = lines.length > 0 && lines.every((l) => l.account_id)
+        ? lines.reduce((a, b) => (Number(b.taxable) > Number(a.taxable) ? b : a)).account_id : f.account_id
+      const body = { ...f, account_id: main, bill_no: f.bill_no || null, bill_date: f.bill_date || null, due_date: f.due_date || null, total: f.total || null,
         paid_through_id: f.vendor_id ? null : f.paid_through_id, tds_tax_id: f.vendor_id ? f.tds_tax_id : null,
-        lines: f.lines.filter((l) => l.taxable !== '').map((l) => ({ ...l, qty: l.qty || null, unit_rate: l.unit_rate || null, discount: l.discount || null })),
+        lines: lines.map(fromRow).map((l) => ({ ...l, qty: l.qty || null, unit_rate: l.unit_rate || null, discount: l.discount || null })),
         reference_no: f.reference_no || null, location_id: f.location_id || null, reverse_charge: f.reverse_charge,
         discount: f.disc_pct ? '0' : (f.discount || '0'), discount_percent: f.disc_pct ? (f.discount || null) : null,
         discount_before_tax: f.discount_before_tax, disc_pct: undefined }
@@ -610,7 +621,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
         <CardHeader>
           <div className="flex w-full items-center gap-2">
             <CardTitle>{f.vendor_id ? 'Bill' : 'Expense'}</CardTitle>
-            <span className="text-xs text-muted-foreground">{tallyOrg ? (f.vendor_id ? 'Tally › purchase voucher' : 'Tally › payment voucher') : f.vendor_id ? 'Zoho › Purchases › Bills' : 'Zoho › Purchases › Expenses'}</span>
+            <span className="text-xs text-muted-foreground">{tallyOrg ? (f.vendor_id ? 'Tally › purchase voucher' : 'Tally › payment voucher') : none ? '' : f.vendor_id ? 'Zoho › Purchases › Bills' : 'Zoho › Purchases › Expenses'}</span>
             <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
               <button aria-label="Previous bill" disabled={!nav.prev} onClick={nav.prev} className="cursor-pointer rounded p-1 hover:bg-muted disabled:opacity-30"><ChevronLeft className="h-4 w-4" /></button>
               {nav.pos}
@@ -629,12 +640,12 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
               {bill.warnings.map((w, i) => <div key={i} className="mt-0.5 flex items-start gap-1 text-[oklch(0.45_0.1_70)]"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</div>)}
             </div>
             <div>
-              <Label hint={tallyOrg ? 'from your Tally supplier ledgers' : 'from your Zoho vendor list'}>Vendor</Label>
+              <Label hint={tallyOrg ? 'from your Tally supplier ledgers' : none ? 'from the vendor list' : 'from your Zoho vendor list'}>Vendor</Label>
               <VendorPicker vendors={data.vendors} value={f.vendor_id} onChange={(v) => set({ vendor_id: v })} />
               {sv && <p className="mt-1 text-xs text-muted-foreground">Suggested: {vendorName(sv.id)} ({sv.score}) · {sv.reason}
                 {f.vendor_id !== sv.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ vendor_id: sv.id })}>use</button>}</p>}
-              {!sv && bill.vendor_gstin && !f.vendor_id && <p className="mt-1 text-xs text-muted-foreground">GSTIN {bill.vendor_gstin} is not in your vendor list. Create it in {tallyOrg ? 'Tally' : 'Zoho'} below, or post it as an expense.</p>}
-              {!f.vendor_id && editable && can('bills:post') && (bill.vendor_gstin || bill.supplier_name) && !data.vendors.some((v) => v.is_active && v.gstin && v.gstin === bill.vendor_gstin) &&
+              {!sv && bill.vendor_gstin && !f.vendor_id && <p className="mt-1 text-xs text-muted-foreground">GSTIN {bill.vendor_gstin} is not in your vendor list. {none ? 'Add it below, or keep it as an expense.' : `Create it in ${tallyOrg ? 'Tally' : 'Zoho'} below, or post it as an expense.`}</p>}
+              {!f.vendor_id && editable && can(none ? 'bills:prepare' : 'bills:post') && (bill.vendor_gstin || bill.supplier_name) && !data.vendors.some((v) => v.is_active && v.gstin && v.gstin === bill.vendor_gstin) &&
                 <NewVendor bill={bill} bid={bid} tally={tallyOrg} onMade={(vid, m) => { set({ vendor_id: vid, paid_through_id: null }); onErr(''); setNote(m) }} onErr={onErr} />}
               {note && <p className="mt-1 text-xs text-success">{note}</p>}
             </div>
@@ -648,15 +659,9 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
                 </Select>
               </div>
             )}
-            <div>
-              <Label hint={many ? 'for lines without their own account' : 'from the Chart of Accounts'}>{f.vendor_id ? 'Account' : 'Expense account'}</Label>
-              <AccountSelect accounts={data.accounts} value={f.account_id} onChange={(v) => set({ account_id: v })} />
-              {sa && <p className="mt-1 text-xs text-muted-foreground">Suggested: {accName(sa.id)} ({sa.score}) · {sa.reason}
-                {f.account_id !== sa.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ account_id: sa.id })}>use</button>}</p>}
-            </div>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <div><Label>{f.vendor_id ? 'Bill number' : 'Reference'}</Label><Input className="h-8 text-xs" value={f.bill_no} onChange={(e) => set({ bill_no: e.target.value })} aria-label="Bill number" /></div>
-              {f.vendor_id ? <div><Label hint="optional">Order number</Label><Input className="h-8 text-xs" value={f.reference_no} onChange={(e) => set({ reference_no: e.target.value })} aria-label="Order number" /></div> : <div />}
+              {f.vendor_id ? <div><Label>Order number</Label><Input className="h-8 text-xs" value={f.reference_no} onChange={(e) => set({ reference_no: e.target.value })} aria-label="Order number" /></div> : <div />}
               <div><Label>Bill date</Label><Input className="h-8 text-xs" type="date" value={f.bill_date} onChange={(e) => set({ bill_date: e.target.value })} aria-label="Bill date" /></div>
               <div><Label>Due date</Label><Input className="h-8 text-xs" type="date" value={f.due_date} onChange={(e) => set({ due_date: e.target.value })} aria-label="Due date" /></div>
             </div>
@@ -669,121 +674,79 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
                 </Select>
               </div>
             )}
-            <div>
-              <div className="mb-1 flex items-center gap-3">
-                <Label>Item lines</Label>
-                <label className="ml-auto flex items-center gap-1.5 text-xs" title="Tick when you pay the GST to the government (e.g. GTA freight, rent from an unregistered landlord)">
-                  <input type="checkbox" checked={f.reverse_charge} onChange={(e) => set({ reverse_charge: e.target.checked })} /> Reverse charge</label>
-                <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={f.inter_state} onChange={(e) => set({ inter_state: e.target.checked })} /> Inter-state (IGST)</label>
-              </div>
-              {ex.reverse_charge != null && bill.source !== 'gstr2b' && <OnBill>reverse charge {ex.reverse_charge ? 'Yes' : 'No'}{!!ex.reverse_charge !== f.reverse_charge && ' (differs from the tick)'}</OnBill>}
-              {f.lines.map((l, i) => {
-                const ls = lineSug[i]
-                return (
-                  <div key={i} className="mb-2 space-y-1.5 rounded-md border border-border p-2">
-                    <div className="flex items-center gap-2">
-                      <Input className="h-8 flex-1 text-xs" placeholder="Description" value={l.description ?? ''} aria-label="Description"
-                        onChange={(e) => setLine(i, { description: e.target.value })} />
-                      <Input className="h-8 w-24 font-mono text-xs" placeholder="HSN/SAC" value={l.hsn ?? ''} aria-label="HSN/SAC"
-                        onChange={(e) => setLine(i, { hsn: e.target.value.replace(/[^0-9]/g, '') })} />
-                      {f.lines.length > 1 && <button aria-label="Remove line" className="cursor-pointer text-muted-foreground hover:text-danger" onClick={() => set({ lines: f.lines.filter((_, j) => j !== i) })}><Trash2 className="h-3.5 w-3.5" /></button>}
+            <BillItemTable rows={f.lines} onRows={(lines) => set({ lines })} accounts={data.accounts} billAccount={f.account_id} editable={editable && !busy}
+              onAllAccounts={(id) => set({ account_id: id, lines: f.lines.map((l) => ({ ...l, account_id: null })) })}
+              rates={data.rates} interState={f.inter_state} lineDiscount={lineDiscount || lineDisc > 0} showItc={!!f.vendor_id}
+              suggest={(r) => (r.sug === null ? null : lineSug[r.sug] ?? sa ?? null)}
+              options={<>
+                <label className="flex items-center gap-1.5" title="Tick when you pay the GST to the government (e.g. GTA freight, rent from an unregistered landlord)">
+                  <input type="checkbox" checked={f.reverse_charge} onChange={(e) => set({ reverse_charge: e.target.checked })} /> Reverse charge applies</label>
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={f.inter_state} onChange={(e) => set({ inter_state: e.target.checked })} /> Inter-state (IGST)</label>
+                <Select className="ml-auto h-8 w-auto text-xs" value={lineDiscount || lineDisc > 0 ? 'line' : 'bill'} aria-label="Discount level" onChange={(e) => discountLevel(e.target.value === 'line')}>
+                  <option value="bill">Discount on the whole bill</option><option value="line">Discount on each row</option>
+                </Select>
+              </>}
+              note={ex.reverse_charge != null && bill.source !== 'gstr2b' && <div className="mb-2"><OnBill>reverse charge {ex.reverse_charge ? 'Yes' : 'No'}{!!ex.reverse_charge !== f.reverse_charge && ' (differs from the tick)'}</OnBill></div>} />
+            <div className="@container">
+              <div className="grid grid-cols-1 gap-4 @min-[740px]:grid-cols-[minmax(0,1fr)_420px]">
+                <div className="order-last @min-[740px]:order-none">
+                  <Label>Notes</Label>
+                  <textarea rows={3} value={f.notes} aria-label="Notes" onChange={(e) => set({ notes: e.target.value })}
+                    className="block w-full rounded-md border border-border bg-card px-3 py-2 text-xs outline-none focus:border-primary" />
+                </div>
+                <div className="space-y-2.5 rounded-lg bg-muted/60 p-4 text-xs">
+                  <Sum label={<b>Sub total</b>} note={lineDisc ? `after row discounts of ${money(lineDisc)}` : undefined}><b>{fig(subTotal)}</b></Sum>
+                  {(!(lineDiscount || lineDisc > 0) || billDisc > 0) && (
+                    <div>
+                      <Sum label="Discount" field={<span className="flex">
+                        <Input className="h-8 w-20 rounded-r-none px-2 text-right text-xs tabular-nums" inputMode="decimal" placeholder="0" value={f.discount} aria-label="Bill discount" onChange={(e) => set({ discount: e.target.value })} />
+                        <Select className="h-8 w-12 rounded-l-none border-l-0 px-1 text-xs" value={f.disc_pct ? 'pct' : 'amt'} aria-label="Discount in" onChange={(e) => set({ disc_pct: e.target.value === 'pct' })}>
+                          <option value="amt">₹</option><option value="pct">%</option></Select></span>}>{billDisc ? `− ${fig(billDisc)}` : fig(0)}</Sum>
+                      {billDisc > 0 && <select className="mt-1 cursor-pointer border-b border-dashed border-border bg-transparent text-[11px] text-muted-foreground outline-none" value={f.discount_before_tax ? 'before' : 'after'} aria-label="Discount before or after tax"
+                        onChange={(e) => set({ discount_before_tax: e.target.value === 'before' })}>
+                        <option value="before">Before tax (lowers the GST)</option><option value="after">After tax</option></select>}
+                      {ex.discount && <OnBill>discount {money(ex.discount)}{ex.discount_percent ? ` (${ex.discount_percent}%)` : ''}{ex.discount_after_tax ? ', after tax' : ''}</OnBill>}
+                      {both && <p className="mt-1 text-danger">Zoho takes either a discount on the whole bill or on the rows, not both: keep one.</p>}
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Input className="h-8 w-14 shrink-0 px-2 text-right text-xs tabular-nums" inputMode="decimal" placeholder="Qty" value={l.qty ?? ''} aria-label="Quantity"
-                        onChange={(e) => setLine(i, { qty: e.target.value })} />
-                      <span className="text-xs text-muted-foreground">×</span>
-                      <Input className="h-8 w-20 shrink-0 px-2 text-right text-xs tabular-nums" inputMode="decimal" placeholder="Rate" value={l.unit_rate ?? ''} aria-label="Unit rate"
-                        onChange={(e) => setLine(i, { unit_rate: e.target.value })} />
-                      <span className="text-xs text-muted-foreground">=</span>
-                      <Input className="h-8 w-24 shrink-0 px-2 text-right text-xs tabular-nums" inputMode="decimal" placeholder="Taxable" value={l.taxable} aria-label="Taxable value"
-                        onChange={(e) => setLine(i, { taxable: e.target.value })} />
-                      <Select className={cn('h-8 w-24 shrink-0 text-xs', l.rate === null && 'border-warning')} value={l.rate ?? ''} aria-label="GST rate"
-                        onChange={(e) => setLine(i, { rate: e.target.value || null })}>
-                        <option value="">Rate…</option>
-                        {data.rates.map((r) => <option key={r} value={r}>{r}% {f.inter_state ? 'IGST' : 'GST'}</option>)}
-                      </Select>
-                      <span className="ml-auto whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground">{rcm ? 'RCM ' : '+ '}{money(r2(((Number(l.taxable) || 0) - (Number(l.discount) || 0)) * (Number(l.rate) || 0) / 100))}</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-muted-foreground">Discount ₹</span>
-                      <Input className="h-8 w-20 shrink-0 px-2 text-right text-xs tabular-nums" inputMode="decimal" placeholder="0" value={l.discount ?? ''} aria-label="Line discount"
-                        onChange={(e) => setLine(i, { discount: e.target.value })} />
-                      {f.vendor_id && <Select className={cn('h-8 w-auto shrink-0 text-xs', l.itc && l.itc !== 'eligible' && 'border-warning')} value={l.itc ?? 'eligible'} aria-label="ITC eligibility"
-                        onChange={(e) => setLine(i, { itc: e.target.value as BillLineT['itc'] })}>
-                        <option value="eligible">ITC eligible</option>
-                        <option value="ineligible_section17">ITC ineligible: section 17(5)</option>
-                        <option value="ineligible_others">ITC ineligible: others</option>
-                      </Select>}
-                    </div>
-                    {many && <>
-                      <AccountSelect accounts={data.accounts} value={l.account_id ?? null} onChange={(v) => setLine(i, { account_id: v })}
-                        empty={f.account_id ? `Same as the bill: ${accName(f.account_id)}` : 'Pick the account…'} warn={!f.account_id} />
-                      {ls && <p className="text-xs text-muted-foreground">Suggested: {accName(ls.id)} ({ls.score}) · {ls.reason}
-                        {l.account_id !== ls.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => setLine(i, { account_id: ls.id })}>use</button>}</p>}
-                    </>}
+                  )}
+                  {gstRows.map((g) => <Sum key={g.name} label={g.name} note={rcm ? 'reverse charge: you pay it, not in the total' : undefined}><span className={cn(rcm && 'text-muted-foreground')}>{rcm ? `(${fig(g.amount)})` : fig(g.amount)}</span></Sum>)}
+                  {(Number(ex.cgst) > 0 || Number(ex.igst) > 0) && <p className="text-[11px] text-muted-foreground">{bill.source === 'gstr2b' ? 'in the 2B' : 'on the bill'}: {Number(ex.igst) > 0 ? `IGST ${money(ex.igst)}` : `CGST ${money(ex.cgst)} + SGST ${money(ex.sgst)}`}</p>}
+                  <Sum label="Cess" field={<Input className="h-8 w-32 px-2 text-right text-xs tabular-nums" inputMode="decimal" value={f.cess} onChange={(e) => set({ cess: e.target.value })} aria-label="Cess" />}>{fig(Number(f.cess) || 0)}</Sum>
+                  {ex.cess && <OnBill>{money(ex.cess)}</OnBill>}
+                  <Sum label="Adjustment" note={ex.tcs ? 'round off, incl. TCS' : 'round off'} field={<Input className="h-8 w-32 px-2 text-right text-xs tabular-nums" inputMode="text" value={f.adjustment} onChange={(e) => set({ adjustment: e.target.value })} aria-label="Round off" />}>{fig(Number(f.adjustment) || 0)}</Sum>
+                  {(ex.round_off || ex.tcs) && <OnBill>{ex.round_off ? `round off ${ex.round_off}` : ''}{ex.round_off && ex.tcs ? ' · ' : ''}{ex.tcs ? `TCS ${money(ex.tcs)}` : ''}</OnBill>}
+                  <div className="space-y-2 border-t border-border pt-3">
+                    <Sum label={<b className="text-sm">Total (₹)</b>}><b className="text-sm">{fig(sum)}</b></Sum>
+                    <Sum label="Total printed on the bill" field={<Input className="h-8 w-32 px-2 text-right text-xs font-medium tabular-nums" inputMode="decimal" value={f.total} onChange={(e) => set({ total: e.target.value })} aria-label="Bill total" />} />
+                    {ex.total && bill.source !== 'gstr2b' && Number(ex.total) !== Number(f.total) && <OnBill>{money(ex.total)}</OnBill>}
+                    {!f.total || !taxable ? <p className="text-muted-foreground">Type the amount, tax and printed total from the bill; the check appears here.</p>
+                      : <p className={cn('rounded-md px-2 py-1', Math.abs(diff) <= 1 ? 'bg-success/10' : 'bg-danger/10 text-danger')}>{Math.abs(diff) <= 1 ? 'Matches the total printed on the bill' : `Differs from the printed total by ${money(Math.abs(diff))}`}</p>}
+                    {bill.gst_cost && <p className="text-muted-foreground">Not GST-registered, so the GST is booked as part of each row's cost.</p>}
                   </div>
-                )
-              })}
-              <button className="flex cursor-pointer items-center gap-1 text-xs text-primary hover:underline" onClick={() => set({ lines: [...f.lines, { taxable: '', rate: f.lines[f.lines.length - 1]?.rate ?? null }] })}><Plus className="h-3 w-3" /> Add a line</button>
-            </div>
-            <div className="space-y-2 rounded-md border border-border p-2">
-              <div className="flex items-center justify-between text-xs"><span className="text-muted-foreground">Sub total{lineDisc ? ` (after line discounts of ${money(lineDisc)})` : ''}</span><span className="tabular-nums">{money(subTotal)}</span></div>
-              <div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Label>Discount</Label>
-                  <Input className="h-8 w-24 px-2 text-right text-xs tabular-nums" inputMode="decimal" placeholder="0" value={f.discount} aria-label="Bill discount"
-                    onChange={(e) => set({ discount: e.target.value })} />
-                  <Select className="h-8 w-16 text-xs" value={f.disc_pct ? 'pct' : 'amt'} aria-label="Discount in" onChange={(e) => set({ disc_pct: e.target.value === 'pct' })}>
-                    <option value="amt">₹</option><option value="pct">%</option>
-                  </Select>
-                  <Select className="h-8 w-auto text-xs" value={f.discount_before_tax ? 'before' : 'after'} aria-label="Discount before or after tax"
-                    onChange={(e) => set({ discount_before_tax: e.target.value === 'before' })}>
-                    <option value="before">before tax (lowers the GST)</option><option value="after">after tax</option>
-                  </Select>
-                  <span className="ml-auto text-xs tabular-nums">{billDisc ? `− ${money(billDisc)}` : ''}</span>
+                  {f.vendor_id && (
+                    <div className="space-y-1 border-t border-border pt-3">
+                      {data.tds_taxes.length === 0 ? <p className="text-muted-foreground">{none ? 'TDS on a bill needs Zoho or Tally connected.' : `No TDS rates from ${tallyOrg ? 'the books' : 'Zoho'} yet.`}{tallyOrg || none ? '' : ' If TDS is on in Zoho, run Sync from Zoho to bring them in.'}</p> : <>
+                        <Sum label="TDS" field={<Select className="h-8 w-44 text-xs" value={f.tds_tax_id ?? ''} aria-label="TDS" onChange={(e) => set({ tds_tax_id: e.target.value ? Number(e.target.value) : null })}>
+                          <option value="">No TDS</option>
+                          {data.tds_taxes.filter((t) => t.is_active || t.id === f.tds_tax_id).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.rate}%)</option>)}
+                        </Select>}>{tdsAmt ? `− ${fig(tdsAmt)}` : fig(0)}</Sum>
+                        {tdsT && <Sum label="Payable to the vendor" note={`TDS ${tdsT.rate}% on ${money(taxable)}`}><b>{fig(r2((Number(f.total) || 0) - tdsAmt))}</b></Sum>}
+                        {ex.tds && <OnBill>TDS {money(ex.tds)}{ex.tds_rate ? ` (${ex.tds_rate}%)` : ''}
+                          {tdsT ? (Math.abs(Number(ex.tds) - tdsAmt) > 1 ? <span className="text-danger"> · differs from the {money(tdsAmt)} worked out here</span> : ' · matches') : <span className="text-[oklch(0.45_0.1_70)]"> · no TDS picked</span>}</OnBill>}
+                        {st && <p className="text-[11px] text-muted-foreground">Suggested: {data.tds_taxes.find((t) => t.id === st.id)?.name} · {st.reason}
+                          {f.tds_tax_id !== st.id && editable && <button type="button" className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ tds_tax_id: st.id })}>use</button>}</p>}
+                      </>}
+                    </div>
+                  )}
                 </div>
-                {ex.discount && <OnBill>discount {money(ex.discount)}{ex.discount_percent ? ` (${ex.discount_percent}%)` : ''}{ex.discount_after_tax ? ', after tax' : ''}</OnBill>}
-                {both && <p className="mt-1 text-xs text-danger">Zoho takes either a discount on the whole bill or on the lines, not both: keep one.</p>}
-              </div>
-              {f.vendor_id && (
-                <div>
-                  <Label hint="as set up in Zoho">TDS</Label>
-                  {data.tds_taxes.length === 0 ? <p className="text-xs text-muted-foreground">No TDS rates from Zoho yet. If TDS is on in Zoho, run Sync from Zoho to bring them in.</p> : <>
-                    <Select className="h-8 text-xs" value={f.tds_tax_id ?? ''} aria-label="TDS" onChange={(e) => set({ tds_tax_id: e.target.value ? Number(e.target.value) : null })}>
-                      <option value="">No TDS</option>
-                      {data.tds_taxes.filter((t) => t.is_active || t.id === f.tds_tax_id).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.rate}%)</option>)}
-                    </Select>
-                    {tdsT && <p className="mt-1 text-xs tabular-nums">TDS {tdsT.rate}% on {money(taxable)} = {money(tdsAmt)} · payable to the vendor {money(r2((Number(f.total) || 0) - tdsAmt))}</p>}
-                    {ex.tds && <OnBill>TDS {money(ex.tds)}{ex.tds_rate ? ` (${ex.tds_rate}%)` : ''}
-                      {tdsT ? (Math.abs(Number(ex.tds) - tdsAmt) > 1 ? <span className="text-danger"> · differs from the {money(tdsAmt)} worked out here</span> : ' · matches') : <span className="text-[oklch(0.45_0.1_70)]"> · no TDS picked</span>}</OnBill>}
-                    {st && <p className="mt-1 text-xs text-muted-foreground">Suggested: {data.tds_taxes.find((t) => t.id === st.id)?.name} ({st.score}) · {st.reason}
-                      {f.tds_tax_id !== st.id && editable && <button className="ml-1 cursor-pointer text-primary hover:underline" onClick={() => set({ tds_tax_id: st.id })}>use</button>}</p>}
-                  </>}
-                </div>
-              )}
-              <div className="grid grid-cols-3 gap-2">
-                <div><Label>Cess</Label><Input className="h-8 text-right text-xs tabular-nums" value={f.cess} onChange={(e) => set({ cess: e.target.value })} aria-label="Cess" />
-                  {ex.cess && <OnBill>{money(ex.cess)}</OnBill>}</div>
-                <div><Label hint={ex.tcs ? 'incl. TCS' : undefined}>Round off</Label><Input className="h-8 text-right text-xs tabular-nums" value={f.adjustment} onChange={(e) => set({ adjustment: e.target.value })} aria-label="Round off" />
-                  {(ex.round_off || ex.tcs) && <OnBill>{ex.round_off ? `round off ${ex.round_off}` : ''}{ex.round_off && ex.tcs ? ' · ' : ''}{ex.tcs ? `TCS ${money(ex.tcs)}` : ''}</OnBill>}</div>
-                <div><Label>Bill total</Label><Input className="h-8 text-right text-xs font-medium tabular-nums" value={f.total} onChange={(e) => set({ total: e.target.value })} aria-label="Bill total" />
-                  {ex.total && bill.source !== 'gstr2b' && <OnBill>{money(ex.total)}</OnBill>}</div>
               </div>
             </div>
-            {!f.total || !taxable ? <div className="rounded-md bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">Type the taxable value, rate and bill total from the bill; the check appears here.</div> :
-            <div className={cn('rounded-md px-3 py-1.5 text-xs tabular-nums', Math.abs(diff) <= 1 ? 'bg-success/10' : 'bg-danger/10 text-danger')}>
-              Taxable {money(taxable)}{preDisc ? ` (after discount ${money(preDisc)})` : ''} {rcm ? `(GST ${money(tax)} under reverse charge, paid by you)` : `+ GST ${money(tax)}`}{Number(f.cess) ? ` + cess ${money(f.cess)}` : ''}{Number(f.adjustment) ? ` + round off ${f.adjustment}` : ''}{postDisc ? ` − discount ${money(postDisc)}` : ''} = {money(sum)}
-              {Math.abs(diff) <= 1 ? ' · matches the bill total' : ` · differs from the bill total by ${money(diff)}`}
-              {bill.gst_cost && <span className="text-muted-foreground"> · not GST-registered, so the GST goes to Zoho as part of each line's cost</span>}
-              {(Number(ex.cgst) > 0 || Number(ex.igst) > 0) && <span className="text-muted-foreground"> · {bill.source === 'gstr2b' ? 'in the 2B' : 'on the bill'}: {Number(ex.igst) > 0 ? `IGST ${money(ex.igst)}` : `CGST ${money(ex.cgst)} + SGST ${money(ex.sgst)}`}</span>}
-            </div>}
             {bill.duplicate_of && (
               <label className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-xs">
                 <input type="checkbox" checked={f.duplicate_ok} onChange={(e) => set({ duplicate_ok: e.target.checked })} />
                 <span>Same file or same supplier and bill number as another bill already entered. Tick only if this is a different bill, or skip it.</span>
               </label>
             )}
-            <div><Label>Notes</Label><Input className="h-8 text-xs" value={f.notes} onChange={(e) => set({ notes: e.target.value })} aria-label="Notes" /></div>
           </fieldset>
           {bill.status === 'draft' && bill.problems.length > 0 && (
             <ul className="space-y-0.5 text-xs text-danger">{bill.problems.map((p) => <li key={p}>• {p}</li>)}</ul>
@@ -798,7 +761,7 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
               </>
             ) : (
               <>
-                <Badge tone={bill.status === 'skipped' ? 'neutral' : 'high'}>{bill.status === 'posted' ? (tallyOrg ? 'in Tally' : 'in Zoho') : bill.status}{bill.exported ? ' to a Zoho sheet' : ''}</Badge>
+                <Badge tone={bill.status === 'skipped' ? 'neutral' : 'high'}>{bill.status === 'posted' ? (tallyOrg ? 'in Tally' : 'in Zoho') : bill.status}{bill.exported ? (none ? ' to an Excel sheet' : ' to a Zoho sheet') : ''}</Badge>
                 {!bill.exported && bill.status !== 'posted' && can('bills:approve') && <Button size="sm" variant="outline" disabled={busy} onClick={() => act('reopen', 'Back to review.')}><RotateCcw className="h-4 w-4" /> Back to review</Button>}
                 {delBtn}
               </>
@@ -811,13 +774,14 @@ function BillPane({ bill, data, bid, onDone, onErr, nav }: {
 }
 
 // ---- export --------------------------------------------------------------------------
+const OWN: Record<string, string> = { bills: 'Approved bills with a vendor', expenses: 'Approved bills without a vendor', files: 'The bill files, with an index' }
 const WHERE: Record<string, string> = {
   bills: 'Zoho Books › Purchases › Bills › Import',
   expenses: 'Zoho Books › Purchases › Expenses › Import',
   files: 'Attach each file to its entry in Zoho (done automatically once Zoho is connected)',
 }
 
-function ExportTab({ bid }: { bid: string }) {
+function ExportTab({ bid, none }: { bid: string; none: boolean }) {
   const { can } = useAuth()
   const qc = useQueryClient()
   const [msg, setMsg] = useState('')
@@ -828,19 +792,19 @@ function ExportTab({ bid }: { bid: string }) {
     onSuccess: async (r: any, v) => {
       setMsg(`Created for ${r.count} bill${r.count === 1 ? '' : 's'}, ${money(r.total)}.`)
       ;['bill-export', 'bill-exports', 'bill-review'].forEach((k) => qc.invalidateQueries({ queryKey: [k, bid] }))
-      await download(`/api/bill-exports/${r.id}/download`, `zoho_${v.kind}_${bid}_${r.id}.${v.kind === 'files' ? 'zip' : v.format}`)
+      await download(`/api/bill-exports/${r.id}/download`, `${none ? '' : 'zoho_'}${v.kind}_${bid}_${r.id}.${v.kind === 'files' ? 'zip' : v.format}`)
     },
     onError: (e: Error) => setMsg(e.message),
   })
   if (!prev) return <p className="text-sm text-muted-foreground">Loading…</p>
   return (
     <div className="space-y-3">
-      <p className="text-xs text-muted-foreground">Only approved bills go out, and each goes once. Import the Bills and Expenses sheets in Zoho, then attach the files from the zip (its index lists which file goes with which entry).</p>
+      <p className="text-xs text-muted-foreground">Only approved bills go out, and each goes once. {none ? 'The sheets are in the usual import layout, with vendor, account, GST and total for each bill. The zip has the bill files with an index.' : 'Import the Bills and Expenses sheets in Zoho, then attach the files from the zip (its index lists which file goes with which entry).'}</p>
       {msg && <p className="text-sm">{msg}</p>}
       <div className="grid gap-3 md:grid-cols-3">
         {Object.entries<any>(prev.sheets).map(([k, sh]) => (
           <Card key={k}>
-            <CardHeader><div><CardTitle>{sh.title}</CardTitle><p className="mt-0.5 text-xs text-muted-foreground">{WHERE[k]}</p></div></CardHeader>
+            <CardHeader><div><CardTitle>{sh.title}</CardTitle><p className="mt-0.5 text-xs text-muted-foreground">{none ? OWN[k] : WHERE[k]}</p></div></CardHeader>
             <CardContent className="space-y-2">
               <div className="text-sm"><span className="font-semibold tabular-nums">{sh.count}</span> ready · {money(sh.total)}</div>
               {can('bills:post') ? (

@@ -6,12 +6,13 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { api } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { useAuth, useNoBooks } from '@/lib/auth'
 import type { BillBatchT, VendorT } from '@/lib/types'
 import { CompanyGstin } from '@/components/CompanyGstin'
 import { fmtDateTime, money } from '@/lib/utils'
 
 export function BillsListPage() {
+  const none = useNoBooks()
   const { client, org, can } = useAuth()
   const { data, isLoading } = useQuery<BillBatchT[]>({
     queryKey: ['bill-batches', client?.id],
@@ -27,7 +28,7 @@ export function BillsListPage() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Bills</h1>
-          <p className="text-sm text-muted-foreground">Purchase bills read from a folder, mapped to a vendor and account, then sent to Zoho, for {client.name}.</p>
+          <p className="text-sm text-muted-foreground">Purchase bills read from a folder, mapped to a vendor and account, {none ? 'then downloaded as Excel' : 'then sent to Zoho'}, for {client.name}.</p>
         </div>
         {can('bills:prepare') && <Link to="/bills/new"><Button><Plus className="h-4 w-4" /> New bills batch</Button></Link>}
       </div>
@@ -75,6 +76,7 @@ export function BillsListPage() {
 }
 
 function VendorList({ orgId }: { orgId: number }) {
+  const none = useNoBooks()
   const { can, org } = useAuth()
   const qc = useQueryClient()
   const input = useRef<HTMLInputElement>(null)
@@ -87,7 +89,7 @@ function VendorList({ orgId }: { orgId: number }) {
     form.append('file', f)
     try {
       const r = await api<any>(`/api/orgs/${orgId}/vendors/import`, { form })
-      setMsg(`${r.added} added, ${r.updated} updated${r.deactivated ? `, ${r.deactivated} no longer in Zoho` : ''}. ${r.with_gstin} have a GSTIN.`)
+      setMsg(`${r.added} added, ${r.updated} updated${r.deactivated ? `, ${r.deactivated} no longer in the list` : ''}. ${r.with_gstin} have a GSTIN.`)
       qc.invalidateQueries({ queryKey: ['vendors', orgId] })
     } catch (e: any) {
       setMsg(e.message)
@@ -100,7 +102,7 @@ function VendorList({ orgId }: { orgId: number }) {
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium">Vendor list for {org?.name}: {active.length} vendors</div>
           <div className="text-xs text-muted-foreground">
-            {active.length ? 'Bills are matched to these by GSTIN, then by name.' : 'Upload it first: bills are matched to vendors by GSTIN.'} From Zoho Books › Purchases › Vendors › Export.
+            {active.length ? 'Bills are matched to these by GSTIN, then by name.' : none ? 'Optional: vendors can also be added from the bills as you review them.' : 'Upload it first: bills are matched to vendors by GSTIN.'}{none ? ' An Excel or CSV file with the columns Vendor name and GSTIN.' : ' From Zoho Books › Purchases › Vendors › Export.'}
           </div>
           {msg && <div className="mt-1 text-xs">{msg}</div>}
         </div>

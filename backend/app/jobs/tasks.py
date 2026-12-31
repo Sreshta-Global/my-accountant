@@ -181,3 +181,72 @@ def returns_reco_failed(db, job_id: int, message: str) -> None:
     if r:
         r.status = "failed"
         r.stats = {**(r.stats or {}), "error": message}
+
+
+@task("draft_read")
+def draft_read(db, job_id: int, progress) -> dict:
+    """The text of a file chosen for a notice's reply."""
+    from app.drafting import extract
+    from app.models import DraftFile
+    from app.portal import files
+
+    f = db.scalar(select(DraftFile).where(DraftFile.job_id == job_id))
+    if f is None:  # taken off the draft meanwhile
+        return {}
+    r = extract.read(f.filename, files.load(f.storage_key))
+    f.text, f.names, f.scanned, f.warning = r.text, r.names, r.scanned, (r.warning or "")[:300] or None
+    f.state = "ready" if r.text else "failed"
+    return {"characters": len(r.text)}
+
+
+@task("draft_read:failed")
+def draft_read_failed(db, job_id: int, message: str) -> None:
+    from app.models import DraftFile
+
+    f = db.scalar(select(DraftFile).where(DraftFile.job_id == job_id))
+    if f:
+        f.state, f.warning = "failed", "This file could not be read"
+
+
+@task("registration_read")
+def registration_read(db, job_id: int, progress) -> dict:
+    """What a paper for a GST registration says, against the answers. Only what was found is kept, not the text."""
+    from app.models import RegFile, RegItem, Registration
+    from app.portal.view import today
+    from app.registration import check, source
+
+    f = db.scalar(select(RegFile).where(RegFile.job_id == job_id))
+    if f is None:  # removed meanwhile, or being read again
+        return {}
+    i = db.get(RegItem, f.item_id)
+    f.found = check.check(i, db.get(Registration, i.registration_id).details, f.filename, source.data(db, f), today())
+    f.state = "ready"
+    return {"say": f.found["say"]}
+
+
+@task("registration_sort")
+def registration_sort(db, job_id: int, progress) -> dict:
+    """Puts a file from the work tracker under its document, when it is clear which."""
+    from app.models import RegTrackerFile
+    from app.registration import sort
+
+    f = db.scalar(select(RegTrackerFile).where(RegTrackerFile.job_id == job_id, RegTrackerFile.state == "sorting").with_for_update())
+    return {"placed": len(sort.sort(db, f))} if f else {}
+
+
+@task("registration_sort:failed")
+def registration_sort_failed(db, job_id: int, message: str) -> None:
+    from app.models import RegTrackerFile
+
+    f = db.scalar(select(RegTrackerFile).where(RegTrackerFile.job_id == job_id, RegTrackerFile.state == "sorting"))
+    if f:
+        f.state = "new"  # a person can place it; it is tried again with the tracker's next round
+
+
+@task("registration_read:failed")
+def registration_read_failed(db, job_id: int, message: str) -> None:
+    from app.models import RegFile
+
+    f = db.scalar(select(RegFile).where(RegFile.job_id == job_id))
+    if f:
+        f.state, f.found = "ready", {"lines": [{"ok": None, "text": "The app could not read this file. Open it and look."}], "say": "none", "address": ""}

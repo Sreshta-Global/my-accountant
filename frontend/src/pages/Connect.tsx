@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { MailboxConnect, WhatsAppConnect } from '@/components/Mail'
+import { ReadyMessages } from '@/components/WhatsApp'
 import { OrgDeposits } from '@/components/OrgDeposits'
 import { ZohoAdmin } from '@/components/Zoho'
 import { Badge } from '@/components/ui/badge'
@@ -11,7 +13,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
 import { fmtDateTime } from '@/lib/utils'
 
-type Tab = 'zoho' | 'tally' | 'none'
+type Tab = 'zoho' | 'tally' | 'none' | 'tracker' | 'mail' | 'whatsapp'
 type OrgRow = { id: number; name: string; provider: string; external_org_id: string | null; zoho_linked?: boolean; zoho_org_name?: string | null }
 type TallyCo = { name: string; guid?: string | null; books_from?: string | null; connector?: string }
 type TallyConnT = { id: number; name: string; key_prefix: string; last_seen_at: string | null; online: boolean; status: any; companies: TallyCo[]; companies_at: string | null; companies_job: { status: string; error: string | null; at: string } | null; copies?: number }
@@ -54,16 +56,22 @@ export function ConnectPage() {
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">Connect</h1>
-        <p className="text-sm text-muted-foreground">Where each company keeps its books. A company is on Zoho or on Tally, and is listed under that tab with its settings.</p>
+        <p className="text-sm text-muted-foreground">Connect Zoho or Tally for the companies that use them. This is optional: the rest are worked on from uploaded files.</p>
       </div>
       {msg && <p className="text-sm">{msg}</p>}
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setMsg(''); setLinkFor(null) }} items={[
         { value: 'zoho', label: 'Zoho connect', count: count('zoho') },
         { value: 'tally', label: 'Tally connect', count: count('tally') },
-        { value: 'none', label: 'Not connected', count: count('none') },
+        { value: 'none', label: 'Without Zoho or Tally', count: count('none') },
+        { value: 'tracker', label: 'Work tracker' },
+        { value: 'mail', label: 'Bills by email' },
+        { value: 'whatsapp', label: 'WhatsApp' },
       ]} />
       {tab === 'zoho' && <ZohoAdmin onMsg={setMsg} linkFor={linkFor} openUnlinked={justSignedIn} onLinkDone={() => setLinkFor(null)} />}
       {tab === 'tally' && <TallyConnect clients={clients.filter((c) => bookOf(c) === 'tally')} unconnected={clients.filter((c) => bookOf(c) === 'none')} onMsg={setMsg} />}
+      {tab === 'tracker' && <TrackerConnect />}
+      {tab === 'mail' && <MailboxConnect />}
+      {tab === 'whatsapp' && <><WhatsAppConnect /><ReadyMessages /></>}
       {tab === 'none' && <NotConnected clients={clients.filter((c) => bookOf(c) === 'none')} onZoho={(c) => { setLinkFor({ client_id: c.id, org_id: c.orgs.find((o) => o.provider !== 'tally')?.id, name: c.name }); setMsg(''); setTab('zoho') }} onMsg={setMsg} />}
     </div>
   )
@@ -228,25 +236,30 @@ function useSetTally(onMsg: (m: string) => void) {
 
 function NotConnected({ clients, onZoho, onMsg }: { clients: ClientRow[]; onZoho: (c: ClientRow) => void; onMsg: (m: string) => void }) {
   const setTally = useSetTally(onMsg)
+  const [open, setOpen] = useState<number | null>(null)
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Not connected</CardTitle>
-        <span className="text-xs text-muted-foreground">Companies not linked to Zoho or set as Tally yet. Link to Zoho opens the Zoho organizations not linked yet, with this company already picked. Add new companies in Admin › Clients.</span>
+        <CardTitle>Without Zoho or Tally</CardTitle>
+        <span className="text-xs text-muted-foreground">These work from uploaded files, so nothing has to be connected. For banking, bills, sales and reconciliation, press Accounts and add the company's list of accounts once. If a company starts using Zoho or Tally, connect it here at any time.</span>
       </CardHeader>
       <CardContent>
         {clients.length === 0 && <p className="text-sm text-muted-foreground">Every company is connected.</p>}
         <div className="divide-y divide-border">
           {clients.map((c) => (
-            <div key={c.id} className="flex flex-wrap items-center gap-2 py-2.5 text-sm">
+            <div key={c.id} className="py-2.5 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="min-w-60">
                 <div className="font-medium">{c.name}</div>
-                <div className="text-xs text-muted-foreground">{c.gstin ? `GSTIN ${c.gstin}` : 'No GSTIN entered'}{c.orgs.length ? ` · ${c.orgs.map((o) => o.name).join(', ')}` : ''}</div>
+                <div className="text-xs text-muted-foreground">{c.gstin ? `GSTIN ${c.gstin}` : 'No GSTIN entered'}{c.orgs.length && c.orgs.some((o) => o.name !== c.name) ? ` · ${c.orgs.map((o) => o.name).join(', ')}` : ''}</div>
               </div>
               <span className="ml-auto flex gap-2">
-                <Button size="sm" onClick={() => onZoho(c)}>Link to Zoho</Button>
+                {c.orgs.length > 0 && <Button size="sm" aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>{open === c.id ? 'Hide accounts' : 'Accounts'}</Button>}
+                <Button size="sm" variant="outline" onClick={() => onZoho(c)}>Link to Zoho</Button>
                 <Button size="sm" variant="outline" disabled={setTally.isPending} onClick={() => setTally.mutate(c)}>Set as Tally</Button>
               </span>
+            </div>
+            {open === c.id && c.orgs.map((o) => <div key={o.id} className="mt-2 rounded-md border border-border p-3"><OrgDeposits clientId={c.id} clientName="" org={o} own onMsg={onMsg} /></div>)}
             </div>
           ))}
         </div>
@@ -279,5 +292,40 @@ function NewKey({ k, onDone }: { k: string; onDone: () => void }) {
       <p className="text-muted-foreground">If Tally runs on another office PC, add <code>-TallyUrl http://THAT-PC-IP:9000</code>. In Tally: F1 Help › Settings › Connectivity › "TallyPrime acts as" Both, port 9000 (Tally.ERP 9: F12 › Advanced Configuration).</p>
       <Button size="sm" variant="ghost" onClick={onDone}>I've copied it</Button>
     </div>
+  )
+}
+
+type TrackerT = { connected: boolean; created_at: string | null; last_seen_at: string | null; clients: number }
+
+/** The key the firm's work tracker sends compliance status with. Clients are switched on in the tracker, one at a time. */
+function TrackerConnect() {
+  const qc = useQueryClient()
+  const { data } = useQuery<TrackerT>({ queryKey: ['tracker'], queryFn: () => api('/api/admin/tracker'), refetchInterval: 30000 })
+  const [key, setKey] = useState('')
+  const [copied, setCopied] = useState(false)
+  const done = () => qc.invalidateQueries({ queryKey: ['tracker'] })
+  const make = useMutation({ mutationFn: () => api('/api/admin/tracker/key', { method: 'POST' }), onSuccess: (r) => { setKey(r.key); setCopied(false); done() } })
+  const drop = useMutation({ mutationFn: () => api('/api/admin/tracker/key', { method: 'DELETE' }), onSuccess: () => { setKey(''); done() } })
+  const err = make.error ?? drop.error
+  return (
+    <Card>
+      <CardHeader><CardTitle>Work tracker</CardTitle>{data?.connected && <Badge tone={data.last_seen_at ? 'high' : 'medium'}>{data.last_seen_at ? 'Connected' : 'Waiting for the tracker'}</Badge>}</CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        <p>Shows your clients their compliance status from your work tracker, in their login here. The tracker sends the status only for clients you switch on there. Its remarks and saved passwords are not sent.</p>
+        {data?.connected && <p className="text-muted-foreground">{data.last_seen_at ? `Last update ${fmtDateTime(data.last_seen_at)}. ` : ''}{data.clients} client{data.clients === 1 ? '' : 's'} connected.</p>}
+        {key && (
+          <div className="space-y-2 rounded-md border border-warning/50 bg-warning/10 p-3">
+            <p className="font-medium">Copy this key now. It is shown only once.</p>
+            <p>In Work Tracker, open Settings, paste it under My Accountant and press Connect. Don't send it to anyone.</p>
+            <div className="flex flex-wrap gap-2"><Input readOnly type="password" aria-label="Key" value={key} className="max-w-sm" /><Button onClick={() => navigator.clipboard.writeText(key).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy key'}</Button></div>
+          </div>
+        )}
+        {err && <p role="alert" className="text-danger">{(err as Error).message}</p>}
+        <div className="flex gap-2">
+          <Button variant={data?.connected ? 'outline' : 'default'} disabled={make.isPending} onClick={() => (!data?.connected || window.confirm('Make a new key? The present one stops working until you paste the new one in Work Tracker.')) && make.mutate()}>{data?.connected ? 'Make a new key' : 'Make the key'}</Button>
+          {data?.connected && <Button variant="danger" disabled={drop.isPending} onClick={() => window.confirm('Withdraw the key? Clients keep seeing the last status, without updates.') && drop.mutate()}>Withdraw</Button>}
+        </div>
+      </CardContent>
+    </Card>
   )
 }

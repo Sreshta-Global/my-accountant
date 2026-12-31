@@ -5,19 +5,21 @@ import re
 from urllib.parse import urlsplit
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
+from app import signin, user_access
 from app.core.audit import audit
-from app.core.deps import Ctx, current_ctx, has_permission, require, require_firm_admin
+from app.core.deps import Ctx, current_ctx, has_permission, require, require_firm_admin, with_access
 from app.core.config import get_settings
 from app.core.security import hash_password
 from app.core.storage import scan_for_viruses, storage
 from app.ingest.chart_of_accounts import parse_all_accounts, parse_chart_of_accounts
 from app.ingest.parser import ProfileError
-from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, PortalUser, Upload, User
+from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, PortalUser, Upload, User, own_books
+from app.own_books import accounts_template, unconnected
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -58,6 +60,8 @@ class FirmSettingsIn(BaseModel):
     name: str | None = None
     logo_url: str | None = None
     primary_color: str | None = None
+    sister_name: str | None = None
+    sister_logo_url: str | None = None
     tracker_url: str | None = None
 
 
@@ -81,10 +85,14 @@ def _tracker_url(v: str | None) -> str | None:
 @router.patch("/firm")
 def update_firm(body: FirmSettingsIn, ctx: Ctx = Depends(require_firm_admin)):
     f = ctx.db.get(Firm, _firm_id(ctx))
-    before = {"name": f.name, "logo_url": f.logo_url, "primary_color": f.primary_color, "tracker_url": f.tracker_url}
+    before = {"name": f.name, "logo_url": f.logo_url, "primary_color": f.primary_color, "tracker_url": f.tracker_url,
+              "sister_name": f.sister_name, "sister_logo_url": f.sister_logo_url}
     new = body.model_dump(exclude_unset=True)
     if "tracker_url" in new:
         new["tracker_url"] = _tracker_url(new["tracker_url"])
+    for k in ("sister_name", "sister_logo_url"):
+        if k in new:
+            new[k] = (new[k] or "").strip() or None
     for k, v in new.items():
         setattr(f, k, v)
     audit(ctx.db, ctx.user, "firm.update", "firm", f.id, before=before, after=new)
@@ -92,6 +100,9 @@ def update_firm(body: FirmSettingsIn, ctx: Ctx = Depends(require_firm_admin)):
 
 
 # ---- users and grants ------------------------------------------------------
+FROM_TRACKER = "This is set in Work Tracker, under Users. It comes here within a minute."
+
+
 class UserIn(BaseModel):
     email: str
     name: str
@@ -104,10 +115,11 @@ def list_users(ctx: Ctx = Depends(require_firm_admin)):
     fid = _firm_id(ctx)
     users = ctx.db.scalars(select(User).where(User.firm_id == fid).order_by(User.name))
     grants = list(ctx.db.scalars(select(Grant).where(Grant.firm_id == fid)))
+    ruled = user_access.follows(ctx.db, fid)["users"]
     return [
         {
             "id": u.id, "email": u.email, "name": u.name, "role": u.role, "is_active": u.is_active,
-            "mfa_enabled": bool(u.totp_secret),
+            "mfa_enabled": bool(u.totp_secret), "designation": u.designation, "from_tracker": u.id in ruled, "tracker_login": bool(u.tracker_login),
             "grants": [{"client_id": g.client_id, "module": g.module, "action": g.action} for g in grants if g.user_id == u.id],
         }
         for u in users
@@ -133,6 +145,7 @@ class UserPatch(BaseModel):
     role: str | None = None
     is_active: bool | None = None
     password: str | None = None
+    designation: str | None = None
 
 
 @router.patch("/users/{user_id}")
@@ -140,17 +153,47 @@ def update_user(user_id: int, body: UserPatch, ctx: Ctx = Depends(require_firm_a
     u = ctx.db.get(User, user_id)
     if not u or u.firm_id != _firm_id(ctx):
         raise HTTPException(404, "User not found")
-    before = {"role": u.role, "is_active": u.is_active}
+    changes = (body.role is not None and body.role != u.role) or (body.is_active is not None and body.is_active != u.is_active)
+    if changes:
+        if u.id == ctx.user.id:
+            raise HTTPException(409, "You can't change your own role or switch yourself off")
+        if u.id in user_access.follows(ctx.db, u.firm_id)["users"]:
+            raise HTTPException(409, FROM_TRACKER)
+        if u.tracker_login and body.is_active is not None and signin.connected(ctx.db, u.firm_id):
+            raise HTTPException(409, FROM_TRACKER)
+        if body.role == "member" or body.is_active is False:
+            user_access.check_admins_left(ctx.db, u.firm_id, u)
+    before = {"role": u.role, "is_active": u.is_active, "designation": u.designation}
     if body.role is not None:
         if body.role not in ("member", "firm_admin"):
             raise HTTPException(400, "Role must be member or firm_admin")
         u.role = body.role
     if body.is_active is not None:
         u.is_active = body.is_active
+        if u.is_active and u.tracker_login is False:  # let in here again, with a password of their own
+            u.tracker_login = None
+    if body.designation is not None:
+        u.designation = body.designation.strip()[:60] or None
+    if body.password and signin.tracker_only(ctx.db, u):
+        raise HTTPException(409, "This person signs in with Work Tracker. Reset the password there, under Users.")
     if body.password:
         u.password_hash = hash_password(body.password)
     audit(ctx.db, ctx.user, "user.update", "user", u.id, before=before,
-          after={"role": u.role, "is_active": u.is_active, "password_reset": bool(body.password)})
+          after={"role": u.role, "is_active": u.is_active, "designation": u.designation, "password_reset": bool(body.password)})
+    return {"ok": True}
+
+
+@router.delete("/users/{user_id}")
+def delete_user(user_id: int, ctx: Ctx = Depends(require_firm_admin)):
+    """Only someone who has done nothing here. Anyone else is switched off, which keeps their name on their work."""
+    u = ctx.db.get(User, user_id)
+    if not u or u.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "User not found")
+    if u.id == ctx.user.id:
+        raise HTTPException(409, "You can't delete yourself")
+    if u.tracker_login and signin.connected(ctx.db, u.firm_id):
+        raise HTTPException(409, "First untick Can use My Accountant for this person in Work Tracker, under Users. Else the login is made again.")
+    user_access.remove(ctx.db, ctx.user, u)
     return {"ok": True}
 
 
@@ -166,6 +209,9 @@ def set_grants(user_id: int, body: GrantsIn, ctx: Ctx = Depends(require_firm_adm
     c = ctx.db.get(Client, body.client_id)
     if not u or u.firm_id != fid or not c or c.firm_id != fid:
         raise HTTPException(404, "User or client not found")
+    ruled = user_access.follows(ctx.db, fid)
+    if u.id in ruled["users"] and c.id in ruled["clients"]:
+        raise HTTPException(409, FROM_TRACKER)
     pairs = set()
     for p in body.permissions:
         m, _, a = p.partition(":")
@@ -194,9 +240,10 @@ def list_clients(ctx: Ctx = Depends(require_firm_admin)):
     from app.models import ZohoConnection
 
     cs = ctx.db.scalars(select(Client).where(Client.firm_id == _firm_id(ctx)).order_by(Client.name))
+    ruled = user_access.follows(ctx.db, _firm_id(ctx))["clients"]
     linked = {c.org_id: c.zoho_org_name for c in ctx.db.scalars(select(ZohoConnection).where(ZohoConnection.firm_id == _firm_id(ctx)))}
     return [
-        {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state, "entity_type": c.entity_type,
+        {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state, "entity_type": c.entity_type, "partner_id": c.partner_id, "from_tracker": c.id in ruled,
          "orgs": [{"id": o.id, "name": o.name, "provider": o.provider, "external_org_id": o.external_org_id, "fy_start_month": o.fy_start_month,
                    "zoho_linked": o.id in linked, "zoho_org_name": linked.get(o.id)} for o in c.orgs]}
         for c in cs
@@ -208,8 +255,30 @@ def create_client(body: ClientIn, ctx: Ctx = Depends(require_firm_admin)):
     c = Client(firm_id=_firm_id(ctx), **body.model_dump())
     ctx.db.add(c)
     ctx.db.flush()
+    ctx.db.add(own_books(c))
     audit(ctx.db, ctx.user, "client.create", "client", c.id, client_id=c.id, after=body.model_dump())
     return {"id": c.id}
+
+
+class PartnerIn(BaseModel):
+    user_id: int | None
+
+
+@router.put("/clients/{client_id}/partner")
+def set_partner(client_id: int, body: PartnerIn, ctx: Ctx = Depends(require_firm_admin)):
+    """The client's reporting partner, who may open every group about this client in Messages."""
+    c = ctx.db.get(Client, client_id)
+    if not c or c.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "Client not found")
+    if body.user_id is not None:
+        u = ctx.db.get(User, body.user_id)
+        if not u or u.firm_id != c.firm_id or not u.is_active:
+            raise HTTPException(404, "User not found")
+        if u.id not in with_access(ctx.db, c):
+            raise HTTPException(400, f"{u.name} has no access to {c.name}. Give it under Admin, Users and permissions, first.")
+    before, c.partner_id = c.partner_id, body.user_id
+    audit(ctx.db, ctx.user, "client.partner", "client", c.id, client_id=c.id, before={"partner_id": before}, after={"partner_id": c.partner_id})
+    return {"ok": True}
 
 
 class OrgIn(BaseModel):
@@ -224,8 +293,13 @@ def create_org(client_id: int, body: OrgIn, ctx: Ctx = Depends(require_firm_admi
     c = ctx.db.get(Client, client_id)
     if not c or c.firm_id != _firm_id(ctx):
         raise HTTPException(404, "Client not found")
-    o = Org(firm_id=c.firm_id, client_id=c.id, **body.model_dump())
-    ctx.db.add(o)
+    o = c.orgs[0] if len(c.orgs) == 1 else None  # the one made with the client, while nothing is connected to it
+    if o and unconnected(ctx.db, o) and not o.external_org_id:
+        for k, v in body.model_dump().items():
+            setattr(o, k, v)
+    else:
+        o = Org(firm_id=c.firm_id, client_id=c.id, **body.model_dump())
+        ctx.db.add(o)
     ctx.db.flush()
     audit(ctx.db, ctx.user, "org.create", "org", o.id, client_id=c.id, org_id=o.id, after=body.model_dump())
     return {"id": o.id}
@@ -454,13 +528,20 @@ def _coa_preview(ctx: Ctx, o: Org, u: Upload, accounts) -> dict:
     }
 
 
+@router.get("/chart-of-accounts/template")
+def chart_of_accounts_template(ctx: Ctx = Depends(require_firm_admin)):
+    """For a client without Zoho or Tally: a usual list of accounts in Excel, to change and upload."""
+    return Response(accounts_template(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="chart-of-accounts.xlsx"'})
+
+
 @router.post("/orgs/{org_id}/deposit-accounts/chart-of-accounts")
 async def preview_chart_of_accounts(org_id: int, file: UploadFile = File(...), ctx: Ctx = Depends(require_firm_admin)):
     """Step 1: upload Zoho's Chart of Accounts export. Nothing is added yet; the admin picks from the list."""
     o = _admin_org(ctx, org_id)
     name = Path(file.filename or "chart_of_accounts.csv").name
     if Path(name).suffix.lower() not in {".xlsx", ".xlsm", ".csv", ".txt"}:
-        raise HTTPException(400, "Upload the Chart of Accounts as .xlsx or .csv (Zoho: Accountant > Chart of Accounts > Export)")
+        raise HTTPException(400, "Upload the Chart of Accounts as .xlsx or .csv (from Zoho: Accountant > Chart of Accounts > Export, or our Excel list)")
     data = await file.read()
     if len(data) > get_settings().max_upload_mb * 1024 * 1024:
         raise HTTPException(413, f"{name} is larger than {get_settings().max_upload_mb} MB")

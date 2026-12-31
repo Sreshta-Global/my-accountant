@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (
+    CheckConstraint,
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -22,7 +24,9 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    or_,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -43,6 +47,8 @@ class Firm(Base):
     slug: Mapped[str] = mapped_column(String(80), unique=True)
     logo_url: Mapped[str | None] = mapped_column(Text)
     primary_color: Mapped[str | None] = mapped_column(String(20))
+    sister_name: Mapped[str | None] = mapped_column(String(200))  # a second firm shown beside this one on the login page
+    sister_logo_url: Mapped[str | None] = mapped_column(Text)
     tds_rates: Mapped[list | None] = mapped_column(JSON)  # the firm's own TDS limits and rates, over app.audit.tds_rules.BUILTIN
     tracker_url: Mapped[str | None] = mapped_column(String(300))  # the firm's work tracker, opened from the menu
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -59,6 +65,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(30), default="member")  # platform_admin | firm_admin | member
     totp_secret: Mapped[str | None] = mapped_column(String(64))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    designation: Mapped[str | None] = mapped_column(String(60))  # Partner, Manager, Accountant... shown in Messages; gives no access
+    tracker_user_id: Mapped[int | None] = mapped_column(Integer)  # the same person's number in the work tracker (app.signin)
+    tracker_login: Mapped[bool | None] = mapped_column(Boolean)  # true: signs in with the tracker; false: that was stopped and there is no other way in
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     firm: Mapped[Firm | None] = relationship()
@@ -79,6 +88,8 @@ class Client(Base):
     fs_profile: Mapped[dict | None] = mapped_column(JSON)  # printed on the statements: id no., address, auditor, signatories
     # fixed asset register: {"book_method": "slm"|"wdv", "book_rates": [...], "it_rates": [...], "it_opening": {"from", "wdv"}}
     fa_settings: Mapped[dict | None] = mapped_column(JSON)
+    tracker_details: Mapped[dict | None] = mapped_column(JSON)  # what the work tracker has of it (app.registration.known)
+    partner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))  # the reporting partner: may open all of this client's groups
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     orgs: Mapped[list["Org"]] = relationship(back_populates="client", order_by="Org.id")
@@ -107,6 +118,11 @@ class Org(Base):
     tds_settings: Mapped[dict | None] = mapped_column(JSON)  # TDS check: ledger -> section, parties, who deducts, locks (app.audit.tds_setup)
 
     client: Mapped[Client] = relationship(back_populates="orgs")
+
+
+def own_books(c: Client) -> Org:
+    """The place for a new client's books. Its files are worked on without Zoho or Tally; connecting one later uses the same place."""
+    return Org(firm_id=c.firm_id, client_id=c.id, name=c.name, provider="zoho")  # "zoho" without a link = not connected
 
 
 class DepositAccount(Base):
@@ -1412,14 +1428,33 @@ class PortalRequest(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class PortalFolder(Base):
+    """A folder of the client's own bills and papers. One with a request_id is where that request's files go.
+    admin_only is kept the same on everything below a private folder."""
+
+    __tablename__ = "portal_folders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("portal_folders.id"), index=True)
+    request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class PortalDoc(Base):
-    """A file in the client's company folder (request_id empty) or sent against a request. Kept encrypted on disk."""
+    """A file from the client (from_client), in one of their folders and perhaps against a request; or one the firm
+    put in the company folder (folder_id and request_id both empty). Kept encrypted on disk."""
 
     __tablename__ = "portal_docs"
     id: Mapped[int] = mapped_column(primary_key=True)
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
     request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id"), index=True)
+    folder_id: Mapped[int | None] = mapped_column(ForeignKey("portal_folders.id"), index=True)
     category: Mapped[str | None] = mapped_column(String(40))
     title: Mapped[str] = mapped_column(String(200))
     filename: Mapped[str] = mapped_column(String(300))
@@ -1430,6 +1465,162 @@ class PortalDoc(Base):
     admin_only: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    via: Mapped[str | None] = mapped_column(String(10))  # email | whatsapp, when it didn't come through the client login
+    sender: Mapped[str | None] = mapped_column(String(254))  # the address or mobile number it came from
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # the client's files only
+    status: Mapped[str] = mapped_column(String(10), default="sent", server_default="sent")  # sent | received | again
+    reply: Mapped[str | None] = mapped_column(String(300))  # why it is wanted again
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # a copy was saved at the firm
+    used_in: Mapped[str | None] = mapped_column(String(10))  # bills | sales, with the batch it was read into
+    used_batch_id: Mapped[int | None] = mapped_column(Integer)
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the file is gone, this record stays
+
+    @hybrid_property
+    def from_client(self) -> bool:
+        return self.uploaded_by_portal is not None or self.via is not None
+
+    @from_client.inplace.expression
+    @classmethod
+    def _from_client(cls):
+        return or_(cls.uploaded_by_portal.isnot(None), cls.via.isnot(None))
+
+
+class ClientContact(Base):
+    """A person at the client and where they write from, so that what they send finds its way to the client's folder."""
+
+    __tablename__ = "client_contacts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str | None] = mapped_column(String(254), index=True)  # lower case
+    mobile: Mapped[str | None] = mapped_column(String(15), index=True)  # digits with the country code, as WhatsApp gives it
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Mailbox(Base):
+    """The firm's address for bills. It is only read: nothing in it is changed, deleted or sent."""
+
+    __tablename__ = "mailboxes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), unique=True)
+    address: Mapped[str] = mapped_column(String(254))
+    host: Mapped[str] = mapped_column(String(200))
+    username: Mapped[str] = mapped_column(String(254))
+    password_enc: Mapped[str] = mapped_column(Text)
+    uid_validity: Mapped[int | None] = mapped_column(BigInteger)
+    last_uid: Mapped[int] = mapped_column(BigInteger, default=0)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the last check that worked
+    error: Mapped[str | None] = mapped_column(String(300))  # why the latest one didn't
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InboundItem(Base):
+    """One message that came in. waiting = a person has to say whose it is; its files are kept as InboundFile until then."""
+
+    __tablename__ = "inbound_items"
+    __table_args__ = (UniqueConstraint("firm_id", "digest", name="uq_inbound_digest"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)  # once filed
+    via: Mapped[str] = mapped_column(String(10), default="email")
+    digest: Mapped[str] = mapped_column(String(64))  # of the whole message, so that none is taken twice
+    sender: Mapped[str] = mapped_column(String(254))
+    sender_name: Mapped[str | None] = mapped_column(String(200))
+    subject: Mapped[str | None] = mapped_column(String(300))
+    text: Mapped[str | None] = mapped_column(Text)  # how it begins
+    status: Mapped[str] = mapped_column(String(10), index=True)  # waiting | filed | empty | dropped
+    reason: Mapped[str | None] = mapped_column(String(10))  # why it waits: unknown | several | unsure | team
+    options: Mapped[list | None] = mapped_column(JSON)  # client ids it may belong to
+    added: Mapped[int] = mapped_column(Integer, default=0)
+    same: Mapped[int] = mapped_column(Integer, default=0)  # already in the folder
+    problems: Mapped[list | None] = mapped_column(JSON)  # attachments that could not be taken, each with why
+    folder_id: Mapped[int | None] = mapped_column(ForeignKey("portal_folders.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    done_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class WaAccount(Base):
+    """The firm's WhatsApp number, connected through MSG91. Its webhook calls us with a key of which only the hash is kept."""
+
+    __tablename__ = "wa_accounts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), unique=True)
+    number: Mapped[str] = mapped_column(String(15))  # digits with the country code
+    authkey_enc: Mapped[str] = mapped_column(Text)
+    hook_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    reply: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # tell a known sender how many files came
+    seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the webhook's last call
+    error: Mapped[str | None] = mapped_column(String(300))
+    asked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # when MSG91 was last asked which ready messages are approved
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WaTemplate(Base):
+    """A ready message: the only kind WhatsApp lets a business send when the person has not written in the last 24 hours. The
+    firm writes it, WhatsApp approves it once. [Name], [Company], [Staff] and [Firm] fill themselves; any other [words] are asked."""
+
+    __tablename__ = "wa_templates"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    title: Mapped[str] = mapped_column(String(60))
+    hint: Mapped[str | None] = mapped_column(String(120))
+    body: Mapped[str] = mapped_column(Text)
+    name: Mapped[str | None] = mapped_column(String(80))  # its name at WhatsApp, a new one each time it is sent for approval
+    namespace: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(10), default="draft", server_default="draft")  # draft | pending | approved | rejected
+    reason: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WaMessage(Base):
+    """A photo or document that came by WhatsApp. Those one person sends together become one InboundItem."""
+
+    __tablename__ = "wa_messages"
+    __table_args__ = (UniqueConstraint("firm_id", "message_id", name="uq_wa_message"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    message_id: Mapped[str] = mapped_column(String(200))  # WhatsApp's own; it may tell us of a message more than once
+    phone: Mapped[str] = mapped_column(String(15), index=True)
+    name: Mapped[str | None] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(20))  # image | document
+    url: Mapped[str | None] = mapped_column(Text)
+    filename: Mapped[str | None] = mapped_column(String(300))
+    caption: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(10), default="new", index=True)  # new | done
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    item_id: Mapped[int | None] = mapped_column(ForeignKey("inbound_items.id", ondelete="SET NULL"))
+    chat_message_id: Mapped[int | None] = mapped_column(ForeignKey("chat_messages.id", ondelete="SET NULL"))  # where it shows in Messages
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InboundFile(Base):
+    __tablename__ = "inbound_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("inbound_items.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+
+
+class PortalShare(Base):
+    """A link that opens one master document for anyone who has it, for a few days. Only the hash of its key is kept."""
+
+    __tablename__ = "portal_shares"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    doc_id: Mapped[int] = mapped_column(ForeignKey("portal_docs.id", ondelete="CASCADE"), index=True)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -1449,3 +1640,498 @@ class PortalBanner(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TrackerKey(Base):
+    """The key the firm's work tracker calls this app with (app.api.tracker). Only its hash is kept. One is in use at a time."""
+
+    __tablename__ = "tracker_keys"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    access: Mapped[dict | None] = mapped_column(JSON)  # who and which clients follow the tracker's list (app.user_access); null = not in use
+
+
+class TrackerSignin(Base):
+    """A person on their way in from the work tracker (app.signin). Lives two minutes."""
+
+    __tablename__ = "tracker_signins"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    challenge: Mapped[str] = mapped_column(String(43))  # the hash of the secret the browser keeps
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TrackerClient(Base):
+    """A client the tracker shares, and the client here that it is."""
+
+    __tablename__ = "tracker_clients"
+    __table_args__ = (UniqueConstraint("firm_id", "tracker_id"), UniqueConstraint("client_id"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    tracker_id: Mapped[int] = mapped_column(Integer)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ClientTask(Base):
+    """Work a client asks for in their login. The tracker makes a one-time task of it and owns the status from then on."""
+
+    __tablename__ = "client_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    details: Mapped[str | None] = mapped_column(Text)
+    due_on: Mapped[dt.date] = mapped_column(Date)  # what the client asked for, until the firm changes it
+    status: Mapped[str] = mapped_column(String(20), default="sent")  # app.portal.tasks: sent | the tracker's own | cancelling | cancelled | closed
+    note: Mapped[str | None] = mapped_column(String(500))  # the firm's line for the client
+    ref_number: Mapped[str | None] = mapped_column(String(80))
+    completed_on: Mapped[dt.date | None] = mapped_column(Date)
+    created_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ClientTaskFile(Base):
+    """A file sent with a client's task. Kept encrypted on disk."""
+
+    __tablename__ = "client_task_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("client_tasks.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ComplianceItem(Base):
+    """One compliance of one period, as the tracker shares it with the client. The tracker owns it: every sync replaces it."""
+
+    __tablename__ = "compliance_items"
+    __table_args__ = (UniqueConstraint("firm_id", "task_id"), Index("ix_compliance_items_client_due", "client_id", "due_on"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    task_id: Mapped[int] = mapped_column(Integer)  # the task's number in the tracker
+    name: Mapped[str] = mapped_column(String(200))
+    period: Mapped[str] = mapped_column(String(60))
+    due_on: Mapped[dt.date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(20))  # app.portal.compliance.STATUSES
+    completed_on: Mapped[dt.date | None] = mapped_column(Date)
+    ack_number: Mapped[str | None] = mapped_column(String(60))
+    reason: Mapped[str | None] = mapped_column(String(500))
+    ask: Mapped[str | None] = mapped_column(String(200))
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # of what is asked, not of the status
+    request_id: Mapped[int | None] = mapped_column(ForeignKey("portal_requests.id", ondelete="SET NULL"), index=True)
+
+
+class ChatGroup(Base):
+    """A conversation: two of the staff (direct_key set), or a group. With a client_id it is about that client, and only
+    staff with access to the client can be in it. The client's own people are only ever in one made with_client, which is
+    said when it is made and never changes.
+
+    With a wa_phone it is what one person and the firm write to each other on WhatsApp (app.portal.wachat). All staff with
+    access to the client have it; until someone says whose number it is, only the firm's admins."""
+
+    __tablename__ = "chat_groups"
+    __table_args__ = (UniqueConstraint("firm_id", "direct_key"), UniqueConstraint("firm_id", "wa_phone", name="uq_chat_groups_wa"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    name: Mapped[str | None] = mapped_column(String(80))
+    with_client: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    direct_key: Mapped[str | None] = mapped_column(String(40))  # "3-17": the two users' ids, smaller first
+    wa_phone: Mapped[str | None] = mapped_column(String(15))  # digits with the country code
+    wa_last_in: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # their last message; for 24 hours one may write freely
+    wa_off: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # not a client: hidden, and nothing more is kept
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))  # none: they wrote first, on WhatsApp
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ChatMember(Base):
+    """One of the staff (user_id) or of the client's people (portal_user_id)."""
+
+    __tablename__ = "chat_members"
+    __table_args__ = (UniqueConstraint("group_id", "user_id"), UniqueConstraint("group_id", "portal_user_id"),
+                      CheckConstraint("num_nonnulls(user_id, portal_user_id) = 1", name="ck_chat_members_one"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("chat_groups.id"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    portal_user_id: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"), index=True)
+    after_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # sees only the messages after this one
+    read_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # has read up to this one
+    delivered_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # their open app has fetched up to this one; what was read counts too
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_messages_group", "group_id", "id"),
+                      Index("ix_chat_messages_wa", "firm_id", "wa_id"), Index("ix_chat_messages_wa_req", "firm_id", "wa_req"),
+                      CheckConstraint("num_nonnulls(user_id, portal_user_id) = 1 OR (wa_status IS NOT NULL AND portal_user_id IS NULL)", name="ck_chat_messages_who"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("chat_groups.id"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    portal_user_id: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    note: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # "Ravi added Priya", written by the app
+    body: Mapped[str] = mapped_column(Text, default="")
+    first_body: Mapped[str | None] = mapped_column(Text)  # what it said before it was corrected
+    reply_to_id: Mapped[int | None] = mapped_column(ForeignKey("chat_messages.id"))
+    mentions: Mapped[list | None] = mapped_column(JSON)  # people as app.portal.chat numbers them: staff 5, a client's person -5
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pinned_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # WhatsApp: in (theirs) | wait | going | sent | delivered | read | failed. Without a user_id it is theirs, or the app's own reply.
+    wa_status: Mapped[str | None] = mapped_column(String(10))
+    wa_id: Mapped[str | None] = mapped_column(String(200))  # WhatsApp's own number for it
+    wa_req: Mapped[str | None] = mapped_column(String(200))  # MSG91's, for one of ours
+    wa_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # when it was last handed over
+    wa_note: Mapped[str | None] = mapped_column(String(300))  # said under it: why it failed, or what can't be shown here
+    wa_template: Mapped[dict | None] = mapped_column(JSON)  # the ready message it is: name, namespace, values
+
+
+class ChatFile(Base):
+    """Kept encrypted on disk, like the clients' files. The same file sent again takes no more room (storage.again)."""
+
+    __tablename__ = "chat_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("chat_groups.id"), index=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("chat_messages.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    size: Mapped[int] = mapped_column(Integer)
+    saved_to: Mapped[list | None] = mapped_column(JSON)  # master | folder | bills | sales, where a copy went
+
+
+class TrackerNotice(Base):
+    """A notice of a client, as the work tracker has it. Read only here; the tracker stays its owner."""
+
+    __tablename__ = "tracker_notices"
+    __table_args__ = (UniqueConstraint("firm_id", "tracker_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    tracker_id: Mapped[int] = mapped_column(Integer)
+    area: Mapped[str] = mapped_column(String(12))  # gst | income_tax | roc | other
+    act: Mapped[str] = mapped_column(String(200))
+    name: Mapped[str] = mapped_column(String(200))
+    number: Mapped[str] = mapped_column(String(200))
+    dated: Mapped[dt.date] = mapped_column(Date)
+    due_on: Mapped[dt.date] = mapped_column(Date)
+    period: Mapped[str | None] = mapped_column(String(120))
+    authority: Mapped[str] = mapped_column(String(300))
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    status: Mapped[str] = mapped_column(String(20))  # as in the tracker: open_reply_pending | reply_submitted | ph_scheduled | adjourned | completed
+    handler: Mapped[str | None] = mapped_column(String(200))
+    known: Mapped[dict | None] = mapped_column(JSON)  # the client's particulars there, to be hidden from an AI: app.drafting.notices.KnownIn
+
+
+class TrackerNoticeFile(Base):
+    __tablename__ = "tracker_notice_files"
+    __table_args__ = (UniqueConstraint("notice_id", "tracker_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    notice_id: Mapped[int] = mapped_column(ForeignKey("tracker_notices.id"), index=True)
+    tracker_id: Mapped[int] = mapped_column(Integer)
+    label: Mapped[str] = mapped_column(String(60))
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+
+
+class Draft(Base):
+    """A reply being written. What goes to an AI is made from it by app.drafting.pack, with private details as codes."""
+
+    __tablename__ = "drafts"
+    __table_args__ = (UniqueConstraint("firm_id", "tracker_notice"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(12), default="notice", server_default="notice")
+    tracker_notice: Mapped[int | None] = mapped_column(Integer)  # TrackerNotice.tracker_id; the draft outlives the notice's row here
+    title: Mapped[str] = mapped_column(String(300))
+    facts: Mapped[str] = mapped_column(Text, default="", server_default="")
+    instructions: Mapped[str | None] = mapped_column(Text)  # when changed by hand
+    codes: Mapped[dict | None] = mapped_column(JSON)  # "[GSTIN-1]" -> {"kind", "value"}; never leaves the server except to staff
+    hide: Mapped[list | None] = mapped_column(JSON)  # words staff want hidden too
+    show: Mapped[list | None] = mapped_column(JSON)  # what staff said is not private
+    cleared: Mapped[dict | None] = mapped_column(JSON)  # who looked at the clean copy last: {"hash", "by", "at"}
+    body: Mapped[str] = mapped_column(Text, default="", server_default="")  # the reply, as the HTML app.drafting.doc writes
+    rev: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # raised with every change of the body
+    points: Mapped[list | None] = mapped_column(JSON)
+    needed: Mapped[list | None] = mapped_column(JSON)  # documents wanted from the client: [{"title", "asked"}]
+    cited: Mapped[list | None] = mapped_column(JSON)  # the AI's own list of what it relied on
+    warnings: Mapped[list | None] = mapped_column(JSON)  # about the codes in the answer that was pasted
+    checks: Mapped[dict | None] = mapped_column(JSON)  # citation key -> {"by", "at"}
+    status: Mapped[str] = mapped_column(String(10), default="drafting", server_default="drafting")  # drafting | review | approved
+    note: Mapped[str | None] = mapped_column(Text)  # what the partner wants changed
+    sent_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approvals: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # the tracker takes a copy after each
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class DraftFile(Base):
+    """A file chosen for the AI, and the text read from it. The file itself never goes to the AI."""
+
+    __tablename__ = "draft_files"
+    __table_args__ = (UniqueConstraint("draft_id", "source"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    draft_id: Mapped[int] = mapped_column(ForeignKey("drafts.id"), index=True)
+    source: Mapped[str] = mapped_column(String(80))  # tracker:5 | client:8 | reco:3 | itc:2:2024-25:29AAAA... | upload:<random>
+    label: Mapped[str] = mapped_column(String(120))  # what it is, in words that name nobody
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    picked: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    state: Mapped[str] = mapped_column(String(10), default="reading", server_default="reading")  # reading | ready | failed
+    text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    names: Mapped[list | None] = mapped_column(JSON)  # parties found in a sheet's name columns
+    scanned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    warning: Mapped[str | None] = mapped_column(String(300))
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+
+
+class RegRules(Base):
+    """What a firm asks for in a GST registration, once its admin has changed the list the app comes with (app.registration.rules)."""
+
+    __tablename__ = "registration_rules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), unique=True)
+    items: Mapped[list | None] = mapped_column(JSON)  # None: the app's own list
+    noc: Mapped[str | None] = mapped_column(Text)  # wording of the owner's consent; None: the app's own
+    undertaking: Mapped[str | None] = mapped_column(Text)
+    basis: Mapped[str | None] = mapped_column(String(300))  # the circular it follows
+    checked_on: Mapped[dt.date | None] = mapped_column(Date)
+    checked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    rev: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Registration(Base):
+    """A GST registration being applied for. The portal itself is worked by a person; this keeps what they need for it."""
+
+    __tablename__ = "registrations"
+    __table_args__ = (UniqueConstraint("firm_id", "tracker_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    source: Mapped[str] = mapped_column(String(10), default="staff")  # staff | client | tracker
+    tracker_id: Mapped[int | None] = mapped_column(Integer)  # the registration in the work tracker, which owns the status there
+    tracker_handler: Mapped[str | None] = mapped_column(String(120))
+    handler_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    needed_by: Mapped[dt.date | None] = mapped_column(Date)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)  # app.registration.form
+    rev: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # raised with every change of the details
+    open_to_client: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # the questions
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # staff checked the details; the list follows from them
+    list_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # from then on the client sees the list
+    trn: Mapped[str | None] = mapped_column(String(20))
+    trn_on: Mapped[dt.date | None] = mapped_column(Date)
+    arn: Mapped[str | None] = mapped_column(String(20))
+    arn_on: Mapped[dt.date | None] = mapped_column(Date)
+    query_on: Mapped[dt.date | None] = mapped_column(Date)  # REG-03
+    query_note: Mapped[str | None] = mapped_column(Text)
+    replied_on: Mapped[dt.date | None] = mapped_column(Date)  # REG-04
+    gstin: Mapped[str | None] = mapped_column(String(15))
+    gstin_on: Mapped[dt.date | None] = mapped_column(Date)
+    bank_added_on: Mapped[dt.date | None] = mapped_column(Date)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # given up or rejected
+    closed_note: Mapped[str | None] = mapped_column(String(300))
+    # One-time passwords pass through: encrypted, gone after ten minutes or when used, and never in a log.
+    otp_wanted: Mapped[str | None] = mapped_column(String(10))  # mobile | email | both
+    otp_mobile: Mapped[str | None] = mapped_column(Text)
+    otp_email: Mapped[str | None] = mapped_column(Text)
+    otp_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RegItem(Base):
+    """One paper on a registration's checklist, or one of the letters to be signed for it."""
+
+    __tablename__ = "registration_items"
+    __table_args__ = (UniqueConstraint("registration_id", "key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    registration_id: Mapped[int] = mapped_column(ForeignKey("registrations.id"), index=True)
+    key: Mapped[str] = mapped_column(String(80))  # the rule's key, with the person's where there is one for each: photo:p2
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(200))
+    help: Mapped[str | None] = mapped_column(String(400))
+    person: Mapped[str | None] = mapped_column(String(12))
+    must: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    private: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # Aadhaar: only for those who handle it
+    photo: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    upload: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # goes on the portal, not only read by us
+    paper: Mapped[str | None] = mapped_column(String(12))  # noc | undertaking | resolution | authority
+    look: Mapped[list | None] = mapped_column(JSON)  # what the app looks for in it
+    off: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # not needed any more, but a file has come
+    status: Mapped[str] = mapped_column(String(10), default="missing", server_default="missing")  # missing | check | again | ok
+    reply: Mapped[str | None] = mapped_column(String(300))  # what is wrong, for the client
+    checked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the letter, for signature
+
+
+class RegFile(Base):
+    """A file on a checklist item, kept encrypted, or one that stays in the work tracker. Of its text only what was found is kept."""
+
+    __tablename__ = "registration_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("registration_items.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(300))
+    storage_key: Mapped[str | None] = mapped_column(String(300))  # none: it is in the work tracker
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String(10), default="reading", server_default="reading")  # reading | ready
+    found: Mapped[dict | None] = mapped_column(JSON)  # app.registration.check
+    tracker_file_id: Mapped[int | None] = mapped_column(ForeignKey("registration_tracker_files.id"), index=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    uploaded_by_portal: Mapped[int | None] = mapped_column(ForeignKey("portal_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RegTrackerFile(Base):
+    """A file attached to the registration in the work tracker. Only that it is there: the file itself stays there. One that can't be
+    placed by its name or text waits for a person."""
+
+    __tablename__ = "registration_tracker_files"
+    __table_args__ = (UniqueConstraint("firm_id", "tracker_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    registration_id: Mapped[int] = mapped_column(ForeignKey("registrations.id"), index=True)
+    tracker_id: Mapped[int] = mapped_column(Integer)  # the file's number there
+    label: Mapped[str] = mapped_column(String(200))  # the document it was attached to there
+    filename: Mapped[str] = mapped_column(String(300))
+    key: Mapped[str] = mapped_column(String(400))  # encrypted: opens this one file there
+    size: Mapped[int] = mapped_column(Integer)
+    private: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # an Aadhaar by its name
+    state: Mapped[str] = mapped_column(String(10), default="new", server_default="new")  # new | sorting | placed | aside
+    tried: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # it was read, and the app could not tell
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- proposals (app.proposals) ----------------------------------------------------------------------------------------
+class ProposalList(Base):
+    """What the firm's work tracker offers to choose from: its services, clients and people. One row a firm."""
+
+    __tablename__ = "proposal_lists"
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), primary_key=True)
+    data: Mapped[dict | None] = mapped_column(JSON)
+    at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    seeded: Mapped[bool] = mapped_column(Boolean, default=False)  # the first firm details and packages were put in once
+
+
+class ProposalEntity(Base):
+    """A firm that proposals are issued by. Its bank account and UPI ID are kept encrypted."""
+
+    __tablename__ = "proposal_entities"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    prefix: Mapped[str] = mapped_column(String(12))
+    next_no: Mapped[int] = mapped_column(Integer, default=1)
+    no_fy: Mapped[str | None] = mapped_column(String(7))  # the year next_no counts in
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    bank_enc: Mapped[str | None] = mapped_column(Text)
+    pictures: Mapped[dict] = mapped_column(JSON, default=dict)  # logo, cover, intro, about, qr: storage keys
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProposalService(Base):
+    """What the firm says about one of the tracker's services: scope, usual fee, documents."""
+
+    __tablename__ = "proposal_services"
+    __table_args__ = (UniqueConstraint("firm_id", "ref", name="uq_proposal_services_ref"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    ref: Mapped[str] = mapped_column(String(40))  # registration:3, onetime:5, recurring:7
+    setup: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class ProposalPackage(Base):
+    """A set of packages for one service, such as Basic, Standard and Premium."""
+
+    __tablename__ = "proposal_packages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Proposal(Base):
+    __tablename__ = "proposals"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("proposal_entities.id"), index=True)
+    number: Mapped[str] = mapped_column(String(40))
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # as staff have it now
+    rev: Mapped[int] = mapped_column(Integer, default=0)
+    version: Mapped[int] = mapped_column(Integer, default=0)  # the last one sent; 0 = never sent
+    status: Mapped[str] = mapped_column(String(12), default="draft")  # draft sent accepted declined withdrawn
+    valid_until: Mapped[dt.date | None] = mapped_column(Date)  # of what was sent
+    key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    key_enc: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # of this version
+    answer: Mapped[dict | None] = mapped_column(JSON)  # who accepted or declined, when, and what they chose
+    answer_pdf: Mapped[str | None] = mapped_column(String(300))
+    tracker: Mapped[dict | None] = mapped_column(JSON)  # the client and the tasks there, once accepted
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProposalVersion(Base):
+    """What was sent, word for word. Never changed."""
+
+    __tablename__ = "proposal_versions"
+    __table_args__ = (UniqueConstraint("proposal_id", "version", name="uq_proposal_versions"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    proposal_id: Mapped[int] = mapped_column(ForeignKey("proposals.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    data: Mapped[dict] = mapped_column(JSON)
+    entity: Mapped[dict] = mapped_column(JSON)
+    bank_enc: Mapped[str | None] = mapped_column(Text)
+    pdf_key: Mapped[str] = mapped_column(String(300))
+    sent_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

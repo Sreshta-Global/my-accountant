@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { MapColumns, type LayoutKind } from '@/components/MapColumns'
 import { api, download } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { companyLine, useAuth, useNoBooks } from '@/lib/auth'
 import type { DepositAccountT, DetectT, ProfileT, RuleSetT } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -47,6 +47,7 @@ const OK = /\.(xlsx|csv|zip)$/i
 const KIND_ROLE: Record<string, Role> = { ledger: 'billing', statement: 'statement', zoho_invoices: 'zoho' }
 
 export function NewRecoPage() {
+  const none = useNoBooks()
   const { client, org, can, me } = useAuth()
   const nav = useNavigate()
   const q = client ? `?client_id=${client.id}` : ''
@@ -214,7 +215,7 @@ export function NewRecoPage() {
     <div className="mx-auto max-w-5xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">New reconciliation</h1>
-        <p className="text-sm text-muted-foreground">{client?.name} · {org?.name}</p>
+        <p className="text-sm text-muted-foreground">{companyLine(client, org)}</p>
       </div>
 
       <Card>
@@ -238,7 +239,7 @@ export function NewRecoPage() {
           <div>
             <CardTitle>2. Files</CardTitle>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Add the {t.leftLabel.toLowerCase()} and every statement together: UPI, card and the rest{type === 'A' ? ', plus the Zoho invoice export if you have it' : ''}. Drop files or a whole folder.
+              Add the {t.leftLabel.toLowerCase()} and every statement together: UPI, card and the rest{type === 'A' ? none ? '' : ', plus the Zoho invoice export if you have it' : ''}. Drop files or a whole folder.
               {' '}A client's own layout can be mapped once with <b>Map columns</b>, or the client can fill in a template.
             </p>
           </div>
@@ -354,7 +355,7 @@ export function NewRecoPage() {
           {active.length === 0 && (
             <p className="flex items-center gap-1 text-xs text-danger">
               <AlertTriangle className="h-3.5 w-3.5" /> No Deposit To accounts for this org yet.
-              {me?.user.role !== 'member' ? <Link to="/connect" className="underline">Sync from Zoho or upload the Chart of Accounts in Connect</Link> : ' Ask a firm admin to add them.'}
+              {me?.user.role !== 'member' ? <Link to="/connect" className="underline">{none ? 'Add this company\'s accounts in Connect' : 'Sync from Zoho or upload the Chart of Accounts in Connect'}</Link> : ' Ask a firm admin to add them.'}
             </p>
           )}
           {type === 'A' && statements.length > 0 && (

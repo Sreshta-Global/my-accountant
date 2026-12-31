@@ -7,9 +7,9 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api, download } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { useAuth, useNoBooks } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
-import { FindingRow, StatusBadge, fyLabel, fyNow, type FindingT, type CheckT, type RunT } from './AuditChecks'
+import { FindingRow, StatusBadge, TaxPage, fyLabel, fyNow, type FindingT, type CheckT, type RunT } from './AuditChecks'
 
 type LedgerT = { name: string; type: string; suggested: string; section: string; saved: boolean }
 type TdsLedgerT = { name: string; type: string; on: boolean; family: string }
@@ -41,29 +41,28 @@ function useSetup(orgId: number | undefined, fy: string) {
   return useQuery<SetupT>({ queryKey: ['tds-setup', orgId, fy], queryFn: () => api(`/api/orgs/${orgId}/tds-setup?fy=${fy}`), enabled: !!orgId })
 }
 
-// ---- Audit > Income Tax ---------------------------------------------------------------------------
-export function IncomeTaxArea() {
+// ---- Income Tax ------------------------------------------------------------------------------------
+export function IncomeTaxPage({ show }: { show: 'tds' | 'setup' | 'rates' }) {
+  const none = useNoBooks()
   const { org } = useAuth()
-  const [sub, setSub] = useState<'check' | 'setup' | 'rates'>('check')
-  const [year, setYear] = useState(fyNow())
+  const nav = useNavigate()
+  const [year, setY] = useState(() => { try { return Number(sessionStorage.getItem('tds-year')) || fyNow() } catch { return fyNow() } })
+  const setYear = (y: number) => { setY(y); try { sessionStorage.setItem('tds-year', String(y)) } catch { /* storage unavailable */ } }
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="inline-flex rounded-md border border-border p-0.5 text-sm" role="tablist">
-          {([['check', 'TDS check'], ['setup', 'Setup'], ['rates', 'Limits and rates']] as const).map(([v, l]) => (
-            <button key={v} role="tab" aria-selected={sub === v} onClick={() => setSub(v)}
-              className={cn('cursor-pointer rounded px-3 py-1', sub === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
-          ))}
-        </div>
-        {sub !== 'rates' && (
-          <Select className="w-36" value={year} onChange={(e) => setYear(Number(e.target.value))} aria-label="Financial year">
-            {Array.from({ length: 5 }, (_, i) => fyNow() - i).map((y) => <option key={y} value={y}>FY {fyLabel(y)}</option>)}
-          </Select>
-        )}
-      </div>
-      {sub === 'rates' ? <Rates /> : !org ? <p className="text-sm text-muted-foreground">This client has no books company yet.</p>
-        : sub === 'check' ? <TdsHome year={year} onSetup={() => setSub('setup')} /> : <Setup key={`${org.id}:${year}`} orgId={org.id} fy={fyLabel(year)} />}
-    </div>
+    <TaxPage title="TDS">
+      {show !== 'rates' && (
+        <Select className="w-36" value={year} onChange={(e) => setYear(Number(e.target.value))} aria-label="Financial year">
+          {Array.from({ length: 5 }, (_, i) => fyNow() - i).map((y) => <option key={y} value={y}>FY {fyLabel(y)}</option>)}
+        </Select>
+      )}
+      {show === 'rates' ? <Rates /> : !org ? <p className="text-sm text-muted-foreground">This client has no books company yet.</p>
+        : none ? (
+          <Card>
+            <CardHeader><CardTitle>TDS check needs Zoho or Tally</CardTitle></CardHeader>
+            <CardContent className="text-sm text-muted-foreground">It reads every payment and bill entry of the year, which only a connected company gives. It can't be done from uploaded files yet. Limits and rates works for every client.</CardContent>
+          </Card>
+        ) : show === 'tds' ? <TdsHome year={year} onSetup={() => nav('/income-tax/setup')} /> : <Setup key={`${org.id}:${year}`} orgId={org.id} fy={fyLabel(year)} />}
+    </TaxPage>
   )
 }
 
@@ -81,7 +80,7 @@ function TdsHome({ year, onSetup }: { year: number; onSetup: () => void }) {
   })
   const start = useMutation({
     mutationFn: () => api<RunT>(`/api/clients/${client!.id}/audit-runs`, { body: { org_id: org!.id, area: 'income_tax', period_from: `${year}-04-01`, period_to: `${year + 1}-03-31` } }),
-    onSuccess: (r) => nav(`/audit/tds/${r.id}`), onError: (e: Error) => setErr(e.message),
+    onSuccess: (r) => nav(`/income-tax/tds/${r.id}`), onError: (e: Error) => setErr(e.message),
   })
   const unlock = useMutation({
     mutationFn: () => api(`/api/orgs/${org!.id}/tds-unlock`, { body: { fy: fyLabel(year), reason } }),
@@ -105,7 +104,7 @@ function TdsHome({ year, onSetup }: { year: number; onSetup: () => void }) {
           )}
           {s?.lock && (
             <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
-              <div className="flex items-center gap-1.5"><Lock className="h-4 w-4" /> FY {s.fy} is finalised by {s.lock.by} on {fmtDate(s.lock.at)}. <Link className="text-primary hover:underline" to={`/audit/tds/${s.lock.run_id}`}>Open it</Link></div>
+              <div className="flex items-center gap-1.5"><Lock className="h-4 w-4" /> FY {s.fy} is finalised by {s.lock.by} on {fmtDate(s.lock.at)}. <Link className="text-primary hover:underline" to={`/income-tax/tds/${s.lock.run_id}`}>Open it</Link></div>
               {s.can_confirm && <div className="flex gap-2"><Input className="max-w-md" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason for unlocking" aria-label="Reason for unlocking" />
                 <Button size="sm" variant="outline" disabled={!reason.trim() || unlock.isPending} onClick={() => unlock.mutate()}>Unlock</Button></div>}
             </div>
@@ -125,7 +124,7 @@ function TdsHome({ year, onSetup }: { year: number; onSetup: () => void }) {
             {runs.data?.length === 0 && <tr><td colSpan={5} className="px-3 py-6 text-muted-foreground">No TDS checks run yet.</td></tr>}
             {runs.data?.map((r) => (
               <tr key={r.id} className="border-t border-border hover:bg-muted/40">
-                <td className="px-3 py-2.5 font-medium"><Link className="hover:underline" to={`/audit/tds/${r.id}`}>FY {fyLabel(Number(r.period_from.slice(0, 4)))}</Link><div className="text-xs font-normal text-muted-foreground">{r.org_name}</div></td>
+                <td className="px-3 py-2.5 font-medium"><Link className="hover:underline" to={`/income-tax/tds/${r.id}`}>FY {fyLabel(Number(r.period_from.slice(0, 4)))}</Link><div className="text-xs font-normal text-muted-foreground">{r.org_name}</div></td>
                 <td className="px-3 py-2.5"><StatusBadge r={r as RunT} /></td>
                 <td className="px-3 py-2.5 text-right tabular-nums">{Object.values(r.stats.checks ?? {}).reduce((n, c) => n + c.count, 0)}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums">{money((r.stats.tds_summary ?? []).reduce((n, x) => n + x.shortfall, 0))}</td>
@@ -346,7 +345,7 @@ export function TdsRunPage() {
   const r = q.data
   const rerun = useMutation({
     mutationFn: () => api<RunT>(`/api/clients/${r!.client_id}/audit-runs`, { body: { org_id: r!.org_id, area: 'income_tax', period_from: r!.period_from, period_to: r!.period_to } }),
-    onSuccess: (n) => nav(`/audit/tds/${n.id}`), onError: (e: Error) => setErr(e.message),
+    onSuccess: (n) => nav(`/income-tax/tds/${n.id}`), onError: (e: Error) => setErr(e.message),
   })
   const lock = useMutation({
     mutationFn: () => api(`/api/audit-runs/${id}/tds-lock`, { method: 'POST' }),
@@ -354,7 +353,7 @@ export function TdsRunPage() {
   })
   const del = useMutation({
     mutationFn: () => api(`/api/audit-runs/${id}`, { method: 'DELETE' }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['audit-runs'] }); nav('/audit?area=income_tax') }, onError: (e: Error) => setErr(e.message),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['audit-runs'] }); nav('/income-tax/tds') }, onError: (e: Error) => setErr(e.message),
   })
   if (q.error) return <p className="text-sm text-danger">{(q.error as Error).message}</p>
   if (!r) return <p className="text-sm text-muted-foreground">Loading…</p>
@@ -371,7 +370,7 @@ export function TdsRunPage() {
     <div className="mx-auto max-w-[90rem] space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <Link to="/audit?area=income_tax" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> Audit › Income Tax</Link>
+          <Link to="/income-tax/tds" className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3 w-3" /> TDS check</Link>
           <h1 className="flex items-center gap-2 text-xl font-semibold">TDS check · FY {fyLabel(Number(r.period_from.slice(0, 4)))} {r.lock && <Badge tone="high">Finalised by {r.lock.by}</Badge>}</h1>
           <p className="text-sm text-muted-foreground">{r.client_name} · {r.org_name} · entries up to {fmtDate(r.as_of)} · {st.source === ('tally' as string) ? 'vouchers read from Tally' : 'read from Zoho'} · run {fmtDateTime(r.created_at)}</p>
         </div>

@@ -1,4 +1,4 @@
-"""Audit › GST › Books files: Zoho module exports (or registers) uploaded in place of reading Zoho through the API.
+"""GST › Books files: Zoho module exports (or registers) uploaded in place of reading Zoho through the API.
 
 Upload is check + confirm, as for GST returns: the files are read and the user sees what each holds, which period it stands for,
 what it replaces and what it can't show, then keeps the ones ticked.

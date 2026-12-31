@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { FirmLogos } from '@/components/FirmLogos'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -28,10 +29,17 @@ export function AdminPage() {
   const { data: clients = [] } = useQuery<any[]>({ queryKey: ['clients'], queryFn: () => api('/api/admin/clients') })
   const done = (m: string) => () => { setMsg(m); qc.invalidateQueries(); }
   const fail = (e: Error) => setMsg(e.message)
-  const [firm, setFirm] = useState({ name: me?.firm.name ?? '', logo_url: me?.firm.logo_url ?? '', primary_color: me?.firm.primary_color ?? '#1F4E79', tracker_url: me?.firm.tracker_url ?? '' })
+  const [firm, setFirm] = useState({ name: me?.firm.name ?? '', logo_url: me?.firm.logo_url ?? '', primary_color: me?.firm.primary_color ?? '#1F4E79', tracker_url: me?.firm.tracker_url ?? '', sister_name: me?.firm.sister_name ?? '', sister_logo_url: me?.firm.sister_logo_url ?? '' })
   const saveFirm = useMutation({ mutationFn: () => api('/api/admin/firm', { method: 'PATCH', body: firm }), onSuccess: done('Firm settings saved.'), onError: fail })
   const [nu, setNu] = useState({ name: '', email: '', password: '', role: 'member' })
   const addUser = useMutation({ mutationFn: () => api('/api/admin/users', { body: nu }), onSuccess: done('User added.'), onError: fail })
+  const setDesignation = useMutation({ mutationFn: ({ uid, d }: { uid: number; d: string }) => api(`/api/admin/users/${uid}`, { method: 'PATCH', body: { designation: d } }), onSuccess: done('Designation saved. It shows beside the name in Messages.'), onError: fail })
+  const change = useMutation({
+    mutationFn: ({ uid, body }: { uid: number; body: { role?: string; is_active?: boolean }; said: string }) => api(`/api/admin/users/${uid}`, { method: 'PATCH', body }),
+    onSuccess: (_, v) => done(v.said)(), onError: fail,
+  })
+  const remove = useMutation({ mutationFn: ({ uid }: { uid: number; name: string }) => api(`/api/admin/users/${uid}`, { method: 'DELETE' }), onSuccess: (_, v) => done(`${v.name} deleted.`)(), onError: fail })
+  const fromTracker = users.some((u) => u.from_tracker)
   const setGrants = useMutation({
     mutationFn: ({ uid, cid, perms }: { uid: number; cid: number; perms: string[] }) => api(`/api/admin/users/${uid}/grants`, { method: 'PUT', body: { client_id: cid, permissions: perms } }),
     onSuccess: done('Permissions updated.'),
@@ -44,11 +52,14 @@ export function AdminPage() {
       {msg && <p className="text-sm">{msg}</p>}
 
       <Card>
-        <CardHeader><CardTitle>Firm branding</CardTitle><span className="text-xs text-muted-foreground">Shown on the login page, top bar and exports</span></CardHeader>
+        <CardHeader><CardTitle>Firm branding</CardTitle><span className="text-xs text-muted-foreground">Both logos show on the login page, the client login and the staff menu</span></CardHeader>
         <CardContent className="grid gap-3 md:grid-cols-4">
           <div className="md:col-span-2"><Label>Firm name</Label><Input value={firm.name} onChange={(e) => setFirm({ ...firm, name: e.target.value })} /></div>
           <div><Label>Logo URL</Label><Input value={firm.logo_url} onChange={(e) => setFirm({ ...firm, logo_url: e.target.value })} /></div>
           <div><Label>Brand colour</Label><Input type="color" className="p-1" value={firm.primary_color} onChange={(e) => setFirm({ ...firm, primary_color: e.target.value })} /></div>
+          <div className="md:col-span-2"><Label>Sister firm, shown beside yours</Label><Input aria-label="Sister firm" value={firm.sister_name} onChange={(e) => setFirm({ ...firm, sister_name: e.target.value })} /></div>
+          <div className="md:col-span-2"><Label>Sister firm's logo URL</Label><Input aria-label="Sister firm's logo URL" value={firm.sister_logo_url} onChange={(e) => setFirm({ ...firm, sister_logo_url: e.target.value })} /></div>
+          <div className="rounded-lg border border-border bg-white px-4 py-3 md:col-span-4"><p className="mb-2 text-xs text-muted-foreground">How your logos look together</p><FirmLogos firm={{ name: firm.name, logo_url: firm.logo_url || null, sister: firm.sister_name.trim() ? { name: firm.sister_name, logo_url: firm.sister_logo_url || null } : null }} /></div>
           <div className="md:col-span-2"><Label>Work tracker address</Label><Input value={firm.tracker_url} placeholder="https://tracker.example.com" onChange={(e) => setFirm({ ...firm, tracker_url: e.target.value })} /></div>
           <p className="text-xs text-muted-foreground md:col-span-2 md:self-end md:pb-2">Adds a Work Tracker button to everyone's menu. Leave it empty for no button.</p>
           <div className="md:col-span-4 flex items-center justify-between text-xs text-muted-foreground">
@@ -61,25 +72,45 @@ export function AdminPage() {
 
       <Card>
         <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Staff can use every module for the clients given to them, but not Connect or Admin. Prepare: view and prepare entries, sync from Zoho/Tally. Prepare, approve and post: also approve and post to Zoho/Tally. Firm admins have everything.</span></CardHeader>
+        {msg && <p role="status" className="border-b border-border px-4 py-2 text-sm">{msg}</p>}
+        {fromTracker && <p className="border-b border-border bg-primary/5 px-4 py-2 text-sm">Role and companies come from Work Tracker. To change them, open Work Tracker and go to Users. What isn't in Work Tracker is still set here.</p>}
+        <datalist id="designations">{['Partner', 'Manager', 'Accountant', 'Article'].map((d) => <option key={d} value={d} />)}</datalist>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
-              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Role</th><th className="px-4 py-2 font-medium">All clients</th>{clients.map((c) => <th key={c.id} className="px-4 py-2 font-medium">{c.name}</th>)}</tr>
+              <tr><th className="px-4 py-2 font-medium">User</th><th className="px-4 py-2 font-medium">Designation</th><th className="px-4 py-2 font-medium">Role</th><th className="px-4 py-2 font-medium">Login</th><th className="px-4 py-2 font-medium">All clients</th>{clients.map((c) => <th key={c.id} className="px-4 py-2 font-medium">{c.name}</th>)}</tr>
             </thead>
             <tbody>
               {users.map((u) => {
                 const levelOf = (cid: number) => accessLevel(u.grants.filter((g: any) => g.client_id === cid).map((g: any) => `${g.module}:${g.action}`))
                 const set = (cid: number, lv: Level) => setGrants.mutate({ uid: u.id, cid, perms: permsFor(lv) })
+                const ruled = (c: any) => u.from_tracker && c.from_tracker
                 const levels = clients.map((c) => levelOf(c.id))
                 const allSame = levels.length > 0 && levels.every((l) => l === levels[0]) ? levels[0] : ''
                 return (
-                  <tr key={u.id} className="border-t border-border">
+                  <tr key={u.id} className={`border-t border-border ${u.is_active ? '' : 'bg-muted/40'}`}>
                     <td className="px-4 py-2">{u.name}<div className="text-xs text-muted-foreground">{u.email}</div></td>
-                    <td className="px-4 py-2"><Badge tone={u.role === 'firm_admin' ? 'info' : 'neutral'}>{u.role === 'firm_admin' ? 'Firm admin' : 'Staff'}</Badge></td>
+                    <td className="px-4 py-2"><Input key={u.designation ?? ''} list="designations" className="h-8 w-36 text-xs" aria-label={`Designation of ${u.name}`} placeholder="Choose or type" defaultValue={u.designation ?? ''} maxLength={60}
+                      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} onBlur={(e) => { const d = e.target.value.trim(); if (d !== (u.designation ?? '')) setDesignation.mutate({ uid: u.id, d }) }} /></td>
+                    <td className="px-4 py-2">{u.from_tracker || u.id === me?.user.id ? <Badge tone={u.role === 'firm_admin' ? 'info' : 'neutral'}>{u.role === 'firm_admin' ? 'Firm admin' : 'Staff'}</Badge> : (
+                      <Select className="h-8 w-32 text-xs" value={u.role} aria-label={`Role of ${u.name}`} onChange={(e) => {
+                        const role = e.target.value
+                        if (window.confirm(role === 'firm_admin' ? `Make ${u.name} a firm admin? They will open every client, Connect and Admin.` : `Make ${u.name} staff? They will open only the clients given to them.`)) change.mutate({ uid: u.id, body: { role }, said: 'Role changed.' })
+                      }}><option value="member">Staff</option><option value="firm_admin">Firm admin</option></Select>)}</td>
+                    <td className="whitespace-nowrap px-4 py-2">
+                      {!u.is_active && <div className="mb-1 text-xs font-medium text-danger">Switched off</div>}
+                      {u.tracker_login && <div className="mb-1 text-xs">Signs in with Work Tracker</div>}
+                      {u.id === me?.user.id ? <span className="text-xs text-muted-foreground">You</span> : (
+                        <div className="flex gap-1.5">
+                          {!u.from_tracker && !u.tracker_login && <Button size="sm" variant="outline" onClick={() => change.mutate({ uid: u.id, body: { is_active: !u.is_active }, said: u.is_active ? `${u.name} can no longer sign in. Their work is kept.` : `${u.name} can sign in again.` })}>{u.is_active ? 'Switch off' : 'Switch on'}</Button>}
+                          <Button size="sm" variant="ghost" aria-label={`Delete ${u.name}`} onClick={() => { if (window.confirm(`Delete ${u.name}? This is only possible for someone who has done no work here, and it can't be undone.`)) remove.mutate({ uid: u.id, name: u.name }) }}>Delete</Button>
+                        </div>
+                      )}
+                    </td>
                     {u.role === 'firm_admin' ? <td colSpan={clients.length + 1} className="px-4 py-2 text-xs text-muted-foreground">Every client and module, plus Connect and Admin</td> : (
                       <>
                         <td className="px-4 py-2">
-                          <Select className="h-8 w-48 text-xs" value={allSame} aria-label={`Access to all clients for ${u.name}`} onChange={(e) => { const lv = e.target.value as Level; if (lv) clients.forEach((c) => { if (levelOf(c.id) !== lv) set(c.id, lv) }) }}>
+                          <Select className="h-8 w-48 text-xs disabled:border-transparent disabled:bg-muted disabled:opacity-100" disabled={clients.every(ruled)} value={allSame} aria-label={`Access to all clients for ${u.name}`} onChange={(e) => { const lv = e.target.value as Level; if (lv) clients.forEach((c) => { if (!ruled(c) && levelOf(c.id) !== lv) set(c.id, lv) }) }}>
                             <option value="">{allSame ? '' : 'Mixed'}</option>
                             {LEVELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                           </Select>
@@ -88,7 +119,7 @@ export function AdminPage() {
                           const lv = levelOf(c.id)
                           return (
                             <td key={c.id} className="px-4 py-2">
-                              <Select className="h-8 w-48 text-xs" value={lv} aria-label={`${u.name} on ${c.name}`} onChange={(e) => set(c.id, e.target.value as Level)}>
+                              <Select className="h-8 w-48 text-xs disabled:border-transparent disabled:bg-muted disabled:opacity-100" disabled={ruled(c)} title={ruled(c) ? 'Set in Work Tracker, under Users' : undefined} value={lv} aria-label={`${u.name} on ${c.name}`} onChange={(e) => set(c.id, e.target.value as Level)}>
                                 {lv === 'custom' && <option value="custom">Custom (older ticks)</option>}
                                 {LEVELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                               </Select>

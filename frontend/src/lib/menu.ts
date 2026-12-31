@@ -1,0 +1,64 @@
+import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, FileText, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, type LucideIcon } from 'lucide-react'
+
+export type Tab = { to: string; label: string }
+/** tabs: the parts of a page, shown on top of it. */
+export type Item = { to: string; label: string; icon: LucideIcon; about: string; tabs?: Tab[] }
+export type Section = { to: string; label: string; icon: LucideIcon; about: string; items: Item[]; /** for firm admins only */ admin?: boolean }
+
+const GST_TABS: Tab[] = [
+  { to: '/gst/checks', label: 'Checks' }, { to: '/gst/returns', label: 'Returns vs books' }, { to: '/gst/books', label: 'Books files' },
+  { to: '/gst/gstr9', label: 'GSTR-9' }, { to: '/gst/gstr9c', label: 'GSTR-9C' },
+]
+
+const NOTICE_TABS: Tab[] = [
+  { to: '/drafting/notices', label: 'All' }, { to: '/drafting/notices/gst', label: 'GST' }, { to: '/drafting/notices/income-tax', label: 'Income Tax' }, { to: '/drafting/notices/roc', label: 'ROC' },
+]
+
+/** The parts of the main menu that open a menu of their own. */
+export const SECTIONS: Section[] = [
+  {
+    to: '/accounting', label: 'Accounting', icon: Calculator, about: 'Keep the books up to date and prepare the final accounts.', items: [
+      { to: '/reco', label: 'Reconciliation', icon: ClipboardCheck, about: 'Match sales with the money received.' },
+      { to: '/banking', label: 'Banking', icon: Landmark, about: 'Match bank entries and give each its ledger.' },
+      { to: '/bills', label: 'Bills', icon: Receipt, about: 'Read purchase bills and post them to the books.' },
+      { to: '/sales', label: 'Sales', icon: ShoppingCart, about: 'Bring in sales invoices and marketplace payouts.', tabs: [{ to: '/sales', label: 'Sales invoices' }, { to: '/sales/settlements', label: 'Marketplace settlements' }, { to: '/sales/marketplaces', label: 'Marketplace settings' }] },
+      { to: '/statements', label: 'Financial statements', icon: BarChart3, about: 'Balance sheet, profit and loss, and notes.' },
+      { to: '/fixed-assets', label: 'Fixed assets', icon: Boxes, about: 'The asset register and depreciation.' },
+    ],
+  },
+  {
+    to: '/gst', label: 'GST', icon: BadgePercent, about: 'Check GST in the books and prepare the annual returns.', items: [
+      { to: '/gst/checks', label: 'Annual returns', icon: Scale, about: 'GST checks, returns vs books, ITC review, books files, GSTR-9 and GSTR-9C.', tabs: GST_TABS },
+      { to: '/gst/registration', label: 'Registration', icon: IdCard, about: 'GST registrations: documents, letters to sign, OTP and applying.' },
+    ],
+  },
+  {
+    to: '/income-tax', label: 'Income Tax', icon: BookOpen, about: 'Check that TDS is deducted in the books as the Act asks.', items: [
+      { to: '/income-tax/tds', label: 'TDS', icon: ListChecks, about: 'TDS not deducted, short, or under the wrong section.', tabs: [{ to: '/income-tax/tds', label: 'TDS check' }, { to: '/income-tax/setup', label: 'Setup' }, { to: '/income-tax/rates', label: 'Limits and rates' }] },
+    ],
+  },
+  {
+    to: '/drafting', label: 'Drafting', icon: PenLine, about: 'Write replies, resolutions and letters, with your own AI login where you want it.', items: [
+      { to: '/drafting/notices', label: 'Notice replies', icon: MailWarning, about: 'Replies to GST, Income Tax and ROC notices from Work Tracker.', tabs: NOTICE_TABS },
+      { to: '/drafting/resolutions', label: 'Resolutions', icon: Gavel, about: 'Board and members resolutions. Being built next.' },
+      { to: '/drafting/letters', label: 'Letters', icon: Mail, about: 'Authorisation letters and other letters. Being built next.' },
+      { to: '/drafting/other', label: 'Other documents', icon: Files, about: 'Anything else you need written. Being built next.' },
+    ],
+  },
+  {
+    to: '/proposals', label: 'Proposals', icon: Handshake, admin: true, about: 'Send proposals, and make the work in Work Tracker when the client accepts.', items: [
+      { to: '/proposals/list', label: 'All proposals', icon: FileText, about: 'Prepare, send and follow proposals.' },
+      { to: '/proposals/services', label: 'Services and fees', icon: BriefcaseBusiness, about: 'The usual scope, fee and documents of each service.' },
+      { to: '/proposals/packages', label: 'Packages', icon: Package, about: 'Basic, Standard and Premium, and what is in each.' },
+      { to: '/proposals/firms', label: 'Firm details', icon: Landmark, about: 'Letterhead, bank account, UPI and pictures of each firm.' },
+    ],
+  },
+]
+
+const under = (path: string, to: string) => path === to || path.startsWith(to + '/')
+export const sectionOf = (path: string) => SECTIONS.find((s) => under(path, s.to) || s.items.some((i) => under(path, i.to)))
+/** The page of a section one is on. */
+export const itemOf = (path: string) => {
+  const items = sectionOf(path)?.items ?? []
+  return items.find((i) => under(path, i.to)) ?? items.find((i) => i.tabs?.some((t) => under(path, t.to)))
+}

@@ -3,20 +3,21 @@ import { useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input, Select } from '@/components/ui/input'
-import { api } from '@/lib/api'
+import { api, download } from '@/lib/api'
 import type { CoaPreviewT, DepositAccountT, ProfileT } from '@/lib/types'
 
-// Deposit To accounts of one org (Connect › Zoho, under each linked company).
-export function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: number; clientName: string; org: any; onMsg: (m: string) => void }) {
+// Deposit To accounts of one org (Connect, under each company). own: a company without Zoho or Tally, whose list is kept only here.
+export function OrgDeposits({ clientId, clientName, org, own = false, onMsg }: { clientId: number; clientName: string; org: any; own?: boolean; onMsg: (m: string) => void }) {
   const qc = useQueryClient()
   const tally = org?.provider === 'tally'
   const books = tally ? 'Tally' : 'Zoho'
+  const saved = own ? 'already listed' : 'already listed linked to Zoho'
   const { data: accounts = [] } = useQuery<DepositAccountT[]>({ queryKey: ['deposit', org.id], queryFn: () => api(`/api/admin/orgs/${org.id}/deposit-accounts`) })
   const { data: profiles = [] } = useQuery<ProfileT[]>({ queryKey: ['profiles', clientId], queryFn: () => api(`/api/profiles?client_id=${clientId}`) })
   const statements = profiles.filter((p) => p.kind === 'statement' || p.kind === 'bank')
   const [name, setName] = useState('')
   const [def, setDef] = useState('')
-  const refresh = (m: string) => () => { onMsg(m); qc.invalidateQueries({ queryKey: ['deposit', org.id] }) }
+  const refresh = (m: string) => () => { onMsg(m); qc.invalidateQueries({ queryKey: ['deposit', org.id] }); qc.invalidateQueries({ queryKey: ['ledgers', org.id] }) }
   const add = useMutation({
     mutationFn: () => api(`/api/admin/orgs/${org.id}/deposit-accounts`, { body: { name, default_profile_id: def ? Number(def) : null } }),
     onSuccess: () => { setName(''); setDef(''); refresh('Deposit account added.')() },
@@ -38,13 +39,20 @@ export function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: nu
   })
   const importCoa = useMutation({
     mutationFn: () => api<{ added: string[]; updated: string[] }>(`/api/admin/orgs/${org.id}/deposit-accounts/import`, { body: { upload_id: coa!.upload_id, names: picked } }),
-    onSuccess: (r) => { setCoa(null); setPicked([]); refresh(`${r.added.length} account${r.added.length === 1 ? '' : 's'} added from the Chart of Accounts${r.updated.length ? `, ${r.updated.length} already listed linked to Zoho` : ''}.`)() },
+    onSuccess: (r) => { setCoa(null); setPicked([]); refresh(`${r.added.length} account${r.added.length === 1 ? '' : 's'} added from the Chart of Accounts${r.updated.length ? `, ${r.updated.length} ${saved}` : ''}.`)() },
     onError: (e: Error) => onMsg(e.message),
   })
   return (
     <div className="space-y-2">
       {clientName && <div className="text-sm font-medium">{clientName} <span className="font-normal text-muted-foreground">· {org.name}</span></div>}
-      {accounts.length === 0 && <p className="text-xs text-danger">None yet. Reconciliations for this org cannot start until one is added.</p>}
+      {own && (
+        <ol className="list-decimal space-y-1 rounded-md bg-muted/40 py-2 pl-7 pr-3 text-xs text-muted-foreground">
+          <li><button className="cursor-pointer text-primary hover:underline" onClick={() => download('/api/admin/chart-of-accounts/template', 'chart-of-accounts.xlsx').catch((e) => onMsg(e.message))}>Download our Excel list of accounts</button>. It already has the usual accounts.</li>
+          <li>Change it for this company: rename the bank account, add or remove rows, and save it. A list from any other software also works if it has the columns Account Name and Account Type.</li>
+          <li>Press Upload the list. The whole list is kept, and you tick the bank and cash accounts.</li>
+        </ol>
+      )}
+      {accounts.length === 0 && <p className="text-xs text-danger">None yet. Reconciliation and banking for this company start once one is added.</p>}
       {accounts.map((a) => (
         <div key={a.id} className="flex flex-wrap items-center gap-3 text-sm">
           <span className="w-60 truncate"><Badge tone={a.is_active ? 'info' : 'neutral'}>{a.name}</Badge></span>
@@ -73,7 +81,7 @@ export function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: nu
           </div>
           <table className="w-full text-sm">
             <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
-              <tr><th className="w-8 px-3 py-1.5"></th><th className="px-3 py-1.5 font-medium">Account</th><th className="px-3 py-1.5 font-medium">Type in Zoho</th><th className="px-3 py-1.5 font-medium">Status</th></tr>
+              <tr><th className="w-8 px-3 py-1.5"></th><th className="px-3 py-1.5 font-medium">Account</th><th className="px-3 py-1.5 font-medium">{own ? 'Type' : 'Type in Zoho'}</th><th className="px-3 py-1.5 font-medium">Status</th></tr>
             </thead>
             <tbody>
               {coa.accounts.map((a) => (
@@ -84,7 +92,7 @@ export function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: nu
                   <td className="px-3 py-1.5">{a.name}{a.parent && <span className="ml-1 text-xs text-muted-foreground">under {a.parent}</span>}</td>
                   <td className="px-3 py-1.5 text-xs">{a.account_type}</td>
                   <td className="px-3 py-1.5 text-xs">
-                    {a.already_listed ? <Badge tone="info">Already listed, will be linked to Zoho</Badge> : !a.active_in_zoho ? <Badge tone="medium">Inactive in Zoho</Badge> : null}
+                    {a.already_listed ? <Badge tone="info">{own ? 'Already listed' : 'Already listed, will be linked to Zoho'}</Badge> : !a.active_in_zoho ? <Badge tone="medium">{own ? 'Inactive' : 'Inactive in Zoho'}</Badge> : null}
                   </td>
                 </tr>
               ))}
@@ -95,9 +103,9 @@ export function OrgDeposits({ clientId, clientName, org, onMsg }: { clientId: nu
       <div className="flex flex-wrap gap-2">
         <input ref={fileRef} type="file" accept=".csv,.xlsx" className="hidden" aria-label="Chart of Accounts file" onChange={(e) => { const f = e.target.files?.[0]; if (f) preview.mutate(f); e.target.value = '' }} />
         {tally ? <span className="self-center text-xs text-muted-foreground">Bank and cash ledgers come in with Sync from Tally. Or add one by hand:</span> : <>
-        <Button size="sm" variant="outline" disabled={preview.isPending} onClick={() => fileRef.current?.click()}>{preview.isPending ? 'Reading…' : 'Fill from Zoho Chart of Accounts'}</Button>
-        <span className="self-center text-xs text-muted-foreground">or add one by hand:</span></>}
-        <Input className="h-8 w-56" placeholder={tally ? "e.g. HDFC Bank" : "e.g. Paytm - TBDS"} value={name} onChange={(e) => setName(e.target.value)} />
+        <Button size="sm" variant="outline" disabled={preview.isPending} onClick={() => fileRef.current?.click()}>{preview.isPending ? 'Reading…' : own ? 'Upload the list' : 'Fill from Zoho Chart of Accounts'}</Button>
+        <span className="self-center text-xs text-muted-foreground">or add {own ? "a bank or cash account" : "one"} by hand:</span></>}
+        <Input className="h-8 w-56" placeholder={tally || own ? "e.g. HDFC Bank" : "e.g. Paytm - TBDS"} value={name} onChange={(e) => setName(e.target.value)} />
         <Select className="h-8 w-72 text-xs" value={def} onChange={(e) => setDef(e.target.value)}>
           <option value="">No default statement</option>
           {statements.map((p) => <option key={p.id} value={p.id}>Default for: {p.name}</option>)}

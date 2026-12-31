@@ -21,7 +21,8 @@ from app.core.db import db_session, set_tenant
 from app.core.deps import Ctx, current_ctx, require, require_any, require_firm_admin
 from app.jobs.runner import enqueue
 from app.models import (BankLine, BankMatch, BankSession, Bill, BillBatch, Client, DepositAccount, Job, Org, RuleSet, User, ZohoApp,
-                        ZohoConnection, ZohoLogin, ZohoPost)
+                        ZohoConnection, ZohoLogin, ZohoPost, own_books)
+from app.own_books import add_vendors, unconnected
 from app.zoho import client as zc
 from app.zoho import post as zp
 from app.zoho import sync
@@ -371,9 +372,11 @@ def link(body: LinkIn, ctx: Ctx = Depends(require_firm_admin)):
         c = ctx.db.get(Client, body.client_id)
         if not c or c.firm_id != fid:
             raise HTTPException(400, "Pick the company in the app")
-        if c.orgs:
+        o = c.orgs[0] if len(c.orgs) == 1 and unconnected(ctx.db, c.orgs[0]) else None  # the one made with the client
+        if c.orgs and not o:
             raise HTTPException(409, f"{c.name} already has a books company; pick that one instead")
-        o = Org(firm_id=fid, client_id=c.id, name=f"{c.name} (Zoho Books)", provider="zoho", external_org_id=z["organization_id"], fy_start_month=4)
+        o = o or own_books(c)
+        o.external_org_id = z["organization_id"]
         ctx.db.add(o)
         ctx.db.flush()
     else:
@@ -656,7 +659,8 @@ def missing_vendors(bid: int, ctx: Ctx = Depends(current_ctx)):
         c = ts.connector_for(ctx.db, org) if org.tally_company else None
         return {"vendors": zv.missing(ctx.db, b), "provider": "tally", "linked": c is not None,
                 "writes": (c.status or {}).get("writes") if c else None, "company": org.tally_company}
-    return {"vendors": zv.missing(ctx.db, b), "provider": "zoho", "linked": conn_for(ctx.db, b.org_id) is not None}
+    return {"vendors": zv.missing(ctx.db, b), "provider": "zoho", "linked": conn_for(ctx.db, b.org_id) is not None,
+            "own": unconnected(ctx.db, org)}
 
 
 class VendorAsk(BaseModel):
@@ -671,16 +675,28 @@ class VendorsIn(BaseModel):
 
 @router.post("/bill-batches/{bid}/create-vendors")
 def create_vendors(bid: int, body: VendorsIn, ctx: Ctx = Depends(current_ctx)):
-    """Create the given vendors in Zoho (after re-reading Zoho's list), add them to the app and pick them on the batch's bills."""
-    b = _batch(ctx, bid, "post")
+    """Create the given vendors in Zoho (after re-reading Zoho's list), add them to the app and pick them on the batch's bills.
+    A client without Zoho or Tally has its list here only, so nothing is posted."""
+    b = _batch(ctx, bid, "view")
+    org = ctx.db.get(Org, b.org_id)
+    own = unconnected(ctx.db, org)
+    b = _batch(ctx, bid, "prepare" if own else "post")
     if b.status != "ready":
         raise HTTPException(409, f"Batch is {b.status}")
     if not body.vendors or len(body.vendors) > 200:
         raise HTTPException(400, "Choose the vendors to create (at most 200 at a time)")
     from app.bills import service
+
+    if own:
+        results = add_vendors(ctx.db, b, [v.model_dump() for v in body.vendors])
+        audit(ctx.db, ctx.user, "vendors.add", "bill_batch", b.id, client_id=b.client_id, org_id=b.org_id, after={"results": results})
+        service.refresh(ctx.db, b)
+        service.mark_duplicates(ctx.db, b)
+        service.stats(ctx.db, b)
+        return {"results": results, "created": sum(1 for r in results if r["result"] == "created"),
+                "found": sum(1 for r in results if r["result"] == "found")}
     from app.zoho import vendors as zv
 
-    org = ctx.db.get(Org, b.org_id)
     if org is not None and org.provider == "tally":
         from app.tally import service as ts
 

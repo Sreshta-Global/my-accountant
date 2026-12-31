@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Label, Select } from '@/components/ui/input'
 import { Tabs } from '@/components/ui/tabs'
 import { api, download } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { useAuth, useNoBooks } from '@/lib/auth'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 
 // ---- types ------------------------------------------------------------------------------------------
@@ -153,6 +153,7 @@ function EntityCard({ clientId }: { clientId: number }) {
 
 // ---- the home: entity, new set, list ----------------------------------------------------------------
 export function StatementsPage() {
+  const none = useNoBooks()
   const { client, org, can } = useAuth()
   const nav = useNavigate()
   const [mode, setMode] = useState<'fy' | 'custom'>('fy')
@@ -177,7 +178,7 @@ export function StatementsPage() {
     <div className="mx-auto max-w-6xl space-y-4">
       <div>
         <h1 className="text-xl font-semibold">Financial statements</h1>
-        <p className="text-sm text-muted-foreground">From {client.name}'s trial balance in Zoho: sub-schedules, schedules, Balance Sheet and Profit and Loss with comparatives, every figure linked back to its ledgers.</p>
+        <p className="text-sm text-muted-foreground">From {client.name}'s trial balance{none ? '' : ' in Zoho'}: sub-schedules, schedules, Balance Sheet and Profit and Loss with comparatives, every figure linked back to its ledgers.</p>
       </div>
       <EntityCard clientId={client.id} />
       {can('statements:prepare') && (
@@ -208,7 +209,7 @@ export function StatementsPage() {
             </div>
             <p className="text-xs text-muted-foreground">
               {mode === 'fy' ? `Comparatives: FY ${fyLabel(fy - 1)}. ` : 'Comparatives: the same dates a year earlier. '}
-              Next you load both years' trial balances (from Zoho, or Zoho's Trial Balance export), confirm how each ledger maps, and add any year-end adjustments.
+              Next you load both years' trial balances {none ? '(an Excel or CSV file)' : '(from Zoho, or Zoho\'s Trial Balance export)'}, confirm how each ledger maps, and add any year-end adjustments.
             </p>
             {!entity.data?.entity_type && <p className="text-xs text-danger">Set the nature of the entity first.</p>}
             {err && <p className="text-xs text-danger">{err}</p>}
@@ -498,6 +499,7 @@ function TbTab({ d, edit, onDone }: { d: DetailT; edit: boolean; onDone: () => v
 }
 
 function TbCard({ d, which, edit, onDone }: { d: DetailT; which: 'cur' | 'pri'; edit: boolean; onDone: () => void }) {
+  const none = useNoBooks()
   const t = d.tb[which]
   const pending = d.pending[which]
   const [file, setFile] = useState<File | null>(null)
@@ -543,8 +545,8 @@ function TbCard({ d, which, edit, onDone }: { d: DetailT; which: 'cur' | 'pri'; 
         ) : <p className="text-sm text-muted-foreground">{which === 'cur' ? 'Not loaded yet.' : 'Not loaded. Without it there are no comparatives, and opening stock is not known.'}</p>}
         {edit && (
           <div className="space-y-2 border-t border-border pt-3">
-            <Button variant="outline" size="sm" disabled={!!busy} onClick={() => run('zoho')}><RefreshCw className={cn('h-3.5 w-3.5', busy === 'zoho' && 'animate-spin')} /> {t ? 'Read again from Zoho' : 'Read from Zoho'}</Button>
-            <FileDrop label="Or upload Zoho's Trial Balance export" hint="Reports › Trial Balance › Export as XLSX or CSV" file={file} onFile={setFile} />
+            {!none && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => run('zoho')}><RefreshCw className={cn('h-3.5 w-3.5', busy === 'zoho' && 'animate-spin')} /> {t ? 'Read again from Zoho' : 'Read from Zoho'}</Button>}
+            <FileDrop label={none ? 'Upload the trial balance' : "Or upload Zoho's Trial Balance export"} hint={none ? 'Excel or CSV with the columns Account, Debit and Credit' : 'Reports › Trial Balance › Export as XLSX or CSV'} file={file} onFile={setFile} />
             {file && <Button size="sm" disabled={!!busy} onClick={() => run('upload')}>Read {file.name}</Button>}
           </div>
         )}
@@ -566,6 +568,7 @@ function TbCard({ d, which, edit, onDone }: { d: DetailT; which: 'cur' | 'pri'; 
 
 // ---- mapping tab --------------------------------------------------------------------------------------
 function MapTab({ d, r, edit, onDone, onLedger }: { d: DetailT; r: Result; edit: boolean; onDone: () => void; onLedger: (k: string) => void }) {
+  const none = useNoBooks()
   const cat = useQuery<CatalogT>({ queryKey: ['fs-catalog', r.format], queryFn: () => api(`/api/fs/catalog?fmt=${r.format}`) })
   const [show, setShow] = useState<'todo' | 'all'>(r.unmapped.length ? 'todo' : 'all')
   const [q, setQ] = useState('')
@@ -600,12 +603,12 @@ function MapTab({ d, r, edit, onDone, onLedger }: { d: DetailT; r: Result; edit:
         <Input className="h-8 w-60" placeholder="Find a ledger" value={q} onChange={(e) => setQ(e.target.value)} />
         {edit && suggested.length > 0 && <Button size="sm" className="ml-auto" onClick={() => setAskAll(true)}><Check className="h-3.5 w-3.5" /> Accept all {suggested.length} suggestions</Button>}
       </div>
-      <p className="text-xs text-muted-foreground">Suggestions come from the Zoho account type and the ledger name. Nothing is mapped until you confirm it; your mapping is kept for {d.client.name} and used again next year.</p>
+      <p className="text-xs text-muted-foreground">Suggestions come from the {none ? '' : 'Zoho '}account type and the ledger name. Nothing is mapped until you confirm it; your mapping is kept for {d.client.name} and used again next year.</p>
       {err && <p className="text-xs text-danger">{err}</p>}
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
-            <tr><th className="px-3 py-2 font-medium">Ledger</th><th className="px-3 py-2 font-medium">Zoho type</th>
+            <tr><th className="px-3 py-2 font-medium">Ledger</th><th className="px-3 py-2 font-medium">{none ? 'Type' : 'Zoho type'}</th>
               <th className="px-3 py-2 text-right font-medium">This year</th><th className="px-3 py-2 text-right font-medium">Last year</th>
               <th className="px-3 py-2 font-medium">Mapped to</th></tr>
           </thead>
@@ -660,6 +663,7 @@ function dc(v: string) {
 
 // ---- adjustments tab ------------------------------------------------------------------------------------
 function AdjTab({ d, edit, onDone }: { d: DetailT; edit: boolean; onDone: () => void }) {
+  const none = useNoBooks()
   const names = useQuery<string[]>({ queryKey: ['fs-adj-ledgers', d.id], queryFn: () => api(`/api/fs-sets/${d.id}/adjustment-ledgers`), enabled: edit })
   const blank = () => ({ name: '', debit: '', credit: '' })
   const [form, setForm] = useState({ date: d.period_to, narration: '', lines: [blank(), blank()] })
@@ -683,9 +687,9 @@ function AdjTab({ d, edit, onDone }: { d: DetailT; edit: boolean; onDone: () => 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-sm text-muted-foreground">Year-end entries (depreciation, provisions, closing stock…). They show as their own column against the trial balance, and can go to Zoho as a Manual Journals import sheet.</p>
+        <p className="text-sm text-muted-foreground">Year-end entries (depreciation, provisions, closing stock…). They show as their own column against the trial balance{none ? ', and can be downloaded as a journal sheet.' : ', and can go to Zoho as a Manual Journals import sheet.'}</p>
         {d.adjustments.length > 0 && <Button size="sm" variant="outline" className="ml-auto" onClick={() => download(`/api/fs-sets/${d.id}/journal-sheet`, `fs-${d.id}-manual-journals.xlsx`)}>
-          <Download className="h-3.5 w-3.5" /> Zoho journal sheet</Button>}
+          <Download className="h-3.5 w-3.5" /> {none ? 'Journal sheet' : 'Zoho journal sheet'}</Button>}
       </div>
       {d.adjustments.map((a) => (
         <Card key={a.id}>
@@ -725,7 +729,7 @@ function AdjTab({ d, edit, onDone }: { d: DetailT; edit: boolean; onDone: () => 
               <span className={cn('text-xs', dr === cr ? 'text-muted-foreground' : 'text-danger')}>Debit {amount(dr)} · Credit {amount(cr)}{dr !== cr ? ` · differ by ${amount(dr - cr)}` : ''}</span>
               <Button size="sm" className="ml-auto" disabled={!ok} onClick={add}>Add adjustment</Button>
             </div>
-            <p className="text-xs text-muted-foreground">Ledgers come from the trial balance and the Chart of Accounts synced from Zoho. A new ledger needs to be created in Zoho first.</p>
+            <p className="text-xs text-muted-foreground">{none ? 'Ledgers come from the trial balance and the company\'s list of accounts.' : 'Ledgers come from the trial balance and the Chart of Accounts synced from Zoho. A new ledger needs to be created in Zoho first.'}</p>
             {err && <p className="text-xs text-danger">{err}</p>}
           </CardContent>
         </Card>

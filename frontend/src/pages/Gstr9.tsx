@@ -65,13 +65,13 @@ export function AnnualLockBar({ orgId, fy, gstin = '' }: { orgId: number; fy: st
 const COLS = ['taxable', 'cgst', 'sgst', 'igst', 'cess'] as const
 const LABEL: Record<string, string> = { taxable: 'Value', cgst: 'Central tax', sgst: 'State/UT tax', igst: 'Integrated tax', cess: 'Cess' }
 
-export function Gstr9({ orgId, fy, gstin = '', onReview }: { orgId: number; fy: string; gstin?: string; onReview: () => void }) {
+export function Gstr9({ orgId, fy, gstin = '', only, onReview }: { orgId: number; fy: string; gstin?: string; /** just this form, on its own page */ only?: 'gstr9' | 'gstr9c'; onReview: () => void }) {
   const { can } = useAuth()
   const qc = useQueryClient()
   const key = ['gstr9', orgId, fy, gstin]
   const g = `&gstin=${encodeURIComponent(gstin)}`
   const q = useQuery<Out>({ queryKey: key, queryFn: () => api(`/api/orgs/${orgId}/gstr9?fy=${fy}${g}`) })
-  const [form, setForm] = useState<'gstr9' | 'gstr9c' | 'hsn'>('gstr9')
+  const [form, setForm] = useState<'gstr9' | 'gstr9c' | 'hsn'>(only ?? 'gstr9')
   const [err, setErr] = useState('')
   const done = (o: Out) => { qc.setQueryData(key, o); setErr('') }
   const approve = useMutation({ mutationFn: () => api<Out>(`/api/orgs/${orgId}/gstr1-approval`, { body: { fy, gstin } }), onSuccess: done, onError: (e: Error) => setErr(e.message) })
@@ -89,24 +89,24 @@ export function Gstr9({ orgId, fy, gstin = '', onReview }: { orgId: number; fy: 
       <Card>
         <CardHeader className="flex-col items-start gap-1">
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <CardTitle>GSTR-9 and GSTR-9C for FY {fy}</CardTitle>
-            {o.gstr9 && <Button size="sm" onClick={() => download(`/api/orgs/${orgId}/gstr9/excel?fy=${fy}${g}`, `GSTR-9 and 9C ${gstin ? gstin + ' ' : ''}FY ${fy}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Download Excel</Button>}
+            <CardTitle>{only === 'gstr9' ? 'GSTR-9' : only === 'gstr9c' ? 'GSTR-9C' : 'GSTR-9 and GSTR-9C'} for FY {fy}</CardTitle>
+            {o.gstr9 && <Button size="sm" onClick={() => download(`/api/orgs/${orgId}/gstr9/excel?fy=${fy}${g}`, `GSTR-9 and 9C ${gstin ? gstin + ' ' : ''}FY ${fy}.xlsx`).catch((e) => setErr(e.message))}><Download className="h-4 w-4" /> Download Excel{only && ' (9 and 9C)'}</Button>}
           </div>
-          <p className="text-xs font-normal text-muted-foreground">Prepared once GSTR-1 vs books and the ITC review are both approved. Figures are worked out from the uploaded returns, this reconciliation and the ITC review; any figure can be changed, and figures the app can't know are typed in, each with a reason.</p>
+          <p className="text-xs font-normal text-muted-foreground">Prepared once GSTR-1 vs books and the ITC review are both approved. Figures are worked out from the uploaded returns, {only ? 'returns vs books' : 'this reconciliation'} and the ITC review; any figure can be changed, and figures the app can't know are typed in, each with a reason.</p>
         </CardHeader>
         <CardContent className="space-y-2 pt-0 text-sm">
           {step(!!g1, g1 ? <>GSTR-1 vs books approved by {g1.by}, {fmtDateTime(g1.at)} {o.can_unlock && !o.locked && <button className="ml-2 inline-flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => unlock.mutate()}><Unlock className="h-3 w-3" /> Unlock</button>}</>
-            : <span className="flex flex-wrap items-center gap-2">GSTR-1 vs books: check the GSTR-1 tables of this reconciliation, then approve them.
+            : <span className="flex flex-wrap items-center gap-2">GSTR-1 vs books: check the GSTR-1 tables {only ? 'in Returns vs books' : 'of this reconciliation'}, then approve them.
               {can('compliance:approve') && <Button size="sm" disabled={approve.isPending} onClick={() => approve.mutate()}>Approve GSTR-1 vs books</Button>}</span>)}
-          {step(!!itc, itc ? <>ITC review approved by {itc.by}, {fmtDateTime(itc.at)}</> : <span>ITC review: set a status on every line and approve it in the <button className="cursor-pointer text-primary underline" onClick={onReview}>ITC review</button> tab.</span>)}
+          {step(!!itc, itc ? <>ITC review approved by {itc.by}, {fmtDateTime(itc.at)}</> : <span>ITC review: set a status on every line and approve it in the <button className="cursor-pointer text-primary underline" onClick={onReview}>ITC review</button>{only ? '' : ' tab'}.</span>)}
           {(o.warnings ?? []).map((w) => <div key={w} className="flex items-start gap-2 text-[oklch(0.45_0.1_70)]"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {w}</div>)}
           {err && <p className="text-danger">{err}</p>}
         </CardContent>
       </Card>
       {o.gstr9 && o.gstr9c && (
         <>
-          <Tabs value={form} onChange={setForm} items={[{ value: 'gstr9', label: 'GSTR-9' }, { value: 'gstr9c', label: 'GSTR-9C' },
-            ...(o.hsn ? [{ value: 'hsn' as const, label: 'HSN summary (17, 18)' }] : [])]} />
+          {only !== 'gstr9c' && <Tabs value={form} onChange={setForm} items={[{ value: 'gstr9', label: 'GSTR-9' }, ...(only ? [] : [{ value: 'gstr9c' as const, label: 'GSTR-9C' }]),
+            ...(o.hsn ? [{ value: 'hsn' as const, label: 'HSN summary (17, 18)' }] : [])]} />}
           {form === 'hsn' && o.hsn ? (
             <Card><CardContent className="space-y-5 pt-4">
               <HsnTable title="Table 17: HSN-wise summary of outward supplies" t={o.hsn['17']} rows={o.hsn['17'].rows} />

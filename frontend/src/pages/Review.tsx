@@ -10,13 +10,14 @@ import { Tabs } from '@/components/ui/tabs'
 import { PostToZoho } from '@/components/Zoho'
 import { FilesPanel, LockBadge, LockOffer, UploadFilled } from '@/pages/RecoFiles'
 import { api, download } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { useAuth, useNoBooks } from '@/lib/auth'
 import type { DepositAccountT, InvoiceT, MatchT, Rec, Review, SessionT, StatementT } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime, money } from '@/lib/utils'
 
 type Tab = 'invoices' | 'review' | 'accepted' | 'unmatched' | 'cash' | 'excluded' | 'zoho' | 'export'
 
 export function ReviewPage() {
+  const none = useNoBooks()
   const { id } = useParams()
   const qc = useQueryClient()
   const { can } = useAuth()
@@ -123,8 +124,8 @@ export function ReviewPage() {
           { value: 'unmatched', label: 'Unmatched', count: data.unmatched_left.length + data.unmatched_right.length },
           ...(data.to_record.length || data.recorded.length ? [{ value: 'cash' as Tab, label: `${s.recordable_modes.join(', ') || 'Cash'} receipts`, count: data.to_record.length }] : []),
           { value: 'excluded', label: 'Skipped', count: data.excluded_left.length },
-          { value: 'zoho', label: 'Post to Zoho' },
-          { value: 'export', label: 'Zoho upload sheet' },
+          ...(none ? [] : [{ value: 'zoho' as Tab, label: 'Post to Zoho' }]),
+          { value: 'export', label: none ? 'Receipts sheet' : 'Zoho upload sheet' },
         ]}
       />
 
@@ -404,6 +405,7 @@ function RecTable({ recs, note }: { recs: Rec[]; note: string }) {
 }
 
 function ExportTab({ sid }: { sid: string }) {
+  const none = useNoBooks()
   const { can } = useAuth()
   const qc = useQueryClient()
   const [msg, setMsg] = useState('')
@@ -426,8 +428,8 @@ function ExportTab({ sid }: { sid: string }) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>Customer Payments import sheet</CardTitle>
-            <p className="mt-0.5 text-xs text-muted-foreground">Built only from accepted matches and recorded receipts that have not been exported or posted to Zoho yet. Import it in Zoho Books under Sales › Payments Received › Import.</p>
+            <CardTitle>{none ? 'Customer receipts sheet' : 'Customer Payments import sheet'}</CardTitle>
+            <p className="mt-0.5 text-xs text-muted-foreground">{none ? 'Built from accepted matches and recorded receipts that have not been downloaded yet: one row for each receipt, with its invoice, account and date.' : 'Built only from accepted matches and recorded receipts that have not been exported or posted to Zoho yet. Import it in Zoho Books under Sales › Payments Received › Import.'}</p>
           </div>
           {can('reco:post') && (
             <div className="flex gap-2">
@@ -439,7 +441,7 @@ function ExportTab({ sid }: { sid: string }) {
         <CardContent className="space-y-3">
           {msg && <p className="text-sm">{msg}</p>}
           <p className="text-sm">Deposit To: {prev.deposit_to ? <Badge tone="info">{prev.deposit_to}</Badge> : <Badge tone="low">{prev.rows.length ? 'not set, pick it above before exporting' : 'none yet'}</Badge>}</p>
-          {Number(prev.advance) > 0 && <p className="text-xs text-muted-foreground">{money(prev.advance)} was received over the invoices' open balance. It stays on those payments unapplied, which Zoho keeps as the customer's advance (excess payment). The Advance column shows it; Zoho works it out from Amount minus Amount Applied.</p>}
+          {Number(prev.advance) > 0 && <p className="text-xs text-muted-foreground">{money(prev.advance)} was received over the invoices' open balance. It stays on those payments unapplied, as the customer's advance. The Advance column shows it.{none ? '' : ' Zoho works it out from Amount minus Amount Applied.'}</p>}
           {prev.problems.length > 0 && (
             <div className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">
               <div className="mb-1 font-medium">{prev.problems.length} accepted matches will be left out:</div>

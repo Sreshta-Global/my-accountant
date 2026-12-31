@@ -2,6 +2,13 @@ import { rememberNext } from './next'
 
 const TOKEN_KEY = 'ma_token'
 
+/** Runs when the staff sign-in ends in another tab. */
+export function onSignedOut(fn: () => void) {
+  const h = (e: StorageEvent) => { if ((e.key === TOKEN_KEY || e.key === null) && !getToken()) fn() }
+  window.addEventListener('storage', h)
+  return () => window.removeEventListener('storage', h)
+}
+
 export function getToken() {
   try {
     return localStorage.getItem(TOKEN_KEY)
@@ -56,11 +63,12 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     body = JSON.stringify(opts.body)
   }
   const res = await fetch(path, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body })
-  if (res.status === 401 && token) {
+  // A staff page left open after signing out in another tab has no token any more: it needs the sign-in page too.
+  if (res.status === 401 && (token || (!portal && path !== '/api/auth/login' && path !== '/api/auth/tracker'))) {
     if (portal) setPortalToken(null)
     else setToken(null)
     if (!portal) rememberNext()
-    window.location.href = '/login'
+    window.location.href = portal ? '/client' : '/login'
   }
   if (!res.ok) {
     let msg = res.statusText
@@ -77,7 +85,10 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 }
 
 export async function download(path: string, filename: string) {
-  const blob = await api<Blob>(path)
+  saveBlob(await api<Blob>(path), filename)
+}
+
+export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url

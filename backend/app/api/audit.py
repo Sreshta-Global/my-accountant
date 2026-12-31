@@ -110,7 +110,7 @@ class RunIn(BaseModel):
 
 
 def _source(ctx: Ctx, org: Org, asked: str | None) -> str:
-    """Where a run reads the books: Zoho through the API, or the books files uploaded under Audit › GST."""
+    """Where a run reads the books: Zoho through the API, or the books files uploaded under GST."""
     from app.models import BooksFile
 
     has_files = bool(ctx.db.scalar(select(BooksFile.id).where(BooksFile.org_id == org.id).limit(1)))
@@ -119,10 +119,10 @@ def _source(ctx: Ctx, org: Org, asked: str | None) -> str:
     if src not in ("zoho", "upload"):
         raise HTTPException(400, "Read the books from zoho or upload")
     if src == "zoho" and not linked:
-        raise HTTPException(400, "This org isn't linked to Zoho. Upload its books files (Audit › GST › Books files), or link it in "
+        raise HTTPException(400, "This org isn't linked to Zoho. Upload its books files (GST › Books files), or link it in "
                             "Connect › Zoho")
     if src == "upload" and not has_files:
-        raise HTTPException(400, "No books files are uploaded for this org yet. Upload Zoho's exports under Audit › GST › Books files")
+        raise HTTPException(400, "No books files are uploaded for this org yet. Upload Zoho's exports under GST › Books files")
     return src
 
 
@@ -597,7 +597,7 @@ def _gstins(ctx: Ctx, org: Org) -> list[str]:
 
 @router.get("/orgs/{org_id}/gst-registrations")
 def gst_registrations(org_id: int, ctx: Ctx = Depends(current_ctx)):
-    """The company's GSTINs, main one first, for the GSTIN picker on Audit › GST."""
+    """The company's GSTINs, main one first, for the GSTIN picker on GST."""
     from app.audit import regs
 
     o = _org(ctx, org_id, "view")

@@ -12,6 +12,23 @@
   --color-success: oklch(0.6 0.14 150);
   --color-warning: oklch(0.75 0.15 75);
   --color-danger: oklch(0.58 0.2 25);
+  /* the clients' own pages */
+  --color-plum: #2b1463;
+  --color-plum-2: #3f2585;
+  --color-violet: #5a31b8;
+  --color-violet-dark: #472596;
+  --color-lilac: #d8cdf4;
+  --color-tint: #f4f0fc;
+  --color-ink: #1b1430;
+  --color-dim: #645c7a;
+  --color-hair: #e6e1f0;
+  --color-saffron: #ffb224;
+  --color-saffron-soft: #fff5df;
+  --color-saffron-ink: #3b2500;
+  --color-leaf: #127a4b;
+  --color-leaf-soft: #e4f6ec;
+  --color-leaf-bright: #5fd39a;
+  --color-wa: #0b6b4f;
   --radius-lg: 0.6rem;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -50,3 +67,16 @@ body {
 @keyframes ma-blob { 0% { transform: translate(0, 0) scale(1); } 50% { transform: translate(60px, 40px) scale(1.15); } 100% { transform: translate(-30px, 80px) scale(.95); } }
 @media (prefers-reduced-motion: reduce) { .ma-in { animation: none; opacity: 1; } .ma-blob { animation: none; } }
 .ma-strip { scrollbar-width: none; } .ma-strip::-webkit-scrollbar { display: none; }
+
+/* ---- A reply being written (Drafting) ---- */
+.reply { font-size: .95rem; line-height: 1.7; overflow-wrap: anywhere; }
+.reply p { margin: 0 0 .85em; }
+.reply h3 { margin: 1.3em 0 .4em; font-weight: 600; }
+.reply ul { list-style: disc; margin: 0 0 .85em; padding-left: 1.5em; }
+.reply ol { list-style: decimal; margin: 0 0 .85em; padding-left: 1.7em; }
+.reply table { width: 100%; margin: 0 0 1em; border-collapse: collapse; font-size: .875rem; }
+.reply td, .reply th { border: 1px solid var(--color-border); padding: .45em .7em; text-align: left; vertical-align: top; }
+.reply th { background: var(--color-muted); font-weight: 600; }
+::highlight(reply-open) { background-color: #ffe6a8; }
+::highlight(reply-done) { background-color: #d3f1de; }
+::highlight(reply-gap) { background-color: #ffd3cf; }

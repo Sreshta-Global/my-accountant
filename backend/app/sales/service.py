@@ -478,7 +478,7 @@ def problems(db: Session, inv: SalesInvoice) -> list[str]:
             out.append(hp)
     c = db.get(Customer, inv.customer_id) if inv.customer_id else None
     if not c or c.org_id != inv.org_id or not c.is_active:
-        out.append("Pick the customer from this org's customer list (or create it in Zoho)")
+        out.append("Pick the customer from this org's customer list (or add it to the list)")
     acc = db.get(LedgerAccount, inv.account_id) if inv.account_id else None
     if not acc or acc.org_id != inv.org_id or not acc.is_active:
         out.append("Pick the income account from the Chart of Accounts")
