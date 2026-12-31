@@ -44,7 +44,7 @@ export function PayRulesPage() {
       <Refused e={error} />
       {data && tab !== 'india' && (
         <>
-          <Card className="overflow-x-auto">
+          <Card className="relative overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className={TH}><th>State</th><th>From</th><th>Rule</th><th>When</th><th>Checked</th><th><span className="sr-only">Open</span></th></tr></thead>
               <tbody className="divide-y divide-border">

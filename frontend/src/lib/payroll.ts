@@ -30,6 +30,22 @@ export type Rule = {
 }
 export type Rules = { rules: Rule[]; states: string[]; india: { pf_limits: { from: string; limit: number }[]; pf: Record<string, string | number>; esi: Record<string, string | number> } }
 
+export type LetterKind = 'offer' | 'appointment' | 'promotion'
+export type LetterStatus = 'draft' | 'given' | 'accepted' | 'declined' | 'paper'
+export type LetterRow = { id: number; kind: LetterKind; ref: string; name: string; post: string; date: string | null; status: LetterStatus; employee_id: number | null; signed: string | null; missing: number }
+export type Someone = { id: number; code: string; name: string }
+export type LetterList = { letters: LetterRow[]; people: Someone[]; lacking: Someone[] }
+export type LetterField = { key: string; label: string; kind: 'text' | 'long' | 'date' | 'number' | 'select' | 'parts'; need: boolean; hint: string; options: string[] | null }
+export type LetterShown = { html: string; lead: string[]; missing: string[] }
+export type Letter = Omit<LetterRow, 'missing'> & LetterShown & {
+  client_id: number; data: Record<string, any>; fields: LetterField[]; changed_pay: boolean; given_at: string | null
+  who: { name?: string; designation?: string; dob?: string | null; joined?: string; state?: string; parts?: Part[]; pf?: boolean; esi?: boolean }
+}
+export type Term = { key: string; title: string; text: string; law: boolean; how: 'standard' | 'changed' | 'added' }
+export type LetterWords = { opening: string; closing: string; own: boolean; terms: Term[] }
+export type Wording = Record<LetterKind, LetterWords> & { head: Record<string, string> & { printed: boolean }; head_fields: LetterField[]; words: Record<LetterKind, { key: string; label: string }[]> }
+export const LETTER: Record<LetterKind, string> = { offer: 'Offer letter', appointment: 'Letter of appointment', promotion: 'Letter of promotion' }
+
 const KEY = 'ma_pay_month'
 const FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 export const FIRST = '2026-04'

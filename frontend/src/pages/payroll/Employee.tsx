@@ -111,15 +111,15 @@ function SalaryLine({ e, s, here }: { e: Employee; s: Employee['salaries'][numbe
     {prepare && <button type="button" className="cursor-pointer p-1 text-muted-foreground hover:text-danger" aria-label={`Remove the salary from ${dmy(s.from)}`} onClick={() => { if (window.confirm(`Remove the salary from ${dmy(s.from)}? Approved months do not change.`)) del.mutate() }}><X className="h-3.5 w-3.5" /></button>}</li>
 }
 
-function Parts({ parts, set, kinds }: { parts: Part[]; set: (p: Part[]) => void; kinds: PaySettings['part_kinds'] }) {
+export function Parts({ parts, set, kinds, narrow }: { parts: Part[]; set: (p: Part[]) => void; kinds: PaySettings['part_kinds']; narrow?: boolean }) {
   const put = (i: number, v: Partial<Part>) => set(parts.map((p, k) => (k === i ? { ...p, ...v } : p)))
   return (
     <div className="space-y-2">
       {parts.map((p, i) => (
         <div key={i} className="flex items-center gap-2">
-          <Select aria-label={`Kind of part ${i + 1}`} className="w-44 shrink-0" value={p.kind} onChange={(e) => { const old = kinds.find((k) => k.kind === p.kind)?.name; const k = kinds.find((x) => x.kind === e.target.value)!; put(i, { kind: k.kind, name: p.name === old || !p.name ? k.name : p.name }) }}>{kinds.map((k) => <option key={k.kind} value={k.kind}>{k.name}</option>)}</Select>
+          <Select aria-label={`Kind of part ${i + 1}`} className={narrow ? 'w-28 shrink-0' : 'w-44 shrink-0'} value={p.kind} onChange={(e) => { const old = kinds.find((k) => k.kind === p.kind)?.name; const k = kinds.find((x) => x.kind === e.target.value)!; put(i, { kind: k.kind, name: p.name === old || !p.name ? k.name : p.name }) }}>{kinds.map((k) => <option key={k.kind} value={k.kind}>{k.name}</option>)}</Select>
           <Input aria-label={`Name of part ${i + 1}`} value={p.name} onChange={(e) => put(i, { name: e.target.value })} />
-          <Input aria-label={`Amount of ${p.name || `part ${i + 1}`}`} type="number" min={0} step="any" className="w-28 shrink-0 text-right" value={p.amount || ''} placeholder="0" onChange={(e) => put(i, { amount: Number(e.target.value) })} />
+          <Input aria-label={`Amount of ${p.name || `part ${i + 1}`}`} type="number" min={0} step="any" className={narrow ? 'w-24 shrink-0 text-right' : 'w-28 shrink-0 text-right'} value={p.amount || ''} placeholder="0" onChange={(e) => put(i, { amount: Number(e.target.value) })} />
           <Button type="button" size="icon" variant="ghost" aria-label={`Remove ${p.name || `part ${i + 1}`}`} disabled={parts.length === 1} onClick={() => set(parts.filter((_, k) => k !== i))}><X className="h-4 w-4" /></Button>
         </div>
       ))}

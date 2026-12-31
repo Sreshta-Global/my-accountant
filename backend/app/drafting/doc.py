@@ -367,9 +367,11 @@ def _printable(t: str) -> str:
     return "".join(ch for ch in t if ch in "\t\n" or ord(ch) >= 32)
 
 
-def word(bs: list[Block]) -> bytes:
+def word(bs: list[Block], lead: list[str] | None = None, room: float = 0) -> bytes:
+    """lead: the letterhead, name first. room: cm left free at the top of the first page for printed letter paper."""
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Cm, Pt
 
@@ -393,6 +395,20 @@ def word(bs: list[Block]) -> bytes:
             r.italic = True if "i" in on else None
             r.underline = True if "u" in on else None
 
+    if room:
+        d.add_paragraph().paragraph_format.space_after = Pt(room * 28.35)
+    for i, x in enumerate(lead or []):
+        p = d.add_paragraph()
+        p.paragraph_format.space_after = Pt(0 if i + 1 < len(lead) else 12)
+        r = p.add_run(_printable(x))
+        r.bold, r.font.size = i == 0, Pt(16 if i == 0 else 10)
+        if i + 1 == len(lead):
+            pr = p._p.get_or_add_pPr()
+            line, edge = OxmlElement("w:pBdr"), OxmlElement("w:bottom")
+            for k, v in (("val", "single"), ("sz", "8"), ("space", "6"), ("color", "444444")):
+                edge.set(qn(f"w:{k}"), v)
+            line.append(edge)
+            pr.insert_element_before(line, "w:shd", "w:tabs", "w:suppressAutoHyphens", "w:spacing", "w:ind", "w:jc", "w:rPr")
     for b in bs:
         if b.kind == "table":
             t = d.add_table(rows=len(b.rows), cols=len(b.rows[0]))
@@ -412,7 +428,9 @@ def word(bs: list[Block]) -> bytes:
             p.paragraph_format.space_before = Pt(6)
             fill(p, b.html, bold=True)
         elif b.kind == "p":
-            fill(d.add_paragraph(), b.html)
+            p = d.add_paragraph()
+            p.paragraph_format.keep_together = "____" in b.html  # a signature never breaks over two pages
+            fill(p, b.html)
         else:  # numbers are written out, so that every list starts at 1
             for n, i in enumerate(b.items, 1):
                 p = d.add_paragraph()
@@ -430,7 +448,7 @@ _FONT = "/usr/share/fonts/truetype/liberation/LiberationSerif-{}.ttf"
 
 
 def _font() -> str:
-    """Liberation Serif, which looks like Times and has the rupee sign; Times where it isn't installed."""
+    """Liberation Serif, which looks like Times; Times where it isn't installed. Neither has the rupee sign."""
     from reportlab.lib.fonts import addMapping
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
@@ -446,13 +464,15 @@ def _font() -> str:
     return "Reply"
 
 
-def pdf(bs: list[Block], title: str) -> bytes:
+def pdf(bs: list[Block], title: str, lead: list[str] | None = None, room: float = 0) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import cm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import HRFlowable, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    from app.proposals.pdf import _fonts
 
     font = _font()
     base = ParagraphStyle("b", fontName=font, fontSize=11.5, leading=16.5, spaceAfter=8)
@@ -461,12 +481,18 @@ def pdf(bs: list[Block], title: str) -> bytes:
     cell = ParagraphStyle("c", parent=base, fontSize=10.5, leading=14, spaceAfter=0)
     num = ParagraphStyle("n", parent=cell, alignment=TA_RIGHT)
 
+    _fonts()
+
     def fit(html: str) -> str:
-        html = html.replace("<br>", "<br/>")
-        return html if font == "Reply" else html.replace("₹", "Rs. ")
+        """The text font has no rupee sign and would leave a gap, so that one letter comes from Poppins."""
+        return html.replace("<br>", "<br/>").replace("₹", '<font name="P-Regular">₹</font>')
 
     width = A4[0] - 5 * cm
-    flow = []
+    flow = [Spacer(1, room * cm)] if room else []
+    for i, x in enumerate(lead or []):
+        flow.append(Paragraph(f"<b>{fit(escape(x))}</b>" if i == 0 else fit(escape(x)), ParagraphStyle(f"l{i > 0}", parent=base, fontSize=16 if i == 0 else 10, leading=21 if i == 0 else 13.5, spaceAfter=0)))
+    if lead:
+        flow.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#444444"), spaceBefore=6, spaceAfter=12))
     for b in bs:
         if b.kind == "table":
             right = [_right(b.rows, b.head, c) for c in range(len(b.rows[0]))]
@@ -479,7 +505,8 @@ def pdf(bs: list[Block], title: str) -> bytes:
         elif b.kind == "h":
             flow.append(Paragraph(f"<b>{fit(b.html)}</b>", head))
         elif b.kind == "p":
-            flow.append(Paragraph(fit(b.html), base))
+            p = Paragraph(fit(b.html), base)
+            flow.append(KeepTogether(p) if "____" in b.html else p)  # a signature never breaks over two pages
         else:
             flow += [Paragraph(fit(i), item, bulletText=f"{n}." if b.kind == "ol" else "•") for n, i in enumerate(b.items, 1)]
     out = io.BytesIO()

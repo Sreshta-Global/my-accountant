@@ -44,6 +44,7 @@ export const SECTIONS: Section[] = [
       { to: '/payroll/attendance', label: 'Attendance', icon: ClipboardList, about: 'Unpaid days, overtime, bonus, loan recovery and TDS.' },
       { to: '/payroll/month', label: 'Monthly pay', icon: Calculator, about: 'Check the salaries, then approve and lock the month.' },
       { to: '/payroll/files', label: 'Files and entries', icon: FolderOutput, about: 'Payslips, bank, PF and ESI files, and the entry for the books.' },
+      { to: '/payroll/letters', label: 'Letters', icon: Mail, about: 'Offer, appointment and promotion letters of the employees.' },
       { to: '/payroll/rules', label: 'Rules by state', icon: Scale, about: 'Professional tax, labour welfare fund and minimum wages.' },
     ],
   },

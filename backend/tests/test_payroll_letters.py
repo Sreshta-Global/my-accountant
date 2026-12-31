@@ -1,0 +1,183 @@
+"""Payroll > Letters: the wording, what is missing, giving a letter, and what it changes in Payroll."""
+
+import io
+
+import pytest
+from docx import Document
+from sqlalchemy import text
+
+from app.core.db import session_factory, set_tenant
+from tests.test_payroll import level
+from tests.test_tally import c, login  # noqa: F401  (c is the module's client fixture)
+
+HEAD = {"signatory": "Mr <Rao>", "signatory_post": "Director", "hours": "9:30 am to 6:00 pm, Monday to Saturday", "weekly_off": "Sunday", "pay_day": "7th", "retire": "58", "city": "Bengaluru", "prefix": "LC/HR", "contact": "hr@lc.test"}
+BASIC = [{"kind": "basic", "name": "Basic", "amount": 15000}, {"kind": "hra", "name": "House rent allowance", "amount": 10000}]
+MORE = [{"kind": "basic", "name": "Basic", "amount": 20000}, {"kind": "hra", "name": "House rent allowance", "amount": 12000}]
+
+
+@pytest.fixture(scope="module")
+def w(c):  # noqa: F811
+    admin = login(c, "admin@sreshta.local")
+    cid = c.post("/api/admin/clients", headers=admin, json={"name": "Letter Co", "gstin": "29AABCL7777A1Z5"}).json()["id"]
+    uid = c.post("/api/admin/users", headers=admin, json={"name": "Lena", "email": "lena@pay.test", "password": "Something-1234"}).json()["id"]
+    assert c.put(f"/api/admin/users/{uid}/grants", headers=admin, json={"client_id": cid, "permissions": ["reco:view", "reco:prepare"]}).status_code == 200
+    h = {"Authorization": "Bearer " + c.post("/api/auth/login", json={"email": "lena@pay.test", "password": "Something-1234"}).json()["token"]}
+    return {"admin": admin, "cid": cid, "uid": uid, "h": h, "base": f"/api/payroll/clients/{cid}"}
+
+
+def words(html):
+    return " ".join(html.replace("<b>", "").replace("</b>", "").split())
+
+
+def test_letters_need_the_payroll_permission(c, w):  # noqa: F811
+    assert c.get(f"{w['base']}/letters", headers=w["h"]).status_code == 403
+    assert c.post(f"{w['base']}/letters", headers=w["h"], json={"kind": "offer"}).status_code == 403
+    level(c, w, "prepare")
+    assert c.get(f"{w['base']}/letters", headers=w["h"]).json() == {"letters": [], "people": [], "lacking": []}
+
+
+def test_offer_to_employee_to_appointment(c, w):  # noqa: F811
+    h, base = w["h"], w["base"]
+    lid = c.post(f"{base}/letters", headers=h, json={"kind": "offer"}).json()["id"]
+    url = f"/api/payroll/letters/{lid}"
+    one = c.get(url, headers=h).json()
+    assert one["ref"] == "HR/001" and "Name of the person" in one["missing"] and "Who signs (under Wording of the letters)" in one["missing"]
+    assert c.post(f"{url}/given", headers=h).status_code == 409
+    typed = {"name": "Anil <S>", "address": "12, First Road\nBengaluru", "date": "2026-12-31", "designation": "Sales executive", "job": "Regular", "place": "Bengaluru shop", "reports_to": "Sunil, Store manager",
+             "joined": "2027-01-04", "probation": "6", "accept_by": "2027-01-02"}
+    assert c.put(url, headers=h, json={"text": {**typed, "joined": "soon"}}).status_code == 400
+    assert c.put(url, headers=h, json={"text": {**typed, "job": "Forever"}}).status_code == 400
+    assert c.put(url, headers=h, json={"text": typed, "parts": BASIC}).status_code == 200
+    assert c.put(f"{base}/letters-wording/head", headers=h, json=HEAD).status_code == 200
+    one = c.get(url, headers=h).json()
+    assert one["missing"] == [] and one["ref"] == "LC/HR/001" and one["name"] == "Anil <S>"
+    assert "Anil &lt;S&gt;" in one["html"] and "<S>" not in one["html"] and "Mr &lt;Rao&gt;" in one["html"]
+    assert "₹25,000 a month, ₹3,00,000 a year" in one["html"] and "return it by 02-Jan-2027" in words(one["html"])
+    # a fixed term asks for its last day, shown before it is saved
+    p = c.post(f"{url}/preview", headers=h, json={"text": {**typed, "job": "Fixed term"}, "parts": BASIC}).json()
+    assert p["missing"] == ["Last day of the fixed term"]
+    assert c.post(f"{url}/employee", headers=h, json={"code": "L1", "state": "Karnataka"}).status_code == 409
+    assert c.post(f"{url}/given", headers=h).status_code == 200
+    assert c.put(url, headers=h, json={"text": typed, "parts": BASIC}).status_code == 409 and c.delete(url, headers=h).status_code == 409
+    # the words stay as given, whatever changes later
+    before = c.get(url, headers=h).json()
+    assert c.put(f"{base}/letters-wording/head", headers=h, json={**HEAD, "signatory": "Someone else", "prefix": "X"}).status_code == 200
+    after = c.get(url, headers=h).json()
+    assert after["html"] == before["html"] and after["ref"] == "LC/HR/001"
+    c.put(f"{base}/letters-wording/head", headers=h, json=HEAD)
+    assert c.post(f"{url}/reopen", headers=h).status_code == 200 and c.post(f"{url}/given", headers=h).status_code == 200
+    assert c.post(f"{url}/answer", headers=h, json={"accepted": False}).status_code == 200
+    assert c.post(f"{url}/employee", headers=h, json={"code": "L1", "state": "Karnataka"}).status_code == 409
+    assert c.post(f"{url}/answer", headers=h, json={"accepted": True}).status_code == 200
+    eid = c.post(f"{url}/employee", headers=h, json={"code": "L1", "state": "Karnataka"}).json()["id"]
+    assert c.post(f"{url}/employee", headers=h, json={"code": "L2", "state": "Karnataka"}).status_code == 409
+    e = c.get(f"/api/payroll/employees/{eid}", headers=h).json()
+    assert (e["name"], e["designation"], e["joined"], e["salaries"][0]["parts"]) == ("Anil <S>", "Sales executive", "2027-01-04", BASIC)
+    w["eid"] = eid
+    # the appointment letter takes the person from Payroll and the rest from the offer
+    assert [x["code"] for x in c.get(f"{base}/letters", headers=h).json()["lacking"]] == ["L1"]
+    aid = c.post(f"{base}/letters", headers=h, json={"kind": "appointment", "employee_id": eid}).json()["id"]
+    assert c.post(f"{base}/letters", headers=h, json={"kind": "appointment", "employee_id": eid}).json()["id"] == aid  # one draft at a time
+    a = f"/api/payroll/letters/{aid}"
+    one = c.get(a, headers=h).json()
+    assert one["data"]["place"] == "Bengaluru shop" and one["data"]["offer_date"] == "2026-12-31"
+    assert set(one["missing"]) == {"Father's or mother's name", "Category of skill", "Main duties", "Date of birth (under Employees)"}
+    body = {k: e[k] for k in ("code", "name", "state", "joined", "designation")} | {"dob": "1998-03-14", "gender": "M", "uan": "100000000009"}
+    assert c.put(f"/api/payroll/employees/{eid}", headers=h, json=body).status_code == 200
+    text_ = {k: v for k, v in one["data"].items()} | {"parent": "Ramesh S", "skill": "Skilled", "duties": "Sell to shops"}
+    assert c.put(a, headers=h, json={"text": text_}).status_code == 200
+    one = c.get(a, headers=h).json()
+    assert one["missing"] == [] and "100000000009" in one["html"] and "To be allotted" in one["html"]  # ESI applies on wages of 15,000 and has no number yet
+    assert c.post(f"{a}/given", headers=h).status_code == 200
+    assert c.get(f"{base}/letters", headers=h).json()["lacking"] == []
+    assert c.delete(f"/api/payroll/employees/{eid}", headers=h).status_code == 409
+    with session_factory()() as db:  # the UAN is not readable in the database
+        set_tenant(db, None, True)
+        assert "100000000009" not in db.execute(text("select data::text || content from pay_letters where id = :i"), {"i": aid}).scalar()
+    # files, and the signed copy
+    assert c.get(f"{a}/file.pdf", headers=h).content[:4] == b"%PDF"
+    d = Document(io.BytesIO(c.get(f"{a}/file.docx", headers=h).content))
+    assert d.paragraphs[0].text == "Letter Co" and any("Subject: Appointment as Sales executive" in p.text for p in d.paragraphs)
+    assert c.get(f"{a}/signed", headers=h).status_code == 404
+    assert c.post(f"{a}/signed", headers=h, files={"file": ("x.exe", b"MZ")}).status_code == 400
+    assert c.post(f"{a}/signed", headers=h, files={"file": ("signed.pdf", b"%PDF-1.4 x")}).status_code == 200
+    assert c.get(f"{a}/signed", headers=h).content == b"%PDF-1.4 x" and c.post(f"{a}/reopen", headers=h).status_code == 409
+
+
+def test_promotion_changes_payroll_from_its_date(c, w):  # noqa: F811
+    h, base = w["h"], w["base"]
+    new = {"code": "L5", "name": "Kiran", "state": "Karnataka", "joined": "2025-06-01", "designation": "Clerk", "salary": {"starts": "2025-06-01", "parts": BASIC}}
+    eid = c.post(f"{base}/employees", headers=h, json=new).json()["id"]
+    lid = c.post(f"{base}/letters", headers=h, json={"kind": "promotion", "employee_id": eid}).json()["id"]
+    url = f"/api/payroll/letters/{lid}"
+    typed = {"date": "2026-10-05", "new_designation": "Manager", "from": "2026-11-01", "reason": "You served well."}
+    assert c.put(url, headers=h, json={"text": typed, "parts": MORE}).status_code == 200
+    one = c.get(url, headers=h).json()
+    assert one["missing"] == [] and "₹25,000 a month" in one["html"] and "₹32,000 a month" in one["html"] and "3,84,000" in one["html"]
+    assert c.post(f"{url}/given", headers=h).json() == {"ok": True, "say": ""}
+    e = c.get(f"/api/payroll/employees/{eid}", headers=h).json()
+    assert e["designation"] == "Manager" and [(s["from"], s["parts"]) for s in e["salaries"]] == [("2025-06-01", BASIC), ("2026-11-01", MORE)]
+    got = lambda m: next(r for r in c.get(f"{base}/months/{m}", headers=h).json()["rows"] if r["employee_id"] == eid)  # noqa: E731
+    assert (got("2026-10")["person"]["designation"], got("2026-10")["gross"]) == ("Clerk", 25000)  # the old post till the promotion
+    assert (got("2026-11")["person"]["designation"], got("2026-11")["gross"]) == ("Manager", 32000)
+    assert c.put(f"/api/payroll/employees/{eid}", headers=h, json={k: v for k, v in new.items() if k != "salary"} | {"designation": "Manager", "mobile": "1"}).status_code == 200
+    assert got("2026-10")["person"]["designation"] == "Clerk"
+    assert c.post(f"{url}/reopen", headers=h).status_code == 409
+    # an earlier date than a salary already there is refused, and nothing changes
+    l2 = c.post(f"{base}/letters", headers=h, json={"kind": "promotion", "employee_id": eid}).json()["id"]
+    u2 = f"/api/payroll/letters/{l2}"
+    assert c.put(u2, headers=h, json={"text": {**typed, "from": "2026-08-01"}, "parts": MORE}).status_code == 200
+    assert "later date" in c.post(f"{u2}/given", headers=h).json()["detail"]
+    assert c.put(u2, headers=h, json={"text": {**typed, "from": "2026-08-01"}, "parts": MORE, "change_pay": False}).status_code == 200
+    assert c.post(f"{u2}/given", headers=h).status_code == 200
+    assert len(c.get(f"/api/payroll/employees/{eid}", headers=h).json()["salaries"]) == 2
+
+
+def test_wording_of_a_company(c, w):  # noqa: F811
+    h, base = w["h"], w["base"]
+    v = c.get(f"{base}/letters-wording", headers=h).json()
+    t = v["appointment"]
+    put = lambda terms, **kw: c.put(f"{base}/letters-wording/appointment", headers=h, json={"opening": t["opening"], "closing": t["closing"], "terms": terms, **kw})  # noqa: E731
+    assert "needed by law" in put([x for x in t["terms"] if x["key"] != "maternity"]).json()["detail"]
+    assert "{salary}" in put(t["terms"], opening="We pay {salary}").json()["detail"]
+    terms = [{**x, "text": "You report to {reports_to} only."} if x["key"] == "duties" else x for x in t["terms"] if x["key"] != "transfer"] + [{"key": "own1", "title": "Vehicle", "text": "Keep it clean."}]
+    assert put(terms).status_code == 200
+    got = c.get(f"{base}/letters-wording", headers=h).json()["appointment"]
+    how = {x["key"]: x["how"] for x in got["terms"]}
+    assert got["own"] and "transfer" not in how and (how["duties"], how["own1"], how["leave"]) == ("changed", "added", "standard")
+    # saving the payroll settings keeps the wording, and the settings don't carry it
+    s = c.get(f"{base}/settings", headers=h).json()
+    assert "letters" not in s and c.put(f"{base}/settings", headers=h, json=s).status_code == 200
+    assert c.get(f"{base}/letters-wording", headers=h).json()["appointment"]["own"]
+    assert c.delete(f"{base}/letters-wording/appointment", headers=h).status_code == 200
+    after = c.get(f"{base}/letters-wording", headers=h).json()
+    assert not after["appointment"]["own"] and after["head"]["city"] == "Bengaluru"
+
+
+def test_letters_already_on_paper_and_the_log(c, w):  # noqa: F811
+    h, base = w["h"], w["base"]
+    lack = c.get(f"{base}/letters", headers=h).json()["lacking"]
+    assert [x["code"] for x in lack] == ["L5"]
+    assert c.post(f"{base}/letters/on-paper", headers=h, json={"employee_ids": [lack[0]["id"]]}).status_code == 200
+    r = c.get(f"{base}/letters", headers=h).json()
+    paper = r["letters"][0]
+    assert r["lacking"] == [] and paper["status"] == "paper" and paper["ref"] == ""
+    assert c.post(f"/api/payroll/letters/{paper['id']}/signed", headers=h, files={"file": ("old.pdf", b"%PDF-1.4 old")}).status_code == 200
+    assert c.get(f"/api/payroll/letters/{paper['id']}", headers=h).status_code == 200
+    assert c.delete(f"/api/payroll/letters/{paper['id']}", headers=h).status_code == 200
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        log = db.execute(text("select string_agg(coalesce(after::text, ''), ' ') from audit_events where client_id = :c and action like 'payroll.letter%'"), {"c": w["cid"]}).scalar()
+    assert log and "15000" not in log and "Ramesh" not in log and "Anil" not in log
+    level(c, w, "none")
+    assert c.get(f"/api/payroll/letters/{r['letters'][1]['id']}/file.pdf", headers=h).status_code == 403
+
+
+def test_rupee_sign_shows_in_the_pdf():
+    """The text font has none, and used to leave a gap before every amount."""
+    from pypdf import PdfReader
+
+    from app.drafting import doc
+
+    got = PdfReader(io.BytesIO(doc.pdf([doc.Block("p", "Pay of ₹21,000 a month")], "x"))).pages[0].extract_text()
+    assert "₹" in got and "21,000 a month" in got

@@ -34,6 +34,9 @@ import { PayCompaniesPage } from './pages/payroll/Companies'
 import { PayEmployeePage } from './pages/payroll/Employee'
 import { PayEmployeesPage } from './pages/payroll/Employees'
 import { PayFilesPage } from './pages/payroll/Files'
+import { PayLetterPage } from './pages/payroll/Letter'
+import { PayLettersPage } from './pages/payroll/Letters'
+import { PayWordingPage } from './pages/payroll/LetterWording'
 import { PayMonthPage } from './pages/payroll/Monthly'
 import { PayRulesPage } from './pages/payroll/Rules'
 import { ProposalsPage } from './pages/Proposals'
@@ -123,6 +126,9 @@ export default function App() {
         <Route path="/payroll/attendance" element={<PayAttendancePage />} />
         <Route path="/payroll/month" element={<PayMonthPage />} />
         <Route path="/payroll/files" element={<PayFilesPage />} />
+        <Route path="/payroll/letters" element={<PayLettersPage />} />
+        <Route path="/payroll/letters/wording" element={<PayWordingPage />} />
+        <Route path="/payroll/letters/:id" element={<PayLetterPage />} />
         <Route path="/payroll/rules" element={<PayRulesPage />} />
         <Route path="/proposals" element={<Navigate to="/proposals/list" replace />} />
         <Route path="/proposals/list" element={<AdminOnly><ProposalsPage /></AdminOnly>} />

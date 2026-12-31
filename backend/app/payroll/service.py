@@ -39,6 +39,7 @@ def month_of(text: str) -> date:
 def settings(db: Session, c: Client) -> dict:
     s = db.scalar(select(PaySettings).where(PaySettings.client_id == c.id))
     out = {**DEFAULTS, **((s.data if s else None) or {})}
+    out.pop("letters", None)  # the wording of the letters, see app.payroll.letters
     out["name"] = out["name"] or c.name
     out["org_id"] = out["org_id"] if out["org_id"] in {o.id for o in c.orgs} else (c.orgs[0].id if c.orgs else None)
     return out
@@ -118,6 +119,9 @@ def work_out(db: Session, c: Client, month: date, m: PayMonth | None, company: d
     out = []
     for e in people:
         p = person(e)
+        was = p.pop("title_was", None)  # a promotion from a later month: till then the payslip shows the old post
+        if was and last.isoformat() < was["until"]:
+            p["designation"] = was["title"]
         mine = past.get(e.id, {})
         incomes = {}
         for k in year:

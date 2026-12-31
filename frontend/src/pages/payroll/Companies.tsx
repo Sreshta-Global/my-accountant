@@ -36,7 +36,7 @@ export function PayCompaniesPage() {
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {['Attendance awaited', 'To check and approve', 'Payments and uploads left', 'Finished'].map((l, g) => <Card key={l}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{l}</p><p className="text-xl font-semibold">{count(g)}</p></CardContent></Card>)}
           </div>
-          <Card className="overflow-x-auto">
+          <Card className="relative overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className={TH}><th>Company</th><th className="text-right">Employees</th><th>States</th><th>Now</th><th>What is left</th><th><span className="sr-only">Open</span></th></tr></thead>
               <tbody className="divide-y divide-border">

@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.audit import audit
 from app.core.crypto import decrypt, encrypt
 from app.core.deps import Ctx, current_ctx, require, require_firm_admin, visible_client_ids
-from app.models import Client, Grant, Org, PayEmployee, PayLine, PayMonth, PayRule, PaySalary, PaySettings, User, ZohoConnection, ZohoPost
+from app.models import Client, Grant, Org, PayEmployee, PayLetter, PayLine, PayMonth, PayRule, PaySalary, PaySettings, User, ZohoConnection, ZohoPost
 from app.payroll import engine as g
 from app.payroll import entry, payslip, sheets
 from app.payroll import rules as R
@@ -183,8 +183,10 @@ def _fill(e: PayEmployee, v: dict) -> None:
         bad.append("The date of birth is after the joining day")
     if bad:
         raise HTTPException(400, ". ".join(bad))
+    was = (e.data or {}).get("title_was")
+    keep = {"title_was": was} if was and v.get("designation") == e.data.get("designation") else {}
     e.code, e.name, e.state, e.joined, e.left = v["code"], v["name"], v["state"], v["joined"], v.get("left")
-    e.data = {k: (x.isoformat() if isinstance(x, date) else x) for k, x in v.items() if k not in (*sv.SECRET, "code", "name", "state", "joined", "left", "salary")}
+    e.data = {k: (x.isoformat() if isinstance(x, date) else x) for k, x in v.items() if k not in (*sv.SECRET, "code", "name", "state", "joined", "left", "salary")} | keep
     e.secret = encrypt(json.dumps({k: v[k] for k in sv.SECRET}))
 
 
@@ -257,6 +259,9 @@ def drop_employee(eid: int, ctx: Ctx = Depends(current_ctx)):
     e, c = _employee(ctx, eid, "prepare")
     if ctx.db.scalar(select(PayLine.id).where(PayLine.employee_id == e.id, PayLine.result.is_not(None)).limit(1)):
         raise HTTPException(409, "This employee is in an approved month, so the record must stay. Type the last working day instead.")
+    if ctx.db.scalar(select(PayLetter.id).where(PayLetter.employee_id == e.id, PayLetter.status != "draft").limit(1)):
+        raise HTTPException(409, "This employee has been given a letter, so the record must stay. Type the last working day instead.")
+    ctx.db.execute(delete(PayLetter).where(PayLetter.employee_id == e.id))
     ctx.db.execute(delete(PayLine).where(PayLine.employee_id == e.id))
     _log(ctx, "employee_delete", c, "pay_employee", e.id, code=e.code)
     ctx.db.delete(e)

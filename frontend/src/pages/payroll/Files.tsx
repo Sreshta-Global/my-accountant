@@ -42,7 +42,7 @@ function Files() {
       {m && m.status !== 'approved' && <Empty title={`${monthName(month)} is not approved yet`}><Link to={`/payroll/month?month=${month}`} className="text-primary hover:underline">Check and approve it</Link>. The payslips, files and the entry for the books are made after that.</Empty>}
       {m?.status === 'approved' && (
         <>
-          <Card className="overflow-x-auto">
+          <Card className="relative overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className={TH}><th>What</th><th className="text-right">Amount ₹</th><th>By</th><th>Now</th><th><span className="sr-only">Do</span></th></tr></thead>
               <tbody className="divide-y divide-border">

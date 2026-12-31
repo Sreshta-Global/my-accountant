@@ -2222,6 +2222,29 @@ class PayLine(Base):
     person: Mapped[str | None] = mapped_column(Text)  # the employee's details when approved, encrypted, for the payslip and files
 
 
+class PayLetter(Base):
+    """An offer, appointment or promotion letter. Once given, the words stay as they were given."""
+
+    __tablename__ = "pay_letters"
+    __table_args__ = (UniqueConstraint("client_id", "number"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    employee_id: Mapped[int | None] = mapped_column(ForeignKey("pay_employees.id", ondelete="SET NULL"), index=True)  # none on an offer, till the person is added
+    kind: Mapped[str] = mapped_column(String(12))  # offer | appointment | promotion
+    number: Mapped[int | None] = mapped_column(Integer)  # none for one given on paper, outside the app
+    name: Mapped[str] = mapped_column(String(120), default="")
+    status: Mapped[str] = mapped_column(String(10), default="draft")  # draft | given | accepted | declined | paper
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # what is typed for this letter, see app.payroll.letters.FIELDS
+    content: Mapped[str | None] = mapped_column(Text)  # the letter as given, encrypted
+    changed_pay: Mapped[bool] = mapped_column(Boolean, default=False)  # a promotion that also changed the post and salary in Payroll
+    filename: Mapped[str | None] = mapped_column(String(255))  # the signed copy
+    storage_key: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    given_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PayRule(Base):
     """A firm's own rule for a state, or a built-in one it has checked (app.payroll.rules)."""
 
