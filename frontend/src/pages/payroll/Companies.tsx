@@ -12,7 +12,7 @@ import { Empty, Head, MonthPick, Refused, TH } from './shared'
 
 type Now = { group: 0 | 1 | 2 | 3; tone: Tone; now: string; left: string; to: string; go: string }
 function stand(c: Company): Now {
-  if (c.status === 'approved') return c.left.length ? { group: 2, tone: 'high', now: 'Approved', left: `Not done yet: ${c.left.join(', ')}`, to: '/payroll/files', go: 'Open files' } : { group: 3, tone: 'high', now: 'Finished', left: 'Everything is marked as done', to: '/payroll/files', go: 'Open' }
+  if (c.status === 'approved') return c.left.length ? { group: 2, tone: 'high', now: 'Approved', left: `Not done yet: ${c.left.join('; ')}`, to: '/payroll/files', go: 'Open files' } : { group: 3, tone: 'high', now: 'Finished', left: 'Everything is marked as done', to: '/payroll/files', go: 'Open' }
   if (c.stops) return { group: 1, tone: 'low', now: 'Must fix', left: `${c.stops} ${c.stops === 1 ? 'point' : 'points'} to put right`, to: '/payroll/month', go: 'See what' }
   if (c.status === 'open') return { group: 0, tone: 'neutral', now: 'Attendance awaited', left: 'Nothing entered for this month yet', to: '/payroll/attendance', go: 'Add attendance' }
   return { group: 1, tone: 'medium', now: 'To approve', left: c.checks ? `${c.checks} ${c.checks === 1 ? 'point' : 'points'} to check` : 'Ready', to: '/payroll/month', go: 'Check and approve' }

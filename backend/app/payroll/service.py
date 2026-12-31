@@ -176,16 +176,17 @@ def dues(m: PayMonth, rules: list[dict]) -> list[dict]:
     day = lambda n: nxt.replace(day=n).isoformat() if n else None  # noqa: E731
     march = m.month.month == 3
     _, last = g.ends(m.month)
-    rows = [("bank", "Salary payment", t.get("net"), day(7), f"{t.get('employees', 0)} employees"),
+    people = lambda n: f"{n} employee{'' if n == 1 else 's'}"  # noqa: E731
+    rows = [("bank", "Salary payment", t.get("net"), day(7), people(t.get('employees', 0))),
             ("pf", "PF file (ECR)", t.get("pf_all"), day(15), "Employee and company share, insurance and charges"),
             ("esi", "ESI file", t.get("esi_all"), day(15), "Employee and company share")]
     for s, v in sorted((t.get("states") or {}).items()):
         if v["pt"]:
             r = R.pick(rules, "pt", s, last)
-            rows.append((f"pt:{s}", f"Professional tax, {s}", v["pt"], day((r or {"data": {}})["data"].get("due_day")), f"{v['pt_n']} employees"))
+            rows.append((f"pt:{s}", f"Professional tax, {s}", v["pt"], day((r or {"data": {}})["data"].get("due_day")), people(v['pt_n'])))
         if v["lwf"]:
             r = R.pick(rules, "lwf", s, last)
-            rows.append((f"lwf:{s}", f"Labour welfare fund, {s}", v["lwf"], day((r or {"data": {}})["data"].get("due_day")), f"{v['lwf_n']} employees, with the company's share"))
+            rows.append((f"lwf:{s}", f"Labour welfare fund, {s}", v["lwf"], day((r or {"data": {}})["data"].get("due_day")), people(v["lwf_n"]) + ", with the company's share"))
     rows.append(("tds", "TDS on salary", t.get("tds"), nxt.replace(day=30).isoformat() if march else day(7), "Pay the challan. The quarterly return is not made here yet"))
     done = m.done or {}
     return [{"key": k, "label": label, "amount": a, "due": d, "about": about, "done": done.get(k)} for k, label, a, d, about in rows if a]

@@ -80,7 +80,7 @@ export function AdminPage() {
 
 
       <Card>
-        <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Staff can use every module for the clients given to them, but not Connect or Admin. Prepare: view and prepare entries, sync from Zoho/Tally. Prepare, approve and post: also approve and post to Zoho/Tally. Firm admins have everything.</span></CardHeader>
+        <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Staff can use every module for the clients given to them, but not Connect or Admin. Prepare: view and prepare entries, sync from Zoho/Tally. Prepare, approve and post: also approve and post to Zoho/Tally. Payroll is given on its own, because salaries are private. Firm admins have everything.</span></CardHeader>
         {msg && <p role="status" className="border-b border-border px-4 py-2 text-sm">{msg}</p>}
         {fromTracker && <p className="border-b border-border bg-primary/5 px-4 py-2 text-sm">Role and companies come from Work Tracker. To change them, open Work Tracker and go to Users. What isn't in Work Tracker is still set here.</p>}
         <datalist id="designations">{['Partner', 'Manager', 'Accountant', 'Article'].map((d) => <option key={d} value={d} />)}</datalist>

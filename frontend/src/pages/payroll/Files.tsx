@@ -19,7 +19,7 @@ type Entry = { books: 'tally' | 'zoho' | null; org_id: number | null; company: s
 export const PayFilesPage = () => <PayrollOf><Files /></PayrollOf>
 
 function Files() {
-  const { cid, client, prepare, admin } = usePayroll()
+  const { cid, client, prepare } = usePayroll()
   const [month] = usePayMonth()
   const qc = useQueryClient()
   const [said, setSaid] = useState('')
@@ -57,7 +57,7 @@ function Files() {
               </tbody>
             </table>
           </Card>
-          <p className="text-xs text-muted-foreground">The bank file has name, account, IFSC and amount. If your bank asks for another layout, tell {admin ? 'us' : 'a firm admin'}. Upload the first PF and ESI file with care: the portal checks every line.</p>
+          <p className="text-xs text-muted-foreground">The bank file has name, account, IFSC and amount. Each bank's portal has its own layout, so copy these columns into it for now. Check the first PF and ESI file on the portal before you pay.</p>
           <BooksEntry key={m.id} mid={m.id!} done={m.entry_posted} />
         </>
       )}
@@ -90,7 +90,7 @@ function BooksEntry({ mid, done }: { mid: number; done: boolean }) {
             <tr className="bg-muted/50 font-semibold"><td colSpan={2}>Total</td><td className="text-right tabular-nums">{n(sum('Dr'))}</td><td className="text-right tabular-nums">{n(sum('Cr'))}</td></tr>
           </tbody>
         </table></div>
-        <CardContent className="space-y-3 border-t border-border text-sm">
+        <CardContent className="space-y-3 border-t border-border text-sm empty:hidden">
           <Refused e={set.error} />
           {!data.names.length && <p>Connect this company to Tally or Zoho Books and sync, to choose its ledgers. Till then, the entry is in the Salary register.</p>}
           {data.names.length > 0 && !done && missing.length > 0 && <p className="text-warning">Choose the ledger for {missing.map((l) => l.what).join(', ')}. If one is not in the list, make it in the books and sync.</p>}

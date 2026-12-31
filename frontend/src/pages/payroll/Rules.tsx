@@ -51,7 +51,7 @@ export function PayRulesPage() {
                 {rows.map((r) => (
                   <tr key={`${r.state}-${r.from}`} className="[&>td]:px-3 [&>td]:py-2.5 [&>td]:align-top">
                     <td className="font-medium">{r.state}{r.note && <span className="block max-w-56 text-xs font-normal text-muted-foreground">{r.note}</span>}</td><td className="whitespace-nowrap">{r.from ? dmy(r.from) : <span className="text-muted-foreground">Not known</span>}</td>
-                    <td>{lines(r).map((l) => <span key={l} className="block">{l}</span>)}</td><td>{when(r)}</td>
+                    <td className="min-w-72">{lines(r).map((l) => <span key={l} className="block">{l}</span>)}</td><td>{when(r)}</td>
                     <td><Badge tone={r.confirmed ? 'high' : 'medium'} className="whitespace-nowrap">{r.confirmed ? 'Confirmed' : 'To confirm'}</Badge>{r.source && <a href={r.source} target="_blank" rel="noopener noreferrer" className="mt-1 flex items-center gap-1 text-xs text-primary hover:underline">Source <ExternalLink className="h-3 w-3" /></a>}</td>
                     <td className="text-right">{admin && <Button size="sm" variant="outline" aria-label={`Change the rule of ${r.state}`} onClick={() => setEdit(r)}>Change</Button>}</td>
                   </tr>

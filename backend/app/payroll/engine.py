@@ -198,7 +198,7 @@ def pay(e: dict, given: dict, month: date, *, company: dict, rules: list[dict], 
     # labour welfare fund
     lwf = lwf_co = 0
     lr = R.pick(rules, "lwf", e["state"], last) if company.get("lwf_on", True) else None
-    if lr and month.month in lr["data"]["months"] and b == last and heads.get(e["state"], 0) >= (lr["data"].get("min_employees") or 0):
+    if lr and gross and month.month in lr["data"]["months"] and b == last and heads.get(e["state"], 0) >= (lr["data"].get("min_employees") or 0):
         lwf, lwf_co = int(lr["data"]["employee"]), int(lr["data"]["employer"])
         if not lr["confirmed"]:
             warn(f"The labour welfare fund rule of {e['state']} is not confirmed yet")
