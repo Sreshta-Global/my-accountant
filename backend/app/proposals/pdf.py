@@ -181,12 +181,9 @@ def qr_png(text: str) -> bytes:
 
 def _scope(d: ct.Data, c: ct.Choice | None) -> list:
     out: list = []
-    n = 0
-    for s in ct.taken(d, c) if c else d.services:
-        rows = [x for x in s.scope if x.lines]
-        if not rows:
-            continue
-        n += 1
+    for n, s in enumerate(ct.taken(d, c) if c else d.services, 1):
+        # a service without scope lines is still listed: the client must see everything that is offered
+        rows = [x for x in s.scope if x.lines or x.name] or [ct.Scope(name=s.name)]
         label = ct.names(d).get(s.waits)
         when = ", ".join(x for x in (f"starts after {escape(label)}" if label else "", f"from {dmy(s.start)}" if s.start else "") if x)
         tail = f'  <font name="B-Medium" size="{12 * U:.1f}" color="#17587a">{when}</font>' if when else ""
@@ -315,12 +312,16 @@ def _payment(d: ct.Data, c: ct.Choice | None, number: str, bank: dict, qr: bytes
     fixed = c or (ct.tidy(d, ct.Choice(services=[s.ref for s in d.services])) if not d.pack or len(ct.offered(d)) == 1 else None)
     t = ct.totals(d, fixed) if fixed else None
     if d.advance != "none":
-        how = {"half": "Half of the one-time fees", "full": "The one-time fees", "amount": "Advance"}[d.advance]
-        said = f"{how}, {ct.inr(t['advance'])}" + (f", and GST at {d.gst_rate.normalize():f}%, {ct.inr(t['advance_gst'])}" if t["advance_gst"] else "") if t else f"{how} of the package you choose. The amount shows when you accept."
+        how = t["advance_for"] if t else {"half": "Half of the fees", "full": "The fees", "amount": "Advance"}[d.advance]
+        said = f"{how}, {ct.inr(t['advance'])}" + (f", and GST at {d.gst_rate.normalize():f}%, {ct.inr(t['advance_gst'])}" if t["advance_gst"] else "") if t else f"{how} of what you choose. The amount shows when you accept."
         if not t or t["advance"]:
             out += [Table([[[P("Advance on acceptance", st(17, 24, "SemiBold", white)), P(said, st(color=white))], P(ct.inr(t["advance_total"]) if t else "", st(32, 38, "Bold", white, TA_RIGHT))]],
                           colWidths=[(446 if t else 640) * U, (220 if t else 26) * U], style=TableStyle([("BACKGROUND", (0, 0), (-1, -1), SLATE), ("LEFTPADDING", (0, 0), (-1, -1), 22 * U), ("RIGHTPADDING", (0, 0), (-1, -1), 22 * U if t else 0),
-                                                                                                         ("TOPPADDING", (0, 0), (-1, -1), 14 * U), ("BOTTOMPADDING", (0, 0), (-1, -1), 18 * U), ("VALIGN", (0, 0), (-1, -1), "MIDDLE")])), Spacer(1, 28 * U)]
+                                                                                                         ("TOPPADDING", (0, 0), (-1, -1), 14 * U), ("BOTTOMPADDING", (0, 0), (-1, -1), 18 * U), ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))]
+            if t and len(t["advance_parts"]) > 1:
+                rows = [[P("Counted on", HEAD), P("Fee", HEADR)], *[[P(x, BOLD), P(ct.inr(v), RIGHT)] for x, v in t["advance_parts"]]]
+                out += [Spacer(1, 14 * U), grid(rows, [516, 150])]
+            out.append(Spacer(1, 28 * U))
     left, right = [], []
     if bank.get("account_no"):
         rows = [[P(a, MUT), P(bank[k], BOLD)] for a, k in (("Account name", "account_name"), ("Account number", "account_no"), ("Bank and branch", "bank"), ("IFSC", "ifsc")) if bank.get(k)]

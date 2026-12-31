@@ -75,6 +75,8 @@ def service(name: str, kind: str, frequency: str | None, docs: list[str]) -> dic
         out["docs"] = [{"name": x} for x in docs]
     if kind == "recurring" and "fee" not in out:
         out["fee"] = {"kind": _FEE.get(frequency or "", "month")}
+    if kind == "registration":
+        out.setdefault("scope", [{"name": "Registration", "often": "Once", "lines": ["Checking the documents", "Filing the application and replying to the officer", "Registration certificate"]}])
     out.setdefault("scope", [{"name": name[:200], "often": "Once" if kind != "recurring" else {"monthly": "Monthly", "quarterly": "Quarterly", "half_yearly": "Half-yearly", "annual": "Yearly"}.get(frequency or "", ""), "lines": []}])
     return out
 

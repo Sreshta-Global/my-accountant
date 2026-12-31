@@ -61,6 +61,15 @@ class Setup(M):
     days: int = Field(15, ge=1, le=1500)
 
 
+class Own(M):
+    """What a service of the firm's own needs beside its set-up. It is not in the tracker."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]
+    kind: Literal["onetime", "recurring"] = "recurring"
+    task: bool = True  # a task is made in the tracker on acceptance
+    gone: bool = False  # deleted, but proposals may still have it
+
+
 class Service(M):
     ref: Key
     kind: Literal["registration", "onetime", "recurring"]
@@ -71,6 +80,7 @@ class Service(M):
     waits: KeyOrNone = ""
     days: int = Field(15, ge=1, le=1500)
     start: date | None = None
+    task: bool = True  # only a service of the firm's own can go without a task in the tracker
 
 
 class PackLine(M):
@@ -164,6 +174,7 @@ class Data(M):
     remarks: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1500)] = ""
     advance: Literal["none", "half", "full", "amount"] = "half"
     advance_amount: Money = Decimal(0)
+    advance_year: bool = False  # the first year of the yearly fees is counted too; on in every new proposal
     gst_rate: Annotated[Decimal, Field(ge=0, le=40, decimal_places=2)] = Decimal(18)
     valid_until: date | None = None
     pages: Pages = Field(default_factory=Pages)
@@ -244,9 +255,11 @@ def totals(d: Data, c: Choice) -> dict:
     """once, month, quarter, year; grows = the monthly amount is only where it starts. advance is what is asked on acceptance."""
     out = {k: Decimal(0) for k in ("once", "month", "quarter", "year")}
     grows = False
+    parts: list[tuple[str, Decimal]] = []  # what the advance is counted on
     if d.pack:
-        out["once"] += sum((o.fee for o in offered(d) if o.key == c.option), Decimal(0))
-        out["once"] += sum((x.fee * c.extras.get(x.key, 0) for x in d.pack.extras), Decimal(0))
+        parts += [(f"{d.pack.name}, {o.name}", o.fee) for o in offered(d) if o.key == c.option]
+        parts += [(x.name + (f" x {n}" if n > 1 else ""), x.fee * n) for x in d.pack.extras if (n := c.extras.get(x.key, 0))]
+        out["once"] += sum((v for _, v in parts), Decimal(0))
     for s in taken(d, c):
         f = s.fee
         out["once"] += f.setup if f.kind != "once" else Decimal(0)
@@ -255,14 +268,21 @@ def totals(d: Data, c: Choice) -> dict:
             grows = grows or bool(f.each if f.kind == "turnover" else f.slabs)
         else:
             out[f.kind] += f.amount
-    base = {"none": Decimal(0), "half": out["once"] / 2, "full": out["once"], "amount": d.advance_amount}[d.advance].quantize(PAISA, ROUND_HALF_UP)
+        if first := f.amount if f.kind == "once" else f.setup:
+            parts.append((s.name if f.kind == "once" else f"{s.name}, set-up", first))
+        if d.advance_year and f.kind == "year" and f.amount:
+            parts.append((f"{s.name}, first year", f.amount))
+    parts = [x for x in parts if x[1]] if d.advance in ("half", "full") else []
+    counted = sum((v for _, v in parts), Decimal(0))
+    base = {"none": Decimal(0), "half": counted / 2, "full": counted, "amount": d.advance_amount}[d.advance].quantize(PAISA, ROUND_HALF_UP)
+    of = "one-time and first-year fees" if any(x.endswith(", first year") for x, _ in parts) else "one-time fees"
     gst = (base * d.gst_rate / 100).quantize(PAISA, ROUND_HALF_UP)
     once_gst = (out["once"] * d.gst_rate / 100).quantize(PAISA, ROUND_HALF_UP)
-    return {**out, "grows": grows, "advance": base, "advance_gst": gst, "advance_total": base + gst, "once_gst": once_gst, "once_total": out["once"] + once_gst}
+    return {**out, "grows": grows, "advance": base, "advance_gst": gst, "advance_total": base + gst, "advance_for": {"none": "", "half": f"Half of the {of}", "full": f"The {of}", "amount": "Advance"}[d.advance], "advance_parts": [[x, str(v)] for x, v in parts], "once_gst": once_gst, "once_total": out["once"] + once_gst}
 
 
 def money_out(t: dict) -> dict:
-    return {k: v if isinstance(v, bool) else str(v) for k, v in t.items()}
+    return {k: v if isinstance(v, (bool, list)) else str(v) for k, v in t.items()}
 
 
 # ---- documents -------------------------------------------------------------------------------------------------------
@@ -406,10 +426,14 @@ def work(d: Data, c: Choice) -> list[dict]:
         if out:
             out[0]["steps"] += [f"{x.name}{f' x {n}' if n > 1 else ''}" for x in d.pack.extras if (n := c.extras.get(x.key, 0))]
     for s in taken(d, c):
+        if not s.task:
+            continue
         k = f"svc:{s.ref}"
         first[k] = k
         out.append({"key": k, "ref": s.ref, "title": s.name, "steps": [x for g in s.scope for x in g.lines][:100], "docs": docs.get(k, []), "days": s.days, "due": "days", "waits": s.waits,
                     "company": False, "start": s.start.isoformat() if s.start else None})
+        if s.ref.startswith("own:") and s.start:  # one task there, for the day the work starts
+            out[-1]["on"] = s.start.isoformat()
     keys = {x["key"] for x in out}
     for x in out:
         w = first.get(x["waits"], x["waits"])
@@ -429,6 +453,36 @@ def _uncircle(tasks: list[dict]) -> None:
                 break
             at = by[at["waits"]]
             seen.add(at["key"])
+
+
+PER = {"month": "monthly fee", "quarter": "quarterly fee", "year": "yearly fee", "turnover": "monthly fee", "employees": "monthly fee"}
+
+
+def fees(d: Data, c: Choice) -> list[dict]:
+    """Each fee that was accepted, for an invoice: its key, name, amount, how often, and how much of it is asked in advance."""
+    out = []
+
+    def add(key: str, name: str, fee: Decimal, per: str, counted: bool) -> None:
+        if fee or per in ("turnover", "employees"):
+            part = {"half": fee / 2, "full": fee}.get(d.advance, Decimal(0)) if counted else Decimal(0)
+            out.append({"key": key, "name": name[:200], "fee": str(fee), "per": per, "advance": str(part.quantize(PAISA, ROUND_HALF_UP))})
+
+    if d.pack:
+        for o in offered(d):
+            if o.key == c.option:
+                add("pack", f"{d.pack.name}, {o.name}", o.fee, "once", True)
+        for x in d.pack.extras:
+            if n := c.extras.get(x.key, 0):
+                add(f"extra:{x.key}", x.name + (f" x {n}" if n > 1 else ""), x.fee * n, "once", True)
+    for s in taken(d, c):
+        f = s.fee
+        if f.kind == "once":
+            add(f"svc:{s.ref}", s.name, f.amount, "once", True)
+            continue
+        if f.setup:
+            add(f"svc:{s.ref}:setup", f"{s.name}, set-up", f.setup, "once", True)
+        add(f"svc:{s.ref}", f"{s.name}, {PER[f.kind]}", f.amount, f.kind, d.advance_year and f.kind == "year")
+    return out
 
 
 def ready(d: Data) -> list[str]:

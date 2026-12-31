@@ -2,6 +2,8 @@
 
 import base64
 import io
+import secrets
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -18,8 +20,11 @@ from app.core.db import get_db
 from app.core.deps import Ctx, require_firm_admin
 from app.models import AuditEvent, Proposal, ProposalEntity, ProposalPackage, ProposalService, utcnow
 from app.portal import files
+from app.portal.view import today
 from app.proposals import content as ct
+from app.proposals import invoice
 from app.proposals import service as sv
+from app.proposals import starter
 
 router = APIRouter(tags=["proposals"])
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]
@@ -41,7 +46,7 @@ def setup(ctx: Ctx = Depends(require_firm_admin)):
     own = sv.setups(ctx.db, ctx.firm_id, row)
     d = row.data or {}
     return {"at": row.at and row.at.isoformat(), "clients": d.get("clients", []), "entity_types": d.get("entity_types", []), "partners": d.get("partners", []), "staff": d.get("staff", []),
-            "services": [{**s, "setup": own[s["ref"]].model_dump(mode="json")} for s in sv.services(row)],
+            "services": [{**s, "setup": own[s["ref"]].model_dump(mode="json")} for s in [*sv.own_services(ctx.db, ctx.firm_id), *sv.services(row)]],
             "packages": [{"id": x.id, "data": x.data} for x in ctx.db.scalars(select(ProposalPackage).where(ProposalPackage.firm_id == ctx.firm_id).order_by(ProposalPackage.id))],
             "entities": [{"id": e.id, "name": e.name, "prefix": e.prefix} for e in _entities(ctx)]}
 
@@ -50,12 +55,49 @@ def _entities(ctx: Ctx):
     return list(ctx.db.scalars(select(ProposalEntity).where(ProposalEntity.firm_id == ctx.firm_id).order_by(ProposalEntity.id)))
 
 
+def _new_name(ctx: Ctx, name: str, but: str = "") -> None:
+    for s in [*sv.own_services(ctx.db, ctx.firm_id), *sv.services(sv.lists(ctx.db, ctx.firm_id))]:
+        if s["ref"] != but and " ".join(s["name"].lower().split()) == " ".join(name.lower().split()):
+            raise HTTPException(409, f"{s['name']} is already in the list" + ("" if s.get("own") else ", from Work Tracker") + ". Choose it there, or use another name.")
+
+
+@router.post("/api/proposal-setup/services")
+def add_service(body: dict, ctx: Ctx = Depends(require_firm_admin)):
+    """A service that the tracker doesn't have. It starts with the usual text for its name."""
+    own = sv.parse(ct.Own, {**body, "gone": False})
+    _new_name(ctx, own.name)
+    if len(sv.own_services(ctx.db, ctx.firm_id)) >= 200:
+        raise HTTPException(422, "There are too many services. Delete one that you don't use.")
+    x = ProposalService(firm_id=ctx.firm_id, ref=f"own:{secrets.token_hex(6)}", setup=ct.Setup(**starter.service(own.name, own.kind, "monthly", [])).model_dump(mode="json") | {"own": own.model_dump()})
+    ctx.db.add(x)
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "proposal.service.create", "proposal_service", x.ref, after={"name": own.name})
+    return {"ref": x.ref, "kind": own.kind, "name": own.name, "frequency": None, "own": True, "task": own.task, "setup": ct.Setup(**x.setup).model_dump(mode="json")}
+
+
+@router.delete("/api/proposal-setup/services/{ref}")
+def drop_service(ref: str, ctx: Ctx = Depends(require_firm_admin)):
+    """Only one of the firm's own. A proposal that has it keeps it."""
+    x = ctx.db.scalar(select(ProposalService).where(ProposalService.firm_id == ctx.firm_id, ProposalService.ref == ref))
+    if x is None or not x.setup.get("own"):
+        raise HTTPException(404, "Not found")
+    x.setup = {**x.setup, "own": {**x.setup["own"], "gone": True}}
+    audit(ctx.db, ctx.user, "proposal.service.delete", "proposal_service", ref, before={"name": x.setup["own"]["name"]})
+    return {"ok": True}
+
+
 @router.put("/api/proposal-setup/services/{ref}")
 def put_service(ref: str, body: dict, ctx: Ctx = Depends(require_firm_admin)):
     row = sv.lists(ctx.db, ctx.firm_id)
+    x = ctx.db.scalar(select(ProposalService).where(ProposalService.firm_id == ctx.firm_id, ProposalService.ref == ref))
+    if x is not None and x.setup.get("own"):
+        own = sv.parse(ct.Own, {**x.setup["own"], **(body.get("own") or {}), "gone": x.setup["own"].get("gone", False)})
+        _new_name(ctx, own.name, but=ref)
+        x.setup = sv.parse(ct.Setup, body).model_dump(mode="json") | {"own": own.model_dump()}
+        audit(ctx.db, ctx.user, "proposal.service", "proposal_service", ref, after={"name": own.name})
+        return {"ok": True}
     if ref not in {s["ref"] for s in sv.services(row)}:
         raise HTTPException(404, "This service is not in Work Tracker any more")
-    x = ctx.db.scalar(select(ProposalService).where(ProposalService.firm_id == ctx.firm_id, ProposalService.ref == ref))
     if x is None:
         x = ProposalService(firm_id=ctx.firm_id, ref=ref)
         ctx.db.add(x)
@@ -124,6 +166,7 @@ class DetailsIn(BaseModel):
     offers: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]] = Field(default_factory=list, max_length=6)
     terms: list[ct.Line] = Field(default_factory=list, max_length=30)
     gst_rate: Annotated[float, Field(ge=0, le=40)] = 18
+    books_org: int | None = None  # whose books its invoices go to
 
 
 class FirmIn(BaseModel):
@@ -375,6 +418,54 @@ def set_client(pid: int, body: AddIn, ctx: Ctx = Depends(require_firm_admin)):
         p.tracker = {**t, "problem": None, "client": None, "add": {"name": body.name, "entity_type": body.entity_type, "partner": body.partner, "employee": body.employee, **{k: c.get(k) or "" for k in ("contact", "mobile", "email", "address")}}}
     audit(ctx.db, ctx.user, "proposal.client", "proposal", p.id, after={"client": body.client, "add": body.name or None})
     return sv.out(ctx.db, p, sv.lists(ctx.db, ctx.firm_id))
+
+
+class TaskIn(BaseModel):
+    title: Name
+    ref: ct.KeyOrNone = ""
+    due: date
+    employee: int | None = None
+    steps: list[ct.Line] = Field(default_factory=list, max_length=60)
+
+
+@router.post("/api/proposals/{pid}/task")
+def add_task(pid: int, body: TaskIn, ctx: Ctx = Depends(require_firm_admin)):
+    """One more task for the tracker, beside those that acceptance made."""
+    p = _own(ctx, Proposal, pid, lock=True)
+    if p.status != "accepted":
+        raise HTTPException(409, "Tasks can be added once the client has accepted")
+    if body.due < today():
+        raise HTTPException(422, "The due date has passed. Choose today or later.")
+    d = sv.lists(ctx.db, ctx.firm_id).data or {}
+    if body.employee and body.employee not in {x["id"] for x in d.get("staff", [])}:
+        raise HTTPException(422, "This person is not in Work Tracker any more")
+    if body.ref and body.ref not in {s["ref"] for s in d.get("services", []) if s["kind"] != "recurring"}:
+        raise HTTPException(422, "This service is not in Work Tracker any more")
+    t = p.tracker or {}
+    work = t.get("work", [])
+    if len(work) >= 90:
+        raise HTTPException(422, "This proposal has too many tasks. Add it in Work Tracker.")
+    n = 1 + sum(w["key"].startswith("more:") for w in work)
+    p.tracker = {**t, "work": [*work, {"key": f"more:{n}", "ref": body.ref, "title": body.title, "steps": body.steps, "docs": [], "days": max(1, (body.due - today()).days), "due": "days", "waits": "",
+                                       "company": False, "start": None, "on": body.due.isoformat(), "employee": body.employee}]}
+    audit(ctx.db, ctx.user, "proposal.task", "proposal", p.id, after={"title": body.title, "due": body.due.isoformat()})
+    return sv.out(ctx.db, p, sv.lists(ctx.db, ctx.firm_id))
+
+
+@router.get("/api/proposals/{pid}/invoice")
+def invoice_start(pid: int, org_id: int | None = None, ctx: Ctx = Depends(require_firm_admin)):
+    """What an invoice can be made from, and the invoices made so far."""
+    p = _own(ctx, Proposal, pid)
+    return invoice.start(ctx.db, p, _own(ctx, ProposalEntity, p.entity_id), org_id)
+
+
+@router.post("/api/proposals/{pid}/invoice")
+def make_invoice(pid: int, body: invoice.InvoiceIn, ctx: Ctx = Depends(require_firm_admin)):
+    """An invoice to check in Sales. Nothing goes to Zoho or Tally from here."""
+    p = _own(ctx, Proposal, pid, lock=True)
+    inv = invoice.make(ctx.db, p, _own(ctx, ProposalEntity, p.entity_id), body, ctx.user)
+    audit(ctx.db, ctx.user, "proposal.invoice", "proposal", p.id, client_id=inv.client_id, org_id=inv.org_id, after={"batch": inv.batch_id, "invoice_no": inv.invoice_no, "total": str(inv.total)})
+    return {"batch_id": inv.batch_id, "client_id": inv.client_id, "org_id": inv.org_id}
 
 
 # ---- the client --------------------------------------------------------------------------------------------------------

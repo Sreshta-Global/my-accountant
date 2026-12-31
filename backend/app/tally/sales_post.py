@@ -151,7 +151,8 @@ def voucher_xml(inv: SalesInvoice, p: Plan, party: str | None) -> str:
     d = inv.invoice_date.strftime("%Y%m%d")
     cn = (inv.doc_type or "invoice") == "credit_note"
     narr = " · ".join(filter(None, [f"Against invoice {inv.ref_invoice_no}" if cn and inv.ref_invoice_no else None,
-                                    f"Order {inv.order_id}" if inv.order_id else None, (inv.notes or "").strip()[:300] or None,
+                                    f"{'Proposal' if inv.source == 'proposal' else 'Order'} {inv.order_id}" if inv.order_id else None,
+                                    ", ".join(x["description"] for x in inv.lines if x.get("description"))[:300] or None if inv.source == "proposal" else None, (inv.notes or "").strip()[:300] or None,
                                     f"My Accountant sales {inv.id}"]))
     x = (f'<VOUCHER REMOTEID="{remote_id(inv)}" VCHTYPE="{escape(p.vtype)}" ACTION="Create" OBJVIEW="Accounting Voucher View">'
          f"<DATE>{d}</DATE><EFFECTIVEDATE>{d}</EFFECTIVEDATE><VOUCHERTYPENAME>{escape(p.vtype)}</VOUCHERTYPENAME>"

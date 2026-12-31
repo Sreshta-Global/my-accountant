@@ -19,7 +19,7 @@ from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, has_permission, require_any, require_firm_admin, visible_client_ids
 from app.core.storage import storage
 from app.drafting import doc
-from app.models import (ChatGroup, ChatMember, ChatMessage, Client, ClientContact, Draft, Firm, Job, PortalAccess, PortalDoc, RegFile, RegItem, Registration, RegRules, RegTrackerFile, User,
+from app.models import (ChatGroup, ChatMember, ChatMessage, Client, ClientContact, Draft, Firm, Job, PortalAccess, PortalDoc, RegFile, RegItem, Registration, RegRemoved, RegRules, RegTrackerFile, User,
                         utcnow)
 from app.portal import files, folders
 from app.portal.view import today
@@ -61,6 +61,16 @@ def _edits(ctx: Ctx, r: Registration) -> bool:
     return any(has_permission(ctx, r.client_id, m, "prepare") for m in MODULES)
 
 
+def _deletes(ctx: Ctx, r: Registration) -> bool:
+    """Firm admins and the reporting partner. One with its GSTIN is a record of finished work, so it stays."""
+    return not r.gstin and (ctx.is_firm_admin or ctx.db.get(Client, r.client_id).partner_id == ctx.user.id)
+
+
+def _tracker_url(ctx: Ctx, r: Registration) -> str | None:
+    base = (ctx.db.get(Firm, r.firm_id).tracker_url or "").rstrip("/")
+    return f"{base}/registrations/{r.tracker_id}" if base and r.tracker_id else None
+
+
 def _log(ctx: Ctx, r: Registration, what: str, **after) -> None:
     audit(ctx.db, ctx.user, f"registration.{what}", "registration", r.id, client_id=r.client_id, after=after or None)
 
@@ -82,7 +92,7 @@ def listing(ctx: Ctx = Depends(current_ctx)):
         st = service.stage(r, items)
         out.append({"id": r.id, "client_id": r.client_id, "client": names[r.client_id], "about": service.about(r.details), "type": form.TYPES.get(r.details.get("reg_type") or ""), "stage": st,
                     "now": service.NOW[st], "next": service.next_step(r, items), "handler": who.get(r.handler_id) or r.tracker_handler, "source": r.source,
-                    "needed_by": r.needed_by.isoformat() if r.needed_by else None})
+                    "needed_by": r.needed_by.isoformat() if r.needed_by else None, "can_delete": _deletes(ctx, r), "arn": r.arn, "tracker_url": _tracker_url(ctx, r)})
     return out
 
 
@@ -99,6 +109,8 @@ CHOICES = {"types": form.TYPES, "entities": form.ENTITIES, "members": form.MEMBE
 def find(tracker: int, ctx: Ctx = Depends(current_ctx)):
     """For the button in the work tracker, which knows only its own number."""
     r = ctx.db.scalar(select(Registration).where(Registration.firm_id == ctx.firm_id, Registration.tracker_id == tracker))
+    if r is None and ctx.db.scalar(select(RegRemoved.id).where(RegRemoved.firm_id == ctx.firm_id, RegRemoved.tracker_id == tracker).limit(1)):
+        raise HTTPException(404, "This registration was deleted in My Accountant. To work on it here again, press New registration.")
     if r is None:
         raise HTTPException(404, "This registration has not reached My Accountant yet. It comes within a minute of being saved in Work Tracker.")
     require_any(ctx, r.client_id, "view")
@@ -204,7 +216,6 @@ def _out(ctx: Ctx, r: Registration) -> dict:
     drafts = {d.id: d.status for d in db.scalars(select(Draft).where(Draft.id.in_([i.draft_id for i in items if i.draft_id] or [0])))}
     ok, n = service.counted(items)
     login = db.scalar(select(PortalAccess.id).where(PortalAccess.client_id == c.id, PortalAccess.level == "admin").limit(1)) is not None
-    base = (db.get(Firm, r.firm_id).tracker_url or "").rstrip("/")
 
     def item(i: RegItem) -> dict:
         text = service.letter(db, r, i) if i.paper else None
@@ -223,7 +234,7 @@ def _out(ctx: Ctx, r: Registration) -> dict:
             "tracker_files": sort.shown(came, items, inside),
             "ready": ok, "needed": n, "changed": service.changed(r, items, rl["items"]), "basis": rl["basis"], "login": login, "address": form.address(r.details),
             "sheet": form.sheet(r.details) if st not in ("details",) else [], "otp": service.otp(r), "can_edit": edits, "closed": r.closed_at is not None,
-            "closed_note": r.closed_note, "tracker_url": f"{base}/registrations/{r.tracker_id}" if base and r.tracker_id else None,
+            "closed_note": r.closed_note, "tracker_url": _tracker_url(ctx, r), "can_delete": _deletes(ctx, r),
             "signs_by": "digital signature (DSC)" if r.details.get("entity") in ("company", "opc", "llp") else "DSC, e-sign or EVC",
             **{k: service._iso(v) for k, v in service.dates(r).items()},
             **{k: getattr(r, k) for k in ("trn", "arn", "gstin", "query_note")}, **{k: service._iso(getattr(r, k)) for k in ("trn_on", "arn_on", "query_on", "replied_on", "gstin_on", "bank_added_on")}}
@@ -812,6 +823,22 @@ def close(rid: int, body: CloseIn, ctx: Ctx = Depends(current_ctx)):
     r.closed_at, r.closed_note, r.open_to_client = utcnow(), body.note.strip(), False
     service.otp_clear(r)
     _log(ctx, r, "close", note=r.closed_note)
+    return {"ok": True}
+
+
+@router.delete("/{rid}")
+def delete_one(rid: int, ctx: Ctx = Depends(current_ctx)):
+    """For good, with its papers. The work tracker keeps its own, and does not bring it back here."""
+    r = _reg(ctx, rid, "view")
+    ctx.db.refresh(r, with_for_update=True)
+    if r.gstin:
+        raise HTTPException(409, "The GSTIN has come, so this registration stays as the record")
+    if not _deletes(ctx, r):
+        raise HTTPException(403, "Only firm admins and the reporting partner can delete a registration")
+    audit(ctx.db, ctx.user, "registration.delete", "registration", r.id, client_id=r.client_id, before={"title": service.title(r), "source": r.source, "tracker_id": r.tracker_id, "arn": r.arn})
+    keys = service.remove(ctx.db, r)
+    ctx.db.commit()
+    files.remove(keys)
     return {"ok": True}
 
 

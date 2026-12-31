@@ -461,6 +461,12 @@ def gst_problems(db: Session, inv: SalesInvoice) -> list[str]:
     return out
 
 
+def own_number(db: Session, inv: SalesInvoice) -> bool:
+    """An invoice made from a proposal may leave the number to Zoho."""
+    org = db.get(Org, inv.org_id) if inv.source == "proposal" else None
+    return org is not None and org.provider != "tally"
+
+
 def problems(db: Session, inv: SalesInvoice) -> list[str]:
     out = []
     if inv.source == "eco":
@@ -482,7 +488,7 @@ def problems(db: Session, inv: SalesInvoice) -> list[str]:
     acc = db.get(LedgerAccount, inv.account_id) if inv.account_id else None
     if not acc or acc.org_id != inv.org_id or not acc.is_active:
         out.append("Pick the income account from the Chart of Accounts")
-    if not inv.invoice_no:
+    if not inv.invoice_no and not own_number(db, inv):
         out.append("Invoice number is missing")
     if not inv.invoice_date:
         out.append("Invoice date is missing")

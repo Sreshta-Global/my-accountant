@@ -263,3 +263,86 @@ def test_what_stops_sending(c, admin, firm):
 def test_two_that_wait_for_each_other():
     d = ct.Data(services=[ct.Service(ref=f"onetime:{i}", kind="onetime", name=str(i), waits=f"svc:onetime:{3 - i}") for i in (1, 2)])
     assert sorted(x["waits"] for x in ct.work(d, ct.Choice())) != ["svc:onetime:1", "svc:onetime:2"]
+
+
+def test_two_services_both_show_in_scope_and_payment(c, admin, firm):
+    """One without scope text and charged yearly was left out of both."""
+    import io
+
+    import pypdfium2 as pdfium
+    p = ok(c.post("/api/proposals", json={"entity_id": firm["id"]}, headers=admin))
+    p = ok(c.get(f"/api/proposals/{p['id']}", headers=admin))
+    one = {"kind": "registration", "scope": [{"name": "", "often": "", "lines": []}]}
+    p["data"] |= {"advance": "full", "client": {**p["data"]["client"], "name": "Sample Two LLP"}, "services": [
+        {**one, "ref": "registration:1", "name": "GST Registration", "scope": [{"name": "Registration", "lines": ["Filing"]}], "fee": {"kind": "once", "amount": 5000}},
+        {**one, "ref": "registration:2", "name": "Professional Tax Registration", "fee": {"kind": "year", "amount": 5000}}]}
+    p = save(c, admin, p)
+    t = p["sums"][""]
+    assert t["advance_total"] == "11800.00" and [x for x, _ in t["advance_parts"]] == ["GST Registration", "Professional Tax Registration, first year"]
+    doc = pdfium.PdfDocument(io.BytesIO(c.get(f"/api/proposals/{p['id']}/pdf", headers=admin).content))
+    pages = [" ".join(doc[i].get_textpage().get_text_range().split()) for i in range(len(doc))]
+    for title in ("Scope of Work", "Commercials", "Payment"):
+        assert any(title in x and "GST Registration" in x and "Professional Tax Registration" in x for x in pages), title
+    p["data"]["advance_year"] = False
+    assert save(c, admin, p)["sums"][""]["advance_total"] == "5900.00"
+
+
+def test_a_task_added_after_the_work_was_made(c, admin, key, firm):
+    p = ok(c.get(f"{URL}/{ok(c.post(URL, headers=admin, json={'entity_id': firm['id']}))['id']}", headers=admin))
+    p["data"] |= {"client": {**p["data"]["client"], "name": "Sample Traders", "tracker_id": 11}, "services": [
+        {"ref": "registration:1", "kind": "registration", "name": "GST Registration", "scope": [], "fee": {"kind": "once", "amount": 5000}}]}
+    p = save(c, admin, p)
+    at, new = f"{URL}/{p['id']}/task", {"title": "Letter to the bank", "due": (today() + timedelta(days=4)).isoformat(), "employee": 3, "steps": ["Draft", "Send"]}
+    assert c.post(at, headers=admin, json=new).status_code == 409                    # not accepted yet
+    _, k = send(c, admin, p)
+    ok(c.post(f"{OPEN}/accept", json={"key": k, "version": 1, "choice": {}, "name": "Asha", "agree": True}))
+    ok(c.post("/api/tracker/proposals", headers=key, json={"items": [{"id": p["id"], "client": 11, "client_name": "Sample Traders", "work": [{"key": "svc:registration:1", "status": "open", "label": "On"}]}]}))
+    mine = lambda: next((x for x in ok(c.get("/api/tracker/state", headers=key))["proposals"] if x["id"] == p["id"]), None)
+    assert mine() is None
+    for bad in ({"due": (today() - timedelta(days=1)).isoformat()}, {"employee": 77}, {"ref": "registration:99"}, {"ref": "recurring:5"}, {"title": ""}):
+        assert c.post(at, headers=admin, json={**new, **bad}).status_code == 422, bad
+    t = ok(c.post(at, headers=admin, json=new))["tracker"]
+    assert t["made"] and t["waiting"] == [{"title": "Letter to the bank", "due": new["due"]}]
+    w = mine()["work"][-1]
+    assert (w["key"], w["on"], w["employee"], w["steps"]) == ("more:1", new["due"], 3, ["Draft", "Send"])
+    ok(c.post("/api/tracker/proposals", headers=key, json={"items": [{"id": p["id"], "client": 11, "client_name": "Sample Traders", "work": [{"key": x, "status": "open", "label": "On"} for x in ("svc:registration:1", "more:1")]}]}))
+    assert mine() is None and ok(c.get(f"{URL}/{p['id']}", headers=admin))["tracker"]["waiting"] == []
+
+
+def test_services_of_the_firms_own(c, admin, key, firm):
+    at = f"{SETUP}/services"
+    assert c.post(at, headers=admin, json={"name": "GST  registration"}).status_code == 409                    # the tracker has it
+    pay = ok(c.post(at, headers=admin, json={"name": "Payroll", "kind": "recurring"}))
+    cfo = ok(c.post(at, headers=admin, json={"name": "CFO services", "kind": "recurring", "task": False}))
+    assert pay["ref"].startswith("own:") and pay["setup"]["fee"]["kind"] == "employees" and pay["setup"]["scope"][0]["lines"]     # the usual text for payroll
+    assert c.post(at, headers=admin, json={"name": "payroll"}).status_code == 409
+    ok(c.put(f"{at}/{cfo['ref']}", headers=admin, json={**cfo["setup"], "fee": {"kind": "month", "amount": 25000}, "own": {"name": "Virtual CFO"}}))
+    mine = {s["ref"]: s for s in ok(c.get(SETUP, headers=admin))["services"]}
+    assert mine[cfo["ref"]]["name"] == "Virtual CFO" and mine[cfo["ref"]]["task"] is False and mine[cfo["ref"]]["setup"]["fee"]["amount"] == "25000"
+    ok(c.put("/api/tracker/lists", headers=key, json=LISTS))                                                      # the tracker's list does not remove them
+    assert cfo["ref"] in {s["ref"] for s in ok(c.get(SETUP, headers=admin))["services"]}
+
+    def one(*rows):
+        p = ok(c.get(f"{URL}/{ok(c.post(URL, headers=admin, json={'entity_id': firm['id']}))['id']}", headers=admin))
+        p["data"] |= {"client": {**p["data"]["client"], "name": "Sample Traders", "tracker_id": 11}, "services": list(rows)}
+        p = save(c, admin, p)
+        _, k = send(c, admin, p)
+        ok(c.post(f"{OPEN}/accept", json={"key": k, "version": 1, "choice": {}, "name": "Asha", "agree": True}))
+        return p, next((x for x in ok(c.get("/api/tracker/state", headers=key))["proposals"] if x["id"] == p["id"]), None)
+
+    a = {"ref": pay["ref"], "kind": "recurring", "name": "Payroll", "scope": pay["setup"]["scope"], "fee": {"kind": "month", "amount": 5000}, "start": "2027-04-01"}
+    b = {"ref": cfo["ref"], "kind": "recurring", "name": "Virtual CFO", "scope": [], "fee": {"kind": "month", "amount": 25000}, "task": False}
+    p, x = one(a, b)
+    assert [d["name"] for d in p["data"]["docs"]] == ["Employee details and salary structure"]
+    assert [(w["title"], w["on"]) for w in x["work"]] == [("Payroll", "2027-04-01")]
+    p, x = one(b)
+    assert x is None and ok(c.get(f"{URL}/{p['id']}", headers=admin))["work"] == 0                              # nothing to make there
+    assert [y["name"] for y in ok(c.get(f"{URL}/{p['id']}/invoice", headers=admin))["lines"]] == ["Virtual CFO, monthly fee"]
+    assert c.delete(f"{at}/registration:1", headers=admin).status_code == 404
+    d = ok(c.get(f"{URL}/{ok(c.post(URL, headers=admin, json={'entity_id': firm['id']}))['id']}", headers=admin))
+    d["data"]["services"] = [a]
+    d = save(c, admin, d)
+    ok(c.delete(f"{at}/{pay['ref']}", headers=admin))
+    assert pay["ref"] not in {s["ref"] for s in ok(c.get(SETUP, headers=admin))["services"]}
+    assert save(c, admin, d)["data"]["docs"] == d["data"]["docs"]                                                # a proposal that has it keeps its papers
+    ok(c.post(at, headers=admin, json={"name": "Payroll"}))                                                       # the name is free again

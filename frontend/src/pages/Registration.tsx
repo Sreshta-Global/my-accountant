@@ -15,7 +15,7 @@ import { useAuth } from '@/lib/auth'
 import { dmy } from '@/lib/drafting'
 import { TONE, type Choices, type Details, type Otp, type Reg, type RegItem } from '@/lib/registration'
 import { cn } from '@/lib/utils'
-import { PortalLink, Problem } from '@/pages/Registrations'
+import { DeleteReg, PortalLink, Problem } from '@/pages/Registrations'
 
 type Tab = 'details' | 'documents' | 'papers' | 'register'
 type Edit = { d: Details; by: string; rev: number; known?: string[] }
@@ -30,6 +30,8 @@ export function RegistrationCasePage() {
 
 function Case({ id }: { id: string }) {
   const [q, setQ] = useSearchParams()
+  const nav = useNavigate()
+  const [drop, setDrop] = useState(false)
   const [edit, setEdit] = useState<Edit | null>(null) // typed and not saved yet; kept while other tabs are looked at
   const { data: r, error } = useQuery<Reg>({
     queryKey: ['registration', Number(id)], queryFn: () => api(`/api/registrations/${id}`),
@@ -68,7 +70,11 @@ function Case({ id }: { id: string }) {
       {tab === 'documents' && <Documents r={r} toPapers={() => go('papers')} />}
       {tab === 'papers' && <Papers r={r} items={papers} />}
       {tab === 'register' && <Register r={r} go={go} />}
-      {!r.closed && r.can_edit && !r.gstin && <Stop r={r} />}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        {!r.closed && r.can_edit && !r.gstin && <Stop r={r} />}
+        {r.can_delete && <button type="button" className="cursor-pointer text-sm text-muted-foreground hover:text-danger" onClick={() => setDrop(true)}>Delete this registration</button>}
+      </div>
+      {drop && <DeleteReg r={r} close={() => setDrop(false)} done={() => { setEdit(null); nav('/gst/registration', { replace: true }) }} />}
     </div>
   )
 }

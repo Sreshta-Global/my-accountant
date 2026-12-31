@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Area, BinButton, Field, Lines, Link2, Money, PencilButton, Tick, useDrag, useUndo } from '@/components/proposals/bits'
 import { PackTable } from '@/components/proposals/PackTable'
+import { AddTask, Invoices } from '@/components/proposals/After'
+import { AddOwn } from '@/components/proposals/OwnService'
 import { FeeFields, ScopeEditor } from '@/components/proposals/Service'
 import { waNumber } from '@/components/ShareDoc'
 import { Badge } from '@/components/ui/badge'
@@ -12,7 +14,7 @@ import { Card } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/input'
 import { api, ApiError, download } from '@/lib/api'
 import { dmy } from '@/lib/drafting'
-import { KINDS, SETUP, STATUS, former, newKey, type Doc, type PData, type PService, type Proposal, type SetupAll, type Sums } from '@/lib/proposals'
+import { KINDS, SETUP, STATUS, former, grouped, newKey, type Doc, type PData, type PService, type Proposal, type SetupAll, type Sums } from '@/lib/proposals'
 import { cn, fmtDateTime, money } from '@/lib/utils'
 import { AddClient, NewProposal } from '@/pages/Proposals'
 import { NoLists, useSetup } from '@/pages/ProposalSetup'
@@ -181,12 +183,13 @@ function ClientStep({ p, d, put, setup, entity }: { p: Proposal; d: PData; put: 
 // ---- 2. services and fees ----------------------------------------------------------------------------------------------
 function ServicesStep({ p, d, put, setup }: { p: Proposal; d: PData; put: Put; setup: SetupAll }) {
   const [find, setFind] = useState('')
+  const [adding, setAdding] = useState(false)
   const terms = useUndo(d.terms, (t) => put({ terms: t }))
   const waits = (x: PData): PData => { const f = former(x); return f ? { ...x, services: x.services.map((s) => (s.waits || `svc:${s.ref}` === f ? s : { ...s, waits: f })) } : x }
   const toggle = (s: SetupAll['services'][0], on: boolean) => {
     if (!on) return put({ services: d.services.filter((x) => x.ref !== s.ref).map((x) => (x.waits === `svc:${s.ref}` ? { ...x, waits: '' } : x)) })
     const had = former(d)
-    const next = { ...d, services: [...d.services, { ref: s.ref, kind: s.kind, name: s.name, scope: s.setup.scope, fee: s.setup.fee, optional: false, waits: had, days: s.setup.days, start: null }] }
+    const next = { ...d, services: [...d.services, { ref: s.ref, kind: s.kind, name: s.name, scope: s.setup.scope, fee: s.setup.fee, optional: false, waits: had, days: s.setup.days, start: null, task: s.task ?? true }] }
     put({ services: had ? next.services : waits(next).services })
   }
   const pack = (id: number) => {
@@ -199,12 +202,14 @@ function ServicesStep({ p, d, put, setup }: { p: Proposal; d: PData; put: Put; s
     <div className="grid items-start gap-4 lg:grid-cols-[17rem_1fr]">
       <Card>
         <div className="border-b border-border p-4"><h2 className="mb-2 text-sm font-semibold">Package</h2><Select aria-label="Package" value={d.pack ? d.pack.set_id ?? -1 : ''} onChange={(e) => pack(Number(e.target.value))}><option value="">None</option>{setup.packages.map((x) => <option key={x.id} value={x.id}>{x.data.name}</option>)}{d.pack && !setup.packages.some((x) => x.id === d.pack!.set_id) && <option value={d.pack.set_id ?? -1}>{d.pack.name}</option>}</Select></div>
-        <div className="space-y-3 border-b border-border p-4"><h2 className="text-sm font-semibold">Work Tracker services</h2><div className="relative"><Search className="absolute right-3 top-2.5 h-4 w-4 text-muted-foreground" /><Input aria-label="Search services" placeholder="Search" value={find} onChange={(e) => setFind(e.target.value)} /></div></div>
+        <div className="space-y-3 border-b border-border p-4"><h2 className="text-sm font-semibold">Services</h2><div className="relative"><Search className="absolute right-3 top-2.5 h-4 w-4 text-muted-foreground" /><Input aria-label="Search services" placeholder="Search" value={find} onChange={(e) => setFind(e.target.value)} /></div></div>
         <div className="max-h-[26rem] space-y-4 overflow-y-auto p-4">
           {!setup.at && <p className="text-sm text-muted-foreground">Nothing has come from Work Tracker yet.</p>}
-          {KINDS.map(([k, title]) => { const list = setup.services.filter((s) => s.kind === k && s.name.toLowerCase().includes(find.trim().toLowerCase())); return !!list.length && <div key={k} className="space-y-2"><p className="text-xs font-medium text-muted-foreground">{title}</p>{list.map((s) => <Tick key={s.ref} on={d.services.some((x) => x.ref === s.ref)} set={(on) => toggle(s, on)}>{s.name}</Tick>)}</div> })}
+          {grouped(setup.services, find).map(([k, title, list]) => <div key={k} className="space-y-2"><p className="text-xs font-medium text-muted-foreground">{title}</p>{list.map((s) => <Tick key={s.ref} on={d.services.some((x) => x.ref === s.ref)} set={(on) => toggle(s, on)}>{s.name}</Tick>)}</div>)}
+          {!!find.trim() && !grouped(setup.services, find).length && <p className="text-sm text-muted-foreground">No service with this name. Add it below.</p>}
         </div>
-        <p className="border-t border-border p-4 text-xs text-muted-foreground">Add a service in Work Tracker and it shows here within a minute.</p>
+        <div className="border-t border-border p-4"><Button size="sm" variant="outline" className="w-full" onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> Add your own service</Button><p className="mt-2 text-xs text-muted-foreground">For work that is not in Work Tracker, such as accounting or payroll.</p></div>
+        {adding && <AddOwn name={grouped(setup.services, find).length ? '' : find.trim()} close={() => setAdding(false)} done={(s) => { setFind(''); toggle(s, true) }} />}
       </Card>
       <div className="min-w-0 space-y-4">
         {!setup.at && <NoLists />}
@@ -245,12 +250,13 @@ function ServiceCard({ s, d, setup, put, drop }: { s: PService; d: PData; setup:
   const lines = s.scope.reduce((n, g) => n + g.lines.length, 0)
   return (
     <Card className="space-y-3 p-4">
-      <div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-semibold">{s.name}</h3><Badge>{KINDS.find(([k]) => k === s.kind)![2]}</Badge><span className="ml-auto flex items-center gap-1"><Link2 className="px-1" onClick={() => setOpen(true)}>Scope{lines ? `, ${lines} ${lines === 1 ? 'line' : 'lines'}` : ', empty'}</Link2><BinButton label={`Remove ${s.name}`} onClick={drop} /></span></div>
+      <div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-semibold">{s.name}</h3><Badge>{s.ref.startsWith('own:') ? 'Your own' : KINDS.find(([k]) => k === s.kind)![2]}</Badge><span className="ml-auto flex items-center gap-1"><Link2 className="px-1" onClick={() => setOpen(true)}>Scope{lines ? `, ${lines} ${lines === 1 ? 'line' : 'lines'}` : ', empty'}</Link2><BinButton label={`Remove ${s.name}`} onClick={drop} /></span></div>
       <FeeFields fee={s.fee} set={(fee) => put({ fee })}>
         <Field label="Starts"><Select value={s.waits} onChange={(e) => put({ waits: e.target.value })}><option value="">When the client accepts</option>{others.map(([k, l]) => <option key={k} value={k}>After {l}</option>)}</Select></Field>
         {s.kind === 'recurring' ? <Field label="From" hint="optional"><Input type="date" value={s.start ?? ''} onChange={(e) => put({ start: e.target.value || null })} /></Field> : <Field label="Days to finish"><Input type="number" min={1} max={1500} value={s.days || ''} onChange={(e) => put({ days: Number(e.target.value) })} /></Field>}
       </FeeFields>
       <Tick on={s.optional} set={(optional) => put({ optional })}>The client may leave this out</Tick>
+      {s.ref.startsWith('own:') && <Tick on={s.task} set={(task) => put({ task })}>Make a task in Work Tracker when the client accepts</Tick>}
       {open && <Dialog wide title={`Scope of ${s.name}`} close={() => setOpen(false)}><div className="space-y-4"><p className="text-sm text-muted-foreground">Changes here are for this client only.</p><ScopeEditor value={s.scope} set={(scope) => put({ scope })} /><div className="flex flex-wrap items-center gap-3 border-t border-border pt-4"><Button onClick={() => setOpen(false)}>Done</Button>{usual && <Usual save={() => api(`${SETUP}/services/${s.ref}`, { method: 'PUT', body: { ...usual.setup, scope: s.scope } })} />}</div></div></Dialog>}
     </Card>
   )
@@ -258,6 +264,9 @@ function ServiceCard({ s, d, setup, put, drop }: { s: PService; d: PData; setup:
 
 function SumsCard({ p, d, put }: { p: Proposal; d: PData; put: Put }) {
   const rows: [string, Sums][] = d.pack ? d.pack.options.filter((o) => !o.off && p.sums[o.key]).map((o) => [o.name, p.sums[o.key]]) : p.sums[''] ? [['', p.sums['']]] : []
+  const counted = d.advance === 'half' || d.advance === 'full'
+  const yearly = d.services.filter((s) => s.fee.kind === 'year' && Number(s.fee.amount))
+  const later = d.services.filter((s) => !['once', 'year'].includes(s.fee.kind))
   const cols = ([['once', 'One time'], ['month', 'Every month'], ['quarter', 'Every quarter'], ['year', 'Every year']] as const).filter(([k]) => rows.some(([, s]) => Number(s[k]) || (k === 'month' && s.grows)))
   return (
     <Card className="space-y-4 p-4">
@@ -265,10 +274,18 @@ function SumsCard({ p, d, put }: { p: Proposal; d: PData; put: Put }) {
       <div className="overflow-x-auto"><table className="text-sm"><thead><tr className="text-left text-xs text-muted-foreground [&>th]:pb-1 [&>th]:pr-10 [&>th]:font-medium">{d.pack && <th>Package</th>}{cols.map(([k, l]) => <th key={k}>{l}</th>)}<th>Advance with GST</th></tr></thead><tbody>{rows.map(([name, s]) => <tr key={name} className="[&>td]:whitespace-nowrap [&>td]:py-1 [&>td]:pr-10">{d.pack && <td>{name}</td>}{cols.map(([k]) => <td key={k} className="font-semibold">{k === 'month' && s.grows ? 'from ' : ''}{money(s[k])}</td>)}<td className="font-semibold">{money(s.advance_total)}</td></tr>)}</tbody></table></div>
       {d.services.some((s) => s.optional) && <p className="text-xs text-muted-foreground">With every service taken, also those that the client may leave out.</p>}
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Advance to ask for" note="The UPI QR code carries this amount."><Select value={d.advance} onChange={(e) => put({ advance: e.target.value as PData['advance'] })}><option value="half">Half of the one-time fees</option><option value="full">All of the one-time fees</option><option value="amount">An amount</option><option value="none">No advance</option></Select></Field>
+        <Field label="Advance to ask for" note="The UPI QR code carries this amount."><Select value={d.advance} onChange={(e) => put({ advance: e.target.value as PData['advance'] })}><option value="half">Half of the fees below</option><option value="full">All of the fees below</option><option value="amount">An amount</option><option value="none">No advance</option></Select></Field>
         {d.advance === 'amount' && <Field label="Advance, before GST"><Money value={d.advance_amount} onChange={(advance_amount) => put({ advance_amount })} placeholder="0" /></Field>}
         <Field label="GST, %"><Input type="number" min={0} max={40} step="0.01" value={Number(d.gst_rate)} onChange={(e) => put({ gst_rate: e.target.value || '0' })} /></Field>
       </div>
+      {counted && (
+        <div className="space-y-2 text-sm">
+          <p className="text-xs font-medium text-muted-foreground">The advance is counted on{d.pack ? `, for ${rows[0][0]}` : ''}</p>
+          <ul className="max-w-md divide-y divide-border rounded-lg border border-border">{rows[0]?.[1].advance_parts.map(([n, v], i) => <li key={i} className="flex justify-between gap-4 px-3 py-2"><span>{n}</span><span className="font-medium">{money(v)}</span></li>)}</ul>
+          {yearly.length > 0 && <Tick on={d.advance_year} set={(advance_year) => put({ advance_year })}>Count the first year of {yearly.map((s) => s.name).join(', ')}</Tick>}
+          {later.length > 0 && <p className="text-xs text-muted-foreground">Not counted, as it is paid month by month or quarter by quarter: {later.map((s) => s.name).join(', ')}.</p>}
+        </div>
+      )}
     </Card>
   )
 }
@@ -352,6 +369,7 @@ function SendStep({ w }: { w: ReturnType<typeof useDraft> }) {
   const [msg, setMsg] = useState<(Sent & { how: 'whatsapp' | 'email' }) | null>(null)
   const [sure, setSure] = useState(false)
   const saved = w.state === 'saved'
+  const bare = d.pages.scope ? d.services.filter((s) => !s.scope.some((x) => x.lines.length)) : []
   const { data, error, isFetching } = useQuery<{ pages: string[] }>({ queryKey: ['proposal-pages', p.id, p.rev, p.entity_id], queryFn: () => api(`/api/proposals/${p.id}/pages`), enabled: saved, placeholderData: (x) => x, staleTime: 0, gcTime: 0, retry: false })
   const go = useMutation({
     mutationFn: async (how: 'whatsapp' | 'email') => { if (!(await save())) throw new Error('Save it first: see the message above.'); return { ...(await api<Sent>(`/api/proposals/${p.id}/send`, { method: 'POST' })), how } },
@@ -374,6 +392,7 @@ function SendStep({ w }: { w: ReturnType<typeof useDraft> }) {
           <Field label="Email"><Input type="email" value={c.email} maxLength={200} onChange={(e) => put({ client: { ...c, email: e.target.value } })} /></Field>
           <Field label="Valid until"><Input type="date" value={d.valid_until ?? ''} onChange={(e) => put({ valid_until: e.target.value || null })} /></Field>
           {saved && p.missing.length > 0 && <ul className="list-disc space-y-1 pl-4 text-sm text-danger">{p.missing.map((m) => <li key={m}>{m}</li>)}</ul>}
+          {bare.length > 0 && <p className="text-sm text-muted-foreground">No scope is written for {bare.map((s) => s.name).join(', ')}, so only the name shows. You can add lines under Services and fees.</p>}
           <Problem e={go.error} />
           <div className="grid gap-2"><Button className="bg-wa hover:opacity-90" disabled={go.isPending || (saved && p.missing.length > 0)} onClick={() => go.mutate('whatsapp')}><MessageCircle className="h-4 w-4" /> Send on WhatsApp</Button><Button variant="outline" disabled={go.isPending || (saved && p.missing.length > 0)} onClick={() => go.mutate('email')}><Mail className="h-4 w-4" /> Send by email</Button></div>
           <p className="text-xs text-muted-foreground">WhatsApp or your email opens with the message and link ready. You press Send.</p>
@@ -413,12 +432,13 @@ const TONES: Record<string, 'high' | 'medium' | 'neutral' | 'info'> = { complete
 function Finished({ p }: { p: Proposal }) {
   const qc = useQueryClient()
   const { data: setup } = useSetup()
-  const [box, setBox] = useState<'add' | 'copy' | null>(null)
+  const [box, setBox] = useState<'add' | 'copy' | 'task' | null>(null)
   const d = p.data
   const a = p.answer!
   const t = p.tracker
   const yes = p.status === 'accepted'
-  const wait = yes && !t?.made && (!!t?.client || !!t?.add) && !t?.problem
+  const more = t?.waiting ?? []
+  const wait = yes && p.work > 0 && (!t?.made || more.length > 0) && (!!t?.client || !!t?.add) && !t?.problem
   useEffect(() => { if (!wait) return; const x = setInterval(() => void qc.invalidateQueries({ queryKey: ['proposal', p.id] }), 15_000); return () => clearInterval(x) }, [wait, p.id, qc])
   const option = d.pack?.options.find((o) => o.key === a.choice?.option)
   const took = [option && `${option.name}, ${d.pack!.name}`, ...(d.pack?.extras ?? []).filter((x) => a.choice?.extras[x.key]).map((x) => `${x.name}${a.choice!.extras[x.key] > 1 ? ` x ${a.choice!.extras[x.key]}` : ''}`), ...d.services.filter((s) => !s.optional || a.choice?.services.includes(s.ref)).map((s) => s.name)].filter(Boolean)
@@ -434,12 +454,16 @@ function Finished({ p }: { p: Proposal }) {
           <Card className="p-4 text-sm"><h2 className="mb-2 font-semibold">What the client took</h2><ul className="list-disc space-y-1 pl-5">{took.map((x) => <li key={x as string}>{x}</li>)}</ul></Card>
           <Card className="space-y-3 p-4 text-sm">
             <h2 className="font-semibold">Work Tracker</h2>
-            {t?.made ? <><p>{t.client_name}</p><ul className="divide-y divide-border">{t.progress?.map((x) => <li key={x.key} className="flex items-center justify-between gap-3 py-2"><span>{x.label.replace(/: [^:]*$/, '')}{x.due && <span className="block text-xs text-muted-foreground">Due {dmy(x.due)}</span>}</span><Badge tone={TONES[x.status] ?? 'neutral'} className="shrink-0">{x.label.match(/: ([^:]*)$/)?.[1]}</Badge></li>)}</ul></>
+            {t?.made ? <><p>{t.client_name}</p>{t.problem && <p className="text-danger">{t.problem}</p>}<ul className="divide-y divide-border">{t.progress?.map((x) => <li key={x.key} className="flex items-center justify-between gap-3 py-2"><span>{x.label.replace(/: [^:]*$/, '')}{x.due && <span className="block text-xs text-muted-foreground">Due {dmy(x.due)}</span>}</span><Badge tone={TONES[x.status] ?? 'neutral'} className="shrink-0">{x.label.match(/: ([^:]*)$/)?.[1]}</Badge></li>)}{more.map((x, i) => <li key={`w${i}`} className="flex items-center justify-between gap-3 py-2"><span>{x.title}{x.due && <span className="block text-xs text-muted-foreground">Due {dmy(x.due)}</span>}</span><Badge className="shrink-0">On its way</Badge></li>)}</ul></>
+              : !p.work ? <p>No task was asked for in this proposal. Add one here if you want it in Work Tracker.</p>
               : wait ? <p>{t!.client ? `${setup?.clients.find((c) => c.id === t!.client)?.name ?? 'The client'} is chosen.` : 'The client is being added.'} Its {p.work === 1 ? 'task is' : `${p.work} tasks are`} made within about a minute.</p>
               : <><p>{t?.problem ?? 'This client is not in Work Tracker yet.'}</p><Button onClick={() => setBox('add')}>Add client and create tasks</Button></>}
+            <Button variant="outline" onClick={() => setBox('task')}><Plus className="h-4 w-4" /> Add a task</Button>
           </Card>
+          <Invoices p={p} />
         </div>
       )}
+      {box === 'task' && <AddTask id={p.id} close={() => setBox(null)} />}
       {box === 'add' && <AddClient id={p.id} name={d.client.name} close={() => setBox(null)} />}
       {box === 'copy' && <NewProposal copy={{ id: p.id, entity: p.entity_id }} close={() => setBox(null)} />}
     </div>

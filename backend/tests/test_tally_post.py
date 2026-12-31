@@ -340,6 +340,16 @@ def test_post_sales_to_tally(c):  # noqa: F811  (after the tests above: Post Co 
         assert db.get(SalesInvoice, iid).status == "posted"
     r = c.get(f"/api/sales-batches/{bid}/tally-preview", headers=admin).json()
     assert {i["id"]: i for i in r["items"]}[iid]["posted"]["where"] == "Tally"
+    # an invoice made from a proposal: the voucher says for what
+    from app.tally import sales_post as sp
+    with session_factory()() as db:
+        set_tenant(db, None, True)
+        pr = SalesInvoice(invoice_no="S-101", total=Decimal("1180"), source="proposal", order_id="SAMPLE/1", **{**kw, "lines": [{"taxable": "1000", "rate": "18", "key": "svc:x", "description": "GST Registration", "hsn": "998231"}]})
+        db.add(pr)
+        db.flush()
+        pl = sp.plan(db, db.get(Org, pr.org_id), [pr])[0]
+        assert not pl.problem and "Proposal SAMPLE/1 · GST Registration" in sp.voucher_xml(pr, pl, "Buyer Traders")
+        db.rollback()
 
 
 def test_marketplace_check_against_tally():

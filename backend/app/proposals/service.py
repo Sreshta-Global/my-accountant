@@ -51,9 +51,15 @@ def services(row: ProposalList) -> list[dict]:
     return (row.data or {}).get("services", [])
 
 
+def own_services(db: Session, firm_id: int) -> list[dict]:
+    """Services that the firm added here, which the tracker does not have."""
+    rows = [(s.ref, ct.Own(**s.setup["own"])) for s in db.scalars(select(ProposalService).where(ProposalService.firm_id == firm_id).order_by(ProposalService.id)) if s.setup.get("own")]
+    return [{"ref": ref, "kind": o.kind, "name": o.name, "frequency": None, "own": True, "task": o.task} for ref, o in rows if not o.gone]
+
+
 def setups(db: Session, firm_id: int, row: ProposalList) -> dict[str, ct.Setup]:
     own = {s.ref: s.setup for s in db.scalars(select(ProposalService).where(ProposalService.firm_id == firm_id))}
-    return {s["ref"]: ct.Setup(**(own.get(s["ref"]) or starter.service(s["name"], s["kind"], s.get("frequency"), s.get("docs", [])))) for s in services(row)}
+    return {ref: ct.Setup(**x) for ref, x in own.items() if x.get("own")} | {s["ref"]: ct.Setup(**(own.get(s["ref"]) or starter.service(s["name"], s["kind"], s.get("frequency"), s.get("docs", [])))) for s in services(row)}
 
 
 def bank_of(e: ProposalEntity | ProposalVersion) -> dict:
@@ -106,7 +112,7 @@ def store(p: Proposal, d: ct.Data) -> None:
 
 
 def new(db: Session, firm_id: int, e: ProposalEntity, user_id: int) -> Proposal:
-    d = ct.Data(terms=e.details.get("terms", []), gst_rate=e.details.get("gst_rate", 18), valid_until=today() + timedelta(days=VALID_DAYS))
+    d = ct.Data(terms=e.details.get("terms", []), gst_rate=e.details.get("gst_rate", 18), valid_until=today() + timedelta(days=VALID_DAYS), advance_year=True)
     p = Proposal(firm_id=firm_id, entity_id=e.id, number=take_number(db, e), data=d.model_dump(mode="json"), created_by=user_id)
     db.add(p)
     db.flush()
@@ -140,6 +146,11 @@ def key_of(p: Proposal) -> str | None:
     return decrypt(p.key_enc) if p.key_enc else None
 
 
+def _shown(entity: dict) -> dict:
+    """Without what a client never sees."""
+    return {**entity, "details": {k: v for k, v in entity["details"].items() if k != "books_org"}}
+
+
 def send(db: Session, p: Proposal, user_id: int) -> bool:
     """Freezes what is there now as the next version. The link stays the same. False when nothing changed since the last one."""
     d = data(p)
@@ -155,7 +166,7 @@ def send(db: Session, p: Proposal, user_id: int) -> bool:
         raise HTTPException(422, f"Fill the bank account or UPI ID of {e.name} in Firm details first, or untick Payment details")
     entity = {"name": e.name, "details": e.details, "pictures": e.pictures}
     v = last(db, p)
-    if v and p.status == "sent" and v.data == p.data and v.entity == entity and bank_of(v) == bank:
+    if v and p.status == "sent" and v.data == p.data and _shown(v.entity) == _shown(entity) and bank_of(v) == bank:
         return False
     made = draw(db, p, sending=True)
     p.version += 1
@@ -252,12 +263,18 @@ def take_lists(db: Session, firm_id: int, body: ListsIn) -> None:
     row.data, row.at = body.model_dump(mode="json"), utcnow()
 
 
+def waiting(t: dict) -> list[dict]:
+    """What the tracker hasn't made yet: everything, or the tasks added after the rest was made."""
+    known = {w["key"] for w in t.get("progress") or []}
+    return [w for w in t.get("work", []) if not t.get("made") or w["key"].startswith("more:") and w["key"] not in known]
+
+
 def for_tracker(db: Session, firm_id: int) -> list[dict]:
-    """Accepted, with a client chosen, and not made there yet."""
+    """Accepted, with a client chosen, and something of it not made there yet."""
     out = []
     for p in db.scalars(select(Proposal).where(Proposal.firm_id == firm_id, Proposal.status == "accepted").order_by(Proposal.id)):
         t = p.tracker or {}
-        if t.get("made") or not (t.get("client") or t.get("add")):
+        if not (t.get("client") or t.get("add")) or not waiting(t):
             continue
         out.append({"id": p.id, "number": p.number, "accepted_on": p.answer["on"], "accepted_by": ", ".join(x for x in (p.answer["name"], p.answer.get("designation")) if x),
                     "client": t.get("client"), "add": t.get("add"), "work": t.get("work", [])})
@@ -293,13 +310,14 @@ def progress(db: Session, firm_id: int, items: list[ProgressIn]) -> None:
 
 
 def out(db: Session, p: Proposal, row: ProposalList) -> dict:
-    d = data(p)
     v = last(db, p)
+    final = p.status in ("accepted", "declined") and v is not None
+    d = ct.Data(**v.data) if final else data(p)  # a change that was never sent is not what the client answered
     all_on = ct.Choice(services=[s.ref for s in d.services])
     sums = {o.key: ct.money_out(ct.totals(d, ct.Choice(option=o.key, services=all_on.services))) for o in ct.offered(d)} or {"": ct.money_out(ct.totals(d, all_on))}
-    return {"id": p.id, "number": p.number, "entity_id": p.entity_id, "status": status(p), "rev": p.rev, "version": p.version, "data": p.data, "sums": sums, "missing": ct.ready(d), "alike": ct.alike(d),
+    return {"id": p.id, "number": p.number, "entity_id": p.entity_id, "status": status(p), "rev": p.rev, "version": p.version, "data": v.data if final else p.data, "sums": sums, "missing": ct.ready(d), "alike": ct.alike(d),
             "names": ct.names(d), "changed": bool(v and p.status == "sent" and v.data != p.data), "sent_at": p.sent_at and p.sent_at.isoformat(), "opened_at": p.opened_at and p.opened_at.isoformat(),
-            "answer": p.answer, "tracker": p.tracker and {k: p.tracker.get(k) for k in ("client", "client_name", "made", "add", "problem", "progress")}, "work": len((p.tracker or {}).get("work", []))}
+            "answer": p.answer, "tracker": p.tracker and {k: p.tracker.get(k) for k in ("client", "client_name", "made", "add", "problem", "progress")} | {"waiting": [{"title": w["title"], "due": w.get("on")} for w in waiting(p.tracker)]}, "work": len((p.tracker or {}).get("work", []))}
 
 
 def parse(kind: type[BaseModel], raw: dict):

@@ -1,5 +1,5 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { ExternalLink, Plus, X } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ExternalLink, Plus, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
@@ -43,6 +43,7 @@ const FROM: Record<RegRow['source'], string> = { staff: '', client: 'Started by 
 export function RegistrationsPage() {
   const [making, setMaking] = useState(false)
   const [all, setAll] = useState(false)
+  const [drop, setDrop] = useState<RegRow | null>(null)
   const { data, error } = useQuery<RegRow[]>({ queryKey: ['registrations'], queryFn: () => api('/api/registrations'), refetchInterval: 30_000 })
   const over = (r: RegRow) => r.stage === 'closed' || (r.stage === 'done' && r.next === 'Finished')
   const rows = data?.filter((r) => all || !over(r)) ?? []
@@ -69,7 +70,7 @@ export function RegistrationsPage() {
                   <td>{r.next}</td>
                   <td>{r.handler ?? <span className="text-muted-foreground">Nobody yet</span>}</td>
                   <td className="whitespace-nowrap">{r.needed_by ? dmy(r.needed_by) : ''}</td>
-                  <td className="text-right"><Link to={`/gst/registration/${r.id}`}><Button size="sm" variant="outline" tabIndex={-1}>Open</Button></Link></td>
+                  <td><div className="flex items-center justify-end"><Link to={`/gst/registration/${r.id}`}><Button size="sm" variant="outline" tabIndex={-1}>Open</Button></Link>{r.can_delete && <Button size="sm" variant="ghost" className="ml-1 text-muted-foreground hover:text-danger" title="Delete" aria-label={`Delete the registration of ${r.client}`} onClick={() => setDrop(r)}><Trash2 className="h-4 w-4" /></Button>}</div></td>
                 </tr>
               ))}
             </tbody>
@@ -78,7 +79,25 @@ export function RegistrationsPage() {
       )}
       {hidden > 0 && <button type="button" className="cursor-pointer text-sm text-primary hover:underline" onClick={() => setAll(!all)}>{all ? 'Hide the finished ones' : `Show ${hidden} finished`}</button>}
       {making && <NewReg close={() => setMaking(false)} />}
+      {drop && <DeleteReg r={drop} close={() => setDrop(null)} />}
     </div>
+  )
+}
+
+/** For good. The work tracker keeps its own registration, which a person deletes there. */
+export function DeleteReg({ r, close, done }: { r: Pick<RegRow, 'id' | 'client' | 'arn' | 'tracker_url'>; close: () => void; done?: () => void }) {
+  const qc = useQueryClient()
+  const go = useMutation({ mutationFn: () => api(`/api/registrations/${r.id}`, { method: 'DELETE' }), onSuccess: async () => { done?.(); await qc.invalidateQueries({ queryKey: ['registrations'] }); close() } })
+  return (
+    <Dialog title="Delete this registration?" close={close}>
+      <div className="space-y-4 text-sm">
+        <p><b className="font-medium">{r.client}.</b> Its answers, checklist, letters and the documents uploaded here are deleted for good. The client does not see it in their login any more.</p>
+        {r.arn && <p className="text-danger">The application is already filed. Deleting it here changes nothing on the GST portal.</p>}
+        {r.tracker_url && <p>It is not deleted in Work Tracker. If it is still there, <a href={r.tracker_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">open it in Work Tracker</a> and delete it there too.</p>}
+        <Problem e={go.error} />
+        <div className="flex gap-2"><Button variant="danger" disabled={go.isPending} onClick={() => go.mutate()}>Delete</Button><Button variant="ghost" onClick={close}>Cancel</Button></div>
+      </div>
+    </Dialog>
   )
 }
 

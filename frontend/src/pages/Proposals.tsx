@@ -14,7 +14,7 @@ import { cn, fmtDateTime } from '@/lib/utils'
 import { useSetup } from '@/pages/ProposalSetup'
 import { Dialog, Problem } from '@/pages/Registrations'
 
-const needsClient = (r: Row) => r.status === 'accepted' && !r.made && !r.adding && (r.new || !!r.problem)
+const needsClient = (r: Row) => r.status === 'accepted' && r.work > 0 && !r.made && !r.adding && (r.new || !!r.problem)
 
 function about(r: Row): string {
   switch (r.status) {
@@ -22,7 +22,7 @@ function about(r: Row): string {
     case 'sent': return 'Not opened yet'
     case 'opened': return `Opened ${fmtDateTime(r.opened_at!)}`
     case 'expired': return 'Send again with a new date'
-    case 'accepted': return r.made ? `${r.done} of ${r.work} ${r.work === 1 ? 'task' : 'tasks'} completed` : needsClient(r) ? '' : 'Tasks are being made'
+    case 'accepted': return r.made ? `${r.done} of ${r.work} ${r.work === 1 ? 'task' : 'tasks'} completed` : needsClient(r) || !r.work ? '' : 'Tasks are being made'
     case 'declined': return r.answer?.reason ? `“${r.answer.reason}”` : ''
     default: return ''
   }

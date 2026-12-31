@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.bills.extract import GST_RATES, money, to_dec
@@ -327,6 +327,9 @@ def invoice_file(inv_id: int, ctx: Ctx = Depends(current_ctx)):
 class LineIn(BaseModel):
     taxable: str
     rate: str | None = None
+    description: str | None = Field(None, max_length=300)  # these three only on an invoice made from a proposal
+    hsn: str | None = Field(None, max_length=8, pattern=r"^[0-9]*$")
+    key: str | None = Field(None, max_length=80)
 
 
 class InvoiceIn(BaseModel):
@@ -374,7 +377,7 @@ def update_invoice(inv_id: int, body: InvoiceIn, ctx: Ctx = Depends(current_ctx)
     inv.invoice_no = (body.invoice_no or "").strip()[:60] or None
     inv.invoice_date, inv.due_date, inv.inter_state = body.invoice_date, body.due_date, body.inter_state
     inv.place_of_supply = body.place_of_supply or None
-    inv.lines = [{"taxable": money(_amount(l.taxable, "Taxable value") or Decimal(0)), "rate": l.rate} for l in body.lines]
+    inv.lines = [{"taxable": money(_amount(l.taxable, "Taxable value") or Decimal(0)), "rate": l.rate, **({k: getattr(l, k) for k in ("description", "hsn", "key") if getattr(l, k)} if inv.source == "proposal" else {})} for l in body.lines]
     inv.cess = _amount(body.cess, "Cess") or Decimal(0)
     inv.adjustment = _amount(body.adjustment, "Round off") or Decimal(0)
     inv.total = _amount(body.total, "Total")
@@ -608,6 +611,8 @@ def zoho_post(bid: int, body: PostIn, ctx: Ctx = Depends(current_ctx)):
 
     results = zp.execute(ctx.db, z, items, user=ctx.user, client_id=b.client_id, org_id=b.org_id, firm_id=b.firm_id,
                          platform=ctx.is_platform_admin, on_posted=mark)
+    if b.source == "proposal":
+        zp.take_numbers(ctx.db, items)
     # Zoho keeps what the API makes as a draft: mark the ones just posted sent (invoices) / open (credit notes)
     now = {i.entity_id for i in items}
     opened = zp.mark_open(ctx.db, z, [p for p in _drafts(ctx, b) if p.entity_id in now], user=ctx.user, client_id=b.client_id,

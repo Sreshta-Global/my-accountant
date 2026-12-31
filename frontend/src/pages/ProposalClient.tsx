@@ -219,6 +219,9 @@ function useQr(k: string, pay: Pay) {
 }
 const advanceText = (q: Quote) => (Number(q.totals.advance) ? `${money(q.totals.advance_total)}${Number(q.totals.advance_gst) ? ' with GST' : ''}` : '')
 
+/** Which fees the advance is counted on, so that nobody has to guess. */
+const Parts = ({ q }: { q: Quote }) => (q.totals.advance_parts.length > 1 ? <div className="mt-3 rounded-xl bg-tint px-4 py-2 text-sm"><p className="pt-1 text-dim">{q.totals.advance_for}</p><dl>{q.totals.advance_parts.map(([n, a], i) => <div key={i} className="flex justify-between gap-4 border-t border-hair py-2 first:border-t-0"><dt>{n}</dt><dd className="whitespace-nowrap font-semibold">{money(a)}</dd></div>)}</dl></div> : null)
+
 function PayCard({ k, q }: { k: string; q: Quote }) {
   const pay = q.pay!
   const qr = useQr(k, pay)
@@ -227,6 +230,7 @@ function PayCard({ k, q }: { k: string; q: Quote }) {
     <div className="rounded-[1.2rem] border border-hair p-5">
       <h2 className="font-semibold">Payment details</h2>
       {advanceText(q) && <p className="text-sm text-dim">Advance on acceptance: {advanceText(q)}</p>}
+      <Parts q={q} />
       <div className="mt-3 flex items-start gap-4 text-sm leading-5">{qr && <img src={qr} alt="UPI QR code" className="w-28 shrink-0" />}<dl className="min-w-0 space-y-1.5">{row('UPI ID', pay.upi)}{row('Account name', pay.account_name)}{row('Account number', pay.account_no)}{row('IFSC', pay.ifsc)}{row('Bank', pay.bank)}</dl></div>
     </div>
   )
@@ -252,7 +256,7 @@ function Accepted({ v, k }: { v: View; k: string }) {
           {pay && (
             <div className="rounded-[1.4rem] border border-hair p-5.5">
               <H2>{advanceText(q) ? 'Pay the advance' : 'Payment details'}</H2>
-              {advanceText(q) && <><p className="mt-1 text-[2.1rem] font-semibold leading-10">{money(q.totals.advance_total)}</p><p className="text-sm text-dim">{v.advance === 'half' ? 'Half of the one-time fees' : v.advance === 'full' ? 'The one-time fees' : 'Advance'}{Number(q.totals.advance_gst) ? ', with GST' : ''}</p></>}
+              {advanceText(q) && <><p className="mt-1 text-[2.1rem] font-semibold leading-10">{money(q.totals.advance_total)}</p><p className="text-sm text-dim">{q.totals.advance_for}{Number(q.totals.advance_gst) ? ', with GST' : ''}</p><Parts q={q} /></>}
               {pay.link && <a href={pay.link} className={cn(BTN, 'mt-4 bg-violet text-white hover:bg-violet-dark md:hidden')}>Pay with a UPI app</a>}
               {qr && <div className="mt-4 flex items-center gap-4"><img src={qr} alt="UPI QR code" className="w-32 shrink-0" /><p className="text-sm text-dim">Scan it with any UPI app.{pay.qr === 'own' && advanceText(q) ? ` Type the amount ${money(q.totals.advance_total)}.` : ''}{pay.upi_name && ` It shows the name ${pay.upi_name}.`}</p></div>}
               <div className="mt-3"><CopyRow label="UPI ID" value={pay.upi} /><CopyRow label="Account name" value={pay.account_name} /><CopyRow label="Account number" value={pay.account_no} /><CopyRow label="IFSC" value={pay.ifsc} /><CopyRow label="Bank" value={pay.bank} /></div>
