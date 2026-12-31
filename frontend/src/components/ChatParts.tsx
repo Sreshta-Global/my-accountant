@@ -6,18 +6,20 @@ import { Button } from '@/components/ui/button'
 import { Input, Label, Select } from '@/components/ui/input'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { WaIcon } from '@/components/WhatsApp'
 import { initials, size, when, type ChatDetail, type ChatFileT, type Kind, type PersonT } from '@/lib/messages'
 import { cn } from '@/lib/utils'
 
-export function Avatar({ name, kind = 'direct', small, client }: { name: string; kind?: Kind; small?: boolean; /** a client's person */ client?: boolean }) {
+export function Avatar({ name, kind = 'direct', small, client }: { name: string; kind?: Kind; small?: boolean; /** a client's person */ client?: boolean | 'wa' }) {
   return (
-    <span aria-hidden className={cn('grid shrink-0 place-items-center font-semibold', client || kind === 'shared' ? 'bg-[#ece6f9] text-violet' : 'bg-primary/10 text-primary', small ? 'h-8 w-8 text-xs' : 'h-9.5 w-9.5 text-[13px]', kind === 'direct' ? 'rounded-full' : 'rounded-lg')}>
-      {kind === 'direct' ? initials(name) : kind === 'shared' ? <Eye className="h-4.5 w-4.5" /> : kind === 'client' ? <Lock className="h-4.5 w-4.5" /> : <Users className="h-4.5 w-4.5" />}
+    <span aria-hidden className={cn('grid shrink-0 place-items-center font-semibold', client === 'wa' || kind === 'whatsapp' ? 'bg-leaf-soft text-wa' : client || kind === 'shared' ? 'bg-[#ece6f9] text-violet' : 'bg-primary/10 text-primary', small ? 'h-8 w-8 text-xs' : 'h-9.5 w-9.5 text-[13px]', kind === 'direct' ? 'rounded-full' : 'rounded-lg')}>
+      {kind === 'direct' ? initials(name) : kind === 'whatsapp' ? <WaIcon className="h-4.5 w-4.5" /> : kind === 'shared' ? <Eye className="h-4.5 w-4.5" /> : kind === 'client' ? <Lock className="h-4.5 w-4.5" /> : <Users className="h-4.5 w-4.5" />}
     </span>
   )
 }
 
 export function KindTag({ kind, client }: { kind: Kind; client: string | null }) {
+  if (kind === 'whatsapp') return <span className={cn('inline-block max-w-full truncate rounded px-1.5 text-xs font-medium leading-5', client ? 'bg-leaf-soft text-wa' : 'bg-saffron-soft text-[#7a4b00]')}>{client ? `WhatsApp, ${client}` : 'WhatsApp, not linked to a client yet'}</span>
   return <span className={cn('inline-block max-w-full truncate rounded px-1.5 text-xs font-medium leading-5', kind === 'shared' ? 'bg-[#ece6f9] text-violet' : 'bg-primary/10 text-primary')}>{kind === 'shared' ? `${client} can see` : kind === 'client' ? `Internal, ${client}` : kind === 'staff' ? 'Staff group' : 'One to one'}</span>
 }
 
@@ -42,7 +44,7 @@ export function FileCard({ f, onSave, mark }: { f: ChatFileT; onSave?: () => voi
           <div className="truncate text-sm font-medium" title={f.filename}>{mark ? mark(f.filename) : f.filename}</div>
           <div className="text-xs text-muted-foreground">{size(f.size)}{f.saved_to.length > 0 && `, saved to ${f.saved_to.map((x) => PLACES[x]).join(' and ')}`}</div>
         </div>
-        {onSave && <Button size="sm" variant="ghost" className="text-primary" onClick={onSave} title="Save to the client"><FolderInput className="h-4 w-4" /> Save to…</Button>}
+        {onSave && <Button size="sm" variant="ghost" className="text-primary" onClick={onSave} aria-label={`Save ${f.filename} to the client`} title="Save to the client"><FolderInput className="h-4 w-4" /> <span className="hidden sm:inline">Save to…</span></Button>}
         <Button size="icon" variant="ghost" aria-label={`Download ${f.filename}`} title="Download" onClick={() => { setErr(''); download(`/api/messages/files/${f.id}`, f.filename).catch((e) => setErr(e.message)) }}><Download className="h-4 w-4" /></Button>
       </div>
       {err && <p role="alert" className="mt-1 text-xs text-danger">{err}</p>}
@@ -83,6 +85,7 @@ const HOW: { id: Kind; title: string; text: string }[] = [
   { id: 'staff', title: 'Staff group', text: 'For a team or a subject.' },
   { id: 'client', title: 'About a client', text: 'Internal. The client cannot see it.' },
   { id: 'shared', title: 'With a client', text: 'The client’s people and your staff.' },
+  { id: 'whatsapp', title: 'On WhatsApp', text: 'One person at a client, on their WhatsApp.' },
 ]
 
 export function NewChat({ onClose, onMade }: { onClose: () => void; onMade: (id: number) => void }) {
@@ -91,15 +94,16 @@ export function NewChat({ onClose, onMade }: { onClose: () => void; onMade: (id:
   const [client, setClient] = useState<number | ''>('')
   const [name, setName] = useState('')
   const [ids, setIds] = useState<number[]>([])
-  const about = kind === 'client' || kind === 'shared'
+  const wa = kind === 'whatsapp'
+  const about = kind === 'client' || kind === 'shared' || wa
   const cid = about ? client : ''
-  const ready = !about || client !== ''
+  const ready = !wa && (!about || client !== '')
   const shared = kind === 'shared'
   const { data: people = [], error } = useQuery<PersonT[]>({ queryKey: ['chat-people', cid, shared], queryFn: () => api(`/api/messages/people${cid ? `?client_id=${cid}&with_client=${shared}` : ''}`), enabled: ready })
   const staff = people.filter((p) => !p.client && p.id !== me?.user.id)
   const theirs = people.filter((p) => p.client)
   const make = useMutation({
-    mutationFn: () => api('/api/messages/chats', { body: { user_ids: ids, direct: kind === 'direct', name, client_id: cid || null, with_client: shared } }),
+    mutationFn: () => wa ? api('/api/messages/whatsapp', { body: { contact_id: ids[0] } }) : api('/api/messages/chats', { body: { user_ids: ids, direct: kind === 'direct', name, client_id: cid || null, with_client: shared } }),
     onSuccess: (r) => onMade(r.id),
   })
   return (
@@ -108,7 +112,7 @@ export function NewChat({ onClose, onMade }: { onClose: () => void; onMade: (id:
         <div role="radiogroup" aria-label="Kind of conversation" className="grid grid-cols-2 gap-2">
           {HOW.map((h) => (
             <button key={h.id} type="button" role="radio" aria-checked={kind === h.id} onClick={() => { setKind(h.id); setIds([]) }}
-              className={cn('cursor-pointer rounded-lg border p-3 text-left', kind !== h.id ? 'border-border hover:bg-muted' : h.id === 'shared' ? 'border-violet bg-tint ring-1 ring-violet' : 'border-primary bg-primary/5 ring-1 ring-primary')}>
+              className={cn('cursor-pointer rounded-lg border p-3 text-left', kind !== h.id ? 'border-border hover:bg-muted' : h.id === 'whatsapp' ? 'border-wa bg-leaf-soft/50 ring-1 ring-wa' : h.id === 'shared' ? 'border-violet bg-tint ring-1 ring-violet' : 'border-primary bg-primary/5 ring-1 ring-primary')}>
               <span className="block text-sm font-semibold">{h.title}</span><span className="text-xs text-muted-foreground">{h.text}</span>
             </button>
           ))}
@@ -122,17 +126,26 @@ export function NewChat({ onClose, onMade }: { onClose: () => void; onMade: (id:
             </Select>
           </div>
         )}
-        {kind !== 'direct' && <div><Label>Group name</Label><Input aria-label="Group name" maxLength={80} value={name} placeholder={about ? 'For example: GST and accounts' : 'For example: GST team'} onChange={(e) => setName(e.target.value)} /></div>}
+        {wa && cid && <WaPeople client={cid} picked={ids} onPick={setIds} />}
+        {kind !== 'direct' && !wa && <div><Label>Group name</Label><Input aria-label="Group name" maxLength={80} value={name} placeholder={about ? 'For example: GST and accounts' : 'For example: GST team'} onChange={(e) => setName(e.target.value)} /></div>}
         {ready && shared && <div><Label>People from the client</Label><PeoplePicker people={theirs} picked={ids} onPick={setIds} none="Nobody at this client has a login yet. A firm admin adds one under Client login." /></div>}
         {ready && <div><Label>{kind === 'direct' ? 'Who?' : shared ? 'People from your firm' : kind === 'client' ? 'People with access to this client' : 'People'}</Label><PeoplePicker people={staff} picked={ids} onPick={setIds} one={kind === 'direct'} /></div>}
         {errText(error ?? make.error)}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={!ids.length || (shared && !ids.some((i) => i < 0)) || (kind !== 'direct' && !name.trim()) || make.isPending}>{kind === 'direct' ? 'Start chat' : `Create group${ids.length ? ` with ${ids.length + 1} people` : ''}`}</Button>
+          <Button disabled={!ids.length || (shared && !ids.some((i) => i < 0)) || (kind !== 'direct' && !wa && !name.trim()) || make.isPending}>{wa ? 'Open chat' : kind === 'direct' ? 'Start chat' : `Create group${ids.length ? ` with ${ids.length + 1} people` : ''}`}</Button>
         </div>
       </form>
     </Modal>
   )
+}
+
+/** The client's saved contacts with a mobile number. */
+function WaPeople({ client, picked, onPick }: { client: number; picked: number[]; onPick: (ids: number[]) => void }) {
+  const { data } = useQuery<{ connected: boolean; people: { id: number; name: string; number: string }[] }>({ queryKey: ['wa-people', client], queryFn: () => api(`/api/messages/whatsapp/people?client_id=${client}`) })
+  if (!data) return null
+  if (!data.connected) return <p className="rounded-md bg-warning/15 px-3 py-2 text-sm">The office WhatsApp number is not connected yet. A firm admin does that under Connect.</p>
+  return <div><Label>Who?</Label><PeoplePicker people={data.people.map((p) => ({ id: p.id, name: p.name, designation: p.number }))} picked={picked} onPick={onPick} one none="No mobile number is saved for this client. Add the person under Client login > Contacts." /></div>
 }
 
 export function AddPeople({ chat, onClose, onDone }: { chat: ChatDetail; onClose: () => void; onDone: () => void }) {

@@ -1,10 +1,11 @@
-"""Connecting the firm's WhatsApp number, and the address MSG91 calls when a message comes."""
+"""Connecting the firm's WhatsApp number, its ready messages, and the address MSG91 calls when a message comes."""
 
 import hashlib
 import json
 import secrets
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,8 +16,8 @@ from app.core.config import get_settings
 from app.core.crypto import encrypt
 from app.core.db import get_db, set_tenant
 from app.core.deps import Ctx, require_firm_admin
-from app.models import WaAccount
-from app.portal import whatsapp
+from app.models import WaAccount, WaTemplate
+from app.portal import wachat, watemplates, whatsapp
 
 router = APIRouter(prefix="/api", tags=["whatsapp"])
 HOOK = "/api/hooks/whatsapp"
@@ -87,6 +88,93 @@ def disconnect_whatsapp(ctx: Ctx = Depends(require_firm_admin)):
         audit(ctx.db, ctx.user, "whatsapp.disconnect", "wa_account", a.id, before={"number": a.number})
         ctx.db.delete(a)
     return {"ok": True}
+
+
+# ---- ready messages ---------------------------------------------------------------------------------------------------
+def _ready(t: WaTemplate) -> dict:
+    return {"id": t.id, "title": t.title, "hint": t.hint, "body": t.body, "status": t.status, "reason": t.reason}
+
+
+def _connected(ctx: Ctx) -> WaAccount:
+    a = _account(ctx)
+    if a is None:
+        raise HTTPException(400, "Connect the office WhatsApp number first")
+    return a
+
+
+@router.get("/admin/whatsapp/ready")
+def ready_messages(ctx: Ctx = Depends(require_firm_admin)):
+    a = _connected(ctx)
+    watemplates.begin(ctx.db, ctx.firm_id)
+    ts = watemplates.all_of(ctx.db, ctx.firm_id)
+    watemplates.refresh(ctx.db, a, ts)
+    return [_ready(t) for t in ts]
+
+
+class ReadyIn(BaseModel):
+    title: str = Field(min_length=2, max_length=60)
+    hint: str = Field("", max_length=120)
+    body: str = Field(max_length=2000)
+
+
+def _one(ctx: Ctx, template_id: int) -> WaTemplate:
+    t = ctx.db.get(WaTemplate, template_id)
+    if t is None or t.firm_id != ctx.firm_id:
+        raise HTTPException(404, "This message is not here any more. Reload the page.")
+    return t
+
+
+@router.post("/admin/whatsapp/ready")
+def add_ready(body: ReadyIn, ctx: Ctx = Depends(require_firm_admin)):
+    _connected(ctx)
+    t = WaTemplate(firm_id=ctx.firm_id, title=body.title.strip(), hint=body.hint.strip() or None, body=watemplates.check(body.body))
+    ctx.db.add(t)
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "whatsapp.ready_add", "wa_template", t.id, after=_ready(t))
+    return _ready(t)
+
+
+@router.put("/admin/whatsapp/ready/{template_id}")
+def change_ready(template_id: int, body: ReadyIn, ctx: Ctx = Depends(require_firm_admin)):
+    """New words need WhatsApp's approval again; a new title or hint does not."""
+    t = _one(ctx, template_id)
+    before, words = _ready(t), watemplates.check(body.body)
+    if words != t.body:
+        t.body, t.status, t.reason, t.name = words, "draft", None, None
+    t.title, t.hint = body.title.strip(), body.hint.strip() or None
+    audit(ctx.db, ctx.user, "whatsapp.ready_change", "wa_template", t.id, before=before, after=_ready(t))
+    return _ready(t)
+
+
+@router.post("/admin/whatsapp/ready/{template_id}/approve")
+def ask_approval(template_id: int, ctx: Ctx = Depends(require_firm_admin)):
+    a, t = _connected(ctx), _one(ctx, template_id)
+    if t.status in ("pending", "approved"):
+        raise HTTPException(409, "This was already sent to WhatsApp")
+    watemplates.submit(a, t)
+    a.asked_at = None
+    audit(ctx.db, ctx.user, "whatsapp.ready_approval", "wa_template", t.id, after=_ready(t))
+    return _ready(t)
+
+
+@router.delete("/admin/whatsapp/ready/{template_id}")
+def delete_ready(template_id: int, ctx: Ctx = Depends(require_firm_admin)):
+    t = _one(ctx, template_id)
+    audit(ctx.db, ctx.user, "whatsapp.ready_delete", "wa_template", t.id, before=_ready(t))
+    ctx.db.delete(t)
+    return {"ok": True}
+
+
+# ---- what MSG91 calls -------------------------------------------------------------------------------------------------
+@router.get(HOOK.removeprefix("/api") + "/file/{token}/{name}")
+def linked_file(token: str, name: str):
+    """A file one of the staff sent on WhatsApp, for WhatsApp to fetch. The link opens for an hour and for this file only."""
+    got = wachat.linked_file(token) if len(token) < 600 else None
+    if got is None:
+        raise HTTPException(404, "This link is not open any more")
+    filename, data, kind = got
+    return Response(data, media_type=kind, headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(filename)}", "Cache-Control": "no-store",
+                                                    "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox", "X-Robots-Tag": "noindex"})
 
 
 async def _body(request: Request) -> bytes:

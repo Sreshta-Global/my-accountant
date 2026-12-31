@@ -16,7 +16,7 @@ from app.api import bills, sales
 from app.core.audit import audit
 from app.core.db import set_tenant
 from app.core.deps import Ctx, current_ctx, require, require_any, visible_client_ids
-from app.models import Client, Org, PortalDoc, PortalFolder, PortalRequest, utcnow
+from app.models import ChatFile, ChatGroup, Client, Org, PortalDoc, PortalFolder, PortalRequest, utcnow
 from app.portal import files, folders
 
 router = APIRouter(prefix="/api", tags=["portal-files"])
@@ -233,6 +233,9 @@ def clear(client_id: int, body: ClearIn, ctx: Ctx = Depends(current_ctx)):
     audit(ctx.db, ctx.user, "portal_doc.clear", "client", client_id, client_id=client_id,
           after={"files": [{"id": d.id, "filename": d.filename, "sha256": d.sha256} for d in can]})
     keys, freed = [d.storage_key for d in can], sum(d.size for d in can)
+    # the same files in the client's WhatsApp conversation share their room, and go with them
+    keys += ctx.db.scalars(select(ChatFile.storage_key).join(ChatGroup, ChatGroup.id == ChatFile.group_id).where(
+        ChatFile.client_id == client_id, ChatGroup.wa_phone.isnot(None), ChatFile.sha256.in_([d.sha256 for d in can])))
     ctx.db.commit()  # the files go only once this is saved
     files.remove(keys)
     return {"cleared": len(can), "freed": freed, "kept": len([d for d in docs if not d.cleared_at])}

@@ -10,7 +10,7 @@ from app.core.audit import audit
 from app.core.crypto import encrypt
 from app.core.deps import Ctx, current_ctx, require_any, require_firm_admin, visible_client_ids
 from app.models import Client, ClientContact, InboundFile, InboundItem, Mailbox, PortalAccess, PortalUser, utcnow
-from app.portal import files, folders, inbound, mailbox
+from app.portal import files, folders, inbound, mailbox, wachat
 
 router = APIRouter(prefix="/api", tags=["mailbox"])
 
@@ -72,6 +72,7 @@ def add_contact(client_id: int, body: ContactIn, ctx: Ctx = Depends(current_ctx)
     ctx.db.add(k)
     ctx.db.flush()
     audit(ctx.db, ctx.user, "contact.add", "client_contact", k.id, client_id=client_id, after=_contact(k))
+    wachat.contact_saved(ctx.db, k)
     return _contact(k)
 
 
@@ -89,6 +90,8 @@ def change_contact(contact_id: int, body: ContactIn, ctx: Ctx = Depends(current_
     before = _contact(k)
     for a, v in _values(ctx, k.client_id, body, k.id).items():
         setattr(k, a, v)
+    ctx.db.flush()
+    wachat.contact_saved(ctx.db, k)
     audit(ctx.db, ctx.user, "contact.change", "client_contact", k.id, client_id=k.client_id, before=before, after=_contact(k))
     return _contact(k)
 
@@ -242,9 +245,13 @@ def file_item(item_id: int, body: FileIn, ctx: Ctx = Depends(current_ctx)):
         ctx.db.add(known)
         ctx.db.flush()
         audit(ctx.db, ctx.user, "contact.add", "client_contact", known.id, client_id=c.id, after=_contact(known))
+        wachat.contact_saved(ctx.db, known)
         todo += ctx.db.scalars(select(InboundItem).where(InboundItem.firm_id == it.firm_id, InboundItem.status == "waiting", InboundItem.reason == "unknown",
                                                          InboundItem.sender == it.sender, InboundItem.id != it.id).order_by(InboundItem.id).with_for_update())
     keys = [k for x in todo for k in inbound.assign(ctx.db, x, c, ctx.user)]
+    g = wachat.of(ctx.db, it.firm_id, it.sender) if it.via == "whatsapp" else None
+    if g and g.client_id == c.id:
+        keys += wachat.filed(ctx.db, g)
     folder = it.folder_id
     ctx.db.commit()  # the held copies go only once the filed ones are saved
     files.remove(keys)

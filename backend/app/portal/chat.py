@@ -1,6 +1,7 @@
 """What the staff's and the client's side of Messages share.
 
-People are numbered together: one of the staff by their id, one of a client's people by minus theirs."""
+People are numbered together: one of the staff by their id, one of a client's people by minus theirs, and who writes on
+WhatsApp by WA less the conversation's id."""
 
 from collections.abc import Callable, Iterable
 from datetime import timedelta
@@ -11,16 +12,21 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import with_access
 from app.core.storage import storage
-from app.models import ChatFile, ChatGroup, ChatMember, ChatMessage, Client, PortalAccess, PortalDoc, PortalUser, User, utcnow
+from app.models import ChatFile, ChatGroup, ChatMember, ChatMessage, Client, InboundFile, PortalAccess, PortalDoc, PortalUser, User, utcnow
 from app.portal import files, folders
 
 PAGE, WINDOW = 50, 300
 MAX_BODY, MAX_FILES = 8000, 10
 EDIT_FOR = timedelta(minutes=15)
+WA, APP = -1_000_000_000, -2_000_000_000  # APP: the app's own reply on WhatsApp
 
 
 def key(row: ChatMember | ChatMessage) -> int:
-    return row.user_id if row.user_id is not None else -row.portal_user_id
+    if row.user_id is not None:
+        return row.user_id
+    if row.portal_user_id is not None:
+        return -row.portal_user_id
+    return WA - row.group_id if row.wa_status == "in" else APP
 
 
 def names(db: Session, firm_id: int) -> dict[int, dict]:
@@ -28,6 +34,9 @@ def names(db: Session, firm_id: int) -> dict[int, dict]:
     out = {u.id: {"id": u.id, "name": u.name, "designation": u.designation, "client": False} for u in db.scalars(select(User).where(User.firm_id == firm_id))}
     for i, name in db.execute(select(PortalUser.id, PortalUser.name).where(PortalUser.firm_id == firm_id)).all():
         out[-i] = {"id": -i, "name": name, "designation": None, "client": True}
+    for i, name in db.execute(select(ChatGroup.id, ChatGroup.name).where(ChatGroup.firm_id == firm_id, ChatGroup.wa_phone.isnot(None))).all():
+        out[WA - i] = {"id": WA - i, "name": name, "designation": None, "client": True}
+    out[APP] = {"id": APP, "name": "Automatic reply", "designation": None, "client": False}
     return out
 
 
@@ -65,6 +74,8 @@ def ticks(db: Session, groups: Iterable[ChatGroup]) -> Callable[[ChatMessage], s
             people.setdefault(m.group_id, []).append(m)
 
     def tick(msg: ChatMessage) -> str:
+        if msg.wa_status:
+            return "wait" if msg.wa_status == "going" else msg.wa_status
         to = [p for p in people.get(msg.group_id, []) if key(p) != key(msg) and p.after_id < msg.id]
         if not to:
             return "sent"
@@ -109,9 +120,10 @@ def page(db: Session, g: ChatGroup, after: int, start: int | None, me: int, who:
              "reply": {"id": q.id, "by": who[key(q)]["name"], "text": short(q) or "File"} if q and not gone else None,
              "files": [] if gone else [{**file_out(f), **({"saved_to": f.saved_to or []} if for_firm else {})} for f in fs.get(m.id, [])],
              "mentions": [] if gone else m.mentions or [], "at": m.created_at.isoformat(), "edited": m.edited_at is not None, "deleted": gone,
-             "tick": tick(m) if mine and not gone else None,
-             "can_edit": mine and not gone and utcnow() - m.created_at < EDIT_FOR}
+             "tick": tick(m) if (mine or m.wa_status not in (None, "in")) and not gone else None,
+             "can_edit": mine and not gone and m.wa_status is None and utcnow() - m.created_at < EDIT_FOR}
         if for_firm:
+            d["wa_note"] = m.wa_note
             d["pinned"] = m.pinned_at is not None and not gone
             d["was"] = (m.first_body or m.body) if keeps and gone else m.first_body if keeps and m.edited_at else None
         return d
@@ -132,14 +144,15 @@ def check(body: str, n_files: int, uploads: int) -> str:
     return body
 
 
-async def read_all(uploads: list[UploadFile]) -> list[tuple[str, bytes]]:
-    """All are checked before any is kept."""
-    return [await files.read(u) for u in uploads]
+def read_all(uploads: list[UploadFile]) -> list[tuple[str, bytes]]:
+    """All are checked before any is kept. Sending must not be async: it waits for rows that other requests hold (delivered),
+    and those could then never finish."""
+    return [files.read_now(u) for u in uploads]
 
 
 def _same_file(db: Session, firm_id: int, sha: str) -> str | None:
-    """A stored file with the same contents, in Messages or in a client's folder."""
-    for t, extra in ((ChatFile, []), (PortalDoc, [PortalDoc.cleared_at.is_(None)])):
+    """A stored file with the same contents, in Messages, in a client's folder, or waiting for one."""
+    for t, extra in ((ChatFile, []), (InboundFile, []), (PortalDoc, [PortalDoc.cleared_at.is_(None)])):
         k = db.scalar(select(t.storage_key).where(t.firm_id == firm_id, t.sha256 == sha, *extra).limit(1))
         if k and storage.path(k).exists():
             return k
@@ -163,6 +176,8 @@ def attach(db: Session, m: ChatMessage, kept: list[dict]) -> None:
 def own(m: ChatMessage, me: int) -> ChatMessage:
     if key(m) != me:
         raise HTTPException(403, "You can change only your own messages")
+    if m.wa_status:
+        raise HTTPException(409, "What was sent on WhatsApp can't be changed or taken back from here")
     if m.deleted_at:
         raise HTTPException(409, "This message was deleted")
     return m

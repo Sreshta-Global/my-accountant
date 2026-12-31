@@ -233,3 +233,12 @@ def test_a_deleted_client_takes_its_groups_along(c, w):
     r = c.post(f"/api/admin/clients/{cid}/delete", headers=w["admin"], json={"confirm_name": "Chat Gone"})
     assert r.status_code == 200, r.text
     assert "Goes too" not in _names(c, w, "admin")
+
+
+def test_sending_never_holds_up_the_other_requests(c, w):
+    """An async route that waits for a row stops every other request, also the one that has the row."""
+    import inspect
+
+    from app.api import messages, portal_messages
+
+    assert not inspect.iscoroutinefunction(messages.send) and not inspect.iscoroutinefunction(portal_messages.send)

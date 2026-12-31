@@ -73,13 +73,13 @@ def messages(group_id: int, start: int | None = None, ctx: PortalCtx = Depends(p
 
 
 @router.post("/chats/{group_id}/messages")
-async def send(group_id: int, body: str = Form(""), reply_to: int | None = Form(None), uploads: list[UploadFile] = File([], alias="files"),
+def send(group_id: int, body: str = Form(""), reply_to: int | None = Form(None), uploads: list[UploadFile] = File([], alias="files"),
                ctx: PortalCtx = Depends(portal_ctx)):
     g, me = _chat(ctx, group_id)
     body = chat.check(body, len(uploads), len(uploads))
     if reply_to is not None:
         _message(ctx, me, reply_to)
-    good = await chat.read_all(uploads)
+    good = chat.read_all(uploads)
     m = ChatMessage(firm_id=g.firm_id, client_id=g.client_id, group_id=g.id, portal_user_id=ctx.user.id, body=body, reply_to_id=reply_to)
     ctx.db.add(m)
     ctx.db.flush()

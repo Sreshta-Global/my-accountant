@@ -255,9 +255,9 @@ export function WhatsAppConnect() {
   const state = !data?.connected ? null : data.error ? 'Needs attention' : data.seen_at ? 'Connected' : 'Waiting for the first message'
   return (
     <Card>
-      <CardHeader><CardTitle>Bills by WhatsApp</CardTitle>{state && <Badge tone={state === 'Connected' ? 'high' : 'medium'}>{state}</Badge>}</CardHeader>
+      <CardHeader><CardTitle>WhatsApp</CardTitle>{state && <Badge tone={state === 'Connected' ? 'high' : 'medium'}>{state}</Badge>}</CardHeader>
       <CardContent className="space-y-4 text-sm">
-        <p>Clients send photos and documents to your office WhatsApp number. The files go to that client's folder for the month. Only photos and documents are kept here. Other messages stay on your phone.</p>
+        <p>Clients send photos and documents to your office WhatsApp number. The files go to that client's folder for the month. What they write shows in Messages, and your staff reply from there.</p>
         {data?.connected && !open && (
           <div className="space-y-1 rounded-lg border border-border px-4 py-3">
             <b className="font-medium">{phone(data.number!)}</b>
@@ -285,7 +285,7 @@ export function WhatsAppConnect() {
         {data?.connected && !open && (
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => window.confirm('Connect again? You will get a new key to paste in MSG91. The present one stops working.') && (setKey(''), setF({ number: phone(data.number!), authkey: '' }), setOpen(true))}>Connect again</Button>
-            <Button variant="danger" disabled={drop.isPending} onClick={() => window.confirm('Stop taking bills from WhatsApp? Files already received stay.') && drop.mutate()}>Disconnect</Button>
+            <Button variant="danger" disabled={drop.isPending} onClick={() => window.confirm('Stop WhatsApp here? Bills will not come in and staff cannot reply from Messages. What was already received stays.') && drop.mutate()}>Disconnect</Button>
           </div>
         )}
       </CardContent>

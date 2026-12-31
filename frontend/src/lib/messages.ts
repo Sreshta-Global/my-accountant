@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
 
-/** Of one's own message: sent, delivered to everyone in the conversation, or read by everyone. */
-export type Tick = 'sent' | 'delivered' | 'read'
+/** Of one's own message: sent, delivered to everyone in the conversation, or read by everyone. On WhatsApp it may still be going, or have failed. */
+export type Tick = 'wait' | 'sent' | 'delivered' | 'read' | 'failed'
 /** shared: a client's own people are in it. client: about a client, among the staff. */
-export type Kind = 'direct' | 'staff' | 'client' | 'shared'
+export type Kind = 'direct' | 'staff' | 'client' | 'shared' | 'whatsapp'
 /** A client's person has a number below zero. waiting: has not opened the login yet. */
 export type PersonT = { id: number; name: string; designation: string | null; client?: boolean; partner?: boolean; waiting?: boolean }
 export type ChatRow = {
@@ -15,10 +15,12 @@ export type ChatFileT = { id: number; filename: string; size: number; saved_to: 
 export type Msg = {
   id: number; note: boolean; user: PersonT; mine: boolean; body: string; reply: { id: number; by: string; text: string } | null; files: ChatFileT[]
   mentions: number[]; at: string; edited: boolean; deleted: boolean; tick: Tick | null; pinned: boolean; can_edit: boolean; was: string | null
+  /** WhatsApp: why it failed, or what can't be shown here */ wa_note?: string | null
 }
 export type MsgPage = { messages: Msg[]; older: number | null; newer: boolean; read: Record<string, number> }
 export type ChatDetail = {
   id: number; kind: Kind; name: string; client_id: number | null; client: string | null; joined: boolean; manages: boolean
+  /** until: how long one may write freely */ wa?: { number: string; until: string | null; last_in: string | null; options: { id: number; name: string }[]; connected: boolean } | null
   members: (PersonT & { read_id: number; off: boolean })[]
   pins: { id: number; text: string; by: string; at: string }[]
   files: (ChatFileT & { message_id: number; by: string; at: string })[]

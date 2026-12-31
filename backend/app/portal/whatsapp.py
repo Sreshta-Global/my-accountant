@@ -1,4 +1,5 @@
-"""Bills by WhatsApp, through MSG91: understands its calls, fetches the files, and tells the sender how many came."""
+"""WhatsApp through MSG91: understands its calls, fetches the files that come, and tells the sender how many came. The
+conversations themselves are app.portal.wachat."""
 
 import hashlib
 import ipaddress
@@ -19,7 +20,7 @@ from app.core.config import get_settings
 from app.core.crypto import decrypt
 from app.core.db import db_session, engine
 from app.models import WaAccount, WaMessage, utcnow
-from app.portal import files, folders, inbound
+from app.portal import files, folders, inbound, wachat
 
 log = logging.getLogger(__name__)
 SEND = "https://control.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/"
@@ -40,28 +41,37 @@ def _loose(v):
     return v
 
 
+WORDS = ("text", "caption")  # what a person wrote is never taken apart, even when it looks like JSON
+
+
 def _flat(d: dict) -> dict:
     """customerNumber and customer_number are the same field."""
-    return {re.sub(r"[^a-z]", "", str(k).lower()): _loose(v) for k, v in d.items()}
+    names = ((re.sub(r"[^a-z]", "", str(k).lower()), v) for k, v in d.items())
+    return {k: v if k in WORDS else _loose(v) for k, v in names}
 
 
-def read(body) -> dict | None:
-    """The one file in a call, or None when it is anything else: text, a voice note, a delivery report, our own message."""
+OTHER = {"audio": "Voice message", "voice": "Voice message", "video": "Video", "sticker": "Sticker", "location": "Location", "contacts": "Contact card",
+         "contact": "Contact card", "order": "Order"}
+FILES = ("image", "document")
+
+
+def _call(body) -> dict | None:
     body = _loose(body)
     if isinstance(body, list):
         body = body[0] if body else None
-    if not isinstance(body, dict):
-        return None
-    d = _flat(body)
-    if str(d.get("direction") or "inbound").lower() not in ("inbound", "0"):
+    return _flat(body) if isinstance(body, dict) else None
+
+
+def said(body) -> dict | None:
+    """One message a person wrote, or None when it is anything else: a delivery report, our own message, a reaction."""
+    d = _call(body)
+    if d is None or str(d.get("direction") or "inbound").lower() not in ("inbound", "0") or d.get("templatename"):
         return None
     m = d.get("messages")
     m = m[0] if isinstance(m, list) and m else m
     m = m if isinstance(m, dict) else {}
     kind = str(m.get("type") or d.get("contenttype") or d.get("messagetype") or "").lower()
     kind = {"photo": "image", "file": "document"}.get(kind, kind)
-    if kind not in ("image", "document"):
-        return None
     part = m.get(kind) if isinstance(m.get(kind), dict) else {}
     phone = re.sub(r"\D", "", str(d.get("customernumber") or m.get("from") or ""))
     mid = str(m.get("id") or d.get("uuid") or d.get("messageuuid") or d.get("requestid") or "")
@@ -71,18 +81,51 @@ def read(body) -> dict | None:
     def first(*v) -> str | None:
         return next((x.replace("\x00", "").strip() for x in v if isinstance(x, str) and x.strip()), None)
 
+    def inner(*keys) -> str | None:
+        """The button they pressed, wherever it is told."""
+        for v in (part, _loose(d.get(kind))):
+            v = v if isinstance(v, dict) else {}
+            for x in (v, v.get("button_reply"), v.get("list_reply")):
+                if isinstance(x, dict) and (t := first(*(x.get(k) for k in keys))):
+                    return t
+        return None
+
+    text = note = None
+    if kind in ("text", "button", "interactive"):
+        text = first(part.get("body"), d.get("text"), inner("text", "title"))
+        if text is None:
+            return None
+    elif kind in OTHER:
+        note = f"{OTHER[kind]}. Open it on the office phone."
+    elif kind not in FILES:
+        return None
+    context = m.get("context") if isinstance(m.get("context"), dict) else {}
     return {"message_id": mid[:200], "phone": phone, "kind": kind, "name": (first(d.get("customername")) or "")[:200] or None,
             "url": first(d.get("url"), part.get("url"), part.get("link")), "filename": (first(d.get("filename"), part.get("filename")) or "")[-300:] or None,
-            "caption": (first(d.get("caption"), part.get("caption")) or "")[:600] or None}
+            "caption": (first(d.get("caption"), part.get("caption")) or "")[:4000] or None, "text": (text or "")[:8000] or None, "note": note,
+            "reply_to": first(d.get("replymsgid"), context.get("id"))}
+
+
+def read(body) -> dict | None:
+    """The one file in a call, if there is one."""
+    m = said(body)
+    return m if m and m["kind"] in FILES else None
 
 
 def note(db: Session, a: WaAccount, body) -> bool:
-    """Keeps a file's message to be fetched. Nothing else said on the number is kept."""
+    """What came, into the conversation with that number. A file is fetched later."""
     a.seen_at = utcnow()
-    m = read(body)
+    d = _call(body)
+    if d and wachat.heard(db, a, d):
+        return True
+    m = said(body)
     if m is None or db.scalar(select(WaMessage.id).where(WaMessage.firm_id == a.firm_id, WaMessage.message_id == m["message_id"])):
         return False
-    db.add(WaMessage(firm_id=a.firm_id, **m))
+    msg = wachat.came(db, a, m)
+    if m["kind"] not in FILES:
+        return msg is not None
+    db.add(WaMessage(firm_id=a.firm_id, chat_message_id=msg.id if msg else None, caption=(m["caption"] or "")[:600] or None,
+                     **{k: m[k] for k in ("message_id", "phone", "name", "kind", "url", "filename")}))
     db.flush()
     return True
 
@@ -142,6 +185,9 @@ def _name(m: WaMessage, n: int, data: bytes) -> str:
 def take_all() -> None:
     with db_session(platform_admin=True) as db:
         firms = list(db.scalars(select(WaMessage.firm_id).where(WaMessage.status == "new").distinct()))
+        connected = list(db.scalars(select(WaAccount.firm_id)))
+    for f in connected:
+        wachat.sweep(f)
     for f in firms:
         try:
             take(f)
@@ -175,7 +221,7 @@ def _batch(firm_id: int, phone: str, number: str, authkey: str, reply: bool) -> 
         rows = list(db.scalars(select(WaMessage).where(WaMessage.status == "new", WaMessage.phone == phone).order_by(WaMessage.id).limit(AT_ONCE)))
         out = inbound.Message(digest="", via="whatsapp", sender=phone, sender_name=next((m.name for m in rows if m.name), ""),
                               text=" / ".join(dict.fromkeys(m.caption for m in rows if m.caption))[:600])
-        used, size, waits = [], 0, False
+        used, size, waits, each = [], 0, False, {}  # each: the file of a message, or why there is none
         for n, m in enumerate(rows, 1):
             try:
                 data = fetch(m.url, authkey)
@@ -184,22 +230,27 @@ def _batch(firm_id: int, phone: str, number: str, authkey: str, reply: bool) -> 
                 waits = waits or m.tries < TRIES
                 used.append(m)
                 out.problems.append({"filename": m.filename or f"Photo {n}", "why": f"{e}. Open it on the office phone."})
+                each[m.id] = (None, f"This file could not be fetched: {e}. Open it on the office phone.")
                 continue
             used.append(m)
             size += len(data)
             name = _name(m, n, data)
             try:
                 out.good.append(files.check(name, data))
+                each[m.id] = (out.good[-1], None)
             except HTTPException as e:
                 out.problems.append({"filename": name[-200:], "why": str(e.detail)})
+                each[m.id] = (None, f"{e.detail} Open it on the office phone.")
             if size > AT_ONCE_BYTES:
                 break
         if waits:  # tried again with the next round, all together
             return False
         out.digest = hashlib.sha256("\n".join(m.message_id for m in used).encode()).hexdigest()
         it = inbound.take(db, firm_id, out)
+        db.flush()
         for m in used:
             m.status, m.item_id, m.url = "done", it.id, None
+            wachat.file_came(db, m, *each[m.id], in_folder=it.status == "filed")
         known = bool(inbound.owners(db, firm_id, phone, "whatsapp"))
         got, bad = len(out.good), len(out.problems)
     if reply and known:
@@ -211,15 +262,17 @@ def _tell(firm_id: int, number: str, phone: str, authkey: str, got: int, bad: in
     s = f"Thank you. We received {got} file{'' if got == 1 else 's'}." if got else ""
     if bad:
         s = f"{s} {bad} file{'' if bad == 1 else 's'} could not be opened. Please send {'it' if bad == 1 else 'them'} again as a PDF or photo.".strip()
-    error = send(number, phone, authkey, s)
+    ids: dict = {}
+    error = send(number, phone, authkey, s, ids)
     with db_session(firm_id) as db:
         a = db.scalar(select(WaAccount).where(WaAccount.firm_id == firm_id))
         if a:
             a.error = error
+        wachat.said_by_app(db, firm_id, phone, s, ids, error)
 
 
-def send(number: str, phone: str, authkey: str, message: str) -> str | None:
-    """A plain message, allowed within 24 hours of theirs. Returns why it failed, if it did."""
+def send(number: str, phone: str, authkey: str, message: str, ids: dict | None = None) -> str | None:
+    """A plain message, allowed within 24 hours of theirs. Returns why it failed, if it did. ids takes MSG91's numbers for it."""
     try:
         r = httpx.post(SEND, params={"integrated_number": number, "recipient_number": phone, "content_type": "text", "text": message},
                        headers={"authkey": authkey, "accept": "application/json", "content-type": "application/json"}, timeout=20)
@@ -228,6 +281,9 @@ def send(number: str, phone: str, authkey: str, message: str) -> str | None:
         return "The files came, but the reply could not be sent: MSG91 did not answer."
     failed = r.status_code >= 400 or (isinstance(body, dict) and (body.get("hasError") or str(body.get("type") or body.get("status")).lower() in ("error", "fail")))
     if not failed:
+        data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
+        if ids is not None and isinstance(body, dict):
+            ids.update(id=data.get("message_uuid") or body.get("message_uuid"), req=body.get("request_id") or data.get("request_id"))
         return None
     why = body.get("message") or body.get("errors") if isinstance(body, dict) else ""
     return f"The files came, but MSG91 did not send the reply: {why or r.status_code}"[:300]

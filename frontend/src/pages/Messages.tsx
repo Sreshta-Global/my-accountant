@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useSearchParams } from 'react-router-dom'
 import { AddPeople, Avatar, ClientFilePicker, Confirm, FileCard, KindTag, NewChat, Rename, SaveFile, type Pick } from '@/components/ChatParts'
 import { Ticks } from '@/components/Ticks'
+import { WaBar, WaClient, WaClosed } from '@/components/WhatsApp'
 import { Button } from '@/components/ui/button'
 import { Input, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
@@ -46,18 +47,18 @@ export function MessagesPage() {
   )
 }
 
-const FILTERS = [['all', 'All'], ['client', 'Clients'], ['staff', 'Staff'], ['new', 'Unread']] as const
+const FILTERS = [['all', 'All'], ['client', 'Clients'], ['whatsapp', 'WhatsApp'], ['staff', 'Staff'], ['new', 'Unread']] as const
 
 function ChatList({ chats, error, at, onOpen, onNew, onSearch, className }: { chats?: ChatRow[]; error: unknown; at: number | null; onOpen: (id: number) => void; onNew: () => void; onSearch: () => void; className: string }) {
   const [f, setF] = useState<(typeof FILTERS)[number][0]>('all')
-  const shown = chats?.filter((c) => (f === 'all' ? true : f === 'new' ? c.unread > 0 : f === 'client' ? !!c.client_id : !c.client_id))
+  const shown = chats?.filter((c) => (f === 'all' ? true : f === 'new' ? c.unread > 0 : f === 'whatsapp' ? c.kind === 'whatsapp' : f === 'client' ? !!c.client_id : !c.client_id && c.kind !== 'whatsapp'))
   return (
     <section aria-label="Conversations" className={cn('w-full shrink-0 flex-col border-r border-border lg:w-80', className)}>
       <div className="space-y-3 p-4 pb-3">
         <div className="flex items-center justify-between"><h1 className="text-xl font-semibold">Messages</h1><Button size="sm" className="h-9 px-3 text-sm" onClick={onNew}><Plus className="h-4 w-4" /> New</Button></div>
         <button onClick={onSearch} className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-md border border-border px-3 text-sm text-muted-foreground hover:bg-muted"><Search className="h-4 w-4" /> Search messages and files</button>
         <div role="group" aria-label="Show" className="flex gap-1">
-          {FILTERS.map(([id, l]) => <button key={id} aria-pressed={f === id} onClick={() => setF(id)} className={cn('cursor-pointer rounded-full px-2.5 py-1 text-[13px] font-medium', f === id ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted')}>{l}</button>)}
+          {FILTERS.map(([id, l]) => <button key={id} aria-pressed={f === id} onClick={() => setF(id)} className={cn('cursor-pointer rounded-full px-2 py-1 text-[13px] font-medium', f === id ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted')}>{l}</button>)}
         </div>
       </div>
       {!!error && <p role="alert" className="px-4 text-sm text-danger">{(error as Error).message}</p>}
@@ -70,7 +71,7 @@ function ChatList({ chats, error, at, onOpen, onNew, onSearch, className }: { ch
                 <span className="flex items-baseline gap-2"><span className={cn('truncate text-sm', c.unread ? 'font-bold' : 'font-semibold')}>{c.name}</span>{c.last && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{when(c.last.at)}</span>}</span>
                 <span className="flex items-center gap-2">
                   <Ticks tick={c.last?.tick} />
-                  <span className={cn('truncate text-[13px]', c.unread ? 'text-foreground' : 'text-muted-foreground')}>{c.last ? `${c.last.mine ? 'You: ' : c.kind === 'direct' ? '' : `${c.last.by.split(' ')[0]}${c.last.from_client ? ' (client)' : ''}: `}${c.last.text}` : 'No messages yet'}</span>
+                  <span className={cn('truncate text-[13px]', c.unread ? 'text-foreground' : 'text-muted-foreground')}>{c.last ? `${c.last.mine ? 'You: ' : c.kind === 'direct' || (c.kind === 'whatsapp' && c.last.from_client) ? '' : `${c.last.by.split(' ')[0]}${c.last.from_client ? ' (client)' : ''}: `}${c.last.text}` : 'No messages yet'}</span>
                   {c.unread > 0 && <span aria-label={`${c.unread} unread`} className="ml-auto min-w-5 shrink-0 rounded-full bg-primary px-1.5 text-center text-xs font-semibold leading-5 text-primary-foreground">{c.unread > 99 ? '99+' : c.unread}</span>}
                 </span>
                 <KindTag kind={c.kind} client={c.client} />
@@ -133,12 +134,13 @@ function Conversation({ id, at, drafts, onBack, onLatest, onGo, onSearch }: { id
   if (error) return <div className="flex-1 p-6"><p role="alert" className="mb-3 text-sm">{(error as Error).message}</p><Button variant="outline" onClick={onBack}>Back to Messages</Button></div>
   if (!chat || !page) return <div className="flex-1 p-6 text-sm text-muted-foreground">Loading…</div>
   const shared = chat.kind === 'shared'
+  const wa = chat.kind === 'whatsapp' ? chat.wa! : null
   const others = chat.members.filter((m) => m.id !== me?.user.id)
   const close = () => setModal(null)
   const del = (m: Msg) => setModal(<Confirm title="Delete this message?" text="Everyone in the chat will see “Message deleted” in its place. What it said stays readable to the reporting partner and to firm admins in the group. This cannot be undone." action="Delete" onClose={close} run={async () => { await api(`/api/messages/chats/${id}/messages/${m.id}`, { method: 'DELETE' }); await again() }} />)
   const save = (f: ChatFileT, fromClient: boolean) => setModal(<SaveFile f={f} fromClient={fromClient} chat={chat} onClose={close} onDone={() => void again()} />)
   const lastMine = [...page.messages].reverse().find((m) => !m.note)
-  const by = lastMine?.mine && !lastMine.deleted ? others.filter((o) => (page.read[o.id] ?? 0) >= lastMine.id) : []
+  const by = !wa && lastMine?.mine && !lastMine.deleted ? others.filter((o) => (page.read[o.id] ?? 0) >= lastMine.id) : []
 
   return (
     <>
@@ -148,12 +150,12 @@ function Conversation({ id, at, drafts, onBack, onLatest, onGo, onSearch }: { id
           <Avatar name={chat.name} kind={chat.kind} />
           <div className="min-w-0 flex-1">
             <h2 className="truncate font-semibold">{chat.name}</h2>
-            <p className="truncate text-[13px] text-muted-foreground">{chat.kind === 'direct' ? others[0]?.designation ?? 'One to one' : chat.kind === 'shared' ? `${chat.client}, ${chat.members.filter((m) => !m.client).length} from your firm, ${chat.members.filter((m) => m.client).length} from the client` : [chat.client, `${chat.members.length} people`].filter(Boolean).join(', ')}</p>
+            <p className="truncate text-[13px] text-muted-foreground">{wa ? `${chat.client ?? 'Not linked to a client yet'}, WhatsApp${chat.name === wa.number ? '' : ` ${wa.number}`}` : chat.kind === 'direct' ? others[0]?.designation ?? 'One to one' : chat.kind === 'shared' ? `${chat.client}, ${chat.members.filter((m) => !m.client).length} from your firm, ${chat.members.filter((m) => m.client).length} from the client` : [chat.client, `${chat.members.length} people`].filter(Boolean).join(', ')}</p>
           </div>
           <Button size="icon" variant="ghost" aria-label="Search in this chat" title="Search in this chat" onClick={onSearch}><Search className="h-4 w-4" /></Button>
           <Button size="icon" variant="ghost" className="xl:hidden" aria-label="People and files" title="People and files" aria-expanded={info} onClick={() => setInfo(!info)}><Info className="h-4 w-4" /></Button>
         </header>
-        <p className={cn('flex items-center gap-2 px-4 py-2 text-[13px] font-medium md:px-5', shared ? 'bg-violet text-white' : 'bg-primary/7 text-primary')}>{shared ? <Eye className="h-4 w-4 shrink-0" /> : <Lock className="h-3.5 w-3.5 shrink-0" />} {shared ? 'The client can see everything written here.' : chat.kind === 'direct' ? 'Only the two of you can see this.' : chat.kind === 'client' ? 'Only your firm can see this. The client cannot.' : 'Only the people in this group can see this.'}</p>
+        {wa ? <WaBar chat={chat} /> : <p className={cn('flex items-center gap-2 px-4 py-2 text-[13px] font-medium md:px-5', shared ? 'bg-violet text-white' : 'bg-primary/7 text-primary')}>{shared ? <Eye className="h-4 w-4 shrink-0" /> : <Lock className="h-3.5 w-3.5 shrink-0" />} {shared ? 'The client can see everything written here.' : chat.kind === 'direct' ? 'Only the two of you can see this.' : chat.kind === 'client' ? 'Only your firm can see this. The client cannot.' : 'Only the people in this group can see this.'}</p>}
         <div ref={box} onScroll={(e) => { const t = e.currentTarget; low.current = !page.newer && t.scrollHeight - t.scrollTop - t.clientHeight < 80 }} className="min-h-0 flex-1 overflow-y-auto px-3 py-4 md:px-5">
           {page.older && <div className="mb-3 text-center"><Button size="sm" variant="outline" onClick={older}>Show older messages</Button></div>}
           <ol className="space-y-4">
@@ -167,12 +169,15 @@ function Conversation({ id, at, drafts, onBack, onLatest, onGo, onSearch }: { id
           {by.length > 0 && by.length < others.length && !page.newer && <p className="mt-1 pl-12.5 text-xs text-muted-foreground" title={by.map((b) => b.name).join(', ')}>Read by {by.map((b) => b.name.split(' ')[0]).slice(0, 3).join(', ')}{by.length > 3 && ` and ${by.length - 3} more`}</p>}
           {page.newer && <div className="sticky bottom-0 pt-3 text-center"><Button size="sm" onClick={onLatest}>Go to the latest messages</Button></div>}
         </div>
-        {chat.joined ? <Composer chat={chat} draft={draft} setDraft={setDraft} onPickFiles={() => setModal(<ClientFilePicker chat={chat} have={draft.docs} onClose={close} onPick={(docs) => setDraft((d) => ({ ...d, docs }))} />)}
+        {wa && !chat.client_id ? <WaClient chat={chat} onDone={() => void again()} onGone={() => { onBack(); void qc.invalidateQueries({ queryKey: ['chats'] }) }} />
+          : wa && !wa.until ? <WaClosed chat={chat} onSent={() => { low.current = true; void again() }} />
+          : chat.joined ? <Composer chat={chat} draft={draft} setDraft={setDraft} onPickFiles={() => setModal(<ClientFilePicker chat={chat} have={draft.docs} onClose={close} onPick={(docs) => setDraft((d) => ({ ...d, docs }))} />)}
           onSent={() => { low.current = true; if (page.newer) onLatest(); void again() }} />
           : <JoinBar id={id} again={again} />}
       </section>
       <aside aria-label="People and files" className={cn('w-72 shrink-0 overflow-y-auto border-l border-border p-4 xl:block', info ? 'absolute bottom-0 right-0 top-14 z-20 bg-card shadow-xl xl:static xl:shadow-none' : 'hidden')}>
         <InfoPane chat={chat} meId={me?.user.id} onJump={jump}
+          onClient={() => setModal(<WaClient modal chat={chat} onDone={() => { close(); void again() }} onGone={close} onClose={close} />)}
           onAdd={() => setModal(<AddPeople chat={chat} onClose={close} onDone={() => void again()} />)}
           onRename={() => setModal(<Rename chat={chat} onClose={close} onDone={() => void again()} />)}
           onRemove={(p) => { const self = p.id === me?.user.id; setModal(<Confirm title={self ? 'Leave this group?' : `Remove ${p.name}?`} text={self ? 'You will not see this group any more. Someone in it can add you again.' : `${p.name} will not see this group any more. Their messages stay.`} action={self ? 'Leave' : 'Remove'} onClose={close} run={async () => { await api(`/api/messages/chats/${id}/members/${p.id}`, { method: 'DELETE' }); if (self) { onBack(); void qc.invalidateQueries({ queryKey: ['chats'] }) } else await again() }} />) }} />
@@ -203,6 +208,8 @@ function Message({ m, chat, group, canWrite, onReply, onDelete, onJump, onSave, 
   const [text, setText] = useState<string | null>(null)
   const names = useMemo(() => chat.members.filter((p) => m.mentions.includes(p.id)).map((p) => p.name), [chat.members, m.mentions])
   const pin = useMutation({ mutationFn: () => api(`/api/messages/chats/${group}/messages/${m.id}/pin`, { body: { on: !m.pinned } }), onSuccess: again })
+  const resend = useMutation({ mutationFn: () => api(`/api/messages/chats/${group}/messages/${m.id}/again`, { method: 'POST' }), onSuccess: again })
+  const wa = chat.kind === 'whatsapp'
   const edit = useMutation({ mutationFn: () => api(`/api/messages/chats/${group}/messages/${m.id}`, { method: 'PATCH', body: { body: text } }), onSuccess: async () => { await again(); setText(null) } })
   useEffect(() => {
     if (!menu) return
@@ -216,11 +223,11 @@ function Message({ m, chat, group, canWrite, onReply, onDelete, onJump, onSave, 
   const item = (l: string, fn: () => void, bad?: boolean) => <button role="menuitem" onClick={() => { setMenu(false); fn() }} className={cn('block w-full cursor-pointer px-3 py-1.5 text-left text-sm hover:bg-muted', bad && 'text-danger')}>{l}</button>
   return (
     <div className="group flex gap-3">
-      <Avatar name={m.user.name} client={m.user.client} />
+      <Avatar name={m.user.name} client={m.user.client && (wa ? 'wa' : true)} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
           <span className="truncate text-sm font-semibold">{m.mine ? 'You' : m.user.name}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">{m.user.client ? `${chat.client}, client, ` : !m.mine && m.user.designation ? `${m.user.designation}, ` : ''}{time(m.at)}{m.edited && !m.deleted && ', corrected'}{m.tick && <> <Ticks tick={m.tick} /></>}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">{m.user.client ? (wa ? '' : `${chat.client}, client, `) : !m.mine && m.user.designation ? `${m.user.designation}, ` : ''}{time(m.at)}{m.edited && !m.deleted && ', corrected'}{m.tick && <> <Ticks tick={m.tick} /></>}</span>
           {m.pinned && <Pin aria-label="Pinned" className="h-3 w-3 shrink-0 self-center text-primary" />}
         </div>
         {m.reply && <button onClick={() => onJump(m.reply!.id)} className="my-1 block max-w-[min(36rem,100%)] cursor-pointer truncate border-l-3 border-primary/30 pl-2.5 text-left text-[13px] text-muted-foreground hover:text-foreground">{m.reply.by}: {m.reply.text}</button>}
@@ -233,13 +240,15 @@ function Message({ m, chat, group, canWrite, onReply, onDelete, onJump, onSave, 
         ) : m.body && <Body text={m.body} names={names} />}
         {m.was !== null && <p className="mt-0.5 max-w-2xl text-xs text-muted-foreground [overflow-wrap:anywhere]">{m.deleted ? 'It said' : 'Before'}: {m.was || 'a file only'}</p>}
         {m.files.length > 0 && <div className="mt-1.5 space-y-1.5">{m.files.map((f) => <FileCard key={f.id} f={f} onSave={onSave && f.saved_to.length < (m.user.client ? 4 : 3) ? () => onSave(f) : undefined} />)}</div>}
+        {m.wa_note && <p className={cn('mt-0.5 text-xs [overflow-wrap:anywhere]', m.tick === 'failed' ? 'text-danger' : 'text-muted-foreground')}>{m.tick === 'failed' && 'Not sent. '}{m.wa_note}{m.tick === 'failed' && m.mine && <> <button className="cursor-pointer font-medium underline" disabled={resend.isPending} onClick={() => resend.mutate()}>Send again</button></>}</p>}
+        {resend.error && <p role="alert" className="text-xs text-danger">{resend.error.message}</p>}
         {pin.error && <p role="alert" className="text-xs text-danger">{pin.error.message}</p>}
       </div>
       {canWrite && !m.deleted && (
         <div ref={holder} className="relative flex h-8 shrink-0 gap-0.5">
           <Button size="icon" variant="ghost" aria-label="Reply" title="Reply" className="hidden text-muted-foreground opacity-0 focus-visible:opacity-100 group-hover:opacity-100 sm:inline-flex" onClick={onReply}><Reply className="h-4 w-4" /></Button>
           <Button size="icon" variant="ghost" aria-label="More" aria-haspopup="menu" aria-expanded={menu} className="text-muted-foreground opacity-60 hover:opacity-100" onClick={() => setMenu(!menu)}><MoreHorizontal className="h-4 w-4" /></Button>
-          {menu && <div role="menu" className="absolute right-0 top-8 z-10 w-40 rounded-md border border-border bg-card py-1 shadow-lg">{item('Reply', onReply)}{item(m.pinned ? 'Unpin' : 'Pin', () => pin.mutate())}{m.can_edit && item('Correct', () => setText(m.body))}{m.mine && item('Delete', onDelete, true)}</div>}
+          {menu && <div role="menu" className="absolute right-0 top-8 z-10 w-40 rounded-md border border-border bg-card py-1 shadow-lg">{item('Reply', onReply)}{item(m.pinned ? 'Unpin' : 'Pin', () => pin.mutate())}{m.can_edit && item('Correct', () => setText(m.body))}{m.mine && !wa && item('Delete', onDelete, true)}</div>}
         </div>
       )}
     </div>
@@ -249,6 +258,7 @@ function Message({ m, chat, group, canWrite, onReply, onDelete, onJump, onSave, 
 function Composer({ chat, draft, setDraft, onPickFiles, onSent }: { chat: ChatDetail; draft: Draft; setDraft: React.Dispatch<React.SetStateAction<Draft>>; onPickFiles: () => void; onSent: () => void }) {
   const { me } = useAuth()
   const shared = chat.kind === 'shared'
+  const wa = chat.kind === 'whatsapp'
   const box = useRef<HTMLTextAreaElement>(null)
   const pick = useRef<HTMLInputElement>(null)
   const [who, setWho] = useState<{ from: number; q: string; i: number } | null>(null)
@@ -260,7 +270,7 @@ function Composer({ chat, draft, setDraft, onPickFiles, onSent }: { chat: ChatDe
       const f = new FormData()
       f.append('body', draft.text)
       if (draft.reply) f.append('reply_to', String(draft.reply.id))
-      for (const p of chat.members) if (draft.text.includes(`@${p.name}`)) f.append('mentions', String(p.id))
+      if (!wa) for (const p of chat.members) if (draft.text.includes(`@${p.name}`)) f.append('mentions', String(p.id))
       for (const d of draft.docs) f.append('doc_ids', String(d.id))
       for (const x of draft.files) f.append('files', await shrink(x))
       return api(`/api/messages/chats/${chat.id}/messages`, { form: f })
@@ -269,7 +279,7 @@ function Composer({ chat, draft, setDraft, onPickFiles, onSent }: { chat: ChatDe
   })
   const ready = (draft.text.trim() || draft.files.length || draft.docs.length) && !send.isPending
   useLayoutEffect(() => { const t = box.current; if (t) { t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 180)}px` } }, [draft.text])
-  const look = (t: HTMLTextAreaElement) => { const m = /(?:^|\s)@([\p{L}\d.]*)$/u.exec(t.value.slice(0, t.selectionStart)); setWho(m ? { from: t.selectionStart - m[1].length - 1, q: m[1], i: 0 } : null) }
+  const look = (t: HTMLTextAreaElement) => { if (wa) return; const m = /(?:^|\s)@([\p{L}\d.]*)$/u.exec(t.value.slice(0, t.selectionStart)); setWho(m ? { from: t.selectionStart - m[1].length - 1, q: m[1], i: 0 } : null) }
   const name = (p: PersonT) => {
     const t = box.current!, end = t.selectionStart, head = draft.text.slice(0, who!.from) + `@${p.name} `
     setDraft({ ...draft, text: head + draft.text.slice(end) })
@@ -295,7 +305,7 @@ function Composer({ chat, draft, setDraft, onPickFiles, onSent }: { chat: ChatDe
         </ul>
       )}
       {send.error && <p role="alert" className="mb-2 text-sm text-danger">{send.error.message}</p>}
-      <div className={cn('rounded-lg border border-border focus-within:border-primary', shared && 'border-2 border-violet focus-within:border-violet', over && 'border-primary bg-primary/5')}>
+      <div className={cn('rounded-lg border border-border focus-within:border-primary', shared && 'border-2 border-violet focus-within:border-violet', wa && 'border-2 border-wa focus-within:border-wa', over && 'border-primary bg-primary/5')}>
         {draft.reply && <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-[13px] text-muted-foreground"><Reply className="h-3.5 w-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{draft.reply.mine ? 'You' : draft.reply.user.name}: {draft.reply.body || 'File'}</span><button type="button" aria-label="Don't reply to this message" className="cursor-pointer" onClick={() => setDraft({ ...draft, reply: null })}><X className="h-4 w-4" /></button></div>}
         {(draft.files.length > 0 || draft.docs.length > 0) && (
           <div className="flex flex-wrap gap-1.5 px-3 pt-2">
@@ -307,35 +317,37 @@ function Composer({ chat, draft, setDraft, onPickFiles, onSent }: { chat: ChatDe
           <input ref={pick} type="file" multiple hidden accept=".pdf,.png,.jpg,.jpeg,.heic,.xlsx,.xls,.docx,.doc,.csv,.txt" onChange={(e) => { add(e.target.files ?? []); e.target.value = '' }} />
           <Button type="button" size="icon" variant="ghost" aria-label="Add a file" title="Add a file from this computer" onClick={() => pick.current?.click()}><Paperclip className="h-4 w-4" /></Button>
           {chat.client_id && <Button type="button" size="icon" variant="ghost" aria-label="Add from the client's files" title="Add from the client's files" onClick={onPickFiles}><FolderOpen className="h-4 w-4" /></Button>}
-          <textarea ref={box} id="chat-box" rows={1} aria-label="Message" placeholder={chat.kind === 'direct' ? `Write to ${chat.name}` : shared ? 'Write to the client and your team' : 'Write, @ for a person'} className="min-h-8 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-sm outline-none" value={draft.text}
+          <textarea ref={box} id="chat-box" rows={1} aria-label="Message" placeholder={chat.kind === 'direct' ? `Write to ${chat.name}` : wa ? `Write to ${chat.name.split(' ')[0]}'s WhatsApp` : shared ? 'Write to the client and your team' : 'Write, @ for a person'} className="min-h-8 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-sm outline-none" value={draft.text}
             onChange={(e) => { setDraft({ ...draft, text: e.target.value }); look(e.target) }} onClick={(e) => look(e.currentTarget)} onBlur={() => setWho(null)} onKeyDown={key}
             onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files) } }} />
-          <Button className={cn('h-8 px-3', shared && 'bg-violet')} disabled={!ready}><Send className="h-4 w-4" /> {send.isPending ? 'Sending' : 'Send'}</Button>
+          <Button className={cn('h-8 px-3', shared && 'bg-violet', wa && 'bg-wa')} disabled={!ready}><Send className="h-4 w-4" /> {send.isPending ? 'Sending' : 'Send'}</Button>
         </div>
       </div>
     </form>
   )
 }
 
-function InfoPane({ chat, meId, onJump, onAdd, onRename, onRemove }: { chat: ChatDetail; meId?: number; onJump: (id: number) => void; onAdd: () => void; onRename: () => void; onRemove: (p: PersonT) => void }) {
+function InfoPane({ chat, meId, onJump, onClient, onAdd, onRename, onRemove }: { chat: ChatDetail; meId?: number; onJump: (id: number) => void; onClient: () => void; onAdd: () => void; onRename: () => void; onRemove: (p: PersonT) => void }) {
   const [all, setAll] = useState(false)
   const files = all ? chat.files : chat.files.slice(0, 8)
-  const group = chat.kind !== 'direct'
-  const shared = chat.kind === 'shared'
+  const wa = chat.kind === 'whatsapp'
+  const group = chat.kind !== 'direct' && !wa
+  const shared = chat.kind === 'shared' || wa
   return (
     <div className="space-y-5 text-sm">
       <div>
-        <div className="mb-2 flex items-center justify-between"><h3 className="font-semibold">{shared ? 'From the client' : 'People'}</h3>{chat.manages && <Button size="sm" variant="ghost" className="text-primary" onClick={onAdd}><UserPlus className="h-3.5 w-3.5" /> Add</Button>}</div>
+        <div className="mb-2 flex items-center justify-between"><h3 className="font-semibold">{wa ? 'On WhatsApp' : shared ? 'From the client' : 'People'}</h3>{chat.manages && <Button size="sm" variant="ghost" className="text-primary" onClick={onAdd}><UserPlus className="h-3.5 w-3.5" /> Add</Button>}</div>
         <ul className="space-y-2.5">
           {chat.members.map((p, i) => (
             <li key={p.id} className="group flex flex-wrap items-center gap-2.5">
-              {shared && !p.client && (i === 0 || chat.members[i - 1].client) && <h3 className="w-full border-t border-border pt-4 font-semibold">From your firm</h3>}
-              <Avatar name={p.name} client={p.client} small />
+              {shared && !p.client && (i === 0 || chat.members[i - 1].client) && <h3 className="w-full border-t border-border pt-4 font-semibold">{wa ? 'Staff who see this chat' : 'From your firm'}</h3>}
+              <Avatar name={p.name} client={p.client && (wa ? 'wa' : true)} small />
               <div className="min-w-0 flex-1"><div className="truncate font-medium">{p.name}{p.id === meId && ' (you)'}</div><div className="truncate text-xs text-muted-foreground">{p.off ? (p.client ? 'No login now' : 'No access now') : [p.designation, p.partner && 'reporting partner', p.waiting && 'has not signed in yet'].filter(Boolean).join(', ') || 'Staff'}</div></div>
               {group && chat.manages && p.id !== meId && <Button size="icon" variant="ghost" aria-label={`Remove ${p.name}`} title="Remove" className="text-muted-foreground" onClick={() => onRemove(p)}><X className="h-3.5 w-3.5" /></Button>}
             </li>
           ))}
         </ul>
+        {wa && chat.client_id && <Button size="sm" variant="outline" className="mt-3" onClick={onClient}>Change client</Button>}
         {group && <div className="mt-3 flex gap-2">{chat.manages && <Button size="sm" variant="outline" onClick={onRename}>Rename</Button>}{chat.joined && <Button size="sm" variant="outline" onClick={() => { const p = chat.members.find((x) => x.id === meId); if (p) onRemove(p) }}>Leave group</Button>}</div>}
       </div>
       {chat.pins.length > 0 && <div className="border-t border-border pt-4"><h3 className="mb-2 font-semibold">Pinned</h3><ul className="space-y-2">{chat.pins.map((p) => <li key={p.id}><button className="flex w-full cursor-pointer gap-2 text-left hover:text-primary" onClick={() => onJump(p.id)}><Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" /><span className="min-w-0"><span className="line-clamp-2 [overflow-wrap:anywhere]">{p.text}</span><span className="text-xs text-muted-foreground">{p.by}, {when(p.at)}</span></span></button></li>)}</ul></div>}

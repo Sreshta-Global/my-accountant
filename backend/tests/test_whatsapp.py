@@ -52,7 +52,7 @@ def world(monkeypatch):
         return w["files"][url]
 
     monkeypatch.setattr(whatsapp, "fetch", fetch)
-    monkeypatch.setattr(whatsapp, "send", lambda number, phone, key, msg: w["sent"].append((number, phone, msg)))
+    monkeypatch.setattr(whatsapp, "send", lambda number, phone, key, msg, ids=None: w["sent"].append((number, phone, msg)))
     return w
 
 
@@ -114,8 +114,8 @@ def test_a_file_that_cannot_be_fetched_is_tried_again_then_told(c, admin, firm, 
     assert {p["filename"] for p in _items(c, admin)["recent"][0]["problems"]} == {"run.exe", "gone.pdf"}
 
 
-def test_only_files_are_kept_from_what_is_said_on_the_number(c, firm, world):
-    for body in ({"customerNumber": "919845011111", "contentType": "text", "text": "private", "uuid": "t1"},
+def test_what_is_not_a_message_is_not_kept(c, firm, world):
+    for body in ({"customerNumber": "919845011111", "contentType": "reaction", "uuid": "t1"},
                  {"customerNumber": "919845011111", "contentType": "image", "direction": "outbound", "uuid": "t2"},
                  {"eventName": "delivered", "uuid": "t3"}, [], None, "x"):
         r = c.post("/api/hooks/whatsapp", headers=firm["key"], json=body)

@@ -33,6 +33,11 @@ async def read(f: UploadFile) -> tuple[str, bytes]:
     return check(f.filename, await f.read(get_settings().max_upload_mb * 1024 * 1024 + 1))
 
 
+def read_now(f: UploadFile) -> tuple[str, bytes]:
+    """The same, for a route that isn't async."""
+    return check(f.filename, f.file.read(get_settings().max_upload_mb * 1024 * 1024 + 1))
+
+
 def check(filename: str | None, data: bytes) -> tuple[str, bytes]:
     """The file with a safe name, or why it can't be taken."""
     limit = get_settings().max_upload_mb

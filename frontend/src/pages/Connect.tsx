@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { MailboxConnect, WhatsAppConnect } from '@/components/Mail'
+import { ReadyMessages } from '@/components/WhatsApp'
 import { OrgDeposits } from '@/components/OrgDeposits'
 import { ZohoAdmin } from '@/components/Zoho'
 import { Badge } from '@/components/ui/badge'
@@ -64,13 +65,13 @@ export function ConnectPage() {
         { value: 'none', label: 'Without Zoho or Tally', count: count('none') },
         { value: 'tracker', label: 'Work tracker' },
         { value: 'mail', label: 'Bills by email' },
-        { value: 'whatsapp', label: 'Bills by WhatsApp' },
+        { value: 'whatsapp', label: 'WhatsApp' },
       ]} />
       {tab === 'zoho' && <ZohoAdmin onMsg={setMsg} linkFor={linkFor} openUnlinked={justSignedIn} onLinkDone={() => setLinkFor(null)} />}
       {tab === 'tally' && <TallyConnect clients={clients.filter((c) => bookOf(c) === 'tally')} unconnected={clients.filter((c) => bookOf(c) === 'none')} onMsg={setMsg} />}
       {tab === 'tracker' && <TrackerConnect />}
       {tab === 'mail' && <MailboxConnect />}
-      {tab === 'whatsapp' && <WhatsAppConnect />}
+      {tab === 'whatsapp' && <><WhatsAppConnect /><ReadyMessages /></>}
       {tab === 'none' && <NotConnected clients={clients.filter((c) => bookOf(c) === 'none')} onZoho={(c) => { setLinkFor({ client_id: c.id, org_id: c.orgs.find((o) => o.provider !== 'tally')?.id, name: c.name }); setMsg(''); setTab('zoho') }} onMsg={setMsg} />}
     </div>
   )

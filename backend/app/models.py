@@ -1555,7 +1555,25 @@ class WaAccount(Base):
     reply: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")  # tell a known sender how many files came
     seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the webhook's last call
     error: Mapped[str | None] = mapped_column(String(300))
+    asked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # when MSG91 was last asked which ready messages are approved
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WaTemplate(Base):
+    """A ready message: the only kind WhatsApp lets a business send when the person has not written in the last 24 hours. The
+    firm writes it, WhatsApp approves it once. [Name], [Company], [Staff] and [Firm] fill themselves; any other [words] are asked."""
+
+    __tablename__ = "wa_templates"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    title: Mapped[str] = mapped_column(String(60))
+    hint: Mapped[str | None] = mapped_column(String(120))
+    body: Mapped[str] = mapped_column(Text)
+    name: Mapped[str | None] = mapped_column(String(80))  # its name at WhatsApp, a new one each time it is sent for approval
+    namespace: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(10), default="draft", server_default="draft")  # draft | pending | approved | rejected
+    reason: Mapped[str | None] = mapped_column(String(300))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -1576,6 +1594,7 @@ class WaMessage(Base):
     status: Mapped[str] = mapped_column(String(10), default="new", index=True)  # new | done
     tries: Mapped[int] = mapped_column(Integer, default=0)
     item_id: Mapped[int | None] = mapped_column(ForeignKey("inbound_items.id", ondelete="SET NULL"))
+    chat_message_id: Mapped[int | None] = mapped_column(ForeignKey("chat_messages.id", ondelete="SET NULL"))  # where it shows in Messages
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -1719,17 +1738,23 @@ class ComplianceItem(Base):
 class ChatGroup(Base):
     """A conversation: two of the staff (direct_key set), or a group. With a client_id it is about that client, and only
     staff with access to the client can be in it. The client's own people are only ever in one made with_client, which is
-    said when it is made and never changes."""
+    said when it is made and never changes.
+
+    With a wa_phone it is what one person and the firm write to each other on WhatsApp (app.portal.wachat). All staff with
+    access to the client have it; until someone says whose number it is, only the firm's admins."""
 
     __tablename__ = "chat_groups"
-    __table_args__ = (UniqueConstraint("firm_id", "direct_key"),)
+    __table_args__ = (UniqueConstraint("firm_id", "direct_key"), UniqueConstraint("firm_id", "wa_phone", name="uq_chat_groups_wa"))
     id: Mapped[int] = mapped_column(primary_key=True)
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
     name: Mapped[str | None] = mapped_column(String(80))
     with_client: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     direct_key: Mapped[str | None] = mapped_column(String(40))  # "3-17": the two users' ids, smaller first
-    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    wa_phone: Mapped[str | None] = mapped_column(String(15))  # digits with the country code
+    wa_last_in: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # their last message; for 24 hours one may write freely
+    wa_off: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # not a client: hidden, and nothing more is kept
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))  # none: they wrote first, on WhatsApp
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -1754,7 +1779,8 @@ class ChatMember(Base):
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
     __table_args__ = (Index("ix_chat_messages_group", "group_id", "id"),
-                      CheckConstraint("num_nonnulls(user_id, portal_user_id) = 1", name="ck_chat_messages_one"))
+                      Index("ix_chat_messages_wa", "firm_id", "wa_id"), Index("ix_chat_messages_wa_req", "firm_id", "wa_req"),
+                      CheckConstraint("num_nonnulls(user_id, portal_user_id) = 1 OR (wa_status IS NOT NULL AND portal_user_id IS NULL)", name="ck_chat_messages_who"))
     id: Mapped[int] = mapped_column(primary_key=True)
     firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
     client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
@@ -1771,6 +1797,13 @@ class ChatMessage(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     pinned_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # WhatsApp: in (theirs) | wait | going | sent | delivered | read | failed. Without a user_id it is theirs, or the app's own reply.
+    wa_status: Mapped[str | None] = mapped_column(String(10))
+    wa_id: Mapped[str | None] = mapped_column(String(200))  # WhatsApp's own number for it
+    wa_req: Mapped[str | None] = mapped_column(String(200))  # MSG91's, for one of ours
+    wa_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # when it was last handed over
+    wa_note: Mapped[str | None] = mapped_column(String(300))  # said under it: why it failed, or what can't be shown here
+    wa_template: Mapped[dict | None] = mapped_column(JSON)  # the ready message it is: name, namespace, values
 
 
 class ChatFile(Base):
