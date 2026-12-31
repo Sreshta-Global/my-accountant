@@ -309,7 +309,8 @@ LEDGERS = "<ENVELOPE><BODY><DATA><COLLECTION>" + "".join(
 
 def test_entry_goes_to_tally_once(c, w):  # noqa: F811
     adm, h, oid, base = w["admin"], w["paul"], w["oid"], f"/api/payroll/months/{w['mid']}"
-    key = c.post("/api/admin/tally/connectors", headers=adm, json={"name": "Payroll PC"}).json()["key"]
+    k = c.post("/api/admin/tally/connectors", headers=adm, json={"name": "Payroll PC"}).json()
+    key = k["key"]
     pc = {"Authorization": f"Bearer {key}"}
     c.post("/api/tally-agent/hello", headers=pc, json={"version": "1.1.0", "tally_ok": True})
     while (j := _next(c, pc)):
@@ -342,6 +343,9 @@ def test_entry_goes_to_tally_once(c, w):  # noqa: F811
     assert it["posted"]["status"] == "posted"
     assert c.get(f"{base}/tally-xml", headers=h).status_code == 409 and c.post(f"/api/payroll/months/{w['mid']}/reopen", headers=adm).status_code == 409
     assert c.get(f"{base}/zoho-preview", headers=h).status_code == 409
+    # the Tally tests after this one use the same company, with a PC of their own
+    assert c.put(f"/api/admin/orgs/{oid}/tally-company", headers=adm, json={"company": None}).status_code == 200
+    assert c.delete(f"/api/admin/tally/connectors/{k['id']}", headers=adm).status_code == 200
 
 
 def test_entry_for_zoho(c, w, monkeypatch):  # noqa: F811
