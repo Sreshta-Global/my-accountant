@@ -778,7 +778,7 @@ def execute(db: Session, z: ZohoClient, items: list[Item], *, user: User, client
                         "number": doc.get("invoice_number") or doc.get("creditnote_number") or doc.get("bill_number")}
         on_posted(it, rec.zoho_id)
         audit(db, user, "zoho.post", it.entity_type, it.entity_id, client_id=client_id, org_id=org_id,
-              after={"action": it.action, "zoho_id": rec.zoho_id, "amount": it.amount})
+              after={"action": it.action, "zoho_id": rec.zoho_id, **({"amount": it.amount} if it.entity_type != "pay_month" else {})})  # salaries are private
         _commit(db, firm_id, platform)
         res = {**it.out(), "result": "posted", "zoho_id": rec.zoho_id, "message": d.get("message")}
         if it.attach and rec.zoho_id:

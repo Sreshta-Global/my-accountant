@@ -15,10 +15,12 @@ from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, has_permission, require, require_firm_admin, with_access
 from app.core.config import get_settings
 from app.core.security import hash_password
+from app.core import logo
 from app.core.storage import scan_for_viruses, storage
 from app.ingest.chart_of_accounts import parse_all_accounts, parse_chart_of_accounts
 from app.ingest.parser import ProfileError
 from app.models import ACTIONS, MODULES, Client, DepositAccount, Firm, Grant, LedgerAccount, Org, PortalUser, Upload, User, own_books
+from app.portal import files
 from app.own_books import accounts_template, unconnected
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -215,11 +217,12 @@ def set_grants(user_id: int, body: GrantsIn, ctx: Ctx = Depends(require_firm_adm
     pairs = set()
     for p in body.permissions:
         m, _, a = p.partition(":")
-        if m not in MODULES or a not in ACTIONS:
+        if m not in MODULES or a not in ACTIONS or m == "payroll":
             raise HTTPException(400, f"Unknown permission {p}")
         pairs.add((m, a))
     before = sorted(f"{g.module}:{g.action}" for g in ctx.db.scalars(select(Grant).where(Grant.user_id == u.id, Grant.client_id == c.id)))
-    ctx.db.execute(delete(Grant).where(Grant.user_id == u.id, Grant.client_id == c.id))
+    gone = delete(Grant).where(Grant.user_id == u.id, Grant.client_id == c.id)
+    ctx.db.execute(gone.where(Grant.module != "payroll") if pairs else gone)  # Payroll is given on its own, and goes with the last of the rest
     for m, a in sorted(pairs):
         ctx.db.add(Grant(firm_id=fid, user_id=u.id, client_id=c.id, module=m, action=a))
     audit(ctx.db, ctx.user, "grants.set", "user", u.id, client_id=c.id, before={"permissions": before},
@@ -243,7 +246,7 @@ def list_clients(ctx: Ctx = Depends(require_firm_admin)):
     ruled = user_access.follows(ctx.db, _firm_id(ctx))["clients"]
     linked = {c.org_id: c.zoho_org_name for c in ctx.db.scalars(select(ZohoConnection).where(ZohoConnection.firm_id == _firm_id(ctx)))}
     return [
-        {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state, "entity_type": c.entity_type, "partner_id": c.partner_id, "from_tracker": c.id in ruled,
+        {"id": c.id, "name": c.name, "gstin": c.gstin, "pan": c.pan, "state": c.state, "entity_type": c.entity_type, "partner_id": c.partner_id, "has_logo": bool(c.logo_key), "from_tracker": c.id in ruled,
          "orgs": [{"id": o.id, "name": o.name, "provider": o.provider, "external_org_id": o.external_org_id, "fy_start_month": o.fy_start_month,
                    "zoho_linked": o.id in linked, "zoho_org_name": linked.get(o.id)} for o in c.orgs]}
         for c in cs
@@ -258,6 +261,43 @@ def create_client(body: ClientIn, ctx: Ctx = Depends(require_firm_admin)):
     ctx.db.add(own_books(c))
     audit(ctx.db, ctx.user, "client.create", "client", c.id, client_id=c.id, after=body.model_dump())
     return {"id": c.id}
+
+
+def _own_client(ctx: Ctx, client_id: int) -> Client:
+    c = ctx.db.get(Client, client_id)
+    if not c or c.firm_id != _firm_id(ctx):
+        raise HTTPException(404, "Client not found")
+    return c
+
+
+@router.post("/clients/{client_id}/logo")
+def set_logo(client_id: int, background: BackgroundTasks, file: UploadFile = File(...), ctx: Ctx = Depends(require_firm_admin)):
+    """Printed on the client's payslips and letters. A letter already given keeps the logo it was given with."""
+    c = _own_client(ctx, client_id)
+    data = logo.clean(*files.read_now(file))
+    old, c.logo_key = c.logo_key, files.save(c.firm_id, "logo.png", data)["storage_key"]
+    audit(ctx.db, ctx.user, "client.logo", "client", c.id, client_id=c.id, after={"logo": "changed" if old else "added"})
+    ctx.db.commit()
+    background.add_task(files.remove, [old])
+    return {"ok": True}
+
+
+@router.delete("/clients/{client_id}/logo")
+def drop_logo(client_id: int, background: BackgroundTasks, ctx: Ctx = Depends(require_firm_admin)):
+    c = _own_client(ctx, client_id)
+    old, c.logo_key = c.logo_key, None
+    audit(ctx.db, ctx.user, "client.logo", "client", c.id, client_id=c.id, after={"logo": "removed"})
+    ctx.db.commit()
+    background.add_task(files.remove, [old])
+    return {"ok": True}
+
+
+@router.get("/clients/{client_id}/logo")
+def get_logo(client_id: int, ctx: Ctx = Depends(require_firm_admin)):
+    data = logo.of(_own_client(ctx, client_id))
+    if data is None:
+        raise HTTPException(404, "There is no logo")
+    return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 class PartnerIn(BaseModel):
@@ -400,7 +440,7 @@ def delete_client(client_id: int, body: DeleteClientIn, background: BackgroundTa
     if blockers:
         raise HTTPException(409, " ".join(blockers))
     counts = _delete_counts(ctx, c.id, org_ids)
-    keys: list[str] = []
+    keys: list[str] = [c.logo_key] if c.logo_key else []
     for t, where in _client_tables(org_ids):
         if "storage_key" in t.c:
             keys += [k for k in ctx.db.scalars(select(t.c.storage_key).where(where(t, c.id))) if k]

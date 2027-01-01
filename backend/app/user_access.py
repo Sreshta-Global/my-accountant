@@ -1,6 +1,7 @@
 """Who opens which client: the levels staff have, the work tracker's list when it is in use, and leaving the firm.
 
-A level covers every module except Connect and Admin, which are for firm admins only. The tracker's list (app.api.tracker)
+A level covers every module except Connect and Admin, which are for firm admins only, and Payroll, which is given on its own
+(app.api.payroll) and goes away with the rest when a client is closed to someone. The tracker's list (app.api.tracker)
 rules only the people and clients that are in both apps: people by email, clients by PAN. The rest is set here, in Admin."""
 
 from typing import Literal
@@ -20,12 +21,12 @@ Level = Literal["prepare", "full"]
 
 
 def permissions(level: str) -> set[tuple[str, str]]:
-    return {(m, a) for m in MODULES if m != "admin" for a in LEVELS[level]}
+    return {(m, a) for m in MODULES if m not in ("admin", "payroll") for a in LEVELS[level]}
 
 
 def _grants(db: Session, firm_id: int) -> dict[tuple[int, int], set[tuple[str, str]]]:
     out: dict = {}
-    for g in db.scalars(select(Grant).where(Grant.firm_id == firm_id)):
+    for g in db.scalars(select(Grant).where(Grant.firm_id == firm_id, Grant.module != "payroll")):
         out.setdefault((g.user_id, g.client_id), set()).add((g.module, g.action))
     return out
 
@@ -93,7 +94,8 @@ def apply(db: Session, firm_id: int, key: TrackerKey, body: AccessIn, log) -> di
             have = grants.get((u.id, cid), set())
             if want == have:
                 continue
-            db.execute(delete(Grant).where(Grant.user_id == u.id, Grant.client_id == cid))
+            gone = delete(Grant).where(Grant.user_id == u.id, Grant.client_id == cid)
+            db.execute(gone.where(Grant.module != "payroll") if want else gone)
             db.add_all(Grant(firm_id=firm_id, user_id=u.id, client_id=cid, module=m, action=a) for m, a in sorted(want))
             log("grants.set", "user", u.id, client_id=cid, after={"level": p.clients.get(pan, "none")})
     now = {"users": sorted(u.id for u, _ in both), "clients": sorted(ruled)}

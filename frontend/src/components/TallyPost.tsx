@@ -27,12 +27,13 @@ const BILL_ROLES = ['cgst', 'sgst', 'igst', 'cess', 'tds', 'round_off', 'discoun
 const SALES_ROLES = ['out_cgst', 'out_sgst', 'out_igst', 'out_cess', 'round_off']
 
 /** Bills › Post to Tally: each approved bill as a Tally voucher, posted through the connector or downloaded as an import file. */
-export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted, kind = 'bills' }: { bid: string; orgId: number; canPost: boolean; canPrepare: boolean; onPosted: () => void; kind?: 'bills' | 'sales' | 'settlement' }) {
+export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted, kind = 'bills' }: { bid: string; orgId: number; canPost: boolean; canPrepare: boolean; onPosted: () => void; kind?: 'bills' | 'sales' | 'settlement' | 'payroll' }) {
   const sales = kind === 'sales'
   const settle = kind === 'settlement'
-  const base = settle ? `/api/eco-settlements/${bid}` : sales ? `/api/sales-batches/${bid}` : `/api/bill-batches/${bid}`
-  const noun = settle ? 'entries' : sales ? 'documents' : 'bills'
-  const generic = sales || settle
+  const pay = kind === 'payroll'
+  const base = pay ? `/api/payroll/months/${bid}` : settle ? `/api/eco-settlements/${bid}` : sales ? `/api/sales-batches/${bid}` : `/api/bill-batches/${bid}`
+  const noun = settle || pay ? 'entries' : sales ? 'documents' : 'bills'
+  const generic = sales || settle || pay
   const qc = useQueryClient()
   const [sel, setSel] = useState<Set<number | string>>(new Set())
   const [open, setOpen] = useState<number | string | null>(null)
@@ -79,9 +80,12 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted, kind = 'b
             {data.online ? <Badge tone="high">online</Badge> : <Badge tone="low">offline</Badge>}
             {data.writes === true && <Badge tone="high">posting allowed</Badge>}
             {data.writes === false && <Badge tone="low">read only</Badge>}
-            <Button size="sm" variant="outline" className="ml-auto" onClick={() => setSettings((x) => !x)}><Settings className="h-3.5 w-3.5" /> Settings</Button>
+            {!pay && <Button size="sm" variant="outline" className="ml-auto" onClick={() => setSettings((x) => !x)}><Settings className="h-3.5 w-3.5" /> Settings</Button>}
           </div>
-          {settle ? <p className="text-xs text-muted-foreground">
+          {pay ? <p className="text-xs text-muted-foreground">
+            The month's salary becomes one Journal voucher, on the last day of the month, with the ledgers chosen above. Nothing else is created in
+            Tally, and the entry goes in only once.
+          </p> : settle ? <p className="text-xs text-muted-foreground">
             Each approved payout becomes a Receipt voucher: the settlement ledger debited, the customers credited against the invoices it pays
             (Agst Ref). With the switches in Sales › Marketplaces › Rules: a Contra moving the payout to the bank, the marketplace's bills
             paid from the settlement ledger, and each ended month's TDS / TCS as a Journal. Fees are not booked from the settlement. Ledgers
@@ -133,7 +137,7 @@ export function TallyPost({ bid, orgId, canPost, canPrepare, onPosted, kind = 'b
       <p className="text-xs text-muted-foreground">Import file: in TallyPrime, Import › Transactions (Tally.ERP 9: Gateway › Import Data › Vouchers), pick the file, then press Mark as imported here.</p>
 
       <Card>
-        <CardHeader><CardTitle>{settle ? 'Vouchers' : sales ? 'Invoices and credit notes' : 'Bills'}</CardTitle></CardHeader>
+        <CardHeader><CardTitle>{settle || pay ? 'Vouchers' : sales ? 'Invoices and credit notes' : 'Bills'}</CardTitle></CardHeader>
         <CardContent className="divide-y divide-border p-0">
           {data.items.map((i) => (
             <div key={i.id} className="px-4 py-2 text-sm">

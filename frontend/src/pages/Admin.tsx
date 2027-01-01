@@ -16,10 +16,15 @@ const LEVELS: [Level, string][] = [['none', 'No access'], ['prepare', 'Prepare']
 const LEVEL_ACTIONS: Record<string, string[]> = { none: [], prepare: ['view', 'prepare'], full: ['view', 'prepare', 'approve', 'post'] }
 const permsFor = (lv: Level) => STAFF_MODULES.flatMap((m) => (LEVEL_ACTIONS[lv] ?? []).map((a) => `${m}:${a}`))
 function accessLevel(have: string[]): Level {
-  const h = [...new Set(have)].sort().join(',')
+  const h = [...new Set(have.filter((p) => !p.startsWith('payroll:')))].sort().join(',')
   for (const lv of ['none', 'prepare', 'full'] as Level[]) if (permsFor(lv).sort().join(',') === h) return lv
   return 'custom'
 }
+
+/** Payroll is given on its own, on top of the access to the company. */
+type Pay = 'none' | 'prepare' | 'full'
+const PAY: [Pay, string][] = [['none', 'No payroll'], ['prepare', 'Payroll: prepare'], ['full', 'Payroll: approve, post']]
+const payLevel = (have: string[]): Pay => (have.includes('payroll:approve') ? 'full' : have.includes('payroll:view') ? 'prepare' : 'none')
 
 export function AdminPage() {
   const { me } = useAuth()
@@ -44,6 +49,10 @@ export function AdminPage() {
     mutationFn: ({ uid, cid, perms }: { uid: number; cid: number; perms: string[] }) => api(`/api/admin/users/${uid}/grants`, { method: 'PUT', body: { client_id: cid, permissions: perms } }),
     onSuccess: done('Permissions updated.'),
     onError: fail,
+  })
+  const setPay = useMutation({
+    mutationFn: ({ uid, cids, level }: { uid: number; cids: number[]; level: Pay }) => api(`/api/payroll/access/${uid}`, { method: 'PUT', body: { client_ids: cids, level } }),
+    onSuccess: done('Payroll permission updated.'), onError: fail,
   })
 
   return (
@@ -71,7 +80,7 @@ export function AdminPage() {
 
 
       <Card>
-        <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Staff can use every module for the clients given to them, but not Connect or Admin. Prepare: view and prepare entries, sync from Zoho/Tally. Prepare, approve and post: also approve and post to Zoho/Tally. Firm admins have everything.</span></CardHeader>
+        <CardHeader><CardTitle>Users and permissions</CardTitle><span className="text-xs text-muted-foreground">Staff can use every module for the clients given to them, but not Connect or Admin. Prepare: view and prepare entries, sync from Zoho/Tally. Prepare, approve and post: also approve and post to Zoho/Tally. Payroll is given on its own, because salaries are private. Firm admins have everything.</span></CardHeader>
         {msg && <p role="status" className="border-b border-border px-4 py-2 text-sm">{msg}</p>}
         {fromTracker && <p className="border-b border-border bg-primary/5 px-4 py-2 text-sm">Role and companies come from Work Tracker. To change them, open Work Tracker and go to Users. What isn't in Work Tracker is still set here.</p>}
         <datalist id="designations">{['Partner', 'Manager', 'Accountant', 'Article'].map((d) => <option key={d} value={d} />)}</datalist>
@@ -82,7 +91,10 @@ export function AdminPage() {
             </thead>
             <tbody>
               {users.map((u) => {
-                const levelOf = (cid: number) => accessLevel(u.grants.filter((g: any) => g.client_id === cid).map((g: any) => `${g.module}:${g.action}`))
+                const held = (cid: number): string[] => u.grants.filter((g: any) => g.client_id === cid).map((g: any) => `${g.module}:${g.action}`)
+                const opens = clients.filter((c) => held(c.id).some((p) => p.endsWith(':view') && !p.startsWith('payroll:')))
+                const pays = opens.map((c) => payLevel(held(c.id)))
+                const levelOf = (cid: number) => accessLevel(held(cid))
                 const set = (cid: number, lv: Level) => setGrants.mutate({ uid: u.id, cid, perms: permsFor(lv) })
                 const ruled = (c: any) => u.from_tracker && c.from_tracker
                 const levels = clients.map((c) => levelOf(c.id))
@@ -114,6 +126,9 @@ export function AdminPage() {
                             <option value="">{allSame ? '' : 'Mixed'}</option>
                             {LEVELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                           </Select>
+                          {opens.length > 0 && <Select className="mt-1 h-8 w-48 text-xs" aria-label={`Payroll of all clients for ${u.name}`} value={pays.every((p) => p === pays[0]) ? pays[0] : ''} onChange={(e) => setPay.mutate({ uid: u.id, cids: opens.map((c) => c.id), level: e.target.value as Pay })}>
+                            <option value="" disabled>Payroll: mixed</option>{PAY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                          </Select>}
                         </td>
                         {clients.map((c) => {
                           const lv = levelOf(c.id)
@@ -123,6 +138,9 @@ export function AdminPage() {
                                 {lv === 'custom' && <option value="custom">Custom (older ticks)</option>}
                                 {LEVELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                               </Select>
+                              {opens.includes(c) && <Select className="mt-1 h-8 w-48 text-xs" aria-label={`Payroll of ${c.name} for ${u.name}`} value={payLevel(held(c.id))} onChange={(e) => setPay.mutate({ uid: u.id, cids: [c.id], level: e.target.value as Pay })}>
+                                {PAY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                              </Select>}
                             </td>
                           )
                         })}
@@ -160,7 +178,7 @@ const TABLE_LABEL: Record<string, string> = {
   ledger_accounts: 'chart of accounts entries', vendors: 'vendors', deposit_accounts: 'Deposit To accounts', reco_sessions: 'reconciliations',
   records: 'statement lines', matches: 'matches', bank_sessions: 'banking sessions', bank_lines: 'bank lines', bill_batches: 'bill batches',
   bills: 'bills', uploads: 'uploaded files', bill_memory: 'remembered bill choices', bank_rules: 'bank rules', source_profiles: 'file layouts',
-  rule_sets: 'matching rule sets', grants: 'user permissions', export_batches: 'export sheets', bank_exports: 'banking sheets', bill_exports: 'bill sheets',
+  rule_sets: 'matching rule sets', grants: 'user permissions', pay_employees: 'employees', pay_months: 'months of salary', export_batches: 'export sheets', bank_exports: 'banking sheets', bill_exports: 'bill sheets',
 }
 
 export function DeleteClient({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
