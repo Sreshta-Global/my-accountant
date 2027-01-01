@@ -13,7 +13,7 @@ import type { TransferList } from '@/lib/rocWork'
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Refused } from '../payroll/shared'
-import { Field, Table, useFresh } from './shared'
+import { Field, Remove, Table, gone, useFresh } from './shared'
 
 const WORK = ['Annual filing', 'Share transfer', 'Appointment of directors', 'Retirement of directors', 'Private placement', 'Rights issue', 'Strike off']
 
@@ -41,7 +41,7 @@ export function Transfers() {
     {d && <Table heads={['Company', 'Transfer', 'Type', 'Papers received', 'Next step', 'Last date', '']} empty="No share transfer yet." rows={rows.map((r) => [
       <><Link className="font-medium hover:underline" to={`/roc/compliances/transfer/${r.id}`}>{r.name}</Link><span className="block text-xs text-muted-foreground">{r.small ? 'Small company' : 'Not a small company'}</span></>,
       <>{r.shares || 'Not typed yet'}{(r.giver || r.to) && <span className="block text-xs text-muted-foreground">{r.giver || '?'} to {r.to || '?'}</span>}</>, r.how, r.came ? dmy(r.came) : 'Not yet',
-      <Badge tone={!r.open ? 'high' : r.late ? 'low' : 'medium'}>{r.text}</Badge>, r.by ? <span className={cn('whitespace-nowrap', r.late && 'text-danger')}>{dmy(r.by)}</span> : '', <div className="text-right"><Button size="sm" variant="outline" onClick={() => nav(`/roc/compliances/transfer/${r.id}`)}>Open</Button></div>,
+      <Badge tone={!r.open ? 'high' : r.late ? 'low' : 'medium'}>{r.text}</Badge>, r.by ? <span className={cn('whitespace-nowrap', r.late && 'text-danger')}>{dmy(r.by)}</span> : '', <div className="flex items-center justify-end gap-1"><Button size="sm" variant="outline" onClick={() => nav(`/roc/compliances/transfer/${r.id}`)}>Open</Button><Remove small of={r.delete} what="the share transfer" url={`/api/roc/transfers/${r.id}`} info={gone(r.delete)} /></div>,
     ])} />}
     {d && !d.companies.length && <p className="text-sm text-muted-foreground">Start the record of a private company first, under <Link className="text-primary hover:underline" to="/roc/companies">All companies</Link>.</p>}
     {ask && <Dialog title="New share transfer" close={() => setAsk(false)}><form className="space-y-4" onSubmit={(e) => { e.preventDefault(); add.mutate() }}><Field label="Company"><Select required value={cid} onChange={(e) => setCid(e.target.value)}><option value="">Choose</option>{able.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field><Refused e={add.error as Error | null} /><div className="flex justify-end"><Button disabled={add.isPending}>Start</Button></div></form></Dialog>}

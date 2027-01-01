@@ -125,7 +125,7 @@ def test_a_year_from_accounts_to_filing(c, w):  # noqa: F811
     for m in bare:  # their papers come later
         mid = ok(c.post(f"{base}/meetings", headers=make, json={"type": "Board", "on": str(TODAY), "event": m["event"]}))["id"]
     assert c.post(f"{base}/meetings", headers=make, json={"type": "Board", "on": str(TODAY), "event": m["event"]}).status_code == 409
-    assert c.get(f"/api/roc/meetings/{mid}", headers=see).json()["no"] == f"02/{FY}" and c.delete(f"/api/roc/meetings/{mid}", headers=make).status_code == 409
+    assert c.get(f"/api/roc/meetings/{mid}", headers=see).json()["no"] == f"02/{FY}" and c.delete(f"/api/roc/meetings/{mid}", headers=make).status_code == 403
     new = lambda **x: c.post(f"{base}/meetings", headers=make, json=x)  # noqa: E731
     assert new(type="Board", on=str(date(Y + 1, 3, 1)), accounts=True).status_code == 400 and new(type="Board", on="2019-01-01").status_code == 400
     board = ok(new(type="Board", on=str(on), accounts=True))["id"]
@@ -203,7 +203,8 @@ def test_a_year_from_accounts_to_filing(c, w):  # noqa: F811
     assert row["left"] == 0 and row["accounts"] and row["agm"] == {"on": str(agm_on), "held": True} and {x["state"] for x in row["forms"]} == {"done"}
     assert c.delete(f"/api/roc/files/{fid}", headers=h).status_code == 200 and c.post(f"/api/roc/meetings/{agm}/undo", headers=h, json={"reason": "Wrong day"}).status_code == 409
     for k in ("aoc4", "mgt7"):
-        ok(c.delete(f"{done}/{k}:{FY}", headers=make))
+        assert c.delete(f"{done}/{k}:{FY}", headers=make).status_code == 403
+        ok(c.delete(f"{done}/{k}:{FY}", headers=h))
     # recorded by mistake: undone, and the company record forgets the AGM too
     assert c.post(f"/api/roc/meetings/{agm}/undo", headers=make, json={"reason": "Wrong day"}).status_code == 403
     ok(c.post(f"/api/roc/meetings/{agm}/undo", headers=h, json={"reason": "Wrong day"}))

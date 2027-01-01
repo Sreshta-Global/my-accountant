@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, Paperclip, Trash2, Upload } from 'lucide-react'
+import { Download, Lock, Paperclip, Trash2, Upload } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/input'
 import { api, download } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { dmy } from '@/lib/drafting'
-import { today, type Due, type Paper, type Person, type RocList } from '@/lib/roc'
+import { today, type Due, type Gone, type Paper, type Person, type RocList } from '@/lib/roc'
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Refused, TH } from '../payroll/shared'
@@ -16,6 +17,8 @@ export function useFresh() {
   const qc = useQueryClient()
   return () => qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('roc') })
 }
+/** Super Admins of the work tracker are firm admins here. Only they take back or delete what is done. */
+export const useSuper = () => { const { me } = useAuth(); return !!me && me.user.role !== 'member' }
 export const useSave = () => useMutation({ mutationFn: ({ url, name }: { url: string; name: string }) => download(url, name) })
 
 export const Field = ({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) => <label className={cn('block space-y-1', wide && 'sm:col-span-2')}><span className="block text-xs font-medium text-muted-foreground">{label}</span>{children}</label>
@@ -69,6 +72,24 @@ export function Papers({ files, canDrop }: { files: Paper[]; canDrop: boolean })
     </div>
   )
 }
+
+/** Deletes a work. Once it is done only a Super Admin can, and others see that it is locked. */
+export function Remove({ of, what, url, info, after, small, children }: { of: Gone; what: string; url: string; info: ReactNode; after?: () => void; small?: boolean; children?: ReactNode }) {
+  const fresh = useFresh()
+  const [ask, setAsk] = useState(false)
+  const [reason, setReason] = useState('')
+  const go = useMutation({ mutationFn: () => api(url, { method: 'DELETE', body: { reason } }), onSuccess: async () => { setAsk(false); after?.(); await fresh() } })
+  const locked = 'Done and locked. Only a Super Admin can delete it.'
+  if (!of.may) return of.done ? <span title={locked} className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap px-2 text-xs text-muted-foreground"><Lock aria-label={small ? locked : undefined} className="h-3.5 w-3.5" />{!small && 'Done and locked'}</span> : null
+  const open = () => { go.reset(); setReason(''); setAsk(true) }
+  return <>{small ? <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={`Delete ${what}`} title="Delete" onClick={open}><Trash2 className="h-4 w-4" /></Button> : <Button variant="outline" onClick={open}><Trash2 className="h-4 w-4" /> Delete</Button>}
+    {ask && <Dialog title={`Delete ${what}?`} close={() => setAsk(false)}><form className="space-y-4 whitespace-normal text-left text-sm" onSubmit={(e) => { e.preventDefault(); go.mutate() }}>
+      {of.done && <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2"><Lock className="mt-0.5 h-4 w-4 shrink-0" /> This is done. You can delete it because you are a Super Admin.</p>}<p>{info}</p>{children}
+      {of.reason && <Field label="Reason"><Input required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>}
+      <Refused e={go.error as Error | null} /><div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setAsk(false)}>Keep it</Button><Button variant="danger" disabled={go.isPending}>{go.isPending ? 'Deleting…' : 'Delete'}</Button></div></form></Dialog>}</>
+}
+export const YEAR_GONE = 'What was typed for the year, its signed papers and the marks of its forms are deleted for good. Meetings that were held stay in the company record. A meeting not held yet is deleted too.'
+export const gone = (of: Gone) => of.reason ? 'Its entries in the registers are cancelled with your reason, and stay to be seen there. Its signed papers are deleted for good. The minutes of a meeting already held keep their words.' : 'What was typed is deleted for good, and it leaves the agenda of its meetings.'
 
 export function AddPaper({ url, label = 'Add signed paper' }: { url: string; label?: string }) {
   const ref = useRef<HTMLInputElement>(null)

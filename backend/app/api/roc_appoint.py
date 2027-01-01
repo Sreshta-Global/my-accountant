@@ -5,7 +5,7 @@ import zipfile
 from datetime import date, datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 
@@ -14,7 +14,7 @@ from app.api import roc_year as ry
 from app.api.payroll import _file
 from app.core import logo
 from app.core.deps import FILE_MODULES, Ctx, current_ctx, has_permission
-from app.models import Client, RocEvent, RocFile, RocMeeting, RocWork
+from app.models import Client, RocEvent, RocMeeting, RocWork
 from app.payroll.sheets import plain_sheet
 from app.roc import paper as pp
 from app.roc import record as rc
@@ -71,10 +71,11 @@ def appointments(ctx: Ctx = Depends(current_ctx)):
     out = []
     for cid, ws in works.items():
         c, f, events = _open(ctx, cid)
-        now = len(f.board(f.today))
+        now, kept = len(f.board(f.today)), ry._kept(ctx, cid)
         for w in ws:
             k = ry._seat(ctx, c, f, events, w)
-            out.append({"id": w.id, "client": c.id, "name": c.name, "now": now, "who": k.name if k.x.who else "", "din": k.man.get("din") or "", "how": st.HOW[k.x.how], "start": k.begins, "form": any(not y["done"] for y in k.filed.values()), "members": k.done("board") == "passed" and bool(k.asks) and not k.done("general"), **st.state(k, _kept(ctx, c.id, w.id))})
+            mine = {y: kept.get(f"w{w.id}:{y}", []) for y in st.KEPT}
+            out.append({"delete": ry.stand(ctx, c.id, ry.over(k, mine), ry.recorded(k, mine)), "id": w.id, "client": c.id, "name": c.name, "now": now, "who": k.name if k.x.who else "", "din": k.man.get("din") or "", "how": st.HOW[k.x.how], "start": k.begins, "form": any(not y["done"] for y in k.filed.values()), "members": k.done("board") == "passed" and bool(k.asks) and not k.done("general"), **st.state(k, _kept(ctx, c.id, w.id))})
     out.sort(key=lambda x: (not x["open"], x["by"] or date.max))
     return {"appointments": out, "companies": [{"id": r["id"], "name": r["name"], "can": any(has_permission(ctx, r["id"], m, "prepare") for m in FILE_MODULES)} for r in sorted(rows, key=lambda r: r["name"])]}
 
@@ -114,7 +115,7 @@ def appointment(wid: int, ctx: Ctx = Depends(current_ctx)):
     can_meet = lambda board: [{"id": y["id"], "on": y["on"], "no": y["no"] or y["type"], "held": y["held"]} for y in reversed(f.meetings) if (y["type"] == "Board") == board and y["id"] and not ry._signed_id(ctx, c.id, y["id"]) and (board or not y["held"])]
     gone += [v for v in (w.data.get("undone") or {}).values()]
     return {
-        "id": w.id, "client": c.id, "name": c.name, "small": c.small_company, "title": k.title, "how": st.HOW[k.x.how], "who": k.name, "seat": k.x.model_dump(mode="json"), "can": {a: any(has_permission(ctx, c.id, y, a) for y in FILE_MODULES) for a in ("prepare", "approve")}, "new": k.new, "main": k.main, "asks": k.asks,
+        "delete": ry.stand(ctx, c.id, ry.over(k, files), ry.recorded(k, files)), "id": w.id, "client": c.id, "name": c.name, "small": c.small_company, "title": k.title, "how": st.HOW[k.x.how], "who": k.name, "seat": k.x.model_dump(mode="json"), "can": {a: any(has_permission(ctx, c.id, y, a) for y in FILE_MODULES) for a in ("prepare", "approve")}, "new": k.new, "main": k.main, "asks": k.asks,
         "marks": {p: v["result"] for p, v in k.marks.items()}, "since": k.begins, "locked": bool(k.marks or main and main["held"]), "cancelled": gone[-1] if gone else None, "state": st.state(k, files), "steps": st.steps(k, files), "checks": st.checks(k), "directors_after": rows,
         "papers": [{"key": p.key, "name": p.name, "group": p.group, "later": p.later, "left": [] if p.later else pp.blanks(p.make())} for p in st.papers(k)], "board": _meet(ctx, f, k, k.board, kept), "general": _meet(ctx, f, k, k.general, kept),
         "words": {"board": st.words(k, k.board or {"type": "Board", "on": f.today}, "appoint" if k.main == "board" else "appoint_call"), "general": st.words(k, k.general or {"type": "EGM", "on": f.today}, "appoint") if k.asks else None}, "meetings": {"board": can_meet(True), "general": can_meet(False)},
@@ -155,18 +156,9 @@ def change(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
 
 
 @router.delete("/appointments/{wid}")
-def drop(wid: int, ctx: Ctx = Depends(current_ctx)):
-    w, c, _, k = _one(ctx, wid, "prepare")
-    _free(k)
-    if ctx.db.scalar(select(RocFile.id).where(RocFile.client_id == c.id, RocFile.register.like(f"w{w.id}:%")).limit(1)):
-        raise HTTPException(409, "Signed papers are kept here. Remove them first.")
-    if k.board and k.board["held"]:
-        raise HTTPException(409, "A Board meeting was held on this. Undo that on the page of the meeting first.")
-    _take_off(ctx, k, "board")
-    _take_off(ctx, k, "general")
-    base._log(ctx, "appoint_delete", c, "roc_work", w.id, title=k.title)
-    ctx.db.delete(w)
-    return {"ok": True}
+def drop(wid: int, background: BackgroundTasks, body: ry.DropIn | None = None, ctx: Ctx = Depends(current_ctx)):
+    w, c, f, k = _one(ctx, wid, "prepare")
+    return ry.drop_work(ctx, w, c, f, k, _kept(ctx, c.id, w.id), body, background)
 
 
 @router.post("/appointments/{wid}/files/{key}")
@@ -337,6 +329,8 @@ def undo(wid: int, part: Part, body: base.ReasonIn, ctx: Ctx = Depends(current_c
         raise HTTPException(409, "No decision is recorded")
     if part == "board" and k.done("general"):
         raise HTTPException(409, "The decision of the members is recorded too. Undo that first.")
+    if ry.over(k, _kept(ctx, c.id, w.id)):
+        base._super(ctx)
     if (k.filed.get(part) or {}).get("done"):
         raise HTTPException(409, "Form DIR-12 is marked as filed. Take that mark away first.")
     mark = k.marks[part]

@@ -5,7 +5,7 @@ import zipfile
 from datetime import date, datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 
@@ -14,7 +14,7 @@ from app.api import roc_year as ry
 from app.api.payroll import _file
 from app.core import logo
 from app.core.deps import FILE_MODULES, Ctx, current_ctx, has_permission
-from app.models import Client, RocEvent, RocFile, RocMeeting, RocWork, RocYear
+from app.models import Client, RocEvent, RocMeeting, RocWork, RocYear
 from app.roc import deals as dl
 from app.roc import paper as pp
 from app.roc import record as rc
@@ -67,8 +67,9 @@ def transfers(ctx: Ctx = Depends(current_ctx)):
         kept = ry._kept(ctx, c.id)
         for w in works[c.id]:
             k = ry._case(ctx, c, f, events, w)
+            mine = {y: kept.get(f"w{w.id}:{y}", []) for y in dl.KEPT}
             out.append({"id": w.id, "client": c.id, "name": c.name, "small": c.small_company, "how": dl.HOW[k.x.how], "shares": f"{rc.inr(k.x.shares)} {dl.share(k.x.cls)}" if k.x.shares else "", "giver": f.people[k.x.giver]["name"] if k.x.giver in f.people else "", "to": f.people[k.x.to]["name"] if k.x.to in f.people else "",
-                        "came": k.came, "decided": k.decided, **dl.state(k, {y: kept.get(f"w{w.id}:{y}", []) for y in dl.KEPT})})
+                        "delete": ry.stand(ctx, c.id, ry.over(k, mine), ry.recorded(k, mine)), "came": k.came, "decided": k.decided, **dl.state(k, mine)})
     out.sort(key=lambda x: (not x["open"], x["by"] or date.max))
     return {"transfers": out, "companies": [{"id": r["id"], "name": r["name"], "can": any(has_permission(ctx, r["id"], m, "prepare") for m in FILE_MODULES)} for r in sorted(rows, key=lambda r: r["name"])]}
 
@@ -126,7 +127,7 @@ def transfer(wid: int, ctx: Ctx = Depends(current_ctx)):
     e = ctx.db.get(RocEvent, w.event_id) if w.event_id else None
     v = dl.fair(k)
     return {
-        "id": w.id, "client": c.id, "name": c.name, "small": c.small_company, "title": k.title, "how": dl.HOW[x.how], "deal": x.model_dump(mode="json"), "can": {a: any(has_permission(ctx, c.id, y, a) for y in FILE_MODULES) for a in ("prepare", "approve")},
+        "delete": ry.stand(ctx, c.id, ry.over(k, files), ry.recorded(k, files)), "id": w.id, "client": c.id, "name": c.name, "small": c.small_company, "title": k.title, "how": dl.HOW[x.how], "deal": x.model_dump(mode="json"), "can": {a: any(has_permission(ctx, c.id, y, a) for y in FILE_MODULES) for a in ("prepare", "approve")},
         "decided": k.decided, "decided_on": m["on"] if k.decided and m else None, "locked": bool(k.decided or m and m["held"]), "event": k.event, "given": k.given, "certs_by": dl.month(k.came) if k.came else None, "cancelled": e.cancel_reason if e and e.cancelled_at else None,
         "numbers": {"nos": k.numbers if k.nos else "", "cert": k.cert, "rest": k.rest, "old": k.old, "folio": k.folio}, "stamp": dl.stamp(k), "fair": v, "accounts": _accounts(ctx, c, k), "state": dl.state(k, files), "steps": dl.steps(k, files), "checks": dl.checks(k),
         "papers": [{"key": p.key, "name": p.name, "group": p.group, "later": p.later, "left": [] if p.later else pp.blanks(p.make())} for p in dl.papers(k)], "holders": rows, "certs": certs, "meeting": meet, "words": dl.words(k, m or {"on": f.today}),
@@ -165,15 +166,9 @@ def change(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
 
 
 @router.delete("/transfers/{wid}")
-def drop(wid: int, ctx: Ctx = Depends(current_ctx)):
-    w, c, _, k = _one(ctx, wid, "prepare")
-    _free(w, k)
-    if ctx.db.scalar(select(RocFile.id).where(RocFile.client_id == c.id, RocFile.register.like(f"w{w.id}:%")).limit(1)):
-        raise HTTPException(409, "Signed papers are kept here. Remove them first.")
-    _take_off(ctx, k)
-    base._log(ctx, "transfer_delete", c, "roc_work", w.id, title=k.title)
-    ctx.db.delete(w)
-    return {"ok": True}
+def drop(wid: int, background: BackgroundTasks, body: ry.DropIn | None = None, ctx: Ctx = Depends(current_ctx)):
+    w, c, f, k = _one(ctx, wid, "prepare")
+    return ry.drop_work(ctx, w, c, f, k, _kept(ctx, c.id, w.id), body, background)
 
 
 @router.post("/transfers/{wid}/files/{key}")
@@ -291,6 +286,8 @@ def undo(wid: int, body: base.ReasonIn, ctx: Ctx = Depends(current_ctx)):
     w, c, _, k = _one(ctx, wid, "approve")
     if not k.decided:
         raise HTTPException(409, "No decision is recorded")
+    if ry.over(k, _kept(ctx, c.id, w.id)):
+        base._super(ctx)
     if k.given:
         raise HTTPException(409, "The certificates are marked as given. Take that mark away first.")
     if k.event:

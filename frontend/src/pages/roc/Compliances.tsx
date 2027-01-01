@@ -11,7 +11,7 @@ import { dmy } from '@/lib/drafting'
 import { today } from '@/lib/roc'
 import type { Compliances, YearRow } from '@/lib/rocYear'
 import { Empty, Head, Refused } from '../payroll/shared'
-import { Table, Tabs } from './shared'
+import { Remove, Table, Tabs, YEAR_GONE } from './shared'
 import { Seats } from './Seats'
 import { Transfers, type Work, Works } from './Transfers'
 
@@ -47,7 +47,7 @@ export function RocCompliancesPage() {
         <Table heads={['Company', 'Accounts', 'Questions', 'Board meeting', 'AGM', ...forms, '']} empty="" rows={rows.map((r) => [
           <><button type="button" className="cursor-pointer text-left font-medium hover:underline" onClick={() => open(r.id)}>{r.name}</button><span className="block text-xs text-muted-foreground">{r.small ? 'Small company' : 'Not a small company'}</span></>,
           <Badge tone={r.accounts ? 'high' : 'neutral'} className="whitespace-nowrap">{r.accounts ? 'Brought in' : 'Not yet'}</Badge>, <Badge tone={!r.left ? 'high' : r.started ? 'medium' : 'neutral'} className="whitespace-nowrap">{r.left ? `${r.left} left` : 'Answered'}</Badge>,
-          <Met m={r.board} />, <Met m={r.agm} last={r.agm_last} />, ...r.forms.map((f) => <Form f={f} />), <div className="text-right"><Button size="sm" variant="outline" onClick={() => open(r.id)}>Open</Button></div>,
+          <Met m={r.board} />, <Met m={r.agm} last={r.agm_last} />, ...r.forms.map((f) => <Form f={f} />), <div className="flex items-center justify-end gap-1"><Button size="sm" variant="outline" onClick={() => open(r.id)}>Open</Button>{r.delete && (r.delete.any || r.delete.done) && <Remove small of={r.delete} what={`the annual filing of FY ${d!.fy}`} url={`/api/roc/clients/${r.id}/years/${d!.fy}`} info={YEAR_GONE} />}</div>,
         ])} />
       </>}
       {!!rows.length && tab !== 'private_company' && <><Table heads={[tab === 'llp' ? 'LLP' : 'Company', ...rows[0].forms.map((f) => f.form)]} empty="" rows={rows.map((r) => [<span className="font-medium">{r.name}</span>, ...r.forms.map((f) => <Form f={f} />)])} /><p className="text-xs text-muted-foreground">Only the last dates for now. The papers of {tab === 'llp' ? 'an LLP' : 'an OPC'} are not made here yet.</p></>}

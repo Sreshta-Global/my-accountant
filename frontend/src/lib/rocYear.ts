@@ -1,7 +1,7 @@
-import type { Due, Paper, RocCompanies, RocType } from './roc'
+import type { Due, Gone, Paper, RocCompanies, RocType } from './roc'
 
 export type YearRow = {
-  id: number; name: string; type: RocType; small: boolean; id_no: string; forms: { form: string; by: string; state: Due['state']; srn: string | null }[]
+  delete?: Gone & { any: boolean }; id: number; name: string; type: RocType; small: boolean; id_no: string; forms: { form: string; by: string; state: Due['state']; srn: string | null }[]
   started?: boolean; accounts?: boolean; left?: number; board?: { on: string; held: boolean } | null; agm?: { on: string; held: boolean } | null; agm_last?: string
 }
 export type Compliances = { fy: string; years: string[]; companies: YearRow[]; not_started: RocCompanies['not_started'] }
@@ -15,7 +15,7 @@ export type YearMeeting = {
   files: Paper[]; items: number; came: [number, number]; look?: number; dates?: { text: string; by: string; late: boolean }[]
 }
 export type Year = {
-  name: string; fy: string; small: boolean; full: boolean; started: boolean; filed: boolean; last_agm_day: string; begin: string; end: string; can: { prepare: boolean; approve: boolean }; years: string[]
+  delete: Gone & { any: boolean }; name: string; fy: string; small: boolean; full: boolean; started: boolean; filed: boolean; last_agm_day: string; begin: string; end: string; can: { prepare: boolean; approve: boolean }; years: string[]
   answers: Record<string, string | number | null>; questions: Question[]; left: string[]
   figures: { cur: Side; pri: Side; sums: Record<'cur' | 'pri', Record<string, string>>; source: 'statements' | 'draft' | 'typed'; by: string; at: string; lines: number } | null
   books: { id: number; status: string; from: string; to: string }[]; sees_books: boolean; people: { id: number; name: string }[]; directors: number[]
@@ -28,6 +28,7 @@ export type Words = { title: string; note: string; minutes: string; resolution: 
 export type Item = { key: string; title: string | null; note: string | null; minutes: string | null; resolution: string | null; kind: 'ordinary' | 'special'; by: number | null; second: number | null; result: 'unanimous' | 'majority' | 'lost'; dissent: string; interested: number[]; work?: number | null }
 export type MeetData = { no: string; start: string | null; end: string | null; place: string; notice_on: string | null; notice_by: number | null; shorter: boolean; chair: number | null; present: There[]; others: string; items: Item[] }
 export type MeetingPage = YearMeeting & {
+  delete: Gone
   client: number; name: string; year: string; can: { prepare: boolean; approve: boolean }; people: { id: number; name: string; folio: string | null }[]; data: MeetData; told: Words[]; auto: Words[]; checks: Check[]; should: number[]; shares: Record<string, number>
   library: { key: string; label: string }[]; papers: Omit<Doc, 'group'>[]; last_day: string | null
 }

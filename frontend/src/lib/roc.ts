@@ -45,3 +45,5 @@ export function useRecord() {
   const q = useQuery<RocRecord>({ queryKey: ['roc', client?.id], queryFn: () => api(`/api/roc/clients/${client!.id}`), enabled: !!client })
   return { cid: client?.id ?? 0, client, data: q.data, error: q.error }
 }
+/** Whether a work is done, and whether this person may delete it. */
+export type Gone = { done: boolean; may: boolean; reason: boolean }

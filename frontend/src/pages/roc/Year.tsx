@@ -13,7 +13,7 @@ import { inr, today } from '@/lib/roc'
 import type { Question, Side, Year, YearMeeting } from '@/lib/rocYear'
 import { Dialog } from '../Registrations'
 import { Empty, Head, Refused, Said } from '../payroll/shared'
-import { AREA, AddPaper, Field, Papers, Table, Tabs, WHEN, useFresh, useSave } from './shared'
+import { AREA, AddPaper, Field, Papers, Remove, Table, Tabs, WHEN, YEAR_GONE, useFresh, useSave, useSuper } from './shared'
 import { Box, Checks, Docs, Grid, Say } from './yearParts'
 
 const TABS = [['steps', 'Steps'], ['information', 'Information'], ['board', 'Board meetings'], ['agm', 'AGM'], ['report', "Board's Report"], ['documents', 'Documents'], ['filing', 'Filing']] as const
@@ -35,13 +35,14 @@ export function RocYearPage() {
     <div className="mx-auto max-w-6xl space-y-5">
       <Head title="Annual filing" about={`${client.name}${d ? (d.small ? ', a small company' : ', not a small company') : ''}`}>
         {d && <Select className="w-40" aria-label="Financial year" value={fy} onChange={(e) => setQ({ fy: e.target.value, tab }, { replace: true })}>{d.years.map((y) => <option key={y} value={y}>FY {y}</option>)}</Select>}
+        {d && (d.delete.any || d.delete.done) && <Remove of={d.delete} what={`the annual filing of FY ${fy}`} url={base} info={YEAR_GONE} after={() => go('steps')} />}
         {d && <Button disabled={get.isPending} onClick={() => get.mutate({ url: `${base}/papers.zip`, name: `Annual filing ${fy} ${client.name}.zip` })}><Download className="h-4 w-4" /> {get.isPending ? 'Making…' : 'All documents'}</Button>}
       </Head>
       <Refused e={(error ?? get.error) as Error | null} />
       {error && <p className="text-sm"><Link className="text-primary hover:underline" to="/roc/compliances">Choose a company under Compliances</Link></p>}
       {d && <div key={`${cid} ${fy}`} className="space-y-5">
         <Tabs label="Parts of the annual filing" tabs={TABS} at={tab} go={go} />
-        {d.filed && tab !== 'filing' && <Said text="AOC-4 is marked as filed, so the figures, answers and report stay as they are." />}
+        {d.filed && tab !== 'filing' && <Said text="A form of this year is marked as filed, so the figures, answers and report stay as they are." />}
         {tab === 'steps' && <Steps d={d} go={go} />}
         {tab === 'information' && <Information d={d} cid={cid} base={base} />}
         {tab === 'board' && <Meetings d={d} cid={cid} base={base} board />}
@@ -172,12 +173,13 @@ function Report({ d, base }: P) {
 
 // ---- documents ------------------------------------------------------------------------------------------------------------------------
 function Documents({ d, base }: P) {
+  const boss = useSuper()
   const groups = [...new Set(d.papers.map((p) => p.group))]
   return <>
     <p className="text-sm text-muted-foreground">Every paper of the year in Word and PDF. What is not known yet is marked in yellow in the paper.</p>
     <div className="grid items-start gap-4 lg:grid-cols-2">
       {groups.map((g) => <Box key={g} tight title={g === 'The year' ? 'Reports, lists and Directors’ forms' : g}><Docs rows={d.papers.filter((p) => p.group === g)} url={base} name={`${d.name} ${d.fy}`} /></Box>)}
-      <Box tight title="Signed papers"><ul className="divide-y divide-border text-sm">{d.kept.map((k) => <li key={k.key} className="flex items-start justify-between gap-3 px-4 py-2.5"><div className="min-w-0"><p>{k.name}</p><Papers files={k.files} canDrop={d.can.approve} /></div>{d.can.prepare && <AddPaper url={`${base}/files/${k.key}`} label="Add" />}</li>)}</ul></Box>
+      <Box tight title="Signed papers"><ul className="divide-y divide-border text-sm">{d.kept.map((k) => <li key={k.key} className="flex items-start justify-between gap-3 px-4 py-2.5"><div className="min-w-0"><p>{k.name}</p><Papers files={k.files} canDrop={d.can.approve && (boss || !d.delete.done)} /></div>{d.can.prepare && <AddPaper url={`${base}/files/${k.key}`} label="Add" />}</li>)}</ul></Box>
       <OwnFormat />
     </div>
   </>
@@ -206,6 +208,7 @@ function Filing({ d, cid, base }: P) {
   const [mark, setMark] = useState<null | 'aoc4' | 'mgt7'>(null)
   const [f, setF] = useState({ on: today(), srn: '' })
   const [copied, setCopied] = useState('')
+  const boss = useSuper()
   const name = { aoc4: 'AOC-4', mgt7: d.small ? 'MGT-7A' : 'MGT-7' }
   const done = useMutation({ mutationFn: () => api(`/api/roc/clients/${cid}/done`, { method: 'PUT', body: { key: d.forms[mark!]!.key, ...f } }), onSuccess: async () => { await fresh(); setMark(null) } })
   const undo = useMutation({ mutationFn: (k: string) => api(`/api/roc/clients/${cid}/done/${k}`, { method: 'DELETE' }), onSuccess: fresh })
@@ -216,7 +219,7 @@ function Filing({ d, cid, base }: P) {
   return <>
     <div className="grid gap-4 md:grid-cols-2">{(['aoc4', 'mgt7'] as const).map((k) => { const x = d.forms[k]; return <Box key={k} title={name[k]} side={x && <Badge tone={WHEN[x.state].tone}>{x.done ? 'Filed' : WHEN[x.state].text}</Badge>}><div className="space-y-3 text-sm">
       {x?.done ? <p>Filed on {dmy(x.done.on)}, SRN {x.done.srn}, noted by {x.done.by}.</p> : x && <p>Last date without extra fee: <strong>{dmy(x.by)}</strong>{!x.usual && ', later than usual by a circular'}</p>}
-      <div className="flex flex-wrap gap-2">{d.can.prepare && x && (x.done ? <Button size="sm" variant="outline" disabled={undo.isPending} onClick={() => undo.mutate(x.key)}>Take the mark away</Button> : <Button size="sm" onClick={() => { setF({ on: today(), srn: '' }); done.reset(); setMark(k) }}>Mark as filed</Button>)}<Button size="sm" variant="outline" disabled={get.isPending} onClick={() => get.mutate({ url: `${base}/${k}.xlsx`, name: `${name[k]} ${d.fy} ${d.name}.xlsx` })}><Download className="h-3.5 w-3.5" /> Details in Excel</Button></div></div></Box> })}</div>
+      <div className="flex flex-wrap gap-2">{d.can.prepare && x && (x.done ? boss && <Button size="sm" variant="outline" disabled={undo.isPending} onClick={() => undo.mutate(x.key)}>Take the mark away</Button> : <Button size="sm" onClick={() => { setF({ on: today(), srn: '' }); done.reset(); setMark(k) }}>Mark as filed</Button>)}<Button size="sm" variant="outline" disabled={get.isPending} onClick={() => get.mutate({ url: `${base}/${k}.xlsx`, name: `${name[k]} ${d.fy} ${d.name}.xlsx` })}><Download className="h-3.5 w-3.5" /> Details in Excel</Button></div></div></Box> })}</div>
     <Refused e={(undo.error ?? get.error) as Error | null} />
     <Tabs label="Form" tabs={[['aoc4', `${name.aoc4} details`], ['mgt7', `${name.mgt7} details`]] as const} at={form} go={setForm} />
     <div className="grid items-start gap-4 lg:grid-cols-[1fr_18rem]">

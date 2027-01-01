@@ -13,7 +13,7 @@ import type { Deal, FairIn, Transfer } from '@/lib/rocWork'
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Head, Refused, Said } from '../payroll/shared'
-import { AREA, AddPaper, Field, Lines, Papers, PersonForm, Tabs, useFresh, useSave } from './shared'
+import { AREA, AddPaper, Field, Lines, Papers, PersonForm, Remove, Tabs, gone, useFresh, useSave, useSuper } from './shared'
 import { Box, Checks, Docs, Say } from './yearParts'
 
 const TABS = [['steps', 'Steps'], ['details', 'Details'], ['board', 'Board meeting'], ['documents', 'Documents'], ['after', 'After approval']] as const
@@ -49,6 +49,7 @@ function Loaded({ d }: { d: Transfer }) {
       <Head title={d.how === 'After a death' ? 'Shares after a death' : d.how === 'Gift' ? 'Gift of shares' : 'Share transfer'} about={`${d.title}, ${d.name}`}>
         <Button variant="outline" onClick={() => nav('/roc/compliances?work=transfer')}><ArrowLeft className="h-4 w-4" /> All share transfers</Button>
         <Badge tone={d.decided === 'refused' ? 'low' : !d.state.open || d.decided ? 'high' : d.state.late ? 'low' : 'medium'}>{d.decided ? `${d.decided === 'approved' ? 'Approved' : 'Refused'} on ${dmy(d.decided_on!)}` : 'Open'}</Badge>
+        <Remove of={d.delete} what="this share transfer" url={url} info={gone(d.delete)} after={() => nav('/roc/compliances?work=transfer', { replace: true })} />
         <Button disabled={get.isPending || dirty} title={dirty ? 'Save first' : undefined} onClick={() => get.mutate({ url: `${url}/papers.zip`, name: `Share transfer ${d.name}.zip` })}><Download className="h-4 w-4" /> All documents</Button>
       </Head>
       <Tabs label="Parts of the share transfer" tabs={TABS.filter(([k]) => k !== 'after' || d.decided === 'approved')} at={tab} go={(t) => (dirty && t !== tab ? setLeave(t) : go(t))} />
@@ -82,16 +83,13 @@ function Details({ d, url, setDirty }: { d: Transfer; url: string; setDirty: (v:
   const [f, setF] = useState<Deal>(d.deal)
   const [said, setSaid] = useState('')
   const [who, setWho] = useState<null | { side?: 'giver' | 'to'; id?: number }>(null)
-  const [drop, setDrop] = useState(false)
   const [touched, setTouched] = useState(false)
-  const nav = useNavigate()
   const can = d.can.prepare && !d.locked, dead = f.how === 'transmission', sale = f.how === 'transfer'
   const set = (x: Partial<Deal>) => { setSaid(''); setTouched(true); setDirty(true); setF((v) => ({ ...v, ...x })) }
   const save = useMutation({
     mutationFn: () => api(url, { method: 'PUT', body: { ...f, shares: plain(f.shares), price: plain(f.price), stamp: plain(f.stamp), fair: f.fair && { on: f.fair.on, ...Object.fromEntries(FAIR.map(([k]) => [k, plain(f.fair![k]) ?? '0'])) } } }),
     onSuccess: async () => { const r = await api<Transfer>(url); await fresh(); setF(r.deal); setTouched(false); setDirty(false); setSaid('Saved.') },
   })
-  const del = useMutation({ mutationFn: () => api(url, { method: 'DELETE' }), onSuccess: async () => { nav('/roc/compliances?work=transfer', { replace: true }); await fresh() } })
   const text = (k: keyof Deal, label: string, more: { num?: boolean; place?: string; wide?: boolean; max?: number } = {}) => <Field label={label} wide={more.wide}><Input inputMode={more.num ? 'decimal' : undefined} maxLength={more.max ?? 300} placeholder={more.place} value={(f[k] as string | number | null) ?? ''} onChange={(e) => set({ [k]: e.target.value } as Partial<Deal>)} /></Field>
   const day = (k: keyof Deal, label: string, ahead = false) => <Field label={label}><Input type="date" max={ahead ? undefined : today()} value={(f[k] as string | null) ?? ''} onChange={(e) => set({ [k]: e.target.value || null } as Partial<Deal>)} /></Field>
   const pick = (k: keyof Deal, label: string, opts: [string, string][]) => <Field label={label}><Select value={(f[k] as string | null) ?? ''} onChange={(e) => set({ [k]: e.target.value || null } as Partial<Deal>)}><option value="">Choose</option>{opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
@@ -112,12 +110,11 @@ function Details({ d, url, setDirty }: { d: Transfer; url: string; setDirty: (v:
           <p className="text-xs text-muted-foreground">Move land, shares and jewellery out of the assets and type them at their market value. The rule asks for the figures of the day of the transfer.</p>{can && <button type="button" className="cursor-pointer text-xs text-primary hover:underline" onClick={() => set({ fair: null })}>Take the fair value out</button>}</div> : <div className="space-y-2 text-sm"><p className="text-muted-foreground">A price under the fair value is taxed for the seller and the buyer. The working follows rule 57.</p>{can && <Button type="button" size="sm" variant="outline" onClick={() => setFair({})}>Type the figures</Button>}</div>}</Box></>}
       <Box title="Letters of the Company"><div className="grid gap-3 sm:grid-cols-3"><Field label="Signed by"><Select value={f.by ?? ''} onChange={(e) => set({ by: Number(e.target.value) || null })}><option value="">Choose</option>{[...new Set([...d.directors, ...(f.by ? [f.by] : [])])].map((i) => <option key={i} value={i}>{d.people.find((p) => p.id === i)?.name}</option>)}</Select></Field></div></Box>
       <Refused e={save.error as Error | null} />
-      {can && <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-border bg-background py-3"><Button type="button" variant="danger" onClick={() => { del.reset(); setDrop(true) }}>Delete</Button><div className="flex items-center gap-3">{touched && <span className="text-sm text-muted-foreground">Not saved yet</span>}<Button type="button" disabled={!touched || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save'}</Button></div></div>}
+      {can && <div className="sticky bottom-0 flex items-center justify-end gap-3 border-t border-border bg-background py-3"><div className="flex items-center gap-3">{touched && <span className="text-sm text-muted-foreground">Not saved yet</span>}<Button type="button" disabled={!touched || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save'}</Button></div></div>}
     </fieldset><div className="space-y-4"><Box title="Checks" side={touched && <span className="text-xs text-muted-foreground">As saved last</span>}><Checks rows={d.checks} /></Box>
       {d.numbers.nos && <Box title="Numbers"><Lines rows={[['Share numbers', d.numbers.nos], ['Certificate given up', d.numbers.old.join(', ')], ...(d.deal.endorse ? [] : [['New certificate', d.numbers.cert], ...Object.values(d.numbers.rest).map((n) => ['For the balance', n])] as [string, string][]), ['Folio', d.numbers.folio]]} /></Box>}
       {d.fair && <Box title="Fair value"><Lines rows={[['Assets less liabilities', `₹${inr(d.fair.net)}`], ['Fair value of a share', `₹${inr(d.fair.each)}`], ['Of all these shares', `₹${inr(d.fair.whole)}`], ['Price', d.fair.price === null ? '' : `₹${inr(d.fair.price)}`], ['Under the fair value by', d.fair.gap === null ? '' : `₹${inr(d.fair.gap)}`]]} /></Box>}</div></div>
     {who && <PersonForm cid={d.client} person={d.people.find((p) => p.id === who.id)} close={() => setWho(null)} saved={(id) => who.side && set({ [who.side]: id })} />}
-    {drop && <Dialog title="Delete this share transfer?" close={() => setDrop(false)}><p className="text-sm">What was typed is deleted for good, and it leaves the agenda of its meeting.</p><Refused e={del.error as Error | null} /><div className="mt-4 flex justify-end"><Button variant="danger" disabled={del.isPending} onClick={() => del.mutate()}>Delete</Button></div></Dialog>}
   </div>
 }
 
@@ -137,6 +134,7 @@ function Board({ d, url, go }: { d: Transfer; url: string; go: (t: string) => vo
   const say = useMutation({ mutationFn: () => api(url, { method: 'PUT', body: { ...d.deal, board, reason: why, refuse_article: article } }), onSuccess: fresh })
   const decide = useMutation({ mutationFn: () => api(`${url}/decide`, { body: { really: sure } }), onSuccess: async () => { await fresh(); go(d.deal.board === 'approve' ? 'after' : 'documents') } })
   const undo = useMutation({ mutationFn: () => api(`${url}/undo`, { body: { reason } }), onSuccess: async () => { setReason(null); await fresh() } })
+  const boss = useSuper()
   const words = m?.told ?? d.words
   return <div className="grid items-start gap-4 lg:grid-cols-[1fr_21rem]"><div className="min-w-0 space-y-4">
     <Box title={m ? `Board meeting of ${dmy(m.on)}${m.no ? `, No. ${m.no}` : ''}` : 'Which Board meeting?'} side={m?.held && <Badge tone="info">Held</Badge>}>{m ? <div className="space-y-3 text-sm">
@@ -145,7 +143,7 @@ function Board({ d, url, go }: { d: Transfer; url: string; go: (t: string) => vo
     <Box title="Resolution" side={m && !d.locked && d.can.prepare && <Link className="text-xs text-primary hover:underline" to={`/roc/compliances/meeting/${m.id}`}>Change the words in the meeting</Link>}><div className="space-y-2.5 text-justify text-sm leading-relaxed">{words.resolution.split('\n').map((x, i) => <p key={i}><Say text={x} /></p>)}</div></Box>
     <Box title="For the minutes"><div className="space-y-2.5 text-justify text-sm leading-relaxed">{words.minutes.split('\n').map((x, i) => <p key={i}><Say text={x} /></p>)}</div></Box>
   </div><div className="space-y-4">
-    <Box title="Decision of the Board">{d.decided ? <div className="space-y-3 text-sm"><p>{d.decided === 'approved' ? 'Approved, and entered in the register of members.' : 'Refused. Send the letter of refusal to both.'}</p>{d.can.approve && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => { undo.reset(); setReason('') }}>It was recorded by mistake</button>}</div> : <div className="space-y-3 text-sm">
+    <Box title="Decision of the Board">{d.decided ? <div className="space-y-3 text-sm"><p>{d.decided === 'approved' ? 'Approved, and entered in the register of members.' : 'Refused. Send the letter of refusal to both.'}</p>{d.can.approve && (boss || !d.delete.done) && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => { undo.reset(); setReason('') }}>It was recorded by mistake</button>}</div> : <div className="space-y-3 text-sm">
       <fieldset disabled={d.locked || !d.can.prepare} className="space-y-3">{([['approve', 'Approve'], ['refuse', 'Refuse, with the reason']] as const).map(([k, l]) => <label key={k} className="flex items-center gap-2"><input type="radio" name="board" checked={board === k} onChange={() => setBoard(k)} /> {l}</label>)}
         {board === 'refuse' && <><Field label="Reason"><textarea rows={3} maxLength={2000} className={AREA} value={why} onChange={(e) => setWhy(e.target.value)} /></Field><Field label="Under which article"><Input maxLength={100} placeholder="article 14" value={article} onChange={(e) => setArticle(e.target.value)} /></Field></>}</fieldset>
       {changed && <><p className="text-xs text-muted-foreground">Save this first. The resolution follows it.</p><Button size="sm" variant="outline" disabled={say.isPending} onClick={() => say.mutate()}>Save</Button></>}<Refused e={say.error as Error | null} />
@@ -163,20 +161,22 @@ function Extract({ d }: { d: Transfer }) {
 }
 
 function Documents({ d, url }: { d: Transfer; url: string }) {
+  const boss = useSuper()
   const groups = [...new Set(d.papers.map((p) => p.group))]
   return <div className="grid items-start gap-4 lg:grid-cols-2"><div className="space-y-4">{groups.map((g) => <Box key={g} tight title={g}><Docs rows={d.papers.filter((p) => p.group === g)} url={url} name={d.name} /></Box>)}</div>
     <div className="space-y-4">{d.meeting ? <Box tight title={`Board meeting of ${dmy(d.meeting.on)}`}><Docs rows={d.meeting.papers} url={`/api/roc/meetings/${d.meeting.id}`} name={`${d.name} ${d.meeting.on}`} /><Extract d={d} /></Box> : <Box title="Board meeting"><p className="text-sm text-muted-foreground">Put it on the agenda of a Board meeting first. Then its notice, minutes and extract come here.</p></Box>}
-      <Box tight title="Signed papers"><ul className="divide-y divide-border text-sm">{d.kept.map((k) => <li key={k.key} className="px-4 py-2.5"><div className="flex items-center justify-between gap-3"><span className="font-medium">{k.name}</span>{d.can.prepare && <AddPaper url={`${url}/files/${k.key}`} label="Add" />}</div><Papers files={k.files} canDrop={d.can.approve} /></li>)}</ul></Box></div></div>
+      <Box tight title="Signed papers"><ul className="divide-y divide-border text-sm">{d.kept.map((k) => <li key={k.key} className="px-4 py-2.5"><div className="flex items-center justify-between gap-3"><span className="font-medium">{k.name}</span>{d.can.prepare && <AddPaper url={`${url}/files/${k.key}`} label="Add" />}</div><Papers files={k.files} canDrop={d.can.approve && (boss || !d.delete.done)} /></li>)}</ul></Box></div></div>
 }
 
 function After({ d, url }: { d: Transfer; url: string }) {
+  const boss = useSuper()
   const fresh = useFresh()
   const get = useSave()
   const [on, setOn] = useState(today())
   const give = useMutation({ mutationFn: (undo: boolean) => (undo ? api(`/api/roc/clients/${d.client}/done/certs:${d.event}`, { method: 'DELETE' }) : api(`/api/roc/clients/${d.client}/done`, { method: 'PUT', body: { key: `certs:${d.event}`, on } })), onSuccess: fresh })
   return <div className="grid items-start gap-4 lg:grid-cols-2"><div className="space-y-4">
     <Box tight title="Share certificates"><ul className="divide-y divide-border text-sm">{d.certs.map((c) => <li key={c.no} className="flex items-start justify-between gap-3 px-4 py-2.5"><div><p className="font-medium">No. {c.no}, {c.who}</p><p className="text-xs text-muted-foreground">{inr(c.shares)} shares, {c.nos}</p></div>{c.ended ? <Badge>Cancelled later</Badge> : !d.deal.endorse && <Button size="sm" variant="outline" disabled={get.isPending} onClick={() => get.mutate({ url: `/api/roc/clients/${d.client}/certificate.pdf?cls=${encodeURIComponent(c.cls)}&no=${encodeURIComponent(c.no)}`, name: `Share certificate ${c.no} ${d.name}.pdf` })}><Download className="h-3.5 w-3.5" /> PDF</Button>}</li>)}</ul>
-      <div className="space-y-2 border-t border-border p-4 text-sm">{d.given ? <p>Given on {dmy(d.given)}. {d.can.prepare && <button type="button" className="cursor-pointer text-primary hover:underline" disabled={give.isPending} onClick={() => give.mutate(true)}>Take this mark away</button>}</p> : <><p className="text-muted-foreground">To be given by {dmy(d.certs_by!)}, signed by two Directors.</p>{d.can.prepare && <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); give.mutate(false) }}><Field label="Given on"><Input required type="date" max={today()} value={on} onChange={(e) => setOn(e.target.value)} /></Field><Button disabled={give.isPending}>Mark as given</Button></form>}</>}<Refused e={(give.error ?? get.error) as Error | null} /></div></Box>
+      <div className="space-y-2 border-t border-border p-4 text-sm">{d.given ? <p>Given on {dmy(d.given)}. {boss && <button type="button" className="cursor-pointer text-primary hover:underline" disabled={give.isPending} onClick={() => give.mutate(true)}>Take this mark away</button>}</p> : <><p className="text-muted-foreground">To be given by {dmy(d.certs_by!)}, signed by two Directors.</p>{d.can.prepare && <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); give.mutate(false) }}><Field label="Given on"><Input required type="date" max={today()} value={on} onChange={(e) => setOn(e.target.value)} /></Field><Button disabled={give.isPending}>Mark as given</Button></form>}</>}<Refused e={(give.error ?? get.error) as Error | null} /></div></Box>
     <Box tight title="Letters"><Docs rows={d.papers.filter((p) => p.key === 'letters')} url={url} name={d.name} /></Box></div>
     <div className="space-y-4"><Box tight title="Shareholders"><Holders d={d} /></Box><Box title="Done by the app"><ul className="list-disc space-y-1 pl-4 text-sm"><li>Entered in the <Link className="text-primary hover:underline" to="/roc/registers">register of members</Link></li><li>{d.deal.endorse ? 'The certificate now stands in the new name' : `Certificate ${d.numbers.old.join(', ')} cancelled, and the new ones made`}</li><li>Added to the transfers in the annual return of the year</li></ul></Box></div></div>
 }

@@ -15,7 +15,7 @@ from app.api.statements import _presented
 from app.core import logo
 from app.core.deps import FILE_MODULES, Ctx, current_ctx, has_permission, require, require_firm_admin
 from app.fs import service as fss
-from app.models import Client, FsSet, RocEvent, RocFile, RocMeeting, RocWork, RocYear
+from app.models import Client, FsSet, RocDone, RocEvent, RocFile, RocMeeting, RocWork, RocYear
 from app.payroll import template as tp
 from app.payroll.sheets import plain_sheet
 from app.portal import files
@@ -193,6 +193,89 @@ def _works_in(ctx: Ctx, f: yr.File, x: dict) -> dict[int, tuple[RocWork, bool]]:
     return out
 
 
+# ---- done, and deleted ------------------------------------------------------------------------------------------------------------------------
+class DropIn(BaseModel):
+    reason: str = Field("", max_length=500)
+
+
+def filed(ctx: Ctx, cid: int, fy: str) -> bool:
+    done = base._done(ctx, cid)
+    return f"aoc4:{fy}" in done or f"mgt7:{fy}" in done
+
+
+def over(k: dl.Case | st.Case, files: dict[str, list]) -> bool:
+    """A work is done, and locked, once nothing is left, or once something of it went out: a form filed, or the certificates given."""
+    if isinstance(k, st.Case):
+        return any(x["done"] for x in k.filed.values()) or not st.state(k, files)["open"]
+    return bool(k.given) or not dl.state(k, files)["open"]
+
+
+def look(ctx: Ctx, c: Client, w: RocWork) -> tuple[dl.Case | st.Case, bool]:
+    c, f, _, events = _open(ctx, c.id, _fy_for(ctx, c.id, date.today()))
+    kept = _kept(ctx, c.id)
+    k = (_seat if w.kind == "appoint" else _case)(ctx, c, f, events, w)
+    return k, over(k, {y: kept.get(f"w{w.id}:{y}", []) for y in (st.KEPT if w.kind == "appoint" else dl.KEPT)})
+
+
+def stand(ctx: Ctx, cid: int, done: bool, recorded: bool) -> dict:
+    """For the page: whether it is done, whether this person may delete it, and whether a reason is asked for."""
+    need = "approve" if recorded else "prepare"
+    return {"done": done, "may": ctx.is_firm_admin or not done and any(has_permission(ctx, cid, m, need) for m in FILE_MODULES), "reason": done or recorded}
+
+
+def may_drop(ctx: Ctx, cid: int, done: bool, recorded: bool, body: DropIn | None) -> str:
+    """Raises unless this person may delete it. Gives the reason."""
+    if done:
+        base._super(ctx)
+    if recorded:
+        base._client(ctx, cid, "approve")
+    why = " ".join((body.reason if body else "").split())
+    if (done or recorded) and len(why) < 3:
+        raise HTTPException(400, "Type the reason for deleting it")
+    return why
+
+
+def drop_files(ctx: Ctx, cid: int, register: str, background: BackgroundTasks) -> int:
+    """The papers kept under a register name, or under all that begin with it (a name ending in a colon)."""
+    which = RocFile.register.startswith(register, autoescape=True) if register.endswith(":") else RocFile.register == register
+    rows = list(ctx.db.scalars(select(RocFile).where(RocFile.client_id == cid, which)))
+    background.add_task(files.remove, [x.storage_key for x in rows])
+    for x in rows:
+        ctx.db.delete(x)
+    return len(rows)
+
+
+def recorded(k: dl.Case | st.Case, files: dict[str, list]) -> bool:
+    """More than a draft: decided, held, or with signed papers."""
+    meets = (k.board, k.general) if isinstance(k, st.Case) else (k.meeting,)
+    return bool(k.marks if isinstance(k, st.Case) else k.decided) or any(m and m["held"] for m in meets) or any(files.values())
+
+
+def drop_work(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: dl.Case | st.Case, files: dict[str, list], body: DropIn | None, background: BackgroundTasks) -> dict:
+    """Deletes a share transfer or an appointment. Its entries in the registers are cancelled with the reason, and stay to be seen there;
+    the minutes of a meeting that was held keep their words, as an item of their own."""
+    done = over(k, files)
+    why = may_drop(ctx, c.id, done, recorded(k, files), body)
+    if isinstance(k, st.Case):
+        ids = [i for p in ("general", "board") if p in k.marks for i in (*reversed(k.marks[p]["more"]), k.marks[p]["event"]) if i]
+    else:
+        ids = [k.event] if k.event else []
+    for m in [m for m in f.meetings if m["id"] and any(y.get("work") == w.id for y in m["items"])]:
+        row = ctx.db.get(RocMeeting, m["id"])
+        mine = lambda y: y.get("work") == w.id  # noqa: E731
+        row.data = {**row.data, "items": [({**yr.told(f, m, y), "key": "own", "work": None} if mine(y) else y) for y in row.data["items"] if m["held"] or not mine(y)]}
+    for i in ids:
+        ctx.db.execute(delete(RocDone).where(RocDone.client_id == c.id, RocDone.key.in_([f"{rule}:{i}" for rule in ("certs", "dir12")])))
+    ctx.db.flush()
+    for i in ids:
+        if (e := ctx.db.get(RocEvent, i)) and e.cancelled_at is None:
+            base.cancel(i, base.ReasonIn(reason=why), ctx)
+    papers = drop_files(ctx, c.id, f"w{w.id}:", background)
+    base._log(ctx, f"{w.kind}_delete", c, "roc_work", w.id, title=k.title, reason=why or None, done=done, entries=ids, papers=papers, data=w.data)
+    ctx.db.delete(w)
+    return {"ok": True}
+
+
 def _forms(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent]) -> dict[str, dict]:
     ds = du.dues(f.at(f.today), events, c.entity_type, c.small_company, f.inc, base._done(ctx, c.id), base._rules(ctx, c.firm_id), f.today)
     return {d["rule"]: d for d in ds if d["key"] in (f"aoc4:{f.fy}", f"mgt7:{f.fy}")}
@@ -277,6 +360,9 @@ def compliances(fy: str | None = None, ctx: Ctx = Depends(current_ctx)):
             agm = next((m for m in meets.get(c.id, []) if m.type == "AGM"), None)
             held = next((e for e in es.values() if e.data["type"] == "AGM" and e.data.get("fy") == fy), None)
             row |= {"agm_last": next((d["by"] for d in ds if d["rule"] == "agm"), date(int(fy[:4]) + 1, 12, 31) if int(fy[:4]) == du.first_fy(date.fromisoformat(rec.data["incorporated"])) else date(int(fy[:4]) + 1, 9, 30)), "started": c.id in started or bool(meets.get(c.id)), "accounts": bool(data.get("figures")), "left": len(yr.left(data.get("answers") or {}, full)), "board": {"on": board.on, "held": board.event_id in es} if board else None, "agm": {"on": held.on, "held": True} if held else {"on": agm.on, "held": False} if agm else None}
+            kept = any(k.startswith(f"y{fy}:") for k in _kept(ctx, c.id))
+            plan = any(m.event_id not in es and not any(x.get("work") for x in m.data["items"]) for m in meets.get(c.id, []))
+            row["delete"] = {**stand(ctx, c.id, filed(ctx, c.id, fy), kept), "any": c.id in started or kept or plan}
         out.append(row)
     return {"fy": fy, "years": years, "companies": out, "not_started": rest}
 
@@ -300,15 +386,44 @@ def year(cid: int, fy: str, ctx: Ctx = Depends(current_ctx)):
         "figures": {**{k: f.fig[k] for k in ("cur", "pri")}, "sums": {k: yr.sums(f.fig[k]) for k in ("cur", "pri")}, "source": f.fig["source"], "by": f.fig.get("by"), "at": f.fig.get("at"), "lines": len(f.fig.get("lines") or [])} if f.fig else None, "books": books, "sees_books": may,
         "people": [{"id": i, "name": p["name"]} for i, p in f.people.items()], "directors": sorted(sitting), "sections": [{"key": x["key"], "title": x["title"], "text": x["text"], "changed": x["changed"], "table": x["table"].rows if x["table"] else None} for x in yr.sections(f)],
         "meetings": [_meeting_out(f, m, kept) for m in mine], "checks": yr.year_checks(f), "steps": _steps(f, forms, kept), "papers": [{"key": p.key, "name": p.name, "group": p.group, "later": p.later, "left": pp.blanks(p.make())} for p in lot],
-        "forms": forms, "aoc4": yr.aoc4_fields(f), "mgt7": yr.mgt7_fields(f), "kept": [{"key": k, "name": v, "files": kept.get(f"y{f.fy}:{k}", [])} for k, v in KEPT.items()], "format": {"name": own["name"]} if own else None, "filed": bool((forms.get("aoc4") or {}).get("done")),
+        "forms": forms, "aoc4": yr.aoc4_fields(f), "mgt7": yr.mgt7_fields(f), "kept": [{"key": k, "name": v, "files": kept.get(f"y{f.fy}:{k}", [])} for k, v in KEPT.items()], "format": {"name": own["name"]} if own else None, "filed": any(x["done"] for x in forms.values()),
+        "delete": {**stand(ctx, c.id, any(x["done"] for x in forms.values()), any(kept.get(f"y{f.fy}:{k}") for k in KEPT)), "any": _begun(f, y, kept)},
     }
+
+
+def _begun(f: yr.File, y: RocYear | None, kept: dict[str, list]) -> bool:
+    """Something of the year can be deleted: what was typed, a paper, or a meeting not held yet."""
+    return y is not None or any(kept.get(f"y{f.fy}:{k}") for k in KEPT) or bool(_planned(f))
+
+
+def _planned(f: yr.File) -> list[dict]:
+    """The year's own meetings that were not held, without the work of others on them."""
+    return [m for m in f.meetings if m["id"] and m["fy"] == f.fy and not m["held"] and not any(x.get("work") for x in m["items"])]
+
+
+@router.delete("/clients/{cid}/years/{fy}")
+def drop_year(cid: int, fy: str, background: BackgroundTasks, body: DropIn | None = None, ctx: Ctx = Depends(current_ctx)):
+    """Deletes what was made for the annual filing of a year. Meetings that were held stay in the company record."""
+    c, f, y, _ = _open(ctx, cid, fy, "prepare", lock=True)
+    kept, done = _kept(ctx, c.id), filed(ctx, c.id, fy)
+    if not done and not _begun(f, y, kept):
+        raise HTTPException(404, "There is nothing to delete for this year")
+    why = may_drop(ctx, c.id, done, any(kept.get(f"y{fy}:{k}") for k in KEPT), body)
+    meets = [m["id"] for m in _planned(f)]
+    ctx.db.execute(delete(RocDone).where(RocDone.client_id == c.id, RocDone.key.in_([f"aoc4:{fy}", f"mgt7:{fy}"])))
+    ctx.db.execute(delete(RocMeeting).where(RocMeeting.id.in_(meets or [0])))
+    papers = drop_files(ctx, c.id, f"y{fy}:", background)
+    base._log(ctx, "year_delete", c, "client", c.id, fy=fy, reason=why or None, done=done, papers=papers, meetings=meets, data={k: v for k, v in (y.data or {}).items() if k != "figures"} if y else None)
+    if y is not None:
+        ctx.db.delete(y)
+    return {"ok": True}
 
 
 def _change(ctx: Ctx, cid: int, fy: str) -> tuple[Client, yr.File, RocYear, dict]:
     """The year to be changed, started if need be. Once AOC-4 is filed it stays as filed."""
     c, f, y, events = _open(ctx, cid, fy, "prepare", lock=True)
-    if (_forms(ctx, c, f, events).get("aoc4") or {}).get("done"):
-        raise HTTPException(409, "AOC-4 is marked as filed for this year, so this stays as it is. Take the mark away on the Filing tab to change it.")
+    if filed(ctx, c.id, fy):
+        raise HTTPException(409, "A form of this year is marked as filed, so this stays as it is. Only a Super Admin can take the mark away, on the Filing tab.")
     if y is None:
         y = RocYear(firm_id=c.firm_id, client_id=c.id, fy=fy, data={"answers": f.answers})
         ctx.db.add(y)
@@ -463,7 +578,7 @@ def _one(ctx: Ctx, mid: int, action: str = "view") -> tuple[RocMeeting, Client, 
 @router.get("/meetings/{mid}")
 def meeting(mid: int, ctx: Ctx = Depends(current_ctx)):
     m, c, f, x = _one(ctx, mid)
-    return {**_meeting_out(f, x, _kept(ctx, c.id), True), "client": c.id, "name": c.name, "year": f.fy, "can": {a: any(has_permission(ctx, c.id, k, a) for k in FILE_MODULES) for a in ("prepare", "approve")}, "people": [{"id": i, "name": p["name"], "folio": p["folio"]} for i, p in f.people.items()]}
+    return {**_meeting_out(f, x, _kept(ctx, c.id), True), "delete": stand(ctx, c.id, _signed(ctx, m), x["held"]), "client": c.id, "name": c.name, "year": f.fy, "can": {a: any(has_permission(ctx, c.id, k, a) for k in FILE_MODULES) for a in ("prepare", "approve")}, "people": [{"id": i, "name": p["name"], "folio": p["folio"]} for i, p in f.people.items()]}
 
 
 class MeetingIn(BaseModel):
@@ -524,11 +639,22 @@ def change_meeting(mid: int, body: MeetingIn, ctx: Ctx = Depends(current_ctx)):
 
 
 @router.delete("/meetings/{mid}")
-def drop_meeting(mid: int, ctx: Ctx = Depends(current_ctx)):
-    m, c, _, x = _one(ctx, mid, "prepare")
-    if x["held"] or _signed(ctx, m):
-        raise HTTPException(409, "This meeting was held, so it stays")
-    base._log(ctx, "meeting_delete", c, "roc_meeting", m.id, type=m.type, on=m.on)
+def drop_meeting(mid: int, background: BackgroundTasks, body: DropIn | None = None, ctx: Ctx = Depends(current_ctx)):
+    """One that was held is taken out of the company record too, where the entry stays to be seen as cancelled. With signed minutes it is done."""
+    m, c, f, x = _one(ctx, mid, "prepare")
+    signed = _signed(ctx, m)
+    why = may_drop(ctx, c.id, signed, x["held"], body)
+    works = _works_in(ctx, f, x)
+    if any(decided for _, decided in works.values()):
+        raise HTTPException(409, "The decision on a share transfer or an appointment of this meeting is recorded. Delete that on its own page first.")
+    if x["held"]:
+        if m.fy and filed(ctx, c.id, m.fy):
+            raise HTTPException(409, f"The annual filing of FY {m.fy} is done with this meeting. Delete that first, on its own page.")
+        for w, _ in works.values():
+            w.data = {k: v for k, v in w.data.items() if k != "pinned"}
+        base.cancel(m.event_id, base.ReasonIn(reason=why), ctx)
+    papers = drop_files(ctx, c.id, f"meeting:{m.id}", background)
+    base._log(ctx, "meeting_delete", c, "roc_meeting", m.id, type=m.type, on=m.on, reason=why or None, done=signed, papers=papers, data=m.data)
     ctx.db.delete(m)
     return {"ok": True}
 

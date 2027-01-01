@@ -260,7 +260,9 @@ def test_a_company_from_start_to_registers(c, w):  # noqa: F811
     assert c.put(f"{base}/done", headers=make, json={"key": key, "on": str(TODAY)}).status_code == 200 and next(x for x in get()["dues"] if x["key"] == key)["state"] == "done"
     yearly = next(x["key"] for x in r["dues"] if x["rule"] == "aoc4")
     assert c.put(f"{base}/done", headers=make, json={"key": yearly, "on": str(TODAY)}).status_code == 400  # an SRN is needed
-    assert c.delete(f"{base}/done/{key}", headers=make).status_code == 200
+    # done is locked: only a Super Admin changes the mark or takes it away
+    assert c.delete(f"{base}/done/{key}", headers=make).status_code == 403 and c.put(f"{base}/done", headers=make, json={"key": key, "on": str(TODAY)}).status_code == 403
+    assert c.delete(f"{base}/done/{key}", headers=admin).status_code == 200
     # a mistake is cancelled, and stays to be seen
     late = put(c, w, cid, "transfer", TODAY, how="gift", cls="Equity", giver=d, to=b, shares=1000)
     url = f"/api/roc/events/{t}/cancel"

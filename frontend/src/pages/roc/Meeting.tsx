@@ -12,7 +12,7 @@ import { inr, today } from '@/lib/roc'
 import type { Item, MeetData, MeetingPage, Piece, There, Words } from '@/lib/rocYear'
 import { Dialog } from '../Registrations'
 import { Head, Refused, Said } from '../payroll/shared'
-import { AREA, AddPaper, Field, Papers, Tabs, useFresh, useSave } from './shared'
+import { AREA, AddPaper, Field, Papers, Remove, Tabs, useFresh, useSave, useSuper } from './shared'
 import { Box, Checks, Docs, Read } from './yearParts'
 
 const NEW: Item = { key: 'own', title: null, note: null, minutes: null, resolution: null, kind: 'ordinary', by: null, second: null, result: 'unanimous', dissent: '', interested: [] }
@@ -45,14 +45,15 @@ function Loaded({ d }: { d: MeetingPage }) {
   const [dirty, setDirty] = useState(false)
   const [said, setSaid] = useState('')
   const [edit, setEdit] = useState<number | null>(null)
-  const [ask, setAsk] = useState<null | 'held' | 'undo' | 'drop'>(null)
+  const [ask, setAsk] = useState<null | 'held' | 'undo'>(null)
   const [sure, setSure] = useState(false)
   const [reason, setReason] = useState('')
   const signed = d.files.length > 0, can = d.can.prepare && !signed
   const set = (x: Partial<MeetData>) => { setSaid(''); setDirty(true); setF((v) => ({ ...v, ...x })) }
   const name = (i: number | null) => d.people.find((p) => p.id === i)?.name ?? ''
   const save = useMutation({ mutationFn: (x: MeetData) => api(url, { method: 'PUT', body: { on, data: x } }), onSuccess: async () => { const r = await api<MeetingPage>(url); await fresh(); setF(r.data); setDirty(false); setSaid('Saved.') } })
-  const act = useMutation({ mutationFn: () => (ask === 'drop' ? api(url, { method: 'DELETE' }) : ask === 'undo' ? api(`${url}/undo`, { body: { reason } }) : api(`${url}/held`, { body: { really: sure } })), onSuccess: async () => { if (ask === 'drop') { nav(back, { replace: true }); await fresh() } else { setAsk(null); await fresh() } } })
+  const boss = useSuper()
+  const act = useMutation({ mutationFn: () => (ask === 'undo' ? api(`${url}/undo`, { body: { reason } }) : api(`${url}/held`, { body: { really: sure } })), onSuccess: async () => { setAsk(null); await fresh() } })
   const change = (items: Item[]) => save.mutate({ ...f, items })
   const row = (i: number, x: Partial<There>) => set({ present: f.present.map((p, j) => (j === i ? { ...p, ...x } : p)) })
   const own = (i: number, x: Partial<Item>) => set({ items: f.items.map((p, j) => (j === i ? { ...p, ...x } : p)) })
@@ -64,6 +65,7 @@ function Loaded({ d }: { d: MeetingPage }) {
     <div className="mx-auto max-w-6xl space-y-5">
       <Head title={board ? `Board ${d.title.toLowerCase().replace('no.', 'No.').replace('board ', '')}` : d.title} about={`${d.name}, ${dmy(d.on)}`}>
         <Button variant="outline" onClick={() => nav(back)}><ArrowLeft className="h-4 w-4" /> Annual filing</Button>
+        <Remove of={d.delete} what="this meeting" url={url} info={d.held ? 'Its agenda, words and signed papers are deleted for good. Its entry in the company record is cancelled with your reason, and stays to be seen there.' : 'Its agenda and words are deleted for good.'} after={() => nav(back, { replace: true })} />
         {signed ? <Badge tone="high">Minutes signed</Badge> : d.held ? <Badge tone="info">Held</Badge> : d.can.approve && <Button disabled={dirty || d.on > today()} title={dirty ? 'Save first' : d.on > today() ? 'The day of the meeting is still to come' : undefined} onClick={() => { act.reset(); setSure(false); setAsk('held') }}>Record as held</Button>}
       </Head>
       <Tabs label="Parts of the meeting" tabs={[['meeting', 'Meeting'], ['minutes', 'Minutes and extract']] as const} at={tab} go={setTab} />
@@ -90,21 +92,20 @@ function Loaded({ d }: { d: MeetingPage }) {
                 {x.result === 'majority' && <Field label="Who was against, or did not vote"><Input maxLength={500} value={x.dissent} onChange={(e) => own(i, { dissent: e.target.value })} /></Field>}
                 {board && <Field label="Interested Director, if any"><Who people={d.people} label="Interested Director" v={x.interested[0] ?? null} go={(v) => own(i, { interested: v ? [v] : [] })} ids={here} /></Field>}</div>}</div> })}</div>
             {can && <div className="border-t border-border p-4"><Select className="w-80" aria-label="Add an item" value="" disabled={save.isPending} onChange={(e) => { if (e.target.value) change([...f.items, { ...NEW, key: e.target.value }]) }}><option value="">Add an item</option>{left.map((l) => <option key={l.key} value={l.key}>{l.label}</option>)}</Select></div>}</Box>
-          {can && <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-border bg-background/95 py-3">{d.held ? <span /> : <Button type="button" variant="danger" onClick={() => { act.reset(); setAsk('drop') }}>Delete this meeting</Button>}<div className="flex items-center gap-3">{dirty && <span className="text-sm text-muted-foreground">Not saved yet</span>}<Button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate(f)}>{save.isPending ? 'Saving…' : 'Save'}</Button></div></div>}
+          {can && <div className="sticky bottom-0 flex items-center justify-end gap-3 border-t border-border bg-background/95 py-3"><div className="flex items-center gap-3">{dirty && <span className="text-sm text-muted-foreground">Not saved yet</span>}<Button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate(f)}>{save.isPending ? 'Saving…' : 'Save'}</Button></div></div>}
         </fieldset> : <Minutes d={d} dirty={dirty} />}
         <div className="space-y-4">
           <Box title="Checks"><Checks rows={d.checks} /></Box>
           <Box tight title="Documents">{dirty && <p className="px-4 pt-3 text-xs text-muted-foreground">Save first, so the papers have your changes.</p>}<Docs rows={d.papers} url={url} name={`${d.name} ${d.on}`} off={dirty} /></Box>
-          {d.held && <Box title="Signed minutes"><div className="space-y-2 text-sm">{d.dates!.map((x) => <div key={x.text} className="flex justify-between gap-3"><span className="text-muted-foreground">{x.text}</span><span className={x.late ? 'whitespace-nowrap text-danger' : 'whitespace-nowrap'}>By {dmy(x.by)}</span></div>)}<Papers files={d.files} canDrop={d.can.approve} />{d.can.prepare && <div className="-ml-2.5"><AddPaper url={`${url}/files`} label="Add signed copy" /></div>}<p className="text-xs text-muted-foreground">Once the signed copy is here, the minutes can't be changed.</p>
+          {d.held && <Box title="Signed minutes"><div className="space-y-2 text-sm">{d.dates!.map((x) => <div key={x.text} className="flex justify-between gap-3"><span className="text-muted-foreground">{x.text}</span><span className={x.late ? 'whitespace-nowrap text-danger' : 'whitespace-nowrap'}>By {dmy(x.by)}</span></div>)}<Papers files={d.files} canDrop={boss} />{d.can.prepare && <div className="-ml-2.5"><AddPaper url={`${url}/files`} label="Add signed copy" /></div>}<p className="text-xs text-muted-foreground">Once the signed copy is here, the minutes can't be changed, and only a Super Admin can take it away.</p>
             {d.can.approve && !signed && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => { act.reset(); setReason(''); setAsk('undo') }}>It was recorded by mistake</button>}</div></Box>}
         </div>
       </div>
       {edit !== null && d.told[edit] && <ItemForm key={edit} d={d} i={edit} item={f.items[edit]} board={board} close={() => setEdit(null)} save={(x) => { change(f.items.map((y, j) => (j === edit ? x : y))); setEdit(null) }} />}
-      {ask && <Dialog title={ask === 'held' ? 'Record this meeting as held' : ask === 'undo' ? 'Recorded by mistake' : 'Delete this meeting?'} close={() => setAsk(null)}><form className="space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); act.mutate() }}>
+      {ask && <Dialog title={ask === 'held' ? 'Record this meeting as held' : 'Recorded by mistake'} close={() => setAsk(null)}><form className="space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); act.mutate() }}>
         {ask === 'held' && <><p>It goes into the company record, and the last dates of the forms follow it. The date can't be changed after that.</p><label className="flex items-start gap-2"><input type="checkbox" required className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} /><span>The meeting was really held on {dmy(d.on)}, with the persons marked as present.</span></label></>}
         {ask === 'undo' && <><p>The entry in the company record is cancelled, and stays there with the reason.</p><Field label="Reason"><Input required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></Field></>}
-        {ask === 'drop' && <p>Its agenda and words are deleted for good.</p>}
-        <Refused e={act.error as Error | null} /><div className="flex justify-end"><Button variant={ask === 'held' ? 'default' : 'danger'} disabled={act.isPending}>{ask === 'held' ? 'Record as held' : ask === 'undo' ? 'Cancel the entry' : 'Delete'}</Button></div></form></Dialog>}
+        <Refused e={act.error as Error | null} /><div className="flex justify-end"><Button variant={ask === 'held' ? 'default' : 'danger'} disabled={act.isPending}>{ask === 'held' ? 'Record as held' : 'Cancel the entry'}</Button></div></form></Dialog>}
       <p className="text-xs text-muted-foreground"><Link className="text-primary hover:underline" to={`/roc/compliances/year?fy=${d.year}&tab=documents`}>All documents of FY {d.year}</Link></p>
     </div>
   )

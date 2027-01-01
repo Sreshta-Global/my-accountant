@@ -7,14 +7,14 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from app.api.payroll import _file, _upload
 from app.core import logo
 from app.core.audit import audit
 from app.core.crypto import decrypt, encrypt
 from app.core.deps import FILE_MODULES, Ctx, current_ctx, has_permission, require_any, require_firm_admin
-from app.models import Client, Grant, RocCompany, RocDone, RocEvent, RocFile, RocPerson, RocRule
+from app.models import Client, Grant, RocCompany, RocDone, RocEvent, RocFile, RocMeeting, RocPerson, RocRule, RocWork
 from app.payroll.sheets import plain_sheet
 from app.portal import files
 from app.registration import known
@@ -66,6 +66,15 @@ def _names(people: dict[int, dict]) -> dict[int, str]:
 
 def _done(ctx: Ctx, cid: int) -> dict[str, dict]:
     return {d.key: {"srn": d.srn, "on": d.on, "by": d.by} for d in ctx.db.scalars(select(RocDone).where(RocDone.client_id == cid))}
+
+
+LOCKED = "This is marked as done, so it is locked. Only a Super Admin can take it back or delete it."
+
+
+def _super(ctx: Ctx) -> None:
+    """What is done stays. Firm admins are the Super Admins of the work tracker (app.user_access); its Admins are members here."""
+    if not ctx.is_firm_admin:
+        raise HTTPException(403, LOCKED)
 
 
 def _rules(ctx: Ctx, firm_id: int) -> dict[str, dict]:
@@ -621,6 +630,11 @@ def cancel(eid: int, body: ReasonIn, ctx: Ctx = Depends(current_ctx)):
     e, c = _draft(ctx, eid, "approve")
     if e.confirmed_at is None or e.cancelled_at is not None:
         raise HTTPException(409, "Only a confirmed entry can be cancelled, and only once")
+    done = _done(ctx, c.id)
+    fy = e.data.get("fy") if e.kind == "meeting" else None
+    signed = e.kind == "meeting" and ctx.db.scalar(select(RocFile.id).join(RocMeeting, RocFile.register == func.concat("meeting:", RocMeeting.id)).where(RocMeeting.event_id == e.id, RocFile.client_id == c.id).limit(1))
+    if signed or any(k.endswith(f":{e.id}") for k in done) or fy and (f"aoc4:{fy}" in done or f"mgt7:{fy}" in done):
+        _super(ctx)
     if not body.reason.strip():
         raise HTTPException(400, "Type the reason")
     try:
@@ -667,6 +681,19 @@ def get_paper(fid: int, ctx: Ctx = Depends(current_ctx)):
     return files.send(f.filename, f.storage_key)
 
 
+def _final(ctx: Ctx, c: Client, register: str) -> bool:
+    """Whether the work that keeps this paper is done: signed minutes, a year that is filed, or a finished work."""
+    from app.api import roc_year as ry  # it is built on this module
+
+    what, _, _ = register.partition(":")
+    if what == "meeting":
+        return True
+    if what.startswith("y"):
+        return ry.filed(ctx, c.id, what[1:])
+    w = ctx.db.get(RocWork, int(what[1:])) if what[:1] == "w" and what[1:].isdigit() else None
+    return w is not None and ry.look(ctx, c, w)[1]
+
+
 @router.delete("/files/{fid}")
 def drop_paper(fid: int, background: BackgroundTasks, ctx: Ctx = Depends(current_ctx)):
     f = ctx.db.get(RocFile, fid)
@@ -674,6 +701,8 @@ def drop_paper(fid: int, background: BackgroundTasks, ctx: Ctx = Depends(current
         raise HTTPException(404, "This file is not there any more")
     e = ctx.db.get(RocEvent, f.event_id) if f.event_id else None
     c = _client(ctx, f.client_id, "approve" if e is None or e.confirmed_at else "prepare")
+    if e and any(k.endswith(f":{e.id}") for k in _done(ctx, c.id)) or f.register and ":" in f.register and _final(ctx, c, f.register):
+        _super(ctx)
     background.add_task(files.remove, [f.storage_key])
     _log(ctx, "file_delete", c, "roc_file", f.id, name=f.filename)
     ctx.db.delete(f)
@@ -914,7 +943,9 @@ def mark_done(cid: int, body: DoneIn, ctx: Ctx = Depends(current_ctx)):
     if not srn and d["rule"] != "certs":
         raise HTTPException(400, "Type the SRN of the filing")
     x = ctx.db.scalar(select(RocDone).where(RocDone.client_id == c.id, RocDone.key == body.key))
-    if x is None:
+    if x is not None:
+        _super(ctx)
+    else:
         x = RocDone(firm_id=c.firm_id, client_id=c.id, key=body.key)
         ctx.db.add(x)
     x.on, x.srn, x.by = body.on, srn or None, ctx.user.name
@@ -924,7 +955,9 @@ def mark_done(cid: int, body: DoneIn, ctx: Ctx = Depends(current_ctx)):
 
 @router.delete("/clients/{cid}/done/{key}")
 def undo_done(cid: int, key: str, ctx: Ctx = Depends(current_ctx)):
+    """Done is done. A mark made by mistake is taken away by a Super Admin."""
     c = _client(ctx, cid, "prepare")
+    _super(ctx)
     ctx.db.execute(delete(RocDone).where(RocDone.client_id == c.id, RocDone.key == key))
     _log(ctx, "undone", c, "client", c.id, key=key)
     return {"ok": True}

@@ -12,7 +12,7 @@ import { TYPE, idLabel, inr, today, useRecord, type Due, type Person, type RocEv
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Empty, Head, Refused, Said, UploadButton } from '../payroll/shared'
-import { AREA, AddPaper, Field, Lines, ListOn, Papers, PersonForm, Table, Tabs, WHEN, useFresh, useSave } from './shared'
+import { AREA, AddPaper, Field, Lines, ListOn, Papers, PersonForm, Table, Tabs, WHEN, useFresh, useSave, useSuper } from './shared'
 
 const COMPANY = [['details', 'Details'], ['directors', 'Directors'], ['shareholders', 'Shareholders'], ['capital', 'Share capital'], ['charges', 'Charges'], ['auditor', 'Auditor and meetings'], ['people', 'People'], ['due', 'Due dates'], ['history', 'History']] as const
 const LLP = [['details', 'Details'], ['partners', 'Partners'], ['charges', 'Charges'], ['auditor', 'Auditor and meetings'], ['people', 'People'], ['due', 'Due dates'], ['history', 'History']] as const
@@ -163,11 +163,12 @@ function History({ d }: { d: Started }) {
 function DueList({ d, cid }: P) {
   const fresh = useFresh()
   const [mark, setMark] = useState<Due | null>(null)
+  const boss = useSuper()
   const [f, setF] = useState({ on: today(), srn: '' })
   const save = useMutation({ mutationFn: () => api(`/api/roc/clients/${cid}/done`, { method: 'PUT', body: { key: mark!.key, ...f } }), onSuccess: async () => { setMark(null); await fresh() } })
   const undo = useMutation({ mutationFn: (k: string) => api(`/api/roc/clients/${cid}/done/${encodeURIComponent(k)}`, { method: 'DELETE' }), onSuccess: fresh })
   const act = (x: Due) => {
-    if (x.done) return <span className="text-xs text-muted-foreground">{[x.done.srn && `SRN ${x.done.srn}`, dmy(x.done.on)].filter(Boolean).join(', ')}{d.can.prepare && <button type="button" className="ml-2 cursor-pointer text-primary hover:underline" onClick={() => undo.mutate(x.key)}>Undo</button>}</span>
+    if (x.done) return <span className="text-xs text-muted-foreground">{[x.done.srn && `SRN ${x.done.srn}`, dmy(x.done.on)].filter(Boolean).join(', ')}{boss && <button type="button" className="ml-2 cursor-pointer text-primary hover:underline" onClick={() => undo.mutate(x.key)}>Undo</button>}</span>
     if (!d.can.prepare) return null
     if (x.rule === 'agm') return <Link className="text-primary hover:underline" to="/roc/record/change?kind=meeting">Record the AGM</Link>
     if (x.rule === 'entry') return <Link className="text-primary hover:underline" to={`/roc/record/change?draft=${x.event}`}>Open the draft</Link>

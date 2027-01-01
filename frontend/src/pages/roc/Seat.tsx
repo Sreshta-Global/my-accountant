@@ -13,7 +13,7 @@ import type { Appointment, Firm, Part, Seat, SeatMeeting } from '@/lib/rocSeat'
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Head, Refused, Said } from '../payroll/shared'
-import { AREA, AddPaper, Field, Papers, PersonForm, Tabs, useFresh, useSave } from './shared'
+import { AREA, AddPaper, Field, Papers, PersonForm, Remove, Tabs, gone, useFresh, useSave, useSuper } from './shared'
 import { Box, Checks, Docs, Say } from './yearParts'
 
 const TABS = [['steps', 'Steps'], ['details', 'Details'], ['board', 'Board meeting'], ['members', 'Members’ meeting'], ['documents', 'Documents'], ['form', 'Form DIR-12']] as const
@@ -49,6 +49,7 @@ function Loaded({ d }: { d: Appointment }) {
       <Head title="Appointment of a Director" about={`${d.seat.who ? d.who : 'Not chosen yet'}, ${d.how}, ${d.name}`}>
         <Button variant="outline" onClick={() => nav('/roc/compliances?work=appoint')}><ArrowLeft className="h-4 w-4" /> All appointments</Button>
         <Badge tone={over === 'passed' ? 'high' : over ? 'low' : 'medium'}>{over === 'passed' ? `Appointed from ${dmy(d.since!)}` : over ? 'Not appointed' : 'Open'}</Badge>
+        <Remove of={d.delete} what="this appointment" url={url} info={gone(d.delete)} after={() => nav('/roc/compliances?work=appoint', { replace: true })} />
         <Button disabled={get.isPending || dirty} title={dirty ? 'Save first' : undefined} onClick={() => get.mutate({ url: `${url}/papers.zip`, name: `Appointment of a Director ${d.name}.zip` })}><Download className="h-4 w-4" /> All documents</Button>
       </Head>
       <Tabs label="Parts of the appointment" tabs={shown} at={tab} go={(t) => (dirty && t !== tab ? setLeave(t) : go(t))} />
@@ -77,19 +78,16 @@ function Steps({ d, go }: { d: Appointment; go: (t: string) => void }) {
 
 function Details({ d, url, setDirty }: { d: Appointment; url: string; setDirty: (v: boolean) => void }) {
   const fresh = useFresh()
-  const nav = useNavigate()
   const [f, setF] = useState<Seat>(d.seat)
   const [said, setSaid] = useState('')
   const [touched, setTouched] = useState(false)
   const [who, setWho] = useState<null | { side?: 'who' | 'place_of'; id?: number }>(null)
-  const [drop, setDrop] = useState(false)
   const can = d.can.prepare && !d.locked, md = f.how === 'md' || f.how === 'wtd'
   const set = (x: Partial<Seat>) => { setSaid(''); setTouched(true); setDirty(true); setF((v) => ({ ...v, ...x })) }
   const save = useMutation({
     mutationFn: () => api(url, { method: 'PUT', body: { ...f, years: f.years || null, pay: String(f.pay ?? '').replace(/[,\s₹]/g, '') || null } }),
     onSuccess: async () => { const r = await api<Appointment>(url); await fresh(); setF(r.seat); setTouched(false); setDirty(false); setSaid('Saved.') },
   })
-  const del = useMutation({ mutationFn: () => api(url, { method: 'DELETE' }), onSuccess: async () => { nav('/roc/compliances?work=appoint', { replace: true }); await fresh() } })
   const text = (k: keyof Seat, label: string, more: { num?: boolean; place?: string; wide?: boolean; max?: number } = {}) => <Field label={label} wide={more.wide}><Input inputMode={more.num ? 'decimal' : undefined} maxLength={more.max ?? 200} placeholder={more.place} value={(f[k] as string | number | null) ?? ''} onChange={(e) => set({ [k]: e.target.value } as Partial<Seat>)} /></Field>
   const day = (k: keyof Seat, label: string, ahead = false) => <Field label={label}><Input type="date" max={ahead ? undefined : today()} value={(f[k] as string | null) ?? ''} onChange={(e) => set({ [k]: e.target.value || null } as Partial<Seat>)} /></Field>
   const pick = (k: keyof Seat, label: string, opts: [string, string][]) => <Field label={label}><Select value={(f[k] as string | null) ?? ''} onChange={(e) => set({ [k]: e.target.value || null } as Partial<Seat>)}><option value="">Choose</option>{opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
@@ -114,16 +112,16 @@ function Details({ d, url, setDirty }: { d: Appointment; url: string; setDirty: 
           <div className="flex justify-end"><Button type="button" size="sm" variant="outline" aria-label={`Take out ${y.name || 'this one'}`} onClick={() => set({ firms: f.firms.filter((_, j) => j !== i) })}><X className="h-3.5 w-3.5" /></Button></div>
           <label className="flex items-center gap-2 pb-2 text-sm sm:col-span-2"><input type="checkbox" checked={y.director} onChange={(e) => firm(i, { director: e.target.checked })} /> Is a Director there</label><div className="sm:col-span-2"><Field label="Since"><Input type="date" value={y.since ?? ''} onChange={(e) => firm(i, { since: e.target.value || null })} /></Field></div><div className="sm:col-span-2"><Field label="Left on, if over"><Input type="date" value={y.until ?? ''} onChange={(e) => firm(i, { until: e.target.value || null })} /></Field></div></div>)}</div> : <p className="p-4 text-sm text-muted-foreground">None. Add those of the last three years too. They go into DIR-2, DIR-8 and MBP-1.</p>}</Box></>}
       <Refused e={save.error as Error | null} />
-      {can && <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-border bg-background py-3"><Button type="button" variant="danger" onClick={() => { del.reset(); setDrop(true) }}>Delete</Button><div className="flex items-center gap-3">{touched && <span className="text-sm text-muted-foreground">Not saved yet</span>}<Button type="button" disabled={!touched || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save'}</Button></div></div>}
+      {can && <div className="sticky bottom-0 flex items-center justify-end gap-3 border-t border-border bg-background py-3"><div className="flex items-center gap-3">{touched && <span className="text-sm text-muted-foreground">Not saved yet</span>}<Button type="button" disabled={!touched || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save'}</Button></div></div>}
     </fieldset><div className="space-y-4"><Box title="Checks" side={touched && <span className="text-xs text-muted-foreground">As saved last</span>}><Checks rows={d.checks} /></Box><Kept d={d} url={url} only={['dir2', 'dir8', 'mbp1']} /></div></div>
     {who && <PersonForm cid={d.client} person={d.people.find((p) => p.id === who.id)} close={() => setWho(null)} saved={(id) => who.side && set({ [who.side]: id })} />}
-    {drop && <Dialog title="Delete this appointment?" close={() => setDrop(false)}><p className="text-sm">What was typed is deleted for good, and it leaves the agenda of its meetings.</p><Refused e={del.error as Error | null} /><div className="mt-4 flex justify-end"><Button variant="danger" disabled={del.isPending} onClick={() => del.mutate()}>Delete</Button></div></Dialog>}
   </div>
 }
 
 function Kept({ d, url, only }: { d: Appointment; url: string; only?: string[] }) {
+  const boss = useSuper()
   const rows = d.kept.filter((k) => !only || only.includes(k.key))
-  return rows.length ? <Box tight title="Signed papers"><ul className="divide-y divide-border text-sm">{rows.map((k) => <li key={k.key} className="px-4 py-2.5"><div className="flex items-center justify-between gap-3"><span className="font-medium">{k.name}</span>{d.can.prepare && <AddPaper url={`${url}/files/${k.key}`} label="Add" />}</div><Papers files={k.files} canDrop={d.can.approve} /></li>)}</ul></Box> : null
+  return rows.length ? <Box tight title="Signed papers"><ul className="divide-y divide-border text-sm">{rows.map((k) => <li key={k.key} className="px-4 py-2.5"><div className="flex items-center justify-between gap-3"><span className="font-medium">{k.name}</span>{d.can.prepare && <AddPaper url={`${url}/files/${k.key}`} label="Add" />}</div><Papers files={k.files} canDrop={d.can.approve && (boss || !d.delete.done)} /></li>)}</ul></Box> : null
 }
 
 function Meeting({ part, d, url }: { part: Part; d: Appointment; url: string }) {
@@ -139,6 +137,7 @@ function Meeting({ part, d, url }: { part: Part; d: Appointment; url: string }) 
   const off = useMutation({ mutationFn: () => api(`${url}/${part}/meeting`, { method: 'DELETE' }), onSuccess: async () => { setPick(''); await fresh() } })
   const decide = useMutation({ mutationFn: () => api(`${url}/${part}/decide`, { body: { really: sure, passed } }), onSuccess: fresh })
   const undo = useMutation({ mutationFn: () => api(`${url}/${part}/undo`, { body: { reason } }), onSuccess: async () => { setReason(null); setSure(false); await fresh() } })
+  const boss = useSuper()
   const words = m?.told ?? d.words[part]!
   const by = board ? 'Board' : 'members'
   const text = (x: string) => <div className="space-y-2.5 text-justify text-sm leading-relaxed">{x.split('\n').map((y, i) => <p key={i}><Say text={y} /></p>)}</div>
@@ -152,7 +151,7 @@ function Meeting({ part, d, url }: { part: Part; d: Appointment; url: string }) 
     {!board && <Box title="Explanatory statement" side={edit}>{text(words.note)}</Box>}
     {board && <Box title="For the minutes">{text(words.minutes)}</Box>}
   </div><div className="space-y-4">
-    {!calls && <Box title={board ? 'Decision of the Board' : 'Decision of the members'}>{mark ? <div className="space-y-3 text-sm"><p>{mark === 'lost' ? 'Not passed. Nothing is entered in the register.' : board || d.main === 'general' || d.seat.how === 'additional' ? 'Passed, and entered in the register of Directors.' : 'Passed.'}</p>{d.can.approve && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => { undo.reset(); setReason('') }}>It was recorded by mistake</button>}</div>
+    {!calls && <Box title={board ? 'Decision of the Board' : 'Decision of the members'}>{mark ? <div className="space-y-3 text-sm"><p>{mark === 'lost' ? 'Not passed. Nothing is entered in the register.' : board || d.main === 'general' || d.seat.how === 'additional' ? 'Passed, and entered in the register of Directors.' : 'Passed.'}</p>{d.can.approve && (boss || !d.delete.done) && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => { undo.reset(); setReason('') }}>It was recorded by mistake</button>}</div>
       : !m ? <p className="text-sm text-muted-foreground">Put it on the agenda of a meeting first.</p> : m.on > today() ? <p className="text-sm text-muted-foreground">The day of the meeting is still to come. Record the decision after it.</p> : !d.can.approve ? <p className="text-sm text-muted-foreground">Someone with the approve permission records it.</p>
       : <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); decide.mutate() }}>{([[true, 'Appointed'], [false, 'Not appointed']] as const).map(([v, l]) => <label key={l} className="flex items-center gap-2"><input type="radio" name="passed" checked={passed === v} onChange={() => setPassed(v)} /> {l}</label>)}
         <label className="flex items-start gap-2 border-t border-border pt-3"><input type="checkbox" required className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} /><span>The {by} really decided this at the meeting of {dmy(m.on)}.</span></label><Button disabled={decide.isPending}>{decide.isPending ? 'Saving…' : !passed ? 'Record' : board || d.main === 'general' || d.seat.how === 'additional' ? 'Record, and enter in the register' : 'Record'}</Button>{!m.held && <p className="text-xs text-muted-foreground">The meeting is recorded as held too.</p>}<Refused e={decide.error as Error | null} /></form>}</Box>}
@@ -186,8 +185,9 @@ function Forms({ d, url }: { d: Appointment; url: string }) {
 function FileIt({ d, f }: { d: Appointment; f: Appointment['forms'][number] }) {
   const fresh = useFresh()
   const [srn, setSrn] = useState('')
+  const boss = useSuper()
   const [on, setOn] = useState(today())
   const mark = useMutation({ mutationFn: (undo: boolean) => (undo ? api(`/api/roc/clients/${d.client}/done/${f.key}`, { method: 'DELETE' }) : api(`/api/roc/clients/${d.client}/done`, { method: 'PUT', body: { key: f.key, on, srn } })), onSuccess: fresh })
-  return <Box title="Filing">{!f.ready || !f.key ? <p className="text-sm text-muted-foreground">After the decision is recorded. The form is due within 30 days of the appointment.</p> : f.done ? <div className="space-y-2 text-sm"><p>Filed on {dmy(f.done.on)}, SRN {f.done.srn}.</p>{d.can.prepare && <button type="button" className="cursor-pointer text-primary hover:underline" disabled={mark.isPending} onClick={() => mark.mutate(true)}>Take this mark away</button>}<Refused e={mark.error as Error | null} /></div>
+  return <Box title="Filing">{!f.ready || !f.key ? <p className="text-sm text-muted-foreground">After the decision is recorded. The form is due within 30 days of the appointment.</p> : f.done ? <div className="space-y-2 text-sm"><p>Filed on {dmy(f.done.on)}, SRN {f.done.srn}.</p>{boss && <button type="button" className="cursor-pointer text-primary hover:underline" disabled={mark.isPending} onClick={() => mark.mutate(true)}>Take this mark away</button>}<Refused e={mark.error as Error | null} /></div>
     : <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); mark.mutate(false) }}><p>Last date <b className={cn(f.by! < today() && 'text-danger')}>{dmy(f.by!)}</b></p>{d.can.prepare && <><Field label="SRN"><Input required maxLength={30} value={srn} onChange={(e) => setSrn(e.target.value)} /></Field><Field label="Filed on"><Input required type="date" max={today()} value={on} onChange={(e) => setOn(e.target.value)} /></Field><Button disabled={mark.isPending}>Mark as filed</Button></>}<Refused e={mark.error as Error | null} /></form>}</Box>
 }

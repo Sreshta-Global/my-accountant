@@ -114,7 +114,7 @@ def test_a_sale_from_the_offer_to_the_certificate(c, w):  # noqa: F811
     ok(post(i, "decide", "admin", really=True))
     d = get(i)
     assert " None " in paper(c, w, i, "sh4")  # the buyer had no folio when the form was signed
-    assert d["decided"] == "approved" and d["locked"] and d["meeting"]["held"] and save(i, shares=1).status_code == 409 and c.delete(f"/api/roc/transfers/{i}", headers=w["make"]).status_code == 409
+    assert d["decided"] == "approved" and d["locked"] and d["meeting"]["held"] and save(i, shares=1).status_code == 409 and c.delete(f"/api/roc/transfers/{i}", headers=w["make"]).status_code == 403
     assert [(x["no"], x["who"], x["shares"]) for x in d["certs"]] == [("4", "Ravi Sample", 2000), ("5", "Meena Sample", 3000)] and not d["steps"][-1]["done"] and d["steps"][-1]["by"] == str(dl.month(TODAY - timedelta(days=17)))
     rec = c.get(f"/api/roc/clients/{w['co']}", headers=w["see"]).json()
     assert next(p for p in rec["people"] if p["id"] == r)["folio"] == "4" and next(e for e in rec["events"] if e["kind"] == "transfer")["on"] == ago(5) and rec["holders"] == 4
@@ -133,7 +133,7 @@ def test_a_sale_from_the_offer_to_the_certificate(c, w):  # noqa: F811
     row = next(x for x in c.get("/api/roc/transfers", headers=w["see"]).json()["transfers"] if x["id"] == i)
     assert row["open"] is False and row["shares"] == "2,000 equity shares" and row["how"] == "Sale"
     # by mistake: the entry is cancelled, the meeting too, and the words follow the transfer again
-    ok(c.delete(f"/api/roc/clients/{w['co']}/done/certs:{d['event']}", headers=w["make"]))
+    ok(c.delete(f"/api/roc/clients/{w['co']}/done/certs:{d['event']}", headers=w["admin"]))
     assert post(i, "undo", reason="Wrong one").status_code == 403
     ok(post(i, "undo", "admin", reason="Wrong one"))
     d = get(i)
@@ -211,7 +211,7 @@ def test_demat_strangers_and_delete(c, w):  # noqa: F811
     ok(save(i, giver=w["r"], to=w["a"], shares=10, price=100))
     assert any(x["ok"] is False and "in demat" in x["text"] for x in get(i)["checks"])
     f = ok(c.post(f"/api/roc/transfers/{i}/files/sh4", headers=w["make"], files={"file": ("x.pdf", PDF, "application/pdf")}))["id"]
-    assert c.delete(f"/api/roc/transfers/{i}", headers=w["make"]).status_code == 409 and c.delete(f"/api/roc/files/{f}", headers=w["admin"]).status_code == 200
+    assert c.delete(f"/api/roc/transfers/{i}", headers=w["make"]).status_code == 403 and c.delete(f"/api/roc/files/{f}", headers=w["admin"]).status_code == 200
     mid = ok(post(i, "meeting", on=str(TODAY)))["meeting"]
     ok(c.delete(f"/api/roc/transfers/{i}", headers=w["make"]))
     assert all(x["work"] is None for x in c.get(f"/api/roc/meetings/{mid}", headers=w["see"]).json()["data"]["items"]) and c.get(f"/api/roc/transfers/{i}", headers=w["see"]).status_code == 404
