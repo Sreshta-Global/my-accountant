@@ -12,6 +12,7 @@ import { usePayroll, type LetterKind, type LetterWords, type Term, type Wording 
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Tick } from './Employees'
+import { Template } from './LetterTemplate'
 import { Head, PayrollOf, Refused, Said, TH } from './shared'
 
 export const PayWordingPage = () => <PayrollOf><Loaded /></PayrollOf>
@@ -32,7 +33,10 @@ function Loaded() {
       <Head title="Wording of the letters" about={`Standard wording to start with. What you change here is only for ${client?.name}. Letters already given never change.`} />
       <nav aria-label="Parts of the wording" className="flex gap-1 overflow-x-auto border-b border-border">{TABS.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} onClick={() => go(k)} className={cn('-mb-px cursor-pointer whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', tab === k ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground')}>{l}</button>)}</nav>
       <Said text={said} /><Refused e={error} />
-      {data && (tab === 'head' ? <HeadForm key={cid} data={data} touch={touch} /> : <Words key={`${cid}-${tab}-${data[tab].own}`} kind={tab} data={data} touch={touch} />)}
+      {data && (tab === 'head' ? <HeadForm key={cid} data={data} touch={touch} /> : <>
+        <Template key={`${cid}-${tab}-${data.templates[tab].file?.filename}`} kind={tab} t={data.templates[tab]} touch={touch} />
+        {!data.templates[tab].file?.on && <Words key={`${cid}-${tab}-${data[tab].own}`} kind={tab} data={data} touch={touch} />}
+      </>)}
     </div>
   )
 }

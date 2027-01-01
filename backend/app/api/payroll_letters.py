@@ -10,12 +10,13 @@ from sqlalchemy import func, select
 
 from app.api.payroll import PartIn, TryIn, _client, _file, _keep, _log, _parts, _save, try_salary
 from app.core.crypto import decrypt, encrypt
-from app.core.deps import Ctx, current_ctx
+from app.core.deps import Ctx, current_ctx, visible_client_ids
 from app.drafting import doc
 from app.models import Client, PayEmployee, PayLetter, PayMonth, PaySalary, PaySettings
 from app.payroll import letters as L
 from app.payroll import rules as R
 from app.payroll import service as sv
+from app.payroll import template as T
 from app.portal import files
 
 router = APIRouter(prefix="/api/payroll", tags=["payroll"])
@@ -26,6 +27,17 @@ GIVEN = ("given", "accepted", "declined")
 def _words(ctx: Ctx, c: Client) -> dict:
     s = ctx.db.scalar(select(PaySettings).where(PaySettings.client_id == c.id))
     return L.wording(((s.data if s else None) or {}).get("letters"))
+
+
+def _templates(ctx: Ctx, c: Client) -> dict:
+    """The company's own Word files, by kind: {filename, storage_key, marks, meaning, on}."""
+    s = ctx.db.scalar(select(PaySettings).where(PaySettings.client_id == c.id))
+    return (((s.data if s else None) or {}).get("letters") or {}).get("templates") or {}
+
+
+def _own(ctx: Ctx, c: Client, kind: str) -> dict | None:
+    t = _templates(ctx, c).get(kind)
+    return t if t and t["on"] else None
 
 
 def _letter(ctx: Ctx, lid: int, action: str = "view", lock: bool = False) -> tuple[PayLetter, Client]:
@@ -73,14 +85,24 @@ def _date(v) -> date | None:
         return None
 
 
-def _make(ctx: Ctx, c: Client, x: PayLetter, data: dict | None = None) -> dict:
+def _make(ctx: Ctx, c: Client, x: PayLetter, data: dict | None = None, words_only: bool = False) -> dict:
+    """words_only: for the list, which needs only what is missing and not the letter."""
     if x.content:
         k = json.loads(decrypt(x.content))
         return {**k, "blocks": [doc.Block(**b) for b in k["blocks"]], "missing": []}
     w = _words(ctx, c)
     if data is not None:
         x = PayLetter(kind=x.kind, employee_id=x.employee_id, number=x.number, data=data)
-    return L.build(x.kind, x.data, _who(ctx, c, x), sv.settings(ctx.db, c), w, _ref(x, w))
+    who, company, own = _who(ctx, c, x), sv.settings(ctx.db, c), _own(ctx, c, x.kind)
+    if own is None:
+        return L.build(x.kind, x.data, who, company, w, _ref(x, w))
+    v, pay = T.values(x.kind, x.data, who, company, w, _ref(x, w))
+    lacks = T.missing(x.kind, own, x.data, who, v, pay)
+    if words_only:
+        return {"missing": lacks}
+    blank = {k: L.GAP for k in [*T.options(x.kind), *(f["key"] for f in T.fields(x.kind, own) if f["need"])] if k not in ("department", "contact", "address", "reason", "pay_table")}
+    made = T.fill(files.load(own["storage_key"]), own["meaning"], {**blank, **{k: t for k, t in v.items() if t}}, pay)
+    return {"blocks": T.read(made), "lead": [], "room": 0, "missing": lacks, "docx": made}
 
 
 def _shown(m: dict) -> dict:
@@ -104,7 +126,7 @@ def letters(cid: int, ctx: Ctx = Depends(current_ctx)):
     out = []
     for x in rows:
         r = _row(x, w, post(people.get(x.employee_id)))
-        r["missing"] = len(_make(ctx, c, x)["missing"]) if x.status == "draft" else 0
+        r["missing"] = len(_make(ctx, c, x, words_only=True)["missing"]) if x.status == "draft" else 0
         out.append(r)
     here = [e for e in people.values() if not e.left or e.left >= date.today()]
     return {"letters": out, "people": [{"id": e.id, "code": e.code, "name": e.name} for e in here],
@@ -177,7 +199,10 @@ class WordsIn(BaseModel):
 @router.get("/clients/{cid}/letters-wording")
 def get_wording(cid: int, ctx: Ctx = Depends(current_ctx)):
     c = _client(ctx, cid)
-    return {**_words(ctx, c), "head_fields": L.HEAD, "words": {k: [{"key": w, "label": L.NAMES[w]} for w in ws] for k, ws in L.WORDS.items()}}
+    ids = visible_client_ids(ctx, "payroll")
+    rest = ctx.db.execute(select(Client.id, Client.name, PaySettings.data).join(PaySettings, PaySettings.client_id == Client.id).where(Client.id != c.id, *([Client.id.in_(ids)] if ids is not None else [])).order_by(Client.name)).all()
+    others = {k: [{"id": i, "name": n} for i, n, d in rest if k in (((d or {}).get("letters") or {}).get("templates") or {})] for k in L.KINDS}
+    return {**_words(ctx, c), "templates": {k: {**_template(ctx, c, k), "others": others[k]} for k in L.KINDS}, "head_fields": L.HEAD, "words": {k: [{"key": w, "label": L.NAMES[w]} for w in ws] for k, ws in L.WORDS.items()}}
 
 
 def _put_words(ctx: Ctx, c: Client, key: str, value: dict | None) -> None:
@@ -185,6 +210,113 @@ def _put_words(ctx: Ctx, c: Client, key: str, value: dict | None) -> None:
     own = {k: v for k, v in (((s.data if s else None) or {}).get("letters") or {}).items() if k != key}
     _keep(ctx, c, {"letters": own | ({key: value} if value is not None else {})})
     _log(ctx, "letter_wording", c, "client", c.id, letter=key, standard=value is None)
+
+
+def _template(ctx: Ctx, c: Client, kind: str) -> dict:
+    t = _templates(ctx, c).get(kind)
+    return {"options": [{"key": k, "label": v} for k, v in T.options(kind).items()],
+            "file": t and {"filename": t["filename"], "on": t["on"], "marks": [{**m, "meaning": t["meaning"][m["id"]]} for m in t["marks"]], "not_found": T.not_found(kind, t)}}
+
+
+def _put_template(ctx: Ctx, c: Client, kind: str, change) -> str | None:
+    """change: given the kept template (or None), gives the new one. Returns the file that is not needed any more."""
+    ctx.db.scalar(select(Client.id).where(Client.id == c.id).with_for_update())  # one change at a time
+    s = ctx.db.scalar(select(PaySettings).where(PaySettings.client_id == c.id).execution_options(populate_existing=True))
+    own = ((s.data if s else None) or {}).get("letters") or {}
+    all_ = own.get("templates") or {}
+    was, new = all_.get(kind), change(all_.get(kind))
+    _keep(ctx, c, {"letters": own | {"templates": {k: v for k, v in (all_ | {kind: new}).items() if v}}})
+    _log(ctx, "letter_template", c, "client", c.id, letter=kind, template=bool(new), on=bool(new and new["on"]))
+    return was["storage_key"] if was and was["storage_key"] != (new or {}).get("storage_key") else None
+
+
+Kind = Literal["offer", "appointment", "promotion"]
+
+
+@router.post("/clients/{cid}/letters-template/{kind}")
+def add_template(cid: int, kind: Kind, background: BackgroundTasks, file: UploadFile = File(...), ctx: Ctx = Depends(current_ctx)):
+    """Kept, but not used until a person has checked what each word in brackets means."""
+    c = _client(ctx, cid, "prepare")
+    name, data = files.read_now(file)
+    if not name.lower().endswith(".docx"):
+        raise HTTPException(400, "Send a Word file (.docx). If yours is an older .doc, open it in Word and choose Save As, Word Document.")
+    if len(data) > T.MAX_FILE:
+        raise HTTPException(413, "This file is over 5 MB. Make its pictures smaller and try again.")
+    try:
+        marks = T.marks(data)
+    except T.Bad as e:
+        raise HTTPException(400, str(e)) from e
+    if not marks:
+        raise HTTPException(400, "No words to fill in were found. In Word, put what changes for each person in brackets, such as {Name} or [Joining date], save it and upload it again.")
+    if len(marks) > 100:
+        raise HTTPException(400, "More than 100 different words to fill in were found. Please check the brackets in the file.")
+    kept = files.save(c.firm_id, name, data)
+
+    def change(was):
+        before = (was or {}).get("meaning") or {}
+        return {"filename": name, "storage_key": kept["storage_key"], "marks": marks, "meaning": {m["id"]: before.get(m["id"]) or T.guess(kind, m["text"]) for m in marks}, "on": False}
+
+    background.add_task(files.remove, [_put_template(ctx, c, kind, change)])
+    return _template(ctx, c, kind)
+
+
+class TemplateIn(BaseModel):
+    on: bool
+    meaning: dict[str, str] = Field(default_factory=dict, max_length=100)
+
+
+@router.put("/clients/{cid}/letters-template/{kind}")
+def put_template(cid: int, kind: Kind, body: TemplateIn, ctx: Ctx = Depends(current_ctx)):
+    c = _client(ctx, cid, "prepare")
+    allowed = {*T.options(kind), "ask", "keep"}
+
+    def change(was):
+        if not was:
+            raise HTTPException(404, "There is no template here. Upload it again.")
+        new = was["meaning"] | {k: v for k, v in body.meaning.items() if k in was["meaning"]}
+        if set(new.values()) - allowed:
+            raise HTTPException(400, "Choose what each word means from the list")
+        return {**was, "meaning": new, "on": body.on}
+
+    _put_template(ctx, c, kind, change)
+    return {"ok": True}
+
+
+@router.delete("/clients/{cid}/letters-template/{kind}")
+def drop_template(cid: int, kind: Kind, background: BackgroundTasks, ctx: Ctx = Depends(current_ctx)):
+    c = _client(ctx, cid, "prepare")
+    background.add_task(files.remove, [_put_template(ctx, c, kind, lambda was: None)])
+    return {"ok": True}
+
+
+@router.get("/clients/{cid}/letters-template/{kind}/file")
+def get_template(cid: int, kind: Kind, ctx: Ctx = Depends(current_ctx)):
+    t = _templates(ctx, _client(ctx, cid)).get(kind)
+    if not t:
+        raise HTTPException(404, "There is no template here")
+    return files.send(t["filename"], t["storage_key"])
+
+
+@router.get("/clients/{cid}/letters-template/{kind}/starter")
+def starter_template(cid: int, kind: Kind, ctx: Ctx = Depends(current_ctx)):
+    """The letter as the app writes it, as a Word file to change."""
+    return _file(T.starter(kind, _words(ctx, _client(ctx, cid))), f"{L.KINDS[kind]} template.docx", WORD)
+
+
+class CopyIn(BaseModel):
+    client_id: int
+
+
+@router.post("/clients/{cid}/letters-template/{kind}/copy")
+def copy_template(cid: int, kind: Kind, body: CopyIn, background: BackgroundTasks, ctx: Ctx = Depends(current_ctx)):
+    """The same file for one more company, with its words already matched."""
+    c, other = _client(ctx, cid, "prepare"), _client(ctx, body.client_id)
+    t = _templates(ctx, other).get(kind)
+    if not t or other.id == c.id:
+        raise HTTPException(404, "That company has no template for this letter")
+    kept = files.save(c.firm_id, t["filename"], files.load(t["storage_key"]))
+    background.add_task(files.remove, [_put_template(ctx, c, kind, lambda was: {**t, "storage_key": kept["storage_key"], "on": False})])
+    return _template(ctx, c, kind)
 
 
 class HeadIn(BaseModel):
@@ -234,9 +366,15 @@ class DataIn(BaseModel):
     change_pay: bool = True
 
 
-def _data(x: PayLetter, body: DataIn) -> dict:
-    fields = {f["key"]: f for f in L.FIELDS[x.kind]}
-    out: dict = {}
+def _fields(ctx: Ctx, c: Client, x: PayLetter) -> list[dict]:
+    own = _own(ctx, c, x.kind)
+    return T.fields(x.kind, own) if own else L.FIELDS[x.kind]
+
+
+def _data(ctx: Ctx, c: Client, x: PayLetter, body: DataIn) -> dict:
+    fields = {f["key"]: f for f in [*L.FIELDS[x.kind], *_fields(ctx, c, x)]}
+    # what this template doesn't ask for stays, for the day the letter goes back to another one
+    out: dict = {k: v for k, v in x.data.items() if k not in body.text and (k in fields or k.startswith("ask:"))}
     for k, v in body.text.items():
         f = fields.get(k)
         if f is None or f["kind"] == "parts":
@@ -261,22 +399,23 @@ def one_letter(lid: int, ctx: Ctx = Depends(current_ctx)):
     x, c = _letter(ctx, lid)
     w = _words(ctx, c)
     who = _who(ctx, c, x) if x.status == "draft" else {}
-    return {**_row(x, w, who.get("designation")), "client_id": c.id, "data": x.data, "fields": L.FIELDS[x.kind], "who": who, "changed_pay": x.changed_pay, "given_at": x.given_at,
-            **(_shown(_make(ctx, c, x)) if x.status != "paper" else {"html": "", "lead": [], "missing": []})}
+    m = _make(ctx, c, x) if x.status != "paper" else {}
+    return {**_row(x, w, who.get("designation")), "client_id": c.id, "data": x.data, "fields": _fields(ctx, c, x), "own": bool("docx" in m), "who": who, "changed_pay": x.changed_pay, "given_at": x.given_at,
+            **(_shown(m) if x.status != "paper" else {"html": "", "lead": [], "missing": []})}
 
 
 @router.post("/letters/{lid}/preview")
 def preview(lid: int, body: DataIn, ctx: Ctx = Depends(current_ctx)):
     x, c = _letter(ctx, lid)
     _draft(x)
-    return _shown(_make(ctx, c, x, _data(x, body)))
+    return _shown(_make(ctx, c, x, _data(ctx, c, x, body)))
 
 
 @router.put("/letters/{lid}")
 def put_letter(lid: int, body: DataIn, ctx: Ctx = Depends(current_ctx)):
     x, c = _letter(ctx, lid, "prepare", lock=True)
     _draft(x)
-    x.data = _data(x, body)
+    x.data = _data(ctx, c, x, body)
     if x.kind == "offer":
         x.name = x.data.get("name", "")[:120]
     _log(ctx, "letter_change", c, "pay_letter", x.id, letter=x.kind)
@@ -323,7 +462,8 @@ def give(lid: int, ctx: Ctx = Depends(current_ctx)):
             done = ctx.db.scalar(select(func.max(PayMonth.month)).where(PayMonth.client_id == c.id, PayMonth.status == "approved", PayMonth.month >= starts.replace(day=1)))
             if done:
                 say = f"The salary till {done:%B %Y} is already approved, so the higher pay of those days is not in it. Add it as arrears in the next month."
-    x.content = encrypt(json.dumps({"blocks": [b.__dict__ for b in m["blocks"]], "lead": m["lead"], "room": m["room"]}))
+    kept = {"docx": files.save(c.firm_id, "letter.docx", m["docx"])["storage_key"]} if "docx" in m else {}
+    x.content = encrypt(json.dumps({"blocks": [b.__dict__ for b in m["blocks"]], "lead": m["lead"], "room": m["room"], **kept}))
     x.data = {**x.data, "ref": _ref(x, _words(ctx, c))}
     x.status, x.given_at = "given", datetime.now(timezone.utc)
     _save(ctx, "Someone else changed this employee just now. Open the page again.")
@@ -332,7 +472,7 @@ def give(lid: int, ctx: Ctx = Depends(current_ctx)):
 
 
 @router.post("/letters/{lid}/reopen")
-def reopen_letter(lid: int, ctx: Ctx = Depends(current_ctx)):
+def reopen_letter(lid: int, background: BackgroundTasks, ctx: Ctx = Depends(current_ctx)):
     """For one marked as given by mistake."""
     x, c = _letter(ctx, lid, "prepare", lock=True)
     if x.status not in GIVEN:
@@ -343,6 +483,7 @@ def reopen_letter(lid: int, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(409, "This letter already changed the salary in Payroll. Make a new letter instead.")
     if x.kind == "offer" and x.employee_id:
         raise HTTPException(409, "This person is already an employee")
+    background.add_task(files.remove, [json.loads(decrypt(x.content)).get("docx")])
     x.status, x.content, x.given_at = "draft", None, None
     x.data = {k: v for k, v in x.data.items() if k != "ref"}
     _log(ctx, "letter_reopen", c, "pay_letter", x.id, letter=x.kind)
@@ -399,9 +540,13 @@ def letter_file(lid: int, ext: Literal["pdf", "docx"], ctx: Ctx = Depends(curren
         raise HTTPException(404, "This letter was given on paper, outside the app")
     m = _make(ctx, c, x)
     title = f"{L.KINDS[x.kind]} {x.name}"
+    if "docx" in m and ext == "pdf":
+        raise HTTPException(409, "A letter from your own template is made as a Word file. Open it in Word and choose Save As, PDF.")
     _log(ctx, "letter_download", c, "pay_letter", x.id, letter=x.kind, file=ext)
     if ext == "pdf":
         return _file(doc.pdf(m["blocks"], title, m["lead"], m["room"]), f"{title}.pdf", "application/pdf")
+    if "docx" in m:
+        return _file(m["docx"] if isinstance(m["docx"], bytes) else files.load(m["docx"]), f"{title}.docx", WORD)
     return _file(doc.word(m["blocks"], m["lead"], m["room"]), f"{title}.docx", WORD)
 
 

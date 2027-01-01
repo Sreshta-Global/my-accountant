@@ -33,8 +33,9 @@ function Loaded() {
 }
 
 /** Made on the server from the company's wording; everything typed is escaped there. */
-const Paper = ({ x }: { x: LetterShown }) => (
+const Paper = ({ x, own }: { x: LetterShown; own: boolean }) => (
   <Card className="min-w-0 overflow-x-auto">
+    {own && <p className="border-b border-border bg-muted/50 px-4 py-2.5 text-xs text-muted-foreground">Made from your own Word template. Only the words show here. Your logo, letterhead and layout are in the Word file. For a PDF, open it in Word and choose Save As, PDF.</p>}
     <div className={PAPER}>
       {x.lead.length > 0 && <div className="mb-4 border-b-2 border-primary pb-3"><p className="!mb-0 text-lg font-semibold">{x.lead[0]}</p>{x.lead.slice(1).map((l) => <p key={l} className="!mb-0 text-xs text-muted-foreground">{l}</p>)}</div>}
       <div dangerouslySetInnerHTML={{ __html: x.html }} />
@@ -80,13 +81,13 @@ function Draft({ x, settings }: { x: Letter; settings: PaySettings }) {
     <>
       <Head title={`${LETTER[x.kind]}${f.name || x.name ? `, ${f.name || x.name}` : ''}`} about={`${x.ref}. ${x.kind === 'offer' ? 'Type the details, and the letter fills in beside them.' : x.kind === 'promotion' ? 'Type the new post and pay. The letter shows old and new side by side.' : 'The person and the pay come from Payroll.'}`}>
         {prepare && <Button variant="ghost" onClick={() => setDrop(true)}><Trash2 className="h-4 w-4" /> Delete</Button>}
-        {['docx', 'pdf'].map((e) => <Button key={e} variant="outline" disabled={file.isPending} onClick={() => file.mutate(e)}><Download className="h-4 w-4" /> {e === 'pdf' ? 'PDF' : 'Word'}</Button>)}
+        {(x.own ? ['docx'] : ['docx', 'pdf']).map((e) => <Button key={e} variant="outline" disabled={file.isPending} onClick={() => file.mutate(e)}><Download className="h-4 w-4" /> {e === 'pdf' ? 'PDF' : 'Word'}</Button>)}
         {prepare && <><Button variant="outline" disabled={save.isPending || body === saved} onClick={() => save.mutate()}>Save</Button><Button disabled={give.isPending || missing.length > 0} onClick={() => setSure(true)}>Mark as given</Button></>}
       </Head>
       <Said text={body === saved ? said : ''} /><Refused e={save.error ?? away.error ?? file.error ?? wrong} />
       <div className="grid items-start gap-5 lg:grid-cols-[26rem_minmax(0,1fr)]">
         <div className="min-w-0 space-y-5">
-          {missing.length > 0 && <div className="flex gap-3 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" /><div><p className="font-medium">{missing.length === 1 ? '1 detail is missing' : `${missing.length} details are missing`}</p><ul className="mt-1 text-xs">{missing.map((m) => <li key={m}>{m.includes('(under Wording') ? go('/payroll/letters/wording', m) : m.includes('(under Employees)') ? go(`/payroll/employees/${x.employee_id}`, m) : m}</li>)}</ul></div></div>}
+          {missing.length > 0 && <div className="flex gap-3 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" /><div><p className="font-medium">{missing.length === 1 ? '1 detail is missing' : `${missing.length} details are missing`}</p><ul className="mt-1 text-xs">{missing.map((m) => <li key={m}>{m.includes('(under Company settings)') ? go('/payroll/employees', m) : m.includes('(under Wording') ? go('/payroll/letters/wording', m) : m.includes('(under Employees)') ? go(`/payroll/employees/${x.employee_id}`, m) : m}</li>)}</ul></div></div>}
           {x.kind !== 'offer' && <Card><CardHeader><CardTitle>From Payroll</CardTitle>{go(`/payroll/employees/${x.employee_id}`, 'Change under Employees', 'cursor-pointer text-xs text-primary hover:underline')}</CardHeader>
             <CardContent className="space-y-1.5 text-sm">{facts.map(([k, v]) => <div key={k} className="flex justify-between gap-3"><span className="text-muted-foreground">{k}</span><span className="text-right">{v || 'Not entered'}</span></div>)}</CardContent></Card>}
           <Card><CardHeader><CardTitle>{x.kind === 'offer' ? 'The offer' : x.kind === 'promotion' ? 'What changes' : 'Only for this letter'}</CardTitle></CardHeader>
@@ -94,7 +95,7 @@ function Draft({ x, settings }: { x: Letter; settings: PaySettings }) {
           {x.fields.filter((k) => k.kind === 'parts').map((k) => <Card key={k.key}><CardHeader><CardTitle>{k.label}</CardTitle></CardHeader><CardContent><fieldset disabled={!prepare} className="overflow-x-auto"><Parts parts={parts} set={(p) => { setParts(p); setSaid('') }} kinds={settings.part_kinds} narrow /></fieldset></CardContent></Card>)}
           {x.kind === 'promotion' && <Card><CardContent className="pt-4"><Tick on={pay} set={(v) => { setPay(v); setSaid('') }} disabled={!prepare} about="When you press Mark as given, Payroll pays the new salary from that date. Approved months do not change.">Also change the post and salary in Payroll</Tick></CardContent></Card>}
         </div>
-        <Paper x={seen ?? x} />
+        <Paper x={seen ?? x} own={x.own} />
       </div>
       {sure && <Dialog title="Mark this letter as given?" close={() => setSure(false)}><div className="space-y-4 text-sm"><p>After this, the words of the letter do not change any more.{x.kind === 'promotion' && pay && f.from && ` Payroll pays ${money(parts.reduce((a, p) => a + p.amount, 0))} a month from ${dmy(f.from)}, as ${f.new_designation}.`}</p><Problem e={give.error} /><div className="flex gap-2"><Button disabled={give.isPending} onClick={() => give.mutate()}>Mark as given</Button><Button variant="ghost" onClick={() => setSure(false)}>Cancel</Button></div></div></Dialog>}
       {drop && <Dialog title="Delete this draft?" close={() => setDrop(false)}><div className="space-y-4 text-sm"><p>The letter is removed. The employee stays as they are.</p><Problem e={del.error} /><div className="flex gap-2"><Button variant="danger" disabled={del.isPending} onClick={() => del.mutate()}>Delete</Button><Button variant="ghost" onClick={() => setDrop(false)}>Cancel</Button></div></div></Dialog>}
@@ -119,7 +120,7 @@ function Given({ x, settings }: { x: Letter; settings: PaySettings }) {
   return (
     <>
       <Head title={`${LETTER[x.kind]}, ${x.name}`} about={paper ? 'Given on paper, outside the app.' : `${x.ref}. Marked as given on ${dmy(x.given_at!)}.`}>
-        {!paper && ['docx', 'pdf'].map((e) => <Button key={e} variant="outline" onClick={() => void download(`/api/payroll/letters/${x.id}/file.${e}`, `${LETTER[x.kind]} ${x.name}.${e}`)}><Download className="h-4 w-4" /> {e === 'pdf' ? 'PDF' : 'Word'}</Button>)}
+        {!paper && (x.own ? ['docx'] : ['docx', 'pdf']).map((e) => <Button key={e} variant="outline" onClick={() => void download(`/api/payroll/letters/${x.id}/file.${e}`, `${LETTER[x.kind]} ${x.name}.${e}`)}><Download className="h-4 w-4" /> {e === 'pdf' ? 'PDF' : 'Word'}</Button>)}
       </Head>
       {note && <p role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">{note}</p>}
       <Refused e={act.error ?? up.error ?? del.error} />
@@ -136,7 +137,7 @@ function Given({ x, settings }: { x: Letter; settings: PaySettings }) {
             {prepare && !paper && !x.signed && !x.changed_pay && !(x.kind === 'offer' && x.employee_id) && <button type="button" className="block cursor-pointer text-xs text-muted-foreground hover:underline" onClick={() => act.mutate(['reopen'])}>Marked by mistake? Open it again</button>}
             {prepare && paper && <button type="button" className="block cursor-pointer text-xs text-muted-foreground hover:underline" onClick={() => { if (window.confirm(`Remove this note${x.signed ? ' and its signed copy' : ''}?`)) del.mutate() }}>Remove this note</button>}
           </CardContent></Card>
-        {paper ? <Card><CardContent className="p-8 text-center text-sm text-muted-foreground">The letter itself is not in the app. Add a scan or photo of the signed copy to keep it here.</CardContent></Card> : <Paper x={x} />}
+        {paper ? <Card><CardContent className="p-8 text-center text-sm text-muted-foreground">The letter itself is not in the app. Add a scan or photo of the signed copy to keep it here.</CardContent></Card> : <Paper x={x} own={x.own} />}
       </div>
       {join && <Join x={x} settings={settings} close={() => setJoin(false)} />}
     </>

@@ -38,12 +38,17 @@ export type LetterList = { letters: LetterRow[]; people: Someone[]; lacking: Som
 export type LetterField = { key: string; label: string; kind: 'text' | 'long' | 'date' | 'number' | 'select' | 'parts'; need: boolean; hint: string; options: string[] | null }
 export type LetterShown = { html: string; lead: string[]; missing: string[] }
 export type Letter = Omit<LetterRow, 'missing'> & LetterShown & {
-  client_id: number; data: Record<string, any>; fields: LetterField[]; changed_pay: boolean; given_at: string | null
+  client_id: number; data: Record<string, any>; fields: LetterField[]; own: boolean; changed_pay: boolean; given_at: string | null
   who: { name?: string; designation?: string; dob?: string | null; joined?: string; state?: string; parts?: Part[]; pf?: boolean; esi?: boolean }
 }
 export type Term = { key: string; title: string; text: string; law: boolean; how: 'standard' | 'changed' | 'added' }
 export type LetterWords = { opening: string; closing: string; own: boolean; terms: Term[] }
-export type Wording = Record<LetterKind, LetterWords> & { head: Record<string, string> & { printed: boolean }; head_fields: LetterField[]; words: Record<LetterKind, { key: string; label: string }[]> }
+export type OwnTemplate = {
+  others: { id: number; name: string }[]
+  options: { key: string; label: string }[]
+  file: { filename: string; on: boolean; not_found: string[]; marks: { id: string; text: string; times: number; meaning: string }[] } | null
+}
+export type Wording = Record<LetterKind, LetterWords> & { templates: Record<LetterKind, OwnTemplate>; head: Record<string, string> & { printed: boolean }; head_fields: LetterField[]; words: Record<LetterKind, { key: string; label: string }[]> }
 export const LETTER: Record<LetterKind, string> = { offer: 'Offer letter', appointment: 'Letter of appointment', promotion: 'Letter of promotion' }
 
 const KEY = 'ma_pay_month'

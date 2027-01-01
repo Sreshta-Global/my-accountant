@@ -181,3 +181,73 @@ def test_rupee_sign_shows_in_the_pdf():
 
     got = PdfReader(io.BytesIO(doc.pdf([doc.Block("p", "Pay of ₹21,000 a month")], "x"))).pages[0].extract_text()
     assert "₹" in got and "21,000 a month" in got
+
+
+def _word(*lines, head=""):
+    d = Document()
+    for x in lines:
+        p = d.add_paragraph()
+        for i, part in enumerate(x if isinstance(x, list) else [x]):
+            p.add_run(part).bold = i == 0
+    d.sections[0].header.paragraphs[0].text = head
+    out = io.BytesIO()
+    d.save(out)
+    return out.getvalue()
+
+
+def _all(data):
+    d = Document(io.BytesIO(data))
+    return "\n".join([*(p.text for p in d.sections[0].header.paragraphs), *(p.text for p in d.paragraphs), *(x.text for t in d.tables for r in t.rows for x in r.cells)])
+
+
+def test_own_template_from_upload_to_given(c, w):  # noqa: F811
+    h = w["h"]
+    level(c, w, "prepare")
+    base = f"{w['base']}/letters-template/offer"
+    send = lambda data, name="Our offer.docx": c.post(base, headers=h, files={"file": (name, data)})  # noqa: E731
+    assert send(_word("Dear Name,")).status_code == 400 and send(b"PK\x03\x04 broken").status_code == 400 and send(b"%PDF-1.4", "a.pdf").status_code == 400
+    # a mark cut into pieces by Word, other kinds of brackets, a heading, and a word only they know
+    data = _word(["Dear {Candi", "date Na", "me}, "], "To [Address]", "You join as <<Designation>> on «Date of Joining» at Rs. {Monthly Salary}", "{Salary breakup}", "Your buddy is [Buddy]. [Strike this out]", "CTC {CTC}", head="{Company name}")
+    r = send(data).json()
+    got = {m["text"]: m["meaning"] for m in r["file"]["marks"]}
+    assert got == {"Candidate Name": "name", "Address": "address", "Designation": "designation", "Date of Joining": "joined", "Monthly Salary": "pay_month", "Salary breakup": "pay_table", "Buddy": "ask", "Strike this out": "ask",
+                   "CTC": "ask", "Company name": "company"} and not r["file"]["on"]
+    lid = c.post(f"{w['base']}/letters", headers=h, json={"kind": "offer"}).json()["id"]
+    url = f"/api/payroll/letters/{lid}"
+    assert not c.get(url, headers=h).json()["own"]  # not before someone has checked the words
+    assert c.put(base, headers=h, json={"on": True, "meaning": {"buddy": "storage_key"}}).status_code == 400
+    assert c.put(base, headers=h, json={"on": True, "meaning": {"strikethisout": "keep", "ctc": "pay_year"}}).status_code == 200
+    one = c.get(url, headers=h).json()
+    assert one["own"] and {f["key"] for f in one["fields"]} == {"name", "address", "date", "designation", "joined", "parts", "ask:buddy"} and "Buddy" in one["missing"] and "Reports to" not in one["missing"]
+    typed = {"name": "Uma & <Co>", "address": "1, A Road\nMysuru", "designation": "Clerk", "joined": "2027-02-01", "date": "2027-01-01", "ask:buddy": "Ravi"}
+    assert c.put(url, headers=h, json={"text": typed, "parts": BASIC}).status_code == 200
+    one = c.get(url, headers=h).json()
+    assert one["missing"] == [] and one["data"]["ask:buddy"] == "Ravi" and "Uma &amp; &lt;Co&gt;" in one["html"]
+    text_ = _all(c.get(f"{url}/file.docx", headers=h).content)
+    for x in ("Letter Co", "Dear Uma & <Co>, ", "1, A Road\nMysuru", "You join as Clerk on 01-Feb-2027 at Rs. 25,000", "Your buddy is Ravi. [Strike this out]", "CTC 3,00,000", "House rent allowance", "1,20,000"):
+        assert x in text_, x
+    assert "{" not in text_ and c.get(f"{url}/file.pdf", headers=h).status_code == 409
+    # once given, a new template doesn't touch it, and the file is kept as it was
+    assert c.post(f"{url}/given", headers=h).status_code == 200
+    assert send(_word("Another {Name}")).status_code == 200 and c.delete(base, headers=h).status_code == 200
+    assert _all(c.get(f"{url}/file.docx", headers=h).content) == text_ and c.get(url, headers=h).json()["own"]
+    assert c.get(f"{w['base']}/letters-wording", headers=h).json()["templates"]["offer"]["file"] is None
+    assert c.post(f"{url}/reopen", headers=h).status_code == 200 and not c.get(url, headers=h).json()["own"]
+
+
+@pytest.mark.parametrize("kind", ["offer", "appointment", "promotion"])
+def test_the_starter_file_is_understood_and_can_be_copied(c, w, kind):  # noqa: F811
+    h, admin = w["h"], w["admin"]
+    base = f"{w['base']}/letters-template/{kind}"
+    data = c.get(f"{base}/starter", headers=h).content
+    r = c.post(base, headers=h, files={"file": ("starter.docx", data)}).json()["file"]
+    assert all(m["meaning"] == m["id"].replace("signatorypost", "signatory_post") or m["meaning"].replace("_", "") == m["id"] for m in r["marks"]) and r["not_found"] == []
+    other = c.post("/api/admin/clients", headers=admin, json={"name": f"Copy {kind}"}).json()["id"]
+    there = f"/api/payroll/clients/{other}/letters-template/{kind}"
+    assert c.post(f"{there}/copy", headers=h, json={"client_id": w["cid"]}).status_code in (403, 404)
+    assert c.post(f"{there}/copy", headers=admin, json={"client_id": w["cid"]}).json()["file"]["marks"] == r["marks"]
+    assert [x["id"] for x in c.get(f"{w['base']}/letters-wording", headers=admin).json()["templates"][kind]["others"]] == [other]
+    assert c.get(f"{w['base']}/letters-wording", headers=h).json()["templates"][kind]["others"] == []  # Lena has no Payroll there
+    assert c.delete(base, headers=h).status_code == 200
+    assert c.get(f"{there}/file", headers=admin).content == data
+    assert "storage_key" not in c.get(f"/api/payroll/clients/{other}/letters-wording", headers=admin).text
