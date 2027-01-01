@@ -5,8 +5,9 @@ from datetime import date
 
 from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import A4
-from reportlab.platypus import PageBreak, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Image, PageBreak, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from app.core import logo as logos
 from app.proposals.pdf import P, _fonts, dmy, st
 
 BLUE, LINE, TINT = HexColor("#1F4E79"), HexColor("#d9dee3"), HexColor("#eef3f7")
@@ -33,7 +34,7 @@ def inr(n: int) -> str:
     return ("-" if n < 0 else "") + (f"{head},{tail}" if head else tail)
 
 
-def make(company: dict, month: date, rows: list[dict]) -> bytes:
+def make(company: dict, month: date, rows: list[dict], logo: bytes | None = None) -> bytes:
     _fonts()
     b = io.BytesIO()
     doc = SimpleDocTemplate(b, pagesize=A4, leftMargin=48, rightMargin=48, topMargin=48, bottomMargin=48, title=f"Payslip {month:%B %Y}", author=company["name"])
@@ -41,11 +42,12 @@ def make(company: dict, month: date, rows: list[dict]) -> bytes:
     bold, boldr = st(font="SemiBold"), st(font="SemiBold", align=2)
     W = doc.width
     story = []
+    size = logos.fit(logo, 170, 48) if logo else None
     for i, r in enumerate(rows):
         p = r["person"]
         if i:
             story.append(PageBreak())
-        top = Table([[[P(company["name"], st(22, 28, "Bold", BLUE)), P(company.get("address") or "", small)], [P("Payslip", st(17, 22, "SemiBold", align=2)), P(f"{month:%B %Y}", right)]]], [W * .68, W * .32])
+        top = Table([[[*([Image(io.BytesIO(logo), *size, hAlign="LEFT"), Spacer(1, 5)] if size else []), P(company["name"], st(22, 28, "Bold", BLUE)), P(company.get("address") or "", small)], [P("Payslip", st(17, 22, "SemiBold", align=2)), P(f"{month:%B %Y}", right)]]], [W * .68, W * .32])
         top.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 10), ("LINEBELOW", (0, 0), (-1, -1), 1.4, BLUE), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
         acc = p.get("account") or ""
         facts = [("Employee", p["name"]), ("Work", p.get("designation")), ("Employee number", p["code"]), ("Joined on", dmy(p["joined"])), ("PAN", p.get("pan")), ("UAN", p.get("uan")),

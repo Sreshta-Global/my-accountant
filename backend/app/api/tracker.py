@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app import signin, user_access
 from app.api.auth import client_pan
+from app.core import logo
 from app.core.audit import audit
 from app.core.db import get_db, set_tenant
 from app.core.deps import Ctx, require_firm_admin
@@ -399,7 +400,7 @@ def approved_reply(notice_id: int, t: Tracker = Depends(tracker)):
     if d is None:
         raise HTTPException(404, "There is no approved reply to this notice")
     t.log("draft.collect", "draft", d.id, d.client_id, {"approval": d.approvals})
-    return Response(doc.pdf(doc.blocks(d.body), d.title), media_type="application/octet-stream")
+    return Response(doc.pdf(doc.blocks(d.body), d.title, logo=logo.of(t.db.get(Client, d.client_id))), media_type="application/octet-stream")
 
 
 # ---- GST registrations -----------------------------------------------------------------------------------------------

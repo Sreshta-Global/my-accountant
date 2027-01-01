@@ -89,6 +89,7 @@ class Client(Base):
     # fixed asset register: {"book_method": "slm"|"wdv", "book_rates": [...], "it_rates": [...], "it_opening": {"from", "wdv"}}
     fa_settings: Mapped[dict | None] = mapped_column(JSON)
     tracker_details: Mapped[dict | None] = mapped_column(JSON)  # what the work tracker has of it (app.registration.known)
+    logo_key: Mapped[str | None] = mapped_column(String(300))  # its logo, for its payslips and letters (app.core.logo)
     partner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))  # the reporting partner: may open all of this client's groups
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

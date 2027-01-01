@@ -10,6 +10,8 @@ from html import escape, unescape
 from html.parser import HTMLParser
 from pathlib import Path
 
+from app.core import logo as logos
+
 INLINE = {"b": "b", "strong": "b", "i": "i", "em": "i", "u": "u"}
 HEADS = {f"h{i}" for i in range(1, 7)}
 BREAKS = {"p", "div", "section", "article", "blockquote", "pre", "header", "footer", "main", "figure", "hr", "dl", "dt", "dd"}
@@ -367,8 +369,8 @@ def _printable(t: str) -> str:
     return "".join(ch for ch in t if ch in "\t\n" or ord(ch) >= 32)
 
 
-def word(bs: list[Block], lead: list[str] | None = None, room: float = 0) -> bytes:
-    """lead: the letterhead, name first. room: cm left free at the top of the first page for printed letter paper."""
+def word(bs: list[Block], lead: list[str] | None = None, room: float = 0, logo: bytes | None = None) -> bytes:
+    """lead: the letterhead, name first. logo: a picture above it. room: cm left free at the top of the first page for printed letter paper."""
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
@@ -397,6 +399,11 @@ def word(bs: list[Block], lead: list[str] | None = None, room: float = 0) -> byt
 
     if room:
         d.add_paragraph().paragraph_format.space_after = Pt(room * 28.35)
+    if logo:
+        p = d.add_paragraph()
+        p.paragraph_format.space_after = Pt(4 if lead else 14)
+        w, h = logos.fit(logo, *LOGO_CM)
+        p.add_run().add_picture(io.BytesIO(logo), Cm(w), Cm(h))
     for i, x in enumerate(lead or []):
         p = d.add_paragraph()
         p.paragraph_format.space_after = Pt(0 if i + 1 < len(lead) else 12)
@@ -444,6 +451,7 @@ def word(bs: list[Block], lead: list[str] | None = None, room: float = 0) -> byt
     return out.getvalue()
 
 
+LOGO_CM = (6.5, 2)  # the largest it is printed
 _FONT = "/usr/share/fonts/truetype/liberation/LiberationSerif-{}.ttf"
 
 
@@ -464,13 +472,13 @@ def _font() -> str:
     return "Reply"
 
 
-def pdf(bs: list[Block], title: str, lead: list[str] | None = None, room: float = 0) -> bytes:
+def pdf(bs: list[Block], title: str, lead: list[str] | None = None, room: float = 0, logo: bytes | None = None) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import cm
-    from reportlab.platypus import HRFlowable, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import HRFlowable, Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     from app.proposals.pdf import _fonts
 
@@ -489,6 +497,9 @@ def pdf(bs: list[Block], title: str, lead: list[str] | None = None, room: float 
 
     width = A4[0] - 5 * cm
     flow = [Spacer(1, room * cm)] if room else []
+    if logo:
+        w, h = logos.fit(logo, *LOGO_CM)
+        flow += [Image(io.BytesIO(logo), w * cm, h * cm, hAlign="LEFT"), Spacer(1, 6 if lead else 14)]
     for i, x in enumerate(lead or []):
         flow.append(Paragraph(f"<b>{fit(escape(x))}</b>" if i == 0 else fit(escape(x)), ParagraphStyle(f"l{i > 0}", parent=base, fontSize=16 if i == 0 else 10, leading=21 if i == 0 else 13.5, spaceAfter=0)))
     if lead:

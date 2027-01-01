@@ -56,7 +56,7 @@ function HeadForm({ data, touch }: { data: Wording; touch: (v: boolean) => void 
     <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(f) }}>
       <Refused e={save.error} />
       <Card><CardContent className="space-y-4 pt-5">
-        <p className="text-sm text-muted-foreground">The company's name and address come from Employees, under Company settings.</p>
+        <p className="text-sm text-muted-foreground">The company's name and address come from Employees, under Company settings. Its logo is added by a firm admin under Clients.</p>
         <fieldset disabled={!prepare} className="space-y-4">
           <div className="grid gap-4 md:grid-cols-2">{data.head_fields.map((k) => <div key={k.key}><Label hint={k.hint || (k.need ? undefined : 'if any')}>{k.label}</Label><Input aria-label={k.label} value={f[k.key] ?? ''} onChange={(e) => put({ [k.key]: e.target.value })} /></div>)}</div>
           <Tick on={f.printed} set={(v) => put({ printed: v })} about="The name and address are left out, and 3.5 cm is kept free at the top">We print on the company's own letter paper</Tick>

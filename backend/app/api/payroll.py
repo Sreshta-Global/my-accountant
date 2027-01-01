@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.audit import audit
 from app.core.crypto import decrypt, encrypt
+from app.core import logo
 from app.core.deps import Ctx, current_ctx, require, require_firm_admin, visible_client_ids
 from app.models import Client, Grant, Org, PayEmployee, PayLetter, PayLine, PayMonth, PayRule, PaySalary, PaySettings, User, ZohoConnection, ZohoPost
 from app.payroll import engine as g
@@ -554,12 +555,12 @@ def month_file(mid: int, key: str, ctx: Ctx = Depends(current_ctx)):
         _, names, _ = entry.ledgers(ctx.db, org, sv.settings(ctx.db, c)["ledgers"])
         made = _file(sheets.register(m.company["name"], m.month, rows, m.totals, entry.lines(m.totals, names)), f"Salary register {tag}.xlsx")
     elif key == "payslips":
-        made = _file(payslip.make(m.company, m.month, rows), f"Payslips {tag}.pdf", "application/pdf")
+        made = _file(payslip.make(m.company, m.month, rows, logo.of(c)), f"Payslips {tag}.pdf", "application/pdf")
     elif key.startswith("payslip-") and key[8:].isdigit():
         one = [r for r in rows if r["employee_id"] == int(key[8:])]
         if not one:
             raise HTTPException(404, "Payslip not found")
-        made = _file(payslip.make(m.company, m.month, one), f"Payslip {one[0]['person']['name']} {m.month:%b %Y}.pdf", "application/pdf")
+        made = _file(payslip.make(m.company, m.month, one, logo.of(c)), f"Payslip {one[0]['person']['name']} {m.month:%b %Y}.pdf", "application/pdf")
     else:
         raise HTTPException(404, "File not found")
     _log(ctx, "download", c, "pay_month", m.id, month=f"{m.month:%Y-%m}", what=key)

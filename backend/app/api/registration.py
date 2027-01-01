@@ -17,6 +17,7 @@ from sqlalchemy import or_, select
 from app.api.drafting import _file, _run
 from app.core.audit import audit
 from app.core.deps import Ctx, current_ctx, has_permission, require_any, require_firm_admin, visible_client_ids
+from app.core import logo
 from app.core.storage import storage
 from app.drafting import doc
 from app.models import (ChatGroup, ChatMember, ChatMessage, Client, ClientContact, Draft, Firm, Job, PortalAccess, PortalDoc, RegFile, RegItem, Registration, RegRemoved, RegRules, RegTrackerFile, User,
@@ -654,8 +655,10 @@ def letter_file(db, r: Registration, i: RegItem, kind: str) -> Response:
     t = service.letter(db, r, i) if i.paper else None
     if t is None:
         raise HTTPException(409, "This letter is not ready yet")
-    bs, name = doc.blocks(t["html"]), f"{fit.safe(_plain(i))}, {fit.safe(db.get(Client, r.client_id).name)}"
-    return _file(doc.word(bs), f"{name}.docx", WORD) if kind == "docx" else _file(doc.pdf(bs, name), f"{name}.pdf", "application/pdf")
+    c = db.get(Client, r.client_id)
+    bs, name = doc.blocks(t["html"]), f"{fit.safe(_plain(i))}, {fit.safe(c.name)}"
+    mine = logo.of(c) if i.paper != "noc" else None  # the owner of the premises writes that one, not the client
+    return _file(doc.word(bs, logo=mine), f"{name}.docx", WORD) if kind == "docx" else _file(doc.pdf(bs, name, logo=mine), f"{name}.pdf", "application/pdf")
 
 
 @router.post("/items/{iid}/draft")

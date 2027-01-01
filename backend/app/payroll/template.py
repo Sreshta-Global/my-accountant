@@ -8,12 +8,15 @@ import re
 import zipfile
 from copy import deepcopy
 from html import escape
+from types import SimpleNamespace
 
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Pt
+from docx.shared import Cm, Pt
+from docx.text.paragraph import Paragraph
 
+from app.core import logo as logos
 from app.drafting.doc import Block, _printable, word
 from app.payroll import engine as g
 from app.payroll import letters as L
@@ -29,7 +32,7 @@ SAME = {  # other ways of writing them, letters and digits only
     "name": "employeename nameofemployee nameoftheemployee candidatename nameofcandidate nameofthecandidate fullname employee candidate",
     "designation": "position jobtitle role title nameofpost presentdesignation currentdesignation presentpost", "new_designation": "newpost newposition newrole newtitle promotedto promoteddesignation",
     "joined": "joiningdate dateofjoining doj startdate dateofappointment", "company": "companyname employer employername organisation organization organisationname organizationname firmname",
-    "company_address": "addressofcompany addressofthecompany officeaddress registeredoffice", "address": "employeeaddress candidateaddress residentialaddress addressofemployee addressofcandidate",
+    "logo": "companylogo logohere", "company_address": "addressofcompany addressofthecompany officeaddress registeredoffice", "address": "employeeaddress candidateaddress residentialaddress addressofemployee addressofcandidate",
     "date": "letterdate dateofletter dateofissue issuedate", "ref": "refno reference referenceno referencenumber letterno letternumber refnumber", "code": "employeeid empid employeecode empcode employeeno empno",
     "parent": "fathername fathersname mothername mothersname parentname nameoffather", "dob": "birthdate", "uan": "uannumber uanno universalaccountnumber", "esi_no": "esino esicno esinumber esicnumber ipnumber",
     "place": "worklocation location joblocation placeofposting workplace", "reports_to": "reportingmanager manager reportingto reportingofficer supervisor", "department": "dept",
@@ -58,7 +61,7 @@ def options(kind: str) -> dict[str, str]:
     if kind != "offer":
         who |= {"code": "Employee number", "dob": "Date of birth", "uan": "Universal Account Number (UAN)", "esi_no": "ESI number"}
     pay = ({"old_pay": "Present pay a month"} if kind == "promotion" else {}) | {k: ("New pay: " + v[0].lower() + v[1:] if kind == "promotion" else v) for k, v in PAY.items()}
-    return {"ref": "Letter number", "date": "Date of the letter", **who, **{k: v for k, v in of.items() if k not in who}, **pay, "company": "Name of the company", "company_address": "Address of the company", **head}
+    return {"ref": "Letter number", "date": "Date of the letter", **who, **{k: v for k, v in of.items() if k not in who}, **pay, "company": "Name of the company", "logo": "Logo of the company", "company_address": "Address of the company", **head}
 
 
 def guess(kind: str, text: str) -> str:
@@ -84,12 +87,12 @@ def _open(data: bytes):
         raise Bad("This file could not be read as Word. Open it in Word, save it again as .docx and try again.") from e
 
 
-def _roots(d) -> list:
-    """The page itself, and every heading and footer that has words of its own."""
-    out = [d.element.body]
+def _roots(d) -> list[tuple]:
+    """The page itself, and every heading and footer that has words of its own, each with the part of the file it is in."""
+    out = [(d.element.body, d.part)]
     for rel in d.part.rels.values():
         if not rel.is_external and rel.reltype.rsplit("/", 1)[-1] in ("header", "footer"):
-            out.append(rel.target_part.element)
+            out.append((rel.target_part.element, rel.target_part))
     return out
 
 
@@ -116,7 +119,7 @@ def _found(text: str) -> list:
 def marks(data: bytes) -> list[dict]:
     """The words to fill in, in the order they come, each once: its id, the word as written, and how often."""
     d, out = _open(data), {}
-    for root in _roots(d):
+    for root, _ in _roots(d):
         for p in root.iter(qn("w:p")):
             if any(True for _ in p.iterancestors("{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback")):
                 continue  # Word keeps a second copy of each text box for old versions
@@ -171,20 +174,33 @@ def _table(d, rows: list[list[str]]):
     return t._tbl
 
 
-def fill(data: bytes, meaning: dict[str, str], values: dict[str, str], pay: list[list[str]]) -> bytes:
+def _picture(p, part, logo: bytes) -> None:
+    """The logo at the start of the paragraph its word stood in."""
+    w, h = logos.fit(logo, 6.5, 2)
+    run = Paragraph(p, SimpleNamespace(part=part)).add_run()
+    run.add_picture(io.BytesIO(logo), Cm(w), Cm(h))
+    first = p.find(qn("w:r"))
+    if first is not run._r:
+        first.addprevious(run._r)
+
+
+def fill(data: bytes, meaning: dict[str, str], values: dict[str, str], pay: list[list[str]], logo: bytes | None = None) -> bytes:
     """meaning: what each mark is, by its id. values: by key, and by "ask:id" for those typed in each letter."""
     d = _open(data)
-    for root in _roots(d):
+    for root, part in _roots(d):
         for p in list(root.iter(qn("w:p"))):
             text, at = _spots(p)
-            table = False
+            table = picture = False
             for m, word_ in reversed(_found(text)):
                 is_ = meaning.get(norm(word_), "keep")
                 if is_ == "keep":
                     continue
                 table |= is_ == "pay_table"
-                value = "" if is_ == "pay_table" else values.get(f"ask:{norm(word_)}" if is_ == "ask" else is_) or ""
+                picture |= is_ == "logo"
+                value = "" if is_ in ("pay_table", "logo") else values.get(f"ask:{norm(word_)}" if is_ == "ask" else is_) or ""
                 _put(p, m.start(), m.end(), at, _printable(value).replace("\r", ""))
+            if picture and logo:
+                _picture(p, part, logo)
             if table and pay:
                 t = _table(d, deepcopy(pay))
                 if _spots(p)[0].strip():

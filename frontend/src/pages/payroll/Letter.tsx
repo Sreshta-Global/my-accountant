@@ -37,6 +37,7 @@ const Paper = ({ x, own }: { x: LetterShown; own: boolean }) => (
   <Card className="min-w-0 overflow-x-auto">
     {own && <p className="border-b border-border bg-muted/50 px-4 py-2.5 text-xs text-muted-foreground">Made from your own Word template. Only the words show here. Your logo, letterhead and layout are in the Word file. For a PDF, open it in Word and choose Save As, PDF.</p>}
     <div className={PAPER}>
+      {x.logo && <img src={x.logo} alt="Logo of the company" className="mb-2 max-h-16 max-w-56" />}
       {x.lead.length > 0 && <div className="mb-4 border-b-2 border-primary pb-3"><p className="!mb-0 text-lg font-semibold">{x.lead[0]}</p>{x.lead.slice(1).map((l) => <p key={l} className="!mb-0 text-xs text-muted-foreground">{l}</p>)}</div>}
       <div dangerouslySetInnerHTML={{ __html: x.html }} />
     </div>

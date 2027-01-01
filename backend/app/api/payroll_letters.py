@@ -1,5 +1,6 @@
 """Payroll > Letters: offers, appointments and promotions. Same rule as the rest of Payroll: only its own permission opens them."""
 
+import base64
 import json
 from datetime import date, datetime, timezone
 from typing import Literal
@@ -9,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.api.payroll import PartIn, TryIn, _client, _file, _keep, _log, _parts, _save, try_salary
+from app.core import logo
 from app.core.crypto import decrypt, encrypt
 from app.core.deps import Ctx, current_ctx, visible_client_ids
 from app.drafting import doc
@@ -89,24 +91,25 @@ def _make(ctx: Ctx, c: Client, x: PayLetter, data: dict | None = None, words_onl
     """words_only: for the list, which needs only what is missing and not the letter."""
     if x.content:
         k = json.loads(decrypt(x.content))
-        return {**k, "blocks": [doc.Block(**b) for b in k["blocks"]], "missing": []}
+        return {**k, "blocks": [doc.Block(**b) for b in k["blocks"]], "missing": [], "logo": base64.b64decode(k["logo"]) if k.get("logo") else None}
     w = _words(ctx, c)
     if data is not None:
         x = PayLetter(kind=x.kind, employee_id=x.employee_id, number=x.number, data=data)
     who, company, own = _who(ctx, c, x), sv.settings(ctx.db, c), _own(ctx, c, x.kind)
     if own is None:
-        return L.build(x.kind, x.data, who, company, w, _ref(x, w))
+        m = L.build(x.kind, x.data, who, company, w, _ref(x, w))
+        return m | {"logo": None if words_only or m["room"] else logo.of(c)}  # printed letter paper has its own
     v, pay = T.values(x.kind, x.data, who, company, w, _ref(x, w))
     lacks = T.missing(x.kind, own, x.data, who, v, pay)
     if words_only:
         return {"missing": lacks}
-    blank = {k: L.GAP for k in [*T.options(x.kind), *(f["key"] for f in T.fields(x.kind, own) if f["need"])] if k not in ("department", "contact", "address", "reason", "pay_table")}
-    made = T.fill(files.load(own["storage_key"]), own["meaning"], {**blank, **{k: t for k, t in v.items() if t}}, pay)
-    return {"blocks": T.read(made), "lead": [], "room": 0, "missing": lacks, "docx": made}
+    blank = {k: L.GAP for k in [*T.options(x.kind), *(f["key"] for f in T.fields(x.kind, own) if f["need"])] if k not in ("department", "contact", "address", "reason", "pay_table", "logo")}
+    made = T.fill(files.load(own["storage_key"]), own["meaning"], {**blank, **{k: t for k, t in v.items() if t}}, pay, logo.of(c) if "logo" in own["meaning"].values() else None)
+    return {"blocks": T.read(made), "lead": [], "room": 0, "missing": lacks, "docx": made, "logo": None}
 
 
 def _shown(m: dict) -> dict:
-    return {"html": doc.html_of(m["blocks"]), "lead": m["lead"], "missing": m["missing"]}
+    return {"html": doc.html_of(m["blocks"]), "logo": m["logo"] and "data:image/png;base64," + base64.b64encode(m["logo"]).decode(), "lead": m["lead"], "missing": m["missing"]}
 
 
 def _row(x: PayLetter, w: dict, post: str | None = None) -> dict:
@@ -401,7 +404,7 @@ def one_letter(lid: int, ctx: Ctx = Depends(current_ctx)):
     who = _who(ctx, c, x) if x.status == "draft" else {}
     m = _make(ctx, c, x) if x.status != "paper" else {}
     return {**_row(x, w, who.get("designation")), "client_id": c.id, "data": x.data, "fields": _fields(ctx, c, x), "own": bool("docx" in m), "who": who, "changed_pay": x.changed_pay, "given_at": x.given_at,
-            **(_shown(m) if x.status != "paper" else {"html": "", "lead": [], "missing": []})}
+            **(_shown(m) if x.status != "paper" else {"html": "", "logo": None, "lead": [], "missing": []})}
 
 
 @router.post("/letters/{lid}/preview")
@@ -463,7 +466,7 @@ def give(lid: int, ctx: Ctx = Depends(current_ctx)):
             if done:
                 say = f"The salary till {done:%B %Y} is already approved, so the higher pay of those days is not in it. Add it as arrears in the next month."
     kept = {"docx": files.save(c.firm_id, "letter.docx", m["docx"])["storage_key"]} if "docx" in m else {}
-    x.content = encrypt(json.dumps({"blocks": [b.__dict__ for b in m["blocks"]], "lead": m["lead"], "room": m["room"], **kept}))
+    x.content = encrypt(json.dumps({"blocks": [b.__dict__ for b in m["blocks"]], "lead": m["lead"], "room": m["room"], "logo": m["logo"] and base64.b64encode(m["logo"]).decode(), **kept}))
     x.data = {**x.data, "ref": _ref(x, _words(ctx, c))}
     x.status, x.given_at = "given", datetime.now(timezone.utc)
     _save(ctx, "Someone else changed this employee just now. Open the page again.")
@@ -544,10 +547,10 @@ def letter_file(lid: int, ext: Literal["pdf", "docx"], ctx: Ctx = Depends(curren
         raise HTTPException(409, "A letter from your own template is made as a Word file. Open it in Word and choose Save As, PDF.")
     _log(ctx, "letter_download", c, "pay_letter", x.id, letter=x.kind, file=ext)
     if ext == "pdf":
-        return _file(doc.pdf(m["blocks"], title, m["lead"], m["room"]), f"{title}.pdf", "application/pdf")
+        return _file(doc.pdf(m["blocks"], title, m["lead"], m["room"], m["logo"]), f"{title}.pdf", "application/pdf")
     if "docx" in m:
         return _file(m["docx"] if isinstance(m["docx"], bytes) else files.load(m["docx"]), f"{title}.docx", WORD)
-    return _file(doc.word(m["blocks"], m["lead"], m["room"]), f"{title}.docx", WORD)
+    return _file(doc.word(m["blocks"], m["lead"], m["room"], m["logo"]), f"{title}.docx", WORD)
 
 
 @router.post("/letters/{lid}/signed")

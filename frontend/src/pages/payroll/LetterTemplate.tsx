@@ -33,7 +33,7 @@ export function Template({ kind, t, touch }: { kind: LetterKind; t: OwnTemplate;
       <CardContent className="space-y-4 text-sm">
         <Refused e={act.error ?? take.error} />
         {!f && <>
-          <p>This letter uses the standard wording below. To use your own letter instead, put what changes for each person in brackets in Word, such as <b>{'{Name}'}</b> or <b>[Joining date]</b>, and upload the file. Your logo, letterhead and layout stay as they are.</p>
+          <p>This letter uses the standard wording below. To use your own letter instead, put what changes for each person in brackets in Word, such as <b>{'{Name}'}</b> or <b>[Joining date]</b>, and upload the file. Your logo, letterhead and layout stay as they are. To use the logo kept under Clients, write <b>{'{Logo}'}</b> where it should come.</p>
           {prepare && <div className="flex flex-wrap items-end gap-2">{upload}<Button variant="outline" disabled={take.isPending} onClick={() => get('starter', `${LETTER[kind]} template.docx`)}><Download className="h-4 w-4" /> Get a sample to start from</Button></div>}
           {prepare && others.length > 0 && <div className="flex flex-wrap items-end gap-2"><div className="w-72 max-w-full"><Label>Or take the one of another company</Label><Select aria-label="Take the template of" value={from} onChange={(e) => setFrom(e.target.value)}><option value="">Choose a company</option>{others.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></div>
             <Button variant="outline" disabled={!from || act.isPending} onClick={() => act.mutate(() => api(`${url}/copy`, { body: { client_id: Number(from) } }))}>Take it</Button></div>}

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -47,6 +47,7 @@ export function ClientsPage() {
                 <div className="space-y-1 px-4 pb-3 text-sm">
                   <ReportingPartner client={fullOf(c.id)} onMsg={setMsg} />
                   <ClientGstin client={fullOf(c.id)} onMsg={setMsg} />
+                  <ClientLogo client={fullOf(c.id)} onMsg={setMsg} />
                   <DeleteClient client={fullOf(c.id)} onMsg={setMsg} />
                 </div>
               )}
@@ -61,6 +62,40 @@ export function ClientsPage() {
           )}
         </CardContent>
       </Card>
+    </div>
+  )
+}
+
+/** The client's logo, printed on its payslips and on the letters made for it. */
+function ClientLogo({ client, onMsg }: { client: any; onMsg: (m: string) => void }) {
+  const qc = useQueryClient()
+  const pick = useRef<HTMLInputElement>(null)
+  const { data: blob } = useQuery<Blob>({ queryKey: ['client-logo', client.id], queryFn: () => api(`/api/admin/clients/${client.id}/logo`), enabled: client.has_logo, staleTime: 300_000 })
+  const [src, setSrc] = useState('')
+  useEffect(() => {
+    if (!blob || !client.has_logo) { setSrc(''); return }
+    const u = URL.createObjectURL(blob)
+    setSrc(u)
+    return () => URL.revokeObjectURL(u)
+  }, [blob, client.has_logo])
+  const change = useMutation({
+    mutationFn: (file: File | null) => {
+      if (!file) return api(`/api/admin/clients/${client.id}/logo`, { method: 'DELETE' })
+      const form = new FormData()
+      form.append('file', file)
+      return api(`/api/admin/clients/${client.id}/logo`, { form })
+    },
+    onSuccess: async (_, file) => { onMsg(`${client.name}: logo ${file ? 'saved. It now comes on its payslips and letters' : 'removed'}.`); await qc.invalidateQueries({ queryKey: ['clients'] }); void qc.invalidateQueries({ queryKey: ['client-logo', client.id] }) },
+    onError: (e: Error) => onMsg(`${client.name}: ${e.message}`),
+  })
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      Logo
+      {src && <img src={src} alt={`Logo of ${client.name}`} className="h-10 max-w-40 rounded border border-border bg-white object-contain p-1" />}
+      <input ref={pick} type="file" accept=".png,.jpg,.jpeg" className="hidden" aria-label={`Logo of ${client.name}, file`} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) change.mutate(f) }} />
+      <button type="button" className="cursor-pointer text-primary hover:underline" disabled={change.isPending} onClick={() => pick.current?.click()}>{change.isPending ? 'Saving…' : client.has_logo ? 'change' : 'Add logo'}</button>
+      {client.has_logo && !change.isPending && <button type="button" className="cursor-pointer text-primary hover:underline" onClick={() => { if (window.confirm(`Remove the logo of ${client.name}? Letters already given keep it.`)) change.mutate(null) }}>remove</button>}
+      {!client.has_logo && <span>PNG or JPG, for its payslips and letters</span>}
     </div>
   )
 }

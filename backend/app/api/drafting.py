@@ -14,6 +14,7 @@ from sqlalchemy import func, or_, select
 from app.core.audit import audit
 from app.core.db import set_tenant
 from app.core.deps import Ctx, current_ctx, has_permission, require_any
+from app.core import logo
 from app.core.storage import storage
 from app.drafting import cite, doc, notices, pack
 from app.drafting.mask import norm, restore
@@ -509,14 +510,14 @@ def _name(d: Draft) -> str:
 def as_word(did: int, ctx: Ctx = Depends(current_ctx)):
     d = _draft(ctx, did)
     audit(ctx.db, ctx.user, "draft.download", "draft", d.id, client_id=d.client_id, after={"as": "word", "status": d.status})
-    return _file(doc.word(doc.blocks(d.body)), f"{_name(d)}.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    return _file(doc.word(doc.blocks(d.body), logo=logo.of(ctx.db.get(Client, d.client_id))), f"{_name(d)}.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
 
 @router.get("/drafts/{did}/pdf")
 def as_pdf(did: int, ctx: Ctx = Depends(current_ctx)):
     d = _draft(ctx, did)
     audit(ctx.db, ctx.user, "draft.download", "draft", d.id, client_id=d.client_id, after={"as": "pdf", "status": d.status})
-    return _file(doc.pdf(doc.blocks(d.body), _name(d)), f"{_name(d)}.pdf", "application/pdf")
+    return _file(doc.pdf(doc.blocks(d.body), _name(d), logo=logo.of(ctx.db.get(Client, d.client_id))), f"{_name(d)}.pdf", "application/pdf")
 
 
 def _file(data: bytes, name: str, kind: str) -> Response:

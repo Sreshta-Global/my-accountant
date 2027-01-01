@@ -36,7 +36,7 @@ export type LetterRow = { id: number; kind: LetterKind; ref: string; name: strin
 export type Someone = { id: number; code: string; name: string }
 export type LetterList = { letters: LetterRow[]; people: Someone[]; lacking: Someone[] }
 export type LetterField = { key: string; label: string; kind: 'text' | 'long' | 'date' | 'number' | 'select' | 'parts'; need: boolean; hint: string; options: string[] | null }
-export type LetterShown = { html: string; lead: string[]; missing: string[] }
+export type LetterShown = { html: string; logo: string | null; lead: string[]; missing: string[] }
 export type Letter = Omit<LetterRow, 'missing'> & LetterShown & {
   client_id: number; data: Record<string, any>; fields: LetterField[]; own: boolean; changed_pay: boolean; given_at: string | null
   who: { name?: string; designation?: string; dob?: string | null; joined?: string; state?: string; parts?: Part[]; pf?: boolean; esi?: boolean }
