@@ -251,3 +251,56 @@ def test_the_starter_file_is_understood_and_can_be_copied(c, w, kind):  # noqa: 
     assert c.delete(base, headers=h).status_code == 200
     assert c.get(f"{there}/file", headers=admin).content == data
     assert "storage_key" not in c.get(f"/api/payroll/clients/{other}/letters-wording", headers=admin).text
+
+
+def test_own_payslip_format(c, w):  # noqa: F811
+    import zipfile
+
+    h, admin, base = w["h"], w["admin"], w["base"]
+    level(c, w, "full")
+    for code, name, da in (("P1", "Asha <R>", 0), ("P2", "Ravi/K", 3000)):
+        parts = [{"kind": "basic", "name": "Basic", "amount": 30000}, {"kind": "hra", "name": "HRA", "amount": 10000}, *([{"kind": "da", "name": "DA", "amount": da}] if da else [])]
+        assert c.post(f"{base}/employees", headers=h, json={"code": code, "name": name, "state": "Karnataka", "joined": "2026-04-01", "uan": "100000000009", "account": "123456789", "salary": {"starts": "2026-04-01", "parts": parts}}).status_code == 200
+    nov = c.get(f"{base}/months/2026-11", headers=h).json()
+    ids = {r["person"]["code"]: r["employee_id"] for r in nov["rows"]}
+    assert c.put(f"{base}/months/2026-11", headers=h, json={"rows": [{"employee_id": ids["P2"], "loan": 500}]}).status_code == 200
+    net = c.get(f"{base}/months/2026-11", headers=h).json()["totals"]["net"]
+    mid = c.post(f"{base}/months/2026-11/approve", headers=h, json={"net": net}).json()["id"]
+    get = lambda key: c.get(f"/api/payroll/months/{mid}/file/{key}", headers=h)  # noqa: E731
+    url = f"{base}/letters-template/payslip"
+    send = lambda data: c.post(url, headers=h, files={"file": ("Slip.docx", data)}).json()["file"]  # noqa: E731
+
+    f = send(_word("{Employee Name} {Month}", "Basic {Basic} HRA [HRA] PF {PF} PT {P.Tax} Gross {Gross} Cuts {Total Deductions} Net {Net Salary} {In words}", "Leave {Leave balance}", head="{Company name}"))
+    got = {m["text"]: m["meaning"] for m in f["marks"]}
+    assert got == {"Employee Name": "name", "Month": "month", "Basic": "e_basic", "HRA": "e_hra", "PF": "d_pf", "P.Tax": "d_pt", "Gross": "gross", "Total Deductions": "deductions", "Net Salary": "net", "In words": "net_words", "Leave balance": "ask", "Company name": "company"}
+    assert "Days paid" in f["not_found"] and "Net pay" not in f["not_found"]
+    assert get("payslips").content[:4] == b"%PDF" and not c.get(f"{base}/settings", headers=h).json()["own_payslip"]
+    assert "Leave balance" in c.put(url, headers=h, json={"on": True}).json()["detail"]
+    assert "Sample Employee" in _all(c.post(f"{url}/sample", headers=h, json={"on": False, "meaning": {"leavebalance": "blank"}}).content)
+    assert c.put(url, headers=h, json={"on": True, "meaning": {"leavebalance": "blank"}}).status_code == 200
+    assert c.get(f"{base}/settings", headers=h).json()["own_payslip"]
+    # Asha's lines add up; Ravi has two amounts this format has no place for
+    one = _all(get(f"payslip-{ids['P1']}").content)
+    for x in ("Letter Co", "Asha <R> November 2026", "Basic 30,000 HRA 10,000 PF 3,000 PT 200 Gross 40,000 Cuts 3,200 Net 36,800 Rupees thirty-six thousand eight hundred only".replace("-", " ")):
+        assert x in one, (x, one)
+    assert one.rstrip().endswith("Leave")
+    r = get("payslips")
+    assert r.status_code == 409 and "DA (Ravi/K); Loan recovery (Ravi/K)" in r.json()["detail"]
+
+    f = send(_word("{Name}", "Basic {Basic} Others {Other earnings} Loan {Loan} Rest {Other deductions}", "{Pay table}", head="{Company name}"))
+    assert c.put(url, headers=h, json={"on": True}).status_code == 200
+    z = zipfile.ZipFile(io.BytesIO(get("payslips").content))
+    assert z.namelist()[0] == "All payslips Nov 2026.docx" and z.namelist()[-2:] == ["Payslip P1 Asha  R  Nov 2026.docx", "Payslip P2 Ravi K Nov 2026.docx"]
+    ravi, whole = _all(z.read(z.namelist()[-1])), _all(z.read(z.namelist()[0]))
+    assert "Basic 30,000 Others 13,000 Loan 500 Rest 3,200" in ravi and "Loan recovery\n500" in ravi
+    assert "Asha <R>" in whole and "Ravi/K" in whole and "{" not in whole and Document(io.BytesIO(z.read(z.namelist()[0]))).paragraphs[0].text == "Kiran"
+    # a person's name in the heading: the heading is one for the whole file, so only the separate files are made
+    send(_word("{Pay table}", head="{Name}"))
+    assert c.put(url, headers=h, json={"on": True}).status_code == 200
+    assert len(zipfile.ZipFile(io.BytesIO(get("payslips").content)).namelist()) == len(z.namelist()) - 1
+    # the app's own sample is understood in full, and removing the format brings the standard payslip back
+    f = send(c.get(f"{url}/starter", headers=h).content)
+    assert f["not_found"] == [] and not [m for m in f["marks"] if m["meaning"] == "ask"]
+    assert c.put(url, headers=h, json={"on": True}).status_code == 200 and get("payslips").status_code == 200
+    assert c.delete(url, headers=h).status_code == 200 and get("payslips").content[:4] == b"%PDF"
+    assert admin

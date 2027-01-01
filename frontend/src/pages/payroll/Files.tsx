@@ -10,7 +10,7 @@ import { Select } from '@/components/ui/input'
 import { PostToZoho } from '@/components/Zoho'
 import { api, download } from '@/lib/api'
 import { dmy } from '@/lib/drafting'
-import { monthName, usePayMonth, usePayroll, type Due, type PayMonth } from '@/lib/payroll'
+import { monthName, usePayMonth, usePayroll, type Due, type PayMonth, type PaySettings } from '@/lib/payroll'
 import { Empty, Head, MonthPick, PayrollOf, Refused, Said, TH, n } from './shared'
 
 type Line = { role: string; what: string; side: 'Dr' | 'Cr'; amount: number; ledger: string | null; guessed: boolean }
@@ -24,6 +24,7 @@ function Files() {
   const qc = useQueryClient()
   const [said, setSaid] = useState('')
   const { data: m, error } = useQuery<PayMonth>({ queryKey: ['pay-month', cid, month], queryFn: () => api(`/api/payroll/clients/${cid}/months/${month}`) })
+  const { data: own } = useQuery<PaySettings>({ queryKey: ['pay-settings', cid], queryFn: () => api(`/api/payroll/clients/${cid}/settings`) })
   const fresh = () => qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('pay-') })
   const file = useMutation({ mutationFn: ([key, name]: [string, string]) => download(`/api/payroll/months/${m!.id}/file/${encodeURIComponent(key)}`, name), onMutate: () => setSaid('') })
   const mark = useMutation({ mutationFn: (d: Due) => api(`/api/payroll/months/${m!.id}/done`, { body: { key: d.key, done: !d.done } }), onSuccess: fresh })
@@ -34,7 +35,7 @@ function Files() {
     <div className="mx-auto max-w-6xl space-y-5">
       <Head title="Files and entries" about={`${monthName(month)}. Download, pay or upload on the portal, then mark as done.`}>
         <MonthPick />
-        {m?.status === 'approved' && <><Button variant="outline" disabled={file.isPending} onClick={() => file.mutate(['register', `Salary register ${tag}.xlsx`])}><FileSpreadsheet className="h-4 w-4" /> Salary register</Button><Button disabled={file.isPending} onClick={() => file.mutate(['payslips', `Payslips ${tag}.pdf`])}><FileText className="h-4 w-4" /> All payslips, PDF</Button></>}
+        {m?.status === 'approved' && <><Button variant="outline" disabled={file.isPending} onClick={() => file.mutate(['register', `Salary register ${tag}.xlsx`])}><FileSpreadsheet className="h-4 w-4" /> Salary register</Button><Button disabled={file.isPending} onClick={() => file.mutate(['payslips', `Payslips ${tag}.${own?.own_payslip ? 'zip' : 'pdf'}`])}><FileText className="h-4 w-4" /> All payslips, {own?.own_payslip ? 'Word' : 'PDF'}</Button></>}
       </Head>
       <Refused e={error ?? file.error ?? mark.error ?? numbers.error} />
       {file.error?.message.includes('Use the new numbers') && prepare && <Button size="sm" variant="outline" disabled={numbers.isPending} onClick={() => numbers.mutate()}>Use the new numbers</Button>}

@@ -4,7 +4,7 @@ import { useAuth } from './auth'
 export type Part = { kind: string; name: string; amount: number }
 export type Salary = { id: number; from: string; parts: Part[] }
 export type Company = { id: number; name: string; employees: number; status: 'open' | 'calculated' | 'approved'; stops: number; checks: number; left: string[]; states: string[] }
-export type PaySettings = { name: string; address: string; state: string; pf_code: string; esi_code: string; pt_no: string; pf_on: boolean; esi_on: boolean; pt_on: boolean; lwf_on: boolean; day_basis: string; org_id: number | null; all_states: string[]; part_kinds: { kind: string; name: string; wages: boolean }[] }
+export type PaySettings = { name: string; address: string; state: string; pf_code: string; esi_code: string; pt_no: string; pf_on: boolean; esi_on: boolean; pt_on: boolean; own_payslip: boolean; lwf_on: boolean; day_basis: string; org_id: number | null; all_states: string[]; part_kinds: { kind: string; name: string; wages: boolean }[] }
 export type EmployeeRow = { id: number; code: string; name: string; designation?: string; state: string; joined: string; left: string | null; salary: number | null; lacks: string[] }
 export type Employee = {
   id: number; client_id: number; code: string; name: string; state: string; joined: string; left: string | null; designation: string; gender: string; dob: string | null; email: string; mobile: string
@@ -31,6 +31,7 @@ export type Rule = {
 export type Rules = { rules: Rule[]; states: string[]; india: { pf_limits: { from: string; limit: number }[]; pf: Record<string, string | number>; esi: Record<string, string | number> } }
 
 export type LetterKind = 'offer' | 'appointment' | 'promotion'
+export type TemplateKind = LetterKind | 'payslip'
 export type LetterStatus = 'draft' | 'given' | 'accepted' | 'declined' | 'paper'
 export type LetterRow = { id: number; kind: LetterKind; ref: string; name: string; post: string; date: string | null; status: LetterStatus; employee_id: number | null; signed: string | null; missing: number }
 export type Someone = { id: number; code: string; name: string }
@@ -48,7 +49,7 @@ export type OwnTemplate = {
   options: { key: string; label: string }[]
   file: { filename: string; on: boolean; not_found: string[]; marks: { id: string; text: string; times: number; meaning: string }[] } | null
 }
-export type Wording = Record<LetterKind, LetterWords> & { templates: Record<LetterKind, OwnTemplate>; head: Record<string, string> & { printed: boolean }; head_fields: LetterField[]; words: Record<LetterKind, { key: string; label: string }[]> }
+export type Wording = Record<LetterKind, LetterWords> & { templates: Record<TemplateKind, OwnTemplate>; head: Record<string, string> & { printed: boolean }; head_fields: LetterField[]; words: Record<LetterKind, { key: string; label: string }[]> }
 export const LETTER: Record<LetterKind, string> = { offer: 'Offer letter', appointment: 'Letter of appointment', promotion: 'Letter of promotion' }
 
 const KEY = 'ma_pay_month'

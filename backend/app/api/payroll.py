@@ -1,7 +1,9 @@
 """Payroll. Salaries are private: a person needs the Payroll permission of the company, which no other access gives."""
 
+import io
 import json
 import re
+import zipfile
 from datetime import date, datetime, timezone
 from typing import Literal
 
@@ -17,9 +19,10 @@ from app.core import logo
 from app.core.deps import Ctx, current_ctx, require, require_firm_admin, visible_client_ids
 from app.models import Client, Grant, Org, PayEmployee, PayLetter, PayLine, PayMonth, PayRule, PaySalary, PaySettings, User, ZohoConnection, ZohoPost
 from app.payroll import engine as g
-from app.payroll import entry, payslip, sheets
+from app.payroll import entry, payslip, sheets, slip, template
 from app.payroll import rules as R
 from app.payroll import service as sv
+from app.portal import files
 
 router = APIRouter(prefix="/api/payroll", tags=["payroll"])
 MAX_FILE = 5 * 1024 * 1024
@@ -104,7 +107,7 @@ class SettingsIn(BaseModel):
 @router.get("/clients/{cid}/settings")
 def get_settings(cid: int, ctx: Ctx = Depends(current_ctx)):
     c = _client(ctx, cid)
-    return {**sv.settings(ctx.db, c), "all_states": R.STATES, "part_kinds": [{"kind": k, "name": n, "wages": w} for k, (n, w) in g.PART_KINDS.items()]}
+    return {**sv.settings(ctx.db, c), "own_payslip": bool(_own_slip(ctx, c)), "all_states": R.STATES, "part_kinds": [{"kind": k, "name": n, "wages": w} for k, (n, w) in g.PART_KINDS.items()]}
 
 
 def _keep(ctx: Ctx, c: Client, new: dict) -> None:
@@ -535,6 +538,28 @@ def mark_done(mid: int, body: DoneIn, ctx: Ctx = Depends(current_ctx)):
     return {"ok": True}
 
 
+def _own_slip(ctx: Ctx, c: Client) -> dict | None:
+    """The company's own payslip format, when it is in use."""
+    s = ctx.db.scalar(select(PaySettings).where(PaySettings.client_id == c.id))
+    t = ((((s.data if s else None) or {}).get("letters") or {}).get("templates") or {}).get("payslip")
+    return t if t and t["on"] else None
+
+
+def _payslips(t: dict, company: dict, month: date, rows: list[dict], pic: bytes | None) -> list[tuple[str, bytes]]:
+    """(name, Word file) for each employee, and first one file with all of them where the format allows it."""
+    used = set(t["meaning"].values())
+    if lost := slip.left_out(used, rows):
+        what = "; ".join(f"{n} ({', '.join(who[:5])}{' and others' if len(who) > 5 else ''})" for n, who in lost.items())
+        raise HTTPException(409, f"Your payslip format has no place for: {what}. So its lines would not add up to the total. Add {{Other earnings}} or {{Other deductions}} to the Word file "
+                                 "and upload it again under Letters, Payslip format, or go back to the standard payslip there.")
+    data = files.load(t["storage_key"])
+    got = [slip.values(used, company, month, r) for r in rows]
+    out = [(re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", f"Payslip {r['person']['code']} {r['person']['name']} {month:%b %Y}.docx"), template.fill(data, t["meaning"], v, pay, pic)) for r, (v, pay) in zip(rows, got)]
+    if len(rows) > 1 and (whole := template.fill_all(data, t["meaning"], got, pic)):
+        out.insert(0, (f"All payslips {month:%b %Y}.docx", whole))
+    return out
+
+
 @router.get("/months/{mid}/file/{key}")
 def month_file(mid: int, key: str, ctx: Ctx = Depends(current_ctx)):
     m, c = _approved(ctx, mid)
@@ -556,13 +581,23 @@ def month_file(mid: int, key: str, ctx: Ctx = Depends(current_ctx)):
         org = ctx.db.get(Org, sv.settings(ctx.db, c)["org_id"] or 0)
         _, names, _ = entry.ledgers(ctx.db, org, sv.settings(ctx.db, c)["ledgers"])
         made = _file(sheets.register(m.company["name"], m.month, rows, m.totals, entry.lines(m.totals, names)), f"Salary register {tag}.xlsx")
+    elif key == "payslips" and rows and (own := _own_slip(ctx, c)):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in _payslips(own, m.company, m.month, rows, logo.of(c)):
+                z.writestr(name, data)
+        made = _file(b.getvalue(), f"Payslips {tag}.zip", "application/zip")
     elif key == "payslips":
         made = _file(payslip.make(m.company, m.month, rows, logo.of(c)), f"Payslips {tag}.pdf", "application/pdf")
     elif key.startswith("payslip-") and key[8:].isdigit():
         one = [r for r in rows if r["employee_id"] == int(key[8:])]
         if not one:
             raise HTTPException(404, "Payslip not found")
-        made = _file(payslip.make(m.company, m.month, one, logo.of(c)), f"Payslip {one[0]['person']['name']} {m.month:%b %Y}.pdf", "application/pdf")
+        if own := _own_slip(ctx, c):
+            name, data = _payslips(own, m.company, m.month, one, logo.of(c))[0]
+            made = _file(data, name, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        else:
+            made = _file(payslip.make(m.company, m.month, one, logo.of(c)), f"Payslip {one[0]['person']['name']} {m.month:%b %Y}.pdf", "application/pdf")
     else:
         raise HTTPException(404, "File not found")
     _log(ctx, "download", c, "pay_month", m.id, month=f"{m.month:%Y-%m}", what=key)

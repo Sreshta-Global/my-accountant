@@ -20,6 +20,7 @@ from app.core import logo as logos
 from app.drafting.doc import Block, _printable, word
 from app.payroll import engine as g
 from app.payroll import letters as L
+from app.payroll import slip
 from app.payroll.payslip import inr, words
 
 MARK = re.compile(r"\{\{([^{}\n]{1,80})\}\}|\{([^{}\n]{1,80})\}|\[([^\[\]\n]{1,80})\]|<<([^<>\n]{1,80})>>|«([^«»\n]{1,80})»|<([^<>\n]{1,80})>")
@@ -55,6 +56,8 @@ def norm(t: str) -> str:
 
 def options(kind: str) -> dict[str, str]:
     """What the app can fill in on its own, and what it is called."""
+    if kind == "payslip":
+        return slip.OPTIONS
     of = {f["key"]: f["label"] for f in L.FIELDS[kind] if f["kind"] != "parts"}
     head = {f["key"]: f["label"] for f in L.HEAD if f["key"] != "prefix"}
     who = {"name": "Name of the person", "designation": "Present post" if kind == "promotion" else "Post", "joined": "Joining date"}
@@ -65,9 +68,9 @@ def options(kind: str) -> dict[str, str]:
 
 
 def guess(kind: str, text: str) -> str:
-    t, known = norm(text), options(kind)
+    t, known, same = norm(text), options(kind), slip.SAME if kind == "payslip" else SAME
     for k, label in known.items():
-        if t in (norm(k), norm(label)) or t in SAME.get(k, "").split():
+        if t in (norm(k), norm(label)) or t in same.get(k, "").split():
             return k
     return "ask"
 
@@ -168,7 +171,7 @@ def _table(d, rows: list[list[str]]):
             p = t.cell(i, c).paragraphs[0]
             p.add_run(x).bold = i in (0, len(rows) - 1) or None
             p.paragraph_format.space_before = p.paragraph_format.space_after = Pt(3)
-            if c:
+            if c % 2 if len(r) == 4 else c:  # earnings and deductions stand side by side, each with its amount
                 p.alignment = 2
     t._tbl.getparent().remove(t._tbl)
     return t._tbl
@@ -184,35 +187,73 @@ def _picture(p, part, logo: bytes) -> None:
         first.addprevious(run._r)
 
 
-def fill(data: bytes, meaning: dict[str, str], values: dict[str, str], pay: list[list[str]], logo: bytes | None = None) -> bytes:
-    """meaning: what each mark is, by its id. values: by key, and by "ask:id" for those typed in each letter."""
-    d = _open(data)
-    for root, part in _roots(d):
-        for p in list(root.iter(qn("w:p"))):
-            text, at = _spots(p)
-            table = picture = False
-            for m, word_ in reversed(_found(text)):
-                is_ = meaning.get(norm(word_), "keep")
-                if is_ == "keep":
-                    continue
-                table |= is_ == "pay_table"
-                picture |= is_ == "logo"
-                value = "" if is_ in ("pay_table", "logo") else values.get(f"ask:{norm(word_)}" if is_ == "ask" else is_) or ""
-                _put(p, m.start(), m.end(), at, _printable(value).replace("\r", ""))
-            if picture and logo:
-                _picture(p, part, logo)
-            if table and pay:
-                t = _table(d, deepcopy(pay))
-                if _spots(p)[0].strip():
-                    p.addnext(t)
-                    t.addnext(OxmlElement("w:p"))
-                else:  # a table is always followed by a paragraph, so this one stays below it
-                    p.addprevious(t)
+def _fill(d, root, part, meaning: dict[str, str], values: dict[str, str], pay: list[list[str]], logo: bytes | None) -> None:
+    for p in list(root.iter(qn("w:p"))):
+        text, at = _spots(p)
+        table = picture = False
+        for m, word_ in reversed(_found(text)):
+            is_ = meaning.get(norm(word_), "keep")
+            if is_ == "keep":
+                continue
+            table |= is_ == "pay_table"
+            picture |= is_ == "logo"
+            value = "" if is_ in ("pay_table", "logo") else values.get(f"ask:{norm(word_)}" if is_ == "ask" else is_) or ""
+            _put(p, m.start(), m.end(), at, _printable(value).replace("\r", ""))
+        if picture and logo:
+            _picture(p, part, logo)
+        if table and pay:
+            t = _table(d, deepcopy(pay))
+            if _spots(p)[0].strip():
+                p.addnext(t)
+                t.addnext(OxmlElement("w:p"))
+            else:  # a table is always followed by a paragraph, so this one stays below it
+                p.addprevious(t)
+
+
+def _done(d) -> bytes:
     for x in list(d.settings.element.iter(qn("w:mailMerge"))):  # or Word asks for the old list of names each time it is opened
         x.getparent().remove(x)
     out = io.BytesIO()
     d.save(out)
     return out.getvalue()
+
+
+def fill(data: bytes, meaning: dict[str, str], values: dict[str, str], pay: list[list[str]], logo: bytes | None = None) -> bytes:
+    """meaning: what each mark is, by its id. values: by key, and by "ask:id" for those typed in each letter."""
+    d = _open(data)
+    for root, part in _roots(d):
+        _fill(d, root, part, meaning, values, pay, logo)
+    return _done(d)
+
+
+def fill_all(data: bytes, meaning: dict[str, str], people: list[tuple[dict[str, str], list[list[str]]]], logo: bytes | None = None) -> bytes | None:
+    """One file with a page for each person, to print in one go. None when the heading or footer has words of one person, as it is the same on every page."""
+    d = _open(data)
+    (body, part), *rest = _roots(d)
+    for root, other in rest:
+        if any(meaning.get(norm(w), "keep") not in slip.COMMON for p in root.iter(qn("w:p")) for _, w in _found(_spots(p)[0])):
+            return None
+        _fill(d, root, other, meaning, people[0][0], [], logo)
+    last = body.find(qn("w:sectPr"))
+    page = [x for x in body if x is not last]
+    for x in page:
+        body.remove(x)
+    for i, (values, pay) in enumerate(people):
+        one = OxmlElement("w:body")
+        for x in page:
+            one.append(deepcopy(x))
+        for x in [*one.iter(qn("w:bookmarkStart")), *one.iter(qn("w:bookmarkEnd"))] if i else []:
+            x.getparent().remove(x)
+        if i:
+            if one[0].tag != qn("w:p"):
+                thin = Paragraph(OxmlElement("w:p"), SimpleNamespace(part=part))
+                thin.paragraph_format.line_spacing, thin.paragraph_format.space_before, thin.paragraph_format.space_after = Pt(1), Pt(0), Pt(0)
+                one.insert(0, thin._p)
+            Paragraph(one[0], SimpleNamespace(part=part)).paragraph_format.page_break_before = True
+        _fill(d, one, part, meaning, values, pay, logo)
+        for x in list(one):
+            last.addprevious(x) if last is not None else body.append(x)
+    return _done(d)
 
 
 def _html(p) -> str:
@@ -303,6 +344,8 @@ def missing(kind: str, t: dict, d: dict, who: dict, v: dict, table: list) -> lis
 def not_found(kind: str, t: dict) -> list[str]:
     """What the law asks an appointment letter to say, and this file has no place for."""
     used, names = set(t["meaning"].values()), options(kind)
+    if kind == "payslip":
+        return slip.not_found(used)
     if used & {"pay_table"}:
         used |= {"basic"}
     return [names[k] for k in LAW if k not in used] if kind == "appointment" else []
@@ -311,6 +354,8 @@ def not_found(kind: str, t: dict) -> list[str]:
 def starter(kind: str, w: dict) -> bytes:
     """The app's own letter as a Word file with its marks in, to change in Word and send back."""
     names = options(kind)
+    if kind == "payslip":
+        return _slip_starter()
     rows = {"offer": ("designation", "department", "job", "place", "reports_to", "joined", "hours", "probation", "pay_month", "pay_year"),
             "appointment": ("name", "dob", "parent", "lin", "uan", "esi_no", "designation", "job", "skill", "joined", "place", "basic", "da", "allowances", "duties"),
             "promotion": ("designation", "new_designation", "from", "reports_to", "old_pay", "pay_month", "duties")}[kind]
@@ -324,3 +369,12 @@ def starter(kind: str, w: dict) -> bytes:
                  P("Yours sincerely,<br>For <b>{company}</b><br><br><br>Signature and seal: ______________________________<br>{signatory}<br>{signatory_post}"),
                  P("I accept the terms of this letter.<br><br>Signature: ______________________________<br>Name: {name}<br>Date: ______________________________"),
                  Block("h", "Annexure: break-up of pay"), P("{pay_table}")], ["{company}", "{company_address}", "{contact}"])
+
+
+def _slip_starter() -> bytes:
+    P = lambda s: Block("p", s)  # noqa: E731
+    facts = [("Employee", "name"), ("Employee number", "code"), ("Post", "designation"), ("Joined on", "joined"), ("UAN", "uan"), ("ESI number", "esi_no"), ("PAN", "pan"), ("Bank account ending", "account_end"),
+             ("Days in the month", "month_days"), ("Days paid", "paid_days"), ("Salary of a full month", "full"), ("State", "state")]
+    cells = [x for n, k in facts for x in (n, f"{{{k}}}")]
+    return word([P("{logo}"), P("<b>{company}</b><br>{company_address}"), P("<b>Payslip for {month}</b>"), Block("table", rows=[cells[i:i + 4] for i in range(0, len(cells), 4)]), P("{pay_table}"),
+                 P("<b>Net pay: Rs. {net}</b><br>{net_words}"), P("The company also paid: PF Rs. {co_pf}, ESI Rs. {co_esi}."), P("For {company}<br><br><br>Signature: ______________________________")])

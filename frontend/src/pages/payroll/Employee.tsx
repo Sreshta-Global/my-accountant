@@ -96,7 +96,7 @@ function EmployeeForm({ e, settings }: { e?: Employee; settings: PaySettings }) 
           <>{now && <Badge tone="info" className="ml-auto mr-2">From {dmy(now.from)}</Badge>}{prepare && <Button type="button" size="sm" variant="outline" onClick={() => setChange(true)}>{now ? 'Change salary' : 'Add salary'}</Button>}</>)}
           {e && e.months.length > 0 && box('Payslips', <table className="w-full text-sm"><thead><tr className={TH}><th>Month</th><th className="text-right">Total pay</th><th className="text-right">Net pay</th><th /></tr></thead>
             <tbody className="divide-y divide-border [&_td]:px-3 [&_td]:py-2">{e.months.map((m) => <tr key={m.id}><td>{monthName(m.month)}</td><td className="text-right tabular-nums">{n(m.gross)}</td><td className="text-right tabular-nums">{n(m.net)}</td>
-              <td className="text-right"><Button type="button" size="sm" variant="ghost" aria-label={`Payslip of ${monthName(m.month)}`} onClick={() => download(`/api/payroll/months/${m.id}/file/payslip-${e.id}`, `Payslip ${e.name} ${monthName(m.month)}.pdf`)}><Download className="h-4 w-4" /></Button></td></tr>)}</tbody></table>)}
+              <td className="text-right"><Button type="button" size="sm" variant="ghost" aria-label={`Payslip of ${monthName(m.month)}`} onClick={() => download(`/api/payroll/months/${m.id}/file/payslip-${e.id}`, `Payslip ${e.name} ${monthName(m.month)}.${settings.own_payslip ? 'docx' : 'pdf'}`)}><Download className="h-4 w-4" /></Button></td></tr>)}</tbody></table>)}
         </div>
       </fieldset>
       {change && e && <ChangeSalary e={e} f={f} parts={now?.parts ?? parts} kinds={settings.part_kinds} close={() => setChange(false)} />}

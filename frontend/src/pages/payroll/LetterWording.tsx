@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowLeft, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Area } from '@/components/proposals/bits'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,12 +16,13 @@ import { Template } from './LetterTemplate'
 import { Head, PayrollOf, Refused, Said, TH } from './shared'
 
 export const PayWordingPage = () => <PayrollOf><Loaded /></PayrollOf>
-const TABS = [['head', 'Letterhead and company'], ['offer', 'Offer'], ['appointment', 'Appointment'], ['promotion', 'Promotion']] as const
+const TABS = [['head', 'Letterhead and company'], ['offer', 'Offer'], ['appointment', 'Appointment'], ['promotion', 'Promotion'], ['payslip', 'Payslip']] as const
 type Tab = (typeof TABS)[number][0]
 
 function Loaded() {
   const { cid, client } = usePayroll()
-  const [tab, setTab] = useState<Tab>('head')
+  const [q] = useSearchParams()
+  const [tab, setTab] = useState<Tab>(TABS.find(([k]) => k === q.get('tab'))?.[0] ?? 'head')
   const [dirty, setDirty] = useState(false)
   const [said, setSaid] = useState('')
   const { data, error } = useQuery<Wording>({ queryKey: ['pay-wording', cid], queryFn: () => api(`/api/payroll/clients/${cid}/letters-wording`) })
@@ -30,12 +31,12 @@ function Loaded() {
   return (
     <div className="mx-auto max-w-6xl space-y-5">
       <Link to="/payroll/letters" className="inline-flex items-center gap-1 text-sm text-primary hover:underline"><ArrowLeft className="h-3.5 w-3.5" /> Letters</Link>
-      <Head title="Wording of the letters" about={`Standard wording to start with. What you change here is only for ${client?.name}. Letters already given never change.`} />
+      <Head title={tab === 'payslip' ? 'Payslip format' : 'Wording of the letters'} about={tab === 'payslip' ? `How the payslips of ${client?.name} look.` : `Standard wording to start with. What you change here is only for ${client?.name}. Letters already given never change.`} />
       <nav aria-label="Parts of the wording" className="flex gap-1 overflow-x-auto border-b border-border">{TABS.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} onClick={() => go(k)} className={cn('-mb-px cursor-pointer whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', tab === k ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground')}>{l}</button>)}</nav>
       <Said text={said} /><Refused e={error} />
       {data && (tab === 'head' ? <HeadForm key={cid} data={data} touch={touch} /> : <>
         <Template key={`${cid}-${tab}-${data.templates[tab].file?.filename}`} kind={tab} t={data.templates[tab]} touch={touch} />
-        {!data.templates[tab].file?.on && <Words key={`${cid}-${tab}-${data[tab].own}`} kind={tab} data={data} touch={touch} />}
+        {tab !== 'payslip' && !data.templates[tab].file?.on && <Words key={`${cid}-${tab}-${data[tab].own}`} kind={tab} data={data} touch={touch} />}
       </>)}
     </div>
   )

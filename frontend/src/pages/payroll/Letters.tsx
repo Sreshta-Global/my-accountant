@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PenLine, Plus, TriangleAlert } from 'lucide-react'
+import { PenLine, Plus, Receipt, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
@@ -38,6 +38,7 @@ function Letters() {
   return (
     <div className="mx-auto max-w-6xl space-y-5">
       <Head title="Letters" about={`Offer, appointment and promotion letters of ${client?.name}.`}>
+        <Link to="/payroll/letters/wording?tab=payslip"><Button variant="outline" tabIndex={-1}><Receipt className="h-4 w-4" /> Payslip format</Button></Link>
         <Link to="/payroll/letters/wording"><Button variant="outline" tabIndex={-1}><PenLine className="h-4 w-4" /> Wording of the letters</Button></Link>
         {prepare && <Button onClick={() => setMaking('offer')}><Plus className="h-4 w-4" /> New letter</Button>}
       </Head>

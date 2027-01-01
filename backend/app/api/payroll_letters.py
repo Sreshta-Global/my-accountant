@@ -18,6 +18,7 @@ from app.models import Client, PayEmployee, PayLetter, PayMonth, PaySalary, PayS
 from app.payroll import letters as L
 from app.payroll import rules as R
 from app.payroll import service as sv
+from app.payroll import slip
 from app.payroll import template as T
 from app.portal import files
 
@@ -204,8 +205,8 @@ def get_wording(cid: int, ctx: Ctx = Depends(current_ctx)):
     c = _client(ctx, cid)
     ids = visible_client_ids(ctx, "payroll")
     rest = ctx.db.execute(select(Client.id, Client.name, PaySettings.data).join(PaySettings, PaySettings.client_id == Client.id).where(Client.id != c.id, *([Client.id.in_(ids)] if ids is not None else [])).order_by(Client.name)).all()
-    others = {k: [{"id": i, "name": n} for i, n, d in rest if k in (((d or {}).get("letters") or {}).get("templates") or {})] for k in L.KINDS}
-    return {**_words(ctx, c), "templates": {k: {**_template(ctx, c, k), "others": others[k]} for k in L.KINDS}, "head_fields": L.HEAD, "words": {k: [{"key": w, "label": L.NAMES[w]} for w in ws] for k, ws in L.WORDS.items()}}
+    others = {k: [{"id": i, "name": n} for i, n, d in rest if k in (((d or {}).get("letters") or {}).get("templates") or {})] for k in TEMPLATES}
+    return {**_words(ctx, c), "templates": {k: {**_template(ctx, c, k), "others": others[k]} for k in TEMPLATES}, "head_fields": L.HEAD, "words": {k: [{"key": w, "label": L.NAMES[w]} for w in ws] for k, ws in L.WORDS.items()}}
 
 
 def _put_words(ctx: Ctx, c: Client, key: str, value: dict | None) -> None:
@@ -233,7 +234,8 @@ def _put_template(ctx: Ctx, c: Client, kind: str, change) -> str | None:
     return was["storage_key"] if was and was["storage_key"] != (new or {}).get("storage_key") else None
 
 
-Kind = Literal["offer", "appointment", "promotion"]
+Kind = Literal["offer", "appointment", "promotion", "payslip"]
+TEMPLATES = {**L.KINDS, "payslip": "Payslip"}
 
 
 @router.post("/clients/{cid}/letters-template/{kind}")
@@ -271,7 +273,7 @@ class TemplateIn(BaseModel):
 @router.put("/clients/{cid}/letters-template/{kind}")
 def put_template(cid: int, kind: Kind, body: TemplateIn, ctx: Ctx = Depends(current_ctx)):
     c = _client(ctx, cid, "prepare")
-    allowed = {*T.options(kind), "ask", "keep"}
+    allowed = {*T.options(kind), "ask", "keep"} | ({"blank"} if kind == "payslip" else set())
 
     def change(was):
         if not was:
@@ -279,6 +281,8 @@ def put_template(cid: int, kind: Kind, body: TemplateIn, ctx: Ctx = Depends(curr
         new = was["meaning"] | {k: v for k, v in body.meaning.items() if k in was["meaning"]}
         if set(new.values()) - allowed:
             raise HTTPException(400, "Choose what each word means from the list")
+        if kind == "payslip" and body.on and (left := [m["text"] for m in was["marks"] if new[m["id"]] == "ask"]):
+            raise HTTPException(400, f"Choose what fills {', '.join(left[:10])}. Nothing is typed by hand on a payslip, so choose Leave it empty if the app doesn't have it.")
         return {**was, "meaning": new, "on": body.on}
 
     _put_template(ctx, c, kind, change)
@@ -303,7 +307,19 @@ def get_template(cid: int, kind: Kind, ctx: Ctx = Depends(current_ctx)):
 @router.get("/clients/{cid}/letters-template/{kind}/starter")
 def starter_template(cid: int, kind: Kind, ctx: Ctx = Depends(current_ctx)):
     """The letter as the app writes it, as a Word file to change."""
-    return _file(T.starter(kind, _words(ctx, _client(ctx, cid))), f"{L.KINDS[kind]} template.docx", WORD)
+    return _file(T.starter(kind, _words(ctx, _client(ctx, cid))), f"{TEMPLATES[kind]} template.docx", WORD)
+
+
+@router.post("/clients/{cid}/letters-template/payslip/sample")
+def sample_slip(cid: int, body: TemplateIn, ctx: Ctx = Depends(current_ctx)):
+    """The payslip of a made-up employee in this format, with the choices on the screen. Nothing is saved."""
+    c = _client(ctx, cid)
+    t = _templates(ctx, c).get("payslip")
+    if not t:
+        raise HTTPException(404, "There is no template here. Upload it again.")
+    meaning = {k: "keep" if v == "ask" else v for k, v in (t["meaning"] | body.meaning).items()}
+    v, pay = slip.values(set(meaning.values()), sv.settings(ctx.db, c), date.today(), slip.sample())
+    return _file(T.fill(files.load(t["storage_key"]), meaning, v, pay, logo.of(c)), "Sample payslip.docx", WORD)
 
 
 class CopyIn(BaseModel):
@@ -316,7 +332,7 @@ def copy_template(cid: int, kind: Kind, body: CopyIn, background: BackgroundTask
     c, other = _client(ctx, cid, "prepare"), _client(ctx, body.client_id)
     t = _templates(ctx, other).get(kind)
     if not t or other.id == c.id:
-        raise HTTPException(404, "That company has no template for this letter")
+        raise HTTPException(404, "That company has no template here")
     kept = files.save(c.firm_id, t["filename"], files.load(t["storage_key"]))
     background.add_task(files.remove, [_put_template(ctx, c, kind, lambda was: {**t, "storage_key": kept["storage_key"], "on": False})])
     return _template(ctx, c, kind)
