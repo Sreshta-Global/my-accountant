@@ -4,7 +4,7 @@ import { useAuth } from './auth'
 export type Part = { kind: string; name: string; amount: number }
 export type Salary = { id: number; from: string; parts: Part[] }
 export type Company = { id: number; name: string; employees: number; status: 'open' | 'calculated' | 'approved'; stops: number; checks: number; left: string[]; states: string[] }
-export type PaySettings = { name: string; address: string; state: string; pf_code: string; esi_code: string; pt_no: string; pf_on: boolean; esi_on: boolean; lwf_on: boolean; day_basis: string; org_id: number | null; all_states: string[]; part_kinds: { kind: string; name: string; wages: boolean }[] }
+export type PaySettings = { name: string; address: string; state: string; pf_code: string; esi_code: string; pt_no: string; pf_on: boolean; esi_on: boolean; pt_on: boolean; lwf_on: boolean; day_basis: string; org_id: number | null; all_states: string[]; part_kinds: { kind: string; name: string; wages: boolean }[] }
 export type EmployeeRow = { id: number; code: string; name: string; designation?: string; state: string; joined: string; left: string | null; salary: number | null; lacks: string[] }
 export type Employee = {
   id: number; client_id: number; code: string; name: string; state: string; joined: string; left: string | null; designation: string; gender: string; dob: string | null; email: string; mobile: string

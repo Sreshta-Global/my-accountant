@@ -74,6 +74,9 @@ def test_professional_tax_by_state():
     assert tn == [0, 0, 0, 0, 930, 0, 0, 0, 0, 930, 0, 0]
     r = pay(dec, sal(basic=30000), state="Kerala")
     assert [p for p in r["points"] if p["stop"]] == [{"stop": True, "text": "No professional tax rule for Kerala. Add it under Rules by state"}]
+    off = pay(dec, sal(basic=30000), state="Kerala", company={**CO, "pt_on": False})  # not for this company: no tax and no rule needed
+    assert off["pt"] == 0 and not [p for p in off["points"] if p["stop"]]
+    assert pay(dec, sal(basic=30000), company={**CO, "pt_on": False})["pt"] == 0
 
 
 def test_welfare_fund_only_in_december_and_from_ten_people():
@@ -201,6 +204,17 @@ def test_employees(c, w):  # noqa: F811
     assert c.put(f"/api/payroll/employees/{eid}/salary", headers=h, json={"starts": "2026-11-16", "parts": [part("basic", 20000), part("hra", 12000)]}).status_code == 200
     t = c.post(f"{base}/try", headers=h, json={"state": "Karnataka", "parts": [part("basic", 40000), part("hra", 20000)]}).json()
     assert (t["gross"], t["wages"], t["pf"], t["pt"], t["net"]) == (60000, 40000, 3000, 200, 56800)
+    # what the company is not under is not cut, and its numbers are not asked for
+    assert c.get(f"{base}/settings", headers=h).json()["pt_on"] is True
+    co = {"name": "Pay Co", "state": "Karnataka"}
+    e4 = c.post(f"{base}/employees", headers=h, json={**new, "code": "E4"}).json()["id"]
+    assert "UAN" in c.get(f"{base}/employees", headers=h).json()[3]["lacks"]
+    assert c.put(f"{base}/settings", headers=h, json={**co, "pf_on": False, "esi_on": False, "pt_on": False}).status_code == 200
+    t = c.post(f"{base}/try", headers=h, json={"state": "Karnataka", "parts": [part("basic", 40000), part("hra", 20000)]}).json()
+    assert (t["pf"], t["esi"], t["pt"], t["net"]) == (0, 0, 0, 60000)
+    assert all("UAN" not in e["lacks"] for e in c.get(f"{base}/employees", headers=h).json())
+    assert c.put(f"{base}/settings", headers=h, json=co).status_code == 200
+    assert c.delete(f"/api/payroll/employees/{e4}", headers=h).status_code == 200
     # the numbers that matter to a thief are not readable in the database
     with session_factory()() as db:
         set_tenant(db, None, True)

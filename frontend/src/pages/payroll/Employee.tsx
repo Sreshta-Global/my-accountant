@@ -52,6 +52,7 @@ function EmployeeForm({ e, settings }: { e?: Employee; settings: PaySettings }) 
   const text = (k: keyof Form, label: string, hint?: string, type = 'text') => <div><Label hint={hint}>{label}</Label><Input type={type} aria-label={label} value={(f[k] as string) ?? ''} onChange={(x) => put({ [k]: x.target.value })} /></div>
   const now = e?.salaries.filter((s) => s.from <= new Date().toLocaleDateString('en-CA')).at(-1) ?? e?.salaries[0]
   const minimum = [...new Set(rules?.rules.filter((r) => r.kind === 'minwage' && r.state === f.state && r.in_use).flatMap((r) => r.data.rows?.map((x) => x.name) ?? []))]
+  const off = [!settings.pf_on && 'PF', !settings.esi_on && 'ESI', !settings.pt_on && 'professional tax'].filter(Boolean) as string[]
   const box = (title: string, body: ReactNode, side?: ReactNode) => <Card><CardHeader><CardTitle>{title}</CardTitle>{side}</CardHeader>{body}</Card>
   return (
     <form className="space-y-5" onSubmit={(x) => { x.preventDefault(); save.mutate() }}>
@@ -60,7 +61,7 @@ function EmployeeForm({ e, settings }: { e?: Employee; settings: PaySettings }) 
         {prepare && <Button type="submit" disabled={save.isPending || !f.code || !f.name || !f.joined}>Save</Button>}
       </Head>
       <Said text={said} /><Refused e={save.error} />
-      <fieldset disabled={!prepare} className="grid items-start gap-5 lg:grid-cols-2">
+      <fieldset disabled={!prepare} className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
         <div className="space-y-5">
           {box('Details', <CardContent className="grid gap-4 sm:grid-cols-2">
             {text('code', 'Employee number')}{text('name', 'Name')}{text('designation', 'Designation')}
@@ -71,11 +72,12 @@ function EmployeeForm({ e, settings }: { e?: Employee; settings: PaySettings }) 
           </CardContent>)}
           {box('PF, ESI and tax', <CardContent className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">{text('uan', 'UAN')}{text('esi_no', 'ESI number')}{text('pan', 'PAN')}
-              <div><Label>ESI</Label><Select aria-label="ESI" value={f.esi} onChange={(x) => put({ esi: x.target.value as Form['esi'] })}><option value="auto">By the wage limit</option><option value="yes">Always in ESI</option><option value="no">Not in ESI</option></Select></div></div>
-            <Tick on={f.pf} set={(v) => put({ pf: v })}>In PF</Tick>
-            {f.pf && <><Tick on={f.pension} set={(v) => put({ pension: v })} about="Untick for those not in the pension scheme, or 58 and over">Pension member</Tick><Tick on={f.pf_on_full} set={(v) => put({ pf_on_full: v })} about="Otherwise PF is worked out up to the limit, ₹25,000 now">PF on the full wages</Tick></>}
-            <Tick on={f.disability} set={(v) => put({ disability: v })} about="The ESI wage limit is ₹25,000 instead of ₹21,000">Person with disability</Tick>
-            <Tick on={f.pt_exempt} set={(v) => put({ pt_exempt: v })}>Exempt from professional tax</Tick>
+              {settings.esi_on && <div><Label>ESI</Label><Select aria-label="ESI" value={f.esi} onChange={(x) => put({ esi: x.target.value as Form['esi'] })}><option value="auto">By the wage limit</option><option value="yes">Always in ESI</option><option value="no">Not in ESI</option></Select></div>}</div>
+            {off.length > 0 && <p className="rounded-md bg-muted px-3 py-2 text-sm">{off.join(', ').replace(/, ([^,]*)$/, ' and $1').replace(/^p(?=r)/, 'P')} {off.length > 1 ? 'do' : 'does'} not apply to this company, so nothing is cut for {off.length > 1 ? 'them' : 'it'}. To change this, open Company settings in the list of employees.</p>}
+            {settings.pf_on && <Tick on={f.pf} set={(v) => put({ pf: v })}>In PF</Tick>}
+            {settings.pf_on && f.pf && <><Tick on={f.pension} set={(v) => put({ pension: v })} about="Untick for those not in the pension scheme, or 58 and over">Pension member</Tick><Tick on={f.pf_on_full} set={(v) => put({ pf_on_full: v })} about="Otherwise PF is worked out up to the limit, ₹25,000 now">PF on the full wages</Tick></>}
+            {settings.esi_on && <Tick on={f.disability} set={(v) => put({ disability: v })} about="The ESI wage limit is ₹25,000 instead of ₹21,000">Person with disability</Tick>}
+            {settings.pt_on && <Tick on={f.pt_exempt} set={(v) => put({ pt_exempt: v })}>Exempt from professional tax</Tick>}
             {(minimum.length > 0 || f.min_wage) && <div><Label hint="a warning shows if the wages are lower">Minimum wage to check against</Label><Select aria-label="Minimum wage to check against" value={f.min_wage} onChange={(x) => put({ min_wage: x.target.value })}><option value="">Do not check</option>{[...new Set([...minimum, ...(f.min_wage ? [f.min_wage] : [])])].map((m) => <option key={m}>{m}</option>)}</Select></div>}
           </CardContent>)}
           {box('Salary is paid', <CardContent className="grid gap-4 sm:grid-cols-2">
@@ -116,9 +118,9 @@ export function Parts({ parts, set, kinds, narrow }: { parts: Part[]; set: (p: P
   return (
     <div className="space-y-2">
       {parts.map((p, i) => (
-        <div key={i} className="flex items-center gap-2">
-          <Select aria-label={`Kind of part ${i + 1}`} className={narrow ? 'w-28 shrink-0' : 'w-44 shrink-0'} value={p.kind} onChange={(e) => { const old = kinds.find((k) => k.kind === p.kind)?.name; const k = kinds.find((x) => x.kind === e.target.value)!; put(i, { kind: k.kind, name: p.name === old || !p.name ? k.name : p.name }) }}>{kinds.map((k) => <option key={k.kind} value={k.kind}>{k.name}</option>)}</Select>
-          <Input aria-label={`Name of part ${i + 1}`} value={p.name} onChange={(e) => put(i, { name: e.target.value })} />
+        <div key={i} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+          <Select aria-label={`Kind of part ${i + 1}`} className={narrow ? 'w-28 shrink-0' : 'w-40 shrink-0 sm:w-44'} value={p.kind} onChange={(e) => { const old = kinds.find((k) => k.kind === p.kind)?.name; const k = kinds.find((x) => x.kind === e.target.value)!; put(i, { kind: k.kind, name: p.name === old || !p.name ? k.name : p.name }) }}>{kinds.map((k) => <option key={k.kind} value={k.kind}>{k.name}</option>)}</Select>
+          <Input aria-label={`Name of part ${i + 1}`} className="order-last sm:order-none" value={p.name} onChange={(e) => put(i, { name: e.target.value })} />
           <Input aria-label={`Amount of ${p.name || `part ${i + 1}`}`} type="number" min={0} step="any" className={narrow ? 'w-24 shrink-0 text-right' : 'w-28 shrink-0 text-right'} value={p.amount || ''} placeholder="0" onChange={(e) => put(i, { amount: Number(e.target.value) })} />
           <Button type="button" size="icon" variant="ghost" aria-label={`Remove ${p.name || `part ${i + 1}`}`} disabled={parts.length === 1} onClick={() => set(parts.filter((_, k) => k !== i))}><X className="h-4 w-4" /></Button>
         </div>
@@ -141,7 +143,7 @@ function Works({ cid, parts, f }: { cid: number; parts: Part[]; f: Form }) {
   return (
     <div className="mt-4 border-t border-border pt-3 text-sm first:mt-0 first:border-0 first:pt-0">
       <p className="mb-1 font-medium">In a full month</p>
-      {row('Total pay', r.gross)}{row('Wages for PF and ESI', r.wages)}{row('PF', -r.pf)}{r.esi > 0 && row('ESI', -r.esi)}{row('Professional tax', -r.pt)}{row('Net pay before TDS', r.net, true)}
+      {row('Total pay', r.gross)}{row('Wages for PF and ESI', r.wages)}{r.pf > 0 && row('PF', -r.pf)}{r.esi > 0 && row('ESI', -r.esi)}{r.pt > 0 && row('Professional tax', -r.pt)}{row('Net pay before TDS', r.net, true)}
       {r.points.map((p) => <p key={p} className="mt-1 text-xs text-warning">{p}</p>)}
     </div>
   )

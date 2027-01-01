@@ -20,7 +20,7 @@ SECRET = ("pan", "uan", "esi_no", "account", "ifsc")
 GIVEN = ("off", "overtime", "bonus", "arrears", "loan", "tds")
 SHAPES = {"pan": (r"[A-Z]{5}\d{4}[A-Z]", "PAN is 5 letters, 4 digits and a letter"), "uan": (r"\d{12}", "UAN is 12 digits"), "esi_no": (r"\d{10}", "ESI number is 10 digits"),
           "account": (r"[A-Z0-9]{6,20}", "Bank account number is 6 to 20 digits"), "ifsc": (r"[A-Z]{4}0[A-Z0-9]{6}", "IFSC is 4 letters, a zero and 6 more characters")}
-DEFAULTS = {"name": "", "address": "", "state": "Karnataka", "pf_code": "", "esi_code": "", "pt_no": "", "pf_on": True, "esi_on": True, "lwf_on": True,
+DEFAULTS = {"name": "", "address": "", "state": "Karnataka", "pf_code": "", "esi_code": "", "pt_no": "", "pf_on": True, "esi_on": True, "pt_on": True, "lwf_on": True,
             "day_basis": "calendar", "org_id": None, "ledgers": {}}
 
 

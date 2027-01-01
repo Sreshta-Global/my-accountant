@@ -95,6 +95,7 @@ class SettingsIn(BaseModel):
     pt_no: str = Field("", max_length=40)
     pf_on: bool = True
     esi_on: bool = True
+    pt_on: bool = True
     lwf_on: bool = True
     day_basis: Literal["calendar", "30", "26"] = "calendar"
     org_id: int | None = None  # whose books the salary entry goes to
@@ -123,7 +124,7 @@ def put_settings(cid: int, body: SettingsIn, ctx: Ctx = Depends(current_ctx)):
     if body.org_id is not None and body.org_id not in {o.id for o in c.orgs}:
         raise HTTPException(400, "Choose one of this client's companies")
     _keep(ctx, c, body.model_dump(exclude_none=True))
-    _log(ctx, "settings", c, "client", c.id, **body.model_dump(include={"pf_on", "esi_on", "lwf_on", "day_basis", "state"}))
+    _log(ctx, "settings", c, "client", c.id, **body.model_dump(include={"pf_on", "esi_on", "pt_on", "lwf_on", "day_basis", "state"}))
     return {"ok": True}
 
 
@@ -211,11 +212,12 @@ def _employee(ctx: Ctx, eid: int, action: str = "view") -> tuple[PayEmployee, Cl
 @router.get("/clients/{cid}/employees")
 def employees(cid: int, ctx: Ctx = Depends(current_ctx)):
     c = _client(ctx, cid)
+    company = sv.settings(ctx.db, c)
     out = []
     for e in ctx.db.scalars(select(PayEmployee).where(PayEmployee.client_id == c.id).order_by(PayEmployee.code)):
         s = sv.secrets(e)
         now = [x for x in e.salaries if x.starts <= date.today()] or e.salaries[:1]
-        pf, esi = (e.data or {}).get("pf", True), (e.data or {}).get("esi")
+        pf, esi = company["pf_on"] and (e.data or {}).get("pf", True), company["esi_on"] and (e.data or {}).get("esi")
         lacks = [n for n, miss in (("salary", not e.salaries), ("UAN", pf and not s.get("uan")), ("PAN", not s.get("pan")), ("bank account", (e.data or {}).get("pay_by", "bank") == "bank" and not s.get("account")),
                                    ("ESI number", esi == "yes" and not s.get("esi_no"))) if miss]
         out.append({"id": e.id, "code": e.code, "name": e.name, "designation": (e.data or {}).get("designation"), "state": e.state, "joined": e.joined, "left": e.left,

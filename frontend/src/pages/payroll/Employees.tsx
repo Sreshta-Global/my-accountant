@@ -84,10 +84,15 @@ function SettingsForm({ data, close }: { data: PaySettings; close: () => void })
           <div><Label>One unpaid day is</Label><Select aria-label="One unpaid day is" value={f.day_basis} onChange={(e) => put({ day_basis: e.target.value })}><option value="calendar">Salary divided by the days of the month</option><option value="30">Salary divided by 30</option><option value="26">Salary divided by 26</option></Select></div>
           {(client?.orgs.length ?? 0) > 1 && <div><Label>Salary entry goes to</Label><Select aria-label="Salary entry goes to" value={f.org_id ?? 0} onChange={(e) => put({ org_id: Number(e.target.value) })}>{client?.orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</Select></div>}
         </div>
-        <div className="grid gap-3 md:grid-cols-3">
-          <Tick on={f.pf_on} set={(v) => put({ pf_on: v })}>PF applies to this company</Tick>
-          <Tick on={f.esi_on} set={(v) => put({ esi_on: v })}>ESI applies to this company</Tick>
-          <Tick on={f.lwf_on} set={(v) => put({ lwf_on: v })} about="Where the state has one">Labour welfare fund applies</Tick>
+        <div className="space-y-2.5">
+          <p className="text-sm font-medium">What applies to this company</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Tick on={f.pf_on} set={(v) => put({ pf_on: v })} about="New employees start in PF">PF</Tick>
+            <Tick on={f.esi_on} set={(v) => put({ esi_on: v })} about="Each employee by the wage limit">ESI</Tick>
+            <Tick on={f.pt_on} set={(v) => put({ pt_on: v })} about="By the rule of each employee's state">Professional tax</Tick>
+            <Tick on={f.lwf_on} set={(v) => put({ lwf_on: v })} about="Where the state has one">Labour welfare fund</Tick>
+          </div>
+          <p className="text-xs text-muted-foreground">What is not ticked is not cut from anyone's salary. Approved months do not change.</p>
         </div>
       </fieldset>
       <Problem e={save.error} />

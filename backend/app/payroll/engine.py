@@ -183,7 +183,9 @@ def pay(e: dict, given: dict, month: date, *, company: dict, rules: list[dict], 
     # professional tax
     pt = 0
     rule = R.pick(rules, "pt", e["state"], last)
-    if rule is None:
+    if not company.get("pt_on", True):
+        pass
+    elif rule is None:
         stop(f"No professional tax rule for {e['state']}. Add it under Rules by state")
     elif e.get("pt_exempt"):
         pass
