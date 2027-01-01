@@ -1,4 +1,4 @@
-import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, CalendarCheck, CalendarDays, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Users, Wallet, type LucideIcon } from 'lucide-react'
+import { BadgePercent, BarChart3, BookOpen, BookOpenCheck, Boxes, BriefcaseBusiness, CalendarCheck, CalendarDays, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Users, Wallet, type LucideIcon } from 'lucide-react'
 
 export type Tab = { to: string; label: string }
 /** tabs: the parts of a page, shown on top of it. */
@@ -46,6 +46,7 @@ export const SECTIONS: Section[] = [
       { to: '/payroll/month', label: 'Monthly pay', icon: Calculator, about: 'Check the salaries, then approve and lock the month.' },
       { to: '/payroll/files', label: 'Files and entries', icon: FolderOutput, about: 'Payslips, bank, PF and ESI files, and the entry for the books.' },
       { to: '/payroll/letters', label: 'Letters', icon: Mail, about: 'Offer, appointment and promotion letters of the employees.' },
+      { to: '/payroll/registers', label: 'Registers', icon: BookOpenCheck, about: 'Registers and forms under the Karnataka Shops Act, and daily attendance.' },
       { to: '/payroll/rules', label: 'Rules by state', icon: Scale, about: 'Professional tax, labour welfare fund and minimum wages.' },
     ],
   },

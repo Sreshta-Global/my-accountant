@@ -2275,6 +2275,22 @@ class PayLeaveCredit(Base):
     note: Mapped[str] = mapped_column(String(200), default="")
 
 
+class PayAttendance(Base):
+    """One month of one company, day by day, for the muster roll. It does not change any salary."""
+
+    __tablename__ = "pay_attendance"
+    __table_args__ = (UniqueConstraint("client_id", "month"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    month: Mapped[dt.date] = mapped_column(Date)
+    marks: Mapped[dict] = mapped_column(JSON, default=dict)  # {employee id: {day: code}}, only the days that were changed by hand
+    overtime: Mapped[dict] = mapped_column(JSON, default=dict)  # {employee id: hours}
+    days: Mapped[dict | None] = mapped_column(JSON)  # {employee id: [a code for each day]} as it was confirmed
+    confirmed_by: Mapped[str | None] = mapped_column(String(200))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PayLetter(Base):
     """An offer, appointment or promotion letter. Once given, the words stay as they were given."""
 

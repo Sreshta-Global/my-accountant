@@ -89,8 +89,8 @@ def book(db: Session, c: Client) -> Book | None:
     return b
 
 
-def walk(b: Book, e: PayEmployee, until: date, leaves: list | None = None) -> tuple[dict[int, dict], dict]:
-    """(what each type stands at when `until` ends, {leave: how its days were met})."""
+def walk(b: Book, e: PayEmployee, until: date, leaves: list | None = None, trail: list | None = None) -> tuple[dict[int, dict], dict]:
+    """(what each type stands at when `until` ends, {leave: how its days were met}). trail gets each month: what it opened with, and the days worked."""
     kept = {t: b.rule(t) for t in b.types}
     bal = {t: F(0) for t, r in kept.items() if r["how"] != "none"}
     given, taken = {t: F(0) for t in bal}, {t: F(0) for t in kept}
@@ -128,7 +128,7 @@ def walk(b: Book, e: PayEmployee, until: date, leaves: list | None = None) -> tu
         for x in b.credits.get(e.id, []):
             if not x.opening and first <= x.day <= last and x.type_id in bal:
                 give(x.type_id, F(x.days))
-        away = F(0)
+        opened, away, worked = dict(bal), F(0), F(0)
         for x in by_month.get(k, []):
             days, before = F(x.days), {t: half(bal[t]) if (x.start >= _from(e.joined, usable[t], kept[t]["after"])) else F(0) for t in bal}
             away += min(days, b.workdays(x.start, x.end))
@@ -156,6 +156,8 @@ def walk(b: Book, e: PayEmployee, until: date, leaves: list | None = None) -> tu
             for t in bal:
                 if kept[t]["how"] == "worked":
                     give(t, worked / kept[t]["per"])
+        if trail is not None:
+            trail.append({"month": k, "opened": opened, "worked": worked})
         k = g.add_months(k, 1)
     return {t: {"given": given.get(t), "taken": taken[t], "left": bal.get(t)} for t in kept}, met
 

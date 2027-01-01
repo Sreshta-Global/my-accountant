@@ -15,7 +15,7 @@ import { Tick } from './Employees'
 import { Head, PayrollOf, Refused, Said, TH, n } from './shared'
 
 type Form = Omit<Employee, 'id' | 'client_id' | 'salaries' | 'months'>
-const BLANK: Form = { code: '', name: '', state: '', joined: '', left: null, designation: '', gender: '', dob: null, email: '', mobile: '', pan: '', uan: '', esi_no: '', account: '', ifsc: '', pay_by: 'bank', pf: true, pf_on_full: false, pension: true, esi: 'auto', disability: false, pt_exempt: false, min_wage: '' }
+const BLANK: Form = { code: '', name: '', state: '', joined: '', left: null, designation: '', gender: '', dob: null, father: '', address: '', home_address: '', work: '', email: '', mobile: '', pan: '', uan: '', esi_no: '', account: '', ifsc: '', pay_by: 'bank', pf: true, pf_on_full: false, pension: true, esi: 'auto', disability: false, pt_exempt: false, min_wage: '' }
 
 export const PayEmployeePage = () => <PayrollOf><Loaded /></PayrollOf>
 
@@ -69,6 +69,9 @@ function EmployeeForm({ e, settings }: { e?: Employee; settings: PaySettings }) 
             {text('joined', 'Joined on', undefined, 'date')}{text('left', 'Last working day', 'only when leaving', 'date')}
             <div><Label>Gender</Label><Select aria-label="Gender" value={f.gender} onChange={(x) => put({ gender: x.target.value })}><option value="">Not entered</option><option value="F">Female</option><option value="M">Male</option><option value="O">Other</option></Select></div>
             {text('dob', 'Date of birth', undefined, 'date')}{text('mobile', 'Mobile')}{text('email', 'Email', undefined, 'email')}
+          </CardContent>)}
+          {box('For the registers', <CardContent className="grid gap-4 sm:grid-cols-2">
+            {text('father', "Father's or husband's name")}{text('work', 'Nature of work', 'if more than the designation')}{text('address', 'Address')}{text('home_address', 'Permanent address', 'if another')}
           </CardContent>)}
           {box('PF, ESI and tax', <CardContent className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">{text('uan', 'UAN')}{text('esi_no', 'ESI number')}{text('pan', 'PAN')}

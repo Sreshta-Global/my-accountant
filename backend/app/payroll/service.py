@@ -42,6 +42,7 @@ def settings(db: Session, c: Client) -> dict:
     out = {**DEFAULTS, **((s.data if s else None) or {})}
     out.pop("letters", None)  # the wording of the letters, see app.payroll.letters
     out.pop("leave", None)  # see app.payroll.leave
+    out.pop("registers", None)  # see app.payroll.registers
     out["name"] = out["name"] or c.name
     out["org_id"] = out["org_id"] if out["org_id"] in {o.id for o in c.orgs} else (c.orgs[0].id if c.orgs else None)
     return out

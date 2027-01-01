@@ -147,6 +147,10 @@ class EmployeeIn(BaseModel):
     designation: str = Field("", max_length=80)
     gender: Literal["", "M", "F", "O"] = ""
     dob: date | None = None
+    father: str = Field("", max_length=120)  # or the husband's name, for the registers
+    address: str = Field("", max_length=300)
+    home_address: str = Field("", max_length=300)  # the permanent one, when it is another
+    work: str = Field("", max_length=200)  # the nature of the work
     email: str = Field("", max_length=254)
     mobile: str = Field("", max_length=20)
     pan: str = Field("", max_length=20)
@@ -358,8 +362,8 @@ async def upload_people(cid: int, file: UploadFile = File(...), ctx: Ctx = Depen
         if not new.get("joined"):
             bad.append(f"{r['code']}: Joined on is needed for a new employee")
             continue
-        if any(len(str(new.get(k) or "")) > n for k, n in (("designation", 80), ("email", 254), ("mobile", 20))):
-            bad.append(f"{r['code']}: Designation, Email or Mobile is too long")
+        if any(len(str(new.get(k) or "")) > n for k, n in (("designation", 80), ("email", 254), ("mobile", 20), ("father", 120), ("address", 300))):
+            bad.append(f"{r['code']}: Designation, Email, Mobile, Father's or husband's name or Address is too long")
             continue
         e = old or PayEmployee(firm_id=c.firm_id, client_id=c.id)
         try:
@@ -396,7 +400,7 @@ def see_month(cid: int, month: str, ctx: Ctx = Depends(current_ctx)):
     c, when = _client(ctx, cid), sv.month_of(month)
     m = sv.month_row(ctx.db, c, when)
     rows = sv.work_out(ctx.db, c, when, m)
-    hide = {"pan", "uan", "esi_no", "account", "ifsc"}
+    hide = {"pan", "uan", "esi_no", "account", "ifsc", "address", "home_address"}
     for r in rows:
         r["person"] = {k: v for k, v in r["person"].items() if k not in hide}
     ok = m is not None and m.status == "approved"

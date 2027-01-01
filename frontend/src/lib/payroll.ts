@@ -7,7 +7,7 @@ export type Company = { id: number; name: string; employees: number; status: 'op
 export type PaySettings = { name: string; address: string; state: string; pf_code: string; esi_code: string; pt_no: string; pf_on: boolean; esi_on: boolean; pt_on: boolean; own_payslip: boolean; lwf_on: boolean; day_basis: string; org_id: number | null; all_states: string[]; part_kinds: { kind: string; name: string; wages: boolean }[] }
 export type EmployeeRow = { id: number; code: string; name: string; designation?: string; state: string; joined: string; left: string | null; salary: number | null; lacks: string[] }
 export type Employee = {
-  id: number; client_id: number; code: string; name: string; state: string; joined: string; left: string | null; designation: string; gender: string; dob: string | null; email: string; mobile: string
+  id: number; client_id: number; code: string; name: string; state: string; joined: string; left: string | null; designation: string; gender: string; dob: string | null; father: string; address: string; home_address: string; work: string; email: string; mobile: string
   pan: string; uan: string; esi_no: string; account: string; ifsc: string; pay_by: 'bank' | 'other'; pf: boolean; pf_on_full: boolean; pension: boolean; esi: 'auto' | 'yes' | 'no'; disability: boolean; pt_exempt: boolean; min_wage: string
   salaries: Salary[]; months: { id: number; month: string; gross: number; deductions: number; net: number }[]
 }

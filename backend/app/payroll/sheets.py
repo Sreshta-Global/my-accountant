@@ -20,7 +20,7 @@ HEAD = PatternFill("solid", fgColor="1F4E79")
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 PEOPLE = [("code", "Employee number"), ("name", "Name"), ("designation", "Designation"), ("state", "State of work"), ("gender", "Gender (M/F)"), ("dob", "Date of birth"),
-          ("joined", "Joined on"), ("left", "Left on"), ("email", "Email"), ("mobile", "Mobile"), ("pan", "PAN"), ("uan", "UAN"), ("esi_no", "ESI number"),
+          ("joined", "Joined on"), ("left", "Left on"), ("father", "Father's or husband's name"), ("address", "Address"), ("email", "Email"), ("mobile", "Mobile"), ("pan", "PAN"), ("uan", "UAN"), ("esi_no", "ESI number"),
           ("account", "Bank account"), ("ifsc", "IFSC"), ("pf", "In PF (Yes/No)"), ("pension", "Pension member (Yes/No)"), ("starts", "Salary from"),
           *((k, v[0]) for k, v in g.PART_KINDS.items())]
 MONTH = [("code", "Employee number"), ("name", "Name"), ("off", "Unpaid days"), ("overtime", "Overtime"), ("bonus", "Bonus or incentive"), ("arrears", "Arrears"),
