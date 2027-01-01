@@ -2415,3 +2415,31 @@ class RocRule(Base):
     data: Mapped[dict] = mapped_column(JSON, default=dict)
     updated_by: Mapped[str | None] = mapped_column(String(200))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RocYear(Base):
+    """What a company's annual filing of one year is made from: the answers, the figures, and the parts of the Board's Report changed by hand."""
+
+    __tablename__ = "roc_years"
+    __table_args__ = (UniqueConstraint("client_id", "fy"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    fy: Mapped[str] = mapped_column(String(7))
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # {answers, figures, words}, app.roc.yearly
+
+
+class RocMeeting(Base):
+    """A Board or general meeting with its agenda and minutes. It counts as held only through its confirmed RocEvent."""
+
+    __tablename__ = "roc_meetings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    type: Mapped[str] = mapped_column(String(5))  # Board | AGM | EGM
+    on: Mapped[dt.date] = mapped_column(Date)
+    fy: Mapped[str | None] = mapped_column(String(7))  # of an AGM, and of the Board meeting that approves the accounts
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # app.roc.yearly.Meet
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("roc_events.id", ondelete="SET NULL"), index=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

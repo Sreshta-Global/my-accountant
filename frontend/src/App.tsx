@@ -44,9 +44,12 @@ import { PayMonthPage } from './pages/payroll/Monthly'
 import { PayRulesPage } from './pages/payroll/Rules'
 import { RocChangePage } from './pages/roc/Change'
 import { RocCompaniesPage } from './pages/roc/Companies'
+import { RocCompliancesPage } from './pages/roc/Compliances'
+import { RocMeetingPage } from './pages/roc/Meeting'
 import { RocRecordPage } from './pages/roc/Record'
 import { RocRegistersPage } from './pages/roc/Registers'
 import { RocRulesPage } from './pages/roc/Rules'
+import { RocYearPage } from './pages/roc/Year'
 import { ProposalsPage } from './pages/Proposals'
 import { RecoListPage } from './pages/RecoList'
 import { ReviewPage } from './pages/Review'
@@ -146,6 +149,9 @@ export default function App() {
         <Route path="/roc/record" element={<RocRecordPage />} />
         <Route path="/roc/record/change" element={<RocChangePage />} />
         <Route path="/roc/registers" element={<RocRegistersPage />} />
+        <Route path="/roc/compliances" element={<RocCompliancesPage />} />
+        <Route path="/roc/compliances/year" element={<RocYearPage />} />
+        <Route path="/roc/compliances/meeting/:id" element={<RocMeetingPage />} />
         <Route path="/roc/rules" element={<RocRulesPage />} />
         <Route path="/proposals" element={<Navigate to="/proposals/list" replace />} />
         <Route path="/proposals/list" element={<AdminOnly><ProposalsPage /></AdminOnly>} />

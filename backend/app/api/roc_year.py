@@ -1,0 +1,606 @@
+"""ROC > Compliances: the annual filing of a private limited company. Its papers are made here; the app never files, signs, pays, or dates a meeting back."""
+
+import io
+import zipfile
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import delete, select
+
+from app.api import roc as base
+from app.api.payroll import _file
+from app.api.statements import _presented
+from app.core import logo
+from app.core.deps import FILE_MODULES, Ctx, current_ctx, has_permission, require, require_firm_admin
+from app.fs import service as fss
+from app.models import Client, FsSet, RocEvent, RocFile, RocMeeting, RocYear
+from app.payroll import template as tp
+from app.payroll.sheets import plain_sheet
+from app.portal import files
+from app.roc import due as du
+from app.roc import paper as pp
+from app.roc import record as rc
+from app.roc import yearly as yr
+
+router = APIRouter(prefix="/api/roc", tags=["roc"])
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+FY = r"^20\d\d-\d\d$"
+KEPT = {"photo": "Photo of the directors at the registered office", "accounts": "Signed financial statements", "audit": "Signed Auditors' report", "report": "Signed Board's Report", "aoc4": "AOC-4 as filed, with its challan", "mgt7": "MGT-7 or 7A as filed, with its challan"}
+
+
+# ---- putting a year together --------------------------------------------------------------------------------------------------
+def _meet(m: RocMeeting, held: bool) -> dict:
+    return {**yr.Meet.model_validate(m.data).model_dump(mode="json"), "notice_on": date.fromisoformat(m.data["notice_on"]) if m.data.get("notice_on") else None, "id": m.id, "type": m.type, "on": m.on, "fy": m.fy, "held": held, "event": m.event_id}
+
+
+def _meetings(ctx: Ctx, cid: int, events: list[RocEvent]) -> list[dict]:
+    """Those made here, and those of the company record that have no papers yet (id None)."""
+    live = {e.id: e for e in events if e.kind == "meeting" and e.confirmed_at and not e.cancelled_at}
+    rows = list(ctx.db.scalars(select(RocMeeting).where(RocMeeting.client_id == cid).order_by(RocMeeting.on, RocMeeting.id)))
+    out = [_meet(m, m.event_id in live) for m in rows]
+    mine = {m.event_id for m in rows}
+    bare = yr.Meet().model_dump(mode="json")
+    return sorted([*out, *({**bare, "place": e.data.get("place") or "", "id": None, "type": e.data["type"], "on": e.on, "fy": e.data.get("fy"), "held": True, "event": e.id} for i, e in live.items() if i not in mine)], key=lambda m: m["on"])
+
+
+def _year(ctx: Ctx, cid: int, fy: str) -> RocYear | None:
+    return ctx.db.scalar(select(RocYear).where(RocYear.client_id == cid, RocYear.fy == fy).execution_options(populate_existing=True))
+
+
+def _carried(ctx: Ctx, cid: int, fy: str) -> dict:
+    """Answers that seldom change, from the year before. They are shown, and count once the year is started."""
+    was = _year(ctx, cid, du.fy(int(fy[:4]) - 1))
+    return {k: v for k, v in ((was.data.get("answers") or {}) if was else {}).items() if k in (*yr.CARRY, "format") and v is not None}
+
+
+def _open(ctx: Ctx, cid: int, fy: str, action: str = "view", lock: bool = False) -> tuple[Client, yr.File, RocYear | None, list[RocEvent]]:
+    c = base._client(ctx, cid, action, lock)
+    if c.entity_type != "private_company":
+        raise HTTPException(400, "This page is for private limited companies")
+    r, events = base._company(ctx, c), base._events(ctx, c.id)
+    inc, today = date.fromisoformat(r.data["incorporated"]), date.today()
+    start = int(fy[:4])
+    if du.fy(start) != fy or not max(du.FIRST_FY, du.first_fy(inc)) <= start <= du.fy_of(today):
+        raise HTTPException(404, "This year is not followed here")
+    y, sure, seen = _year(ctx, c.id, fy), base._sure(events), {}
+
+    def at(on: date) -> rc.State:
+        on = max(on, inc)
+        if on not in seen:
+            seen[on] = base._replay(c, sure, on)
+        return seen[on]
+
+    data = y.data if y else {"answers": _carried(ctx, c.id, fy)}
+    f = yr.File(name=c.name, cin=r.data.get("cin", ""), email=r.data.get("email", ""), phone=r.data.get("phone", ""), small=c.small_company, inc=inc, year=start, answers=data.get("answers") or {}, fig=data.get("figures"), people=base._people(ctx, c.id), at=at,
+                office=lambda on: base._office(r, at(on)), meetings=_meetings(ctx, c.id, events), words=data.get("words") or {}, today=today)
+    return c, f, y, events
+
+
+def _forms(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent]) -> dict[str, dict]:
+    ds = du.dues(f.at(f.today), events, c.entity_type, c.small_company, f.inc, base._done(ctx, c.id), base._rules(ctx, c.firm_id), f.today)
+    return {d["rule"]: d for d in ds if d["key"] in (f"aoc4:{f.fy}", f"mgt7:{f.fy}")}
+
+
+def _kept(ctx: Ctx, cid: int) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for x in ctx.db.scalars(select(RocFile).where(RocFile.client_id == cid, RocFile.register.is_not(None)).order_by(RocFile.id)):
+        out.setdefault(x.register, []).append({"id": x.id, "name": x.filename, "by": x.added_by, "at": x.added_at})
+    return out
+
+
+def _steps(f: yr.File, forms: dict[str, dict], kept: dict[str, list]) -> list[dict]:
+    """What is to be done, in order: {text, done, by, note, tab}."""
+    left, agm, acc = yr.left(f.answers, f.full), f.agm, f.accounts
+    last = f.last_agm_day
+    signed = [k for k in ("accounts", "audit", "report") if not kept.get(f"y{f.fy}:{k}")]
+    out = [
+        {"text": "Bring in the accounts of the year", "done": bool(f.fig), "note": {"statements": "From Financial statements", "draft": "From a draft in Financial statements", "typed": "Typed"}[f.fig["source"]] if f.fig else "", "tab": "information"},
+        {"text": "Answer the questions", "done": not left, "note": f"{len(left)} left" if left else "", "tab": "information"},
+        {"text": "Board meeting that approves the accounts and the Board's Report", "done": bool(acc and acc["held"]), "note": rc.dmy(acc["on"]) if acc else "", "tab": "board"},
+        {"text": "Keep the signed accounts, Auditors' report and Board's Report", "done": not signed, "note": f"{3 - len(signed)} of 3 kept", "tab": "documents"},
+        {"text": "Send the notice of the AGM", "done": bool(agm and (agm["held"] or agm["notice_on"] and agm["notice_on"] <= f.today)), "by": (agm["on"] if agm else last) - timedelta(days=22), "note": "", "tab": "agm"},
+        {"text": "Hold the AGM", "done": bool(agm and agm["held"]), "by": last, "note": rc.dmy(agm["on"]) if agm else "", "tab": "agm"},
+        {"text": "Sign the minutes of the AGM", "done": bool(agm and agm["id"] and kept.get(f"meeting:{agm['id']}")), "by": agm["on"] + timedelta(days=30) if agm else None, "note": "", "tab": "agm"},
+    ]
+    if f.answers.get("aud_ends") == "yes":
+        there = bool(agm and any(x["on"] == agm["on"] for x in f.at(f.today).auditors))
+        out.append({"text": "Record the new Auditors in the company record. ADT-1 is then shown there", "done": there, "by": agm["on"] + timedelta(days=15) if agm else None, "note": "", "tab": "record"})
+    for k, name in (("aoc4", "File AOC-4"), ("mgt7", f"File {'MGT-7A' if f.small else 'MGT-7'}")):
+        d = forms.get(k)
+        out.append({"text": name, "done": bool(d and d["done"]), "by": d["by"] if d else None, "note": f"SRN {d['done']['srn']}" if d and d["done"] else "", "tab": "filing"})
+    return [{"by": None, **x, "late": bool(x.get("by") and not x["done"] and x["by"] < f.today)} for x in out]
+
+
+def _meeting_out(f: yr.File, m: dict, kept: dict[str, list], full: bool = False) -> dict:
+    held = m["held"]
+    out = {k: m[k] for k in ("id", "type", "on", "fy", "held", "event", "no", "start", "end", "place")}
+    out |= {"title": f"Meeting No. {m['no']}" if m["type"] == "Board" and m["no"] else "Board meeting" if m["type"] == "Board" else yr.title_of(f, m) if m["type"] == "EGM" or m["fy"] else "AGM", "files": kept.get(f"meeting:{m['id']}", []) if m["id"] else [], "items": len(m["items"]), "came": [sum(x["how"] != "absent" for x in m["present"]), len(m["present"])]}
+    if m["id"]:
+        cs = yr.checks(f, m)
+        out |= {"look": sum(x["ok"] is False for x in cs), "dates": [{**x, "late": x["by"] < f.today and held and not out["files"]} for x in yr.by_days(m)]}
+    if full:
+        on = min(m["on"], f.today)
+        should = [d["who"] for d in f.board(on)] if m["type"] == "Board" else list(yr.members(f, on))
+        out |= {"data": {k: m[k] for k in yr.Meet.model_fields}, "told": [{k: x[k] for k in ("title", "note", "minutes", "resolution")} for x in (yr.told(f, m, y) for y in m["items"])], "auto": [yr.words(f, m, y) for y in m["items"]], "checks": cs, "should": should, "shares": {} if m["type"] == "Board" else yr.members(f, on),
+                "library": [{"key": k, "label": v} for k, v in (yr.BOARD_ITEMS if m["type"] == "Board" else yr.AGM_ITEMS if m["type"] == "AGM" else {"own": "A resolution, in your own words"}).items()],
+                "papers": [{"key": p.key, "name": p.name, "later": p.later, "left": pp.blanks(p.make())} for p in yr.papers_of(f, m)], "last_day": f.last_agm_day if m["type"] == "AGM" else None}
+    return out
+
+
+# ---- all private companies ------------------------------------------------------------------------------------------------------------
+@router.get("/compliances")
+def compliances(fy: str | None = None, ctx: Ctx = Depends(current_ctx)):
+    """Every company by type, with where its annual filing stands."""
+    today = date.today()
+    now = du.fy_of(today)
+    years = [du.fy(y) for y in range(now, du.FIRST_FY - 1, -1)]
+    fy = fy if fy in years else du.fy(max(du.FIRST_FY, now - 1))
+    rows, rest = base._all(ctx)
+    ids = [r["id"] for r in rows] or [0]
+    started = {y.client_id: y.data for y in ctx.db.scalars(select(RocYear).where(RocYear.client_id.in_(ids), RocYear.fy == fy))}
+    meets: dict[int, list[RocMeeting]] = {}
+    for m in ctx.db.scalars(select(RocMeeting).where(RocMeeting.client_id.in_(ids), RocMeeting.fy == fy)):
+        meets.setdefault(m.client_id, []).append(m)
+    live: dict[int, list[RocEvent]] = {}
+    for e in ctx.db.scalars(select(RocEvent).where(RocEvent.client_id.in_(ids), RocEvent.kind == "meeting", RocEvent.confirmed_at.is_not(None), RocEvent.cancelled_at.is_(None))):
+        live.setdefault(e.client_id, []).append(e)
+    clients = {c.id: c for c in ctx.db.scalars(select(Client).where(Client.id.in_(ids)))}
+    out = []
+    for r in rows:
+        c, rec = clients[r["id"]], base._company(ctx, clients[r["id"]])
+        if int(fy[:4]) < du.first_fy(date.fromisoformat(rec.data["incorporated"])):
+            continue
+        events = base._events(ctx, c.id)
+        ds = [d for d in du.dues(base._replay(c, base._sure(events)), events, c.entity_type, c.small_company, date.fromisoformat(rec.data["incorporated"]), base._done(ctx, c.id), base._rules(ctx, c.firm_id), today) if d["key"].endswith(f":{fy}")]
+        row = {"id": c.id, "name": c.name, "type": c.entity_type, "small": c.small_company, "id_no": r["id_no"], "forms": [{"form": d["form"], "by": d["by"], "state": d["state"], "srn": (d["done"] or {}).get("srn")} for d in ds if d["rule"] != "agm"]}
+        if c.entity_type == "private_company":
+            data, es = started.get(c.id) or {}, {e.id: e for e in live.get(c.id, [])}
+            full = not c.small_company or (data.get("answers") or {}).get("format") != "short"
+            board = next((m for m in meets.get(c.id, []) if m.type == "Board"), None)
+            agm = next((m for m in meets.get(c.id, []) if m.type == "AGM"), None)
+            held = next((e for e in es.values() if e.data["type"] == "AGM" and e.data.get("fy") == fy), None)
+            row |= {"agm_last": next((d["by"] for d in ds if d["rule"] == "agm"), date(int(fy[:4]) + 1, 12, 31) if int(fy[:4]) == du.first_fy(date.fromisoformat(rec.data["incorporated"])) else date(int(fy[:4]) + 1, 9, 30)), "started": c.id in started or bool(meets.get(c.id)), "accounts": bool(data.get("figures")), "left": len(yr.left(data.get("answers") or {}, full)), "board": {"on": board.on, "held": board.event_id in es} if board else None, "agm": {"on": held.on, "held": True} if held else {"on": agm.on, "held": False} if agm else None}
+        out.append(row)
+    return {"fy": fy, "years": years, "companies": out, "not_started": rest}
+
+
+# ---- one year ------------------------------------------------------------------------------------------------------------------------------
+@router.get("/clients/{cid}/years/{fy}")
+def year(cid: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+    c, f, y, events = _open(ctx, cid, fy)
+    forms, kept = _forms(ctx, c, f, events), _kept(ctx, c.id)
+    books = []
+    if may := has_permission(ctx, c.id, "statements", "view"):
+        books = [{"id": s.id, "status": s.status, "from": s.period_from, "to": s.period_to} for s in ctx.db.scalars(select(FsSet).where(FsSet.client_id == c.id, FsSet.period_to == f.end).order_by(FsSet.status.desc(), FsSet.id.desc()))]
+    asks = yr.asked(f.answers, f.full)
+    lot = yr.papers(f)
+    mine = [m for m in f.meetings if yr.of_year(f, m) or m["type"] == "Board" and f.begin <= m["on"] <= f.end]
+    own = base._rules(ctx, c.firm_id).get("paper")
+    sitting = {d["who"] for d in f.board(min(yr.report_day(f), f.today))}
+    return {
+        "name": c.name, "fy": f.fy, "small": c.small_company, "full": f.full, "started": y is not None, "last_agm_day": f.last_agm_day, "begin": f.begin, "end": f.end, "can": {a: any(has_permission(ctx, c.id, m, a) for m in FILE_MODULES) for a in ("prepare", "approve")},
+        "years": [du.fy(x) for x in range(du.fy_of(f.today), max(du.FIRST_FY, du.first_fy(f.inc)) - 1, -1)], "answers": f.answers, "questions": [{"key": q.key, "ask": q.ask, "kind": q.kind, "group": q.group, "hint": q.hint, "need": q.need} for q in asks], "left": [q.key for q in yr.left(f.answers, f.full)],
+        "figures": {**{k: f.fig[k] for k in ("cur", "pri")}, "sums": {k: yr.sums(f.fig[k]) for k in ("cur", "pri")}, "source": f.fig["source"], "by": f.fig.get("by"), "at": f.fig.get("at"), "lines": len(f.fig.get("lines") or [])} if f.fig else None, "books": books, "sees_books": may,
+        "people": [{"id": i, "name": p["name"]} for i, p in f.people.items()], "directors": sorted(sitting), "sections": [{"key": x["key"], "title": x["title"], "text": x["text"], "changed": x["changed"], "table": x["table"].rows if x["table"] else None} for x in yr.sections(f)],
+        "meetings": [_meeting_out(f, m, kept) for m in mine], "checks": yr.year_checks(f), "steps": _steps(f, forms, kept), "papers": [{"key": p.key, "name": p.name, "group": p.group, "later": p.later, "left": pp.blanks(p.make())} for p in lot],
+        "forms": forms, "aoc4": yr.aoc4_fields(f), "mgt7": yr.mgt7_fields(f), "kept": [{"key": k, "name": v, "files": kept.get(f"y{f.fy}:{k}", [])} for k, v in KEPT.items()], "format": {"name": own["name"]} if own else None, "filed": bool((forms.get("aoc4") or {}).get("done")),
+    }
+
+
+def _change(ctx: Ctx, cid: int, fy: str) -> tuple[Client, yr.File, RocYear, dict]:
+    """The year to be changed, started if need be. Once AOC-4 is filed it stays as filed."""
+    c, f, y, events = _open(ctx, cid, fy, "prepare", lock=True)
+    if (_forms(ctx, c, f, events).get("aoc4") or {}).get("done"):
+        raise HTTPException(409, "AOC-4 is marked as filed for this year, so this stays as it is. Take the mark away on the Filing tab to change it.")
+    if y is None:
+        y = RocYear(firm_id=c.firm_id, client_id=c.id, fy=fy, data={"answers": f.answers})
+        ctx.db.add(y)
+    return c, f, y, {"answers": {}, "figures": None, "words": {}, **(y.data or {})}
+
+
+class AnswersIn(BaseModel):
+    answers: dict[str, Any] = Field(max_length=80)
+
+
+@router.put("/clients/{cid}/years/{fy}/answers")
+def save_answers(cid: int, fy: str, body: AnswersIn, ctx: Ctx = Depends(current_ctx)):
+    """Only what is sent changes."""
+    c, f, y, data = _change(ctx, cid, fy)
+    new = dict(data["answers"])
+    for k, v in body.answers.items():
+        if k == "format" and v in ("full", "short"):
+            if v == "short" and not c.small_company:
+                raise HTTPException(400, "The shorter report is only for small companies")
+            new[k] = v
+        elif k in yr.BY:
+            try:
+                new[k] = yr.check_answer(k, v, set(f.people))
+            except ValueError as x:
+                raise HTTPException(400, str(x)) from x
+        else:
+            raise HTTPException(400, "This question is not there any more. Open the page again.")
+    if new.get("sign1") and new.get("sign1") == new.get("sign2"):
+        raise HTTPException(400, "Two different Directors sign the report")
+    y.data = {**data, "answers": new}
+    base._log(ctx, "year", c, "client", c.id, fy=fy, answers=sorted(k for k in new if new[k] != data["answers"].get(k)))
+    return {"ok": True}
+
+
+@router.put("/clients/{cid}/years/{fy}/figures")
+def save_figures(cid: int, fy: str, body: yr.Figures, ctx: Ctx = Depends(current_ctx)):
+    c, _, y, data = _change(ctx, cid, fy)
+    y.data = {**data, "figures": {**body.model_dump(mode="json"), "source": "typed", "by": ctx.user.name, "at": datetime.now(timezone.utc).isoformat()}}
+    base._log(ctx, "year", c, "client", c.id, fy=fy, figures="typed")
+    return {"ok": True}
+
+
+class TakeIn(BaseModel):
+    set: int
+
+
+@router.post("/clients/{cid}/years/{fy}/figures/take")
+def take_figures(cid: int, fy: str, body: TakeIn, ctx: Ctx = Depends(current_ctx)):
+    """Copies the figures out of Financial statements. A later change there is not followed: take them again."""
+    c, f, y, data = _change(ctx, cid, fy)
+    require(ctx, c.id, "statements", "view")
+    s = ctx.db.get(FsSet, body.set)
+    if s is None or s.client_id != c.id or s.period_to != f.end:
+        raise HTTPException(404, "These financial statements are not there any more")
+    r = _presented(s.final_result if s.status == "final" and s.final_result else fss.compute(ctx.db, s)[0], s)
+    got = yr.from_statements(r)
+    if not any(yr.D(v) for k in ("cur", "pri") for v in got[k].values()):
+        raise HTTPException(409, "These financial statements have no figures yet. Bring in the trial balance there first.")
+    y.data = {**data, "figures": {**got, "lines": yr.lines_of(r), "source": "statements" if s.status == "final" else "draft", "set": s.id, "by": ctx.user.name, "at": datetime.now(timezone.utc).isoformat()}}
+    base._log(ctx, "year", c, "client", c.id, fy=fy, figures=s.id)
+    return {"ok": True}
+
+
+class WordsIn(BaseModel):
+    key: str = Field(max_length=20)
+    text: str | None = Field(None, max_length=8000)  # none takes the app's own words back
+
+
+@router.put("/clients/{cid}/years/{fy}/report")
+def save_words(cid: int, fy: str, body: WordsIn, ctx: Ctx = Depends(current_ctx)):
+    c, f, y, data = _change(ctx, cid, fy)
+    if body.key not in {x["key"] for x in yr.sections(f)}:
+        raise HTTPException(404, "This part is not in the report")
+    words = {k: v for k, v in data["words"].items() if k != body.key}
+    if body.text is not None:
+        words[body.key] = body.text.strip()
+    y.data = {**data, "words": words}
+    base._log(ctx, "year", c, "client", c.id, fy=fy, report=body.key)
+    return {"ok": True}
+
+
+@router.post("/clients/{cid}/years/{fy}/files/{key}")
+def keep_paper(cid: int, fy: str, key: str, file: UploadFile = File(...), ctx: Ctx = Depends(current_ctx)):
+    c, _, _, _ = _open(ctx, cid, fy, "prepare")
+    if key not in KEPT:
+        raise HTTPException(404, "Not found")
+    return base._keep(ctx, c, file, register=f"y{fy}:{key}")
+
+
+# ---- meetings ---------------------------------------------------------------------------------------------------------------------------------
+class NewMeetingIn(BaseModel):
+    type: Literal["Board", "AGM", "EGM"]
+    on: date
+    accounts: bool = False  # of a Board meeting: it approves the accounts of this year
+    event: int | None = None  # a meeting of the company record, to get its papers
+
+
+def _alone(ctx: Ctx, f: yr.File, type_: str, fy: str | None, me: int | None = None) -> None:
+    if fy and any(m["type"] == type_ and m["fy"] == fy and (me is None or m["id"] != me) for m in f.meetings):
+        raise HTTPException(409, f"The AGM for FY {fy} is already here" if type_ == "AGM" else f"The Board meeting that approves the accounts of FY {fy} is already here")
+
+
+def _list(f: yr.File, type_: str, on: date) -> list[dict]:
+    on = min(on, f.today)
+    return [{"who": i, "how": "person", "by": ""} for i in ([d["who"] for d in f.board(on)] if type_ == "Board" else yr.members(f, on))]
+
+
+@router.post("/clients/{cid}/years/{fy}/meetings")
+def add_meeting(cid: int, fy: str, body: NewMeetingIn, ctx: Ctx = Depends(current_ctx)):
+    c, f, _, events = _open(ctx, cid, fy, "prepare", lock=True)
+    on, type_, event = body.on, body.type, None
+    if body.event:
+        event = next((m for m in f.meetings if m["event"] == body.event and m["id"] is None), None)
+        if event is None:
+            raise HTTPException(409, "This meeting already has its papers. Open the page again.")
+        on, type_ = event["on"], event["type"]
+    if on < f.inc:
+        raise HTTPException(400, f"The date is before the incorporation on {rc.dmy(f.inc)}")
+    if on > f.today + timedelta(days=400):
+        raise HTTPException(400, "The date is too far ahead")
+    of = fy if type_ == "AGM" or type_ == "Board" and body.accounts else None
+    if of and on <= f.end:
+        raise HTTPException(400, f"The accounts are approved after the year ends on {rc.dmy(f.end)}")
+    if event is None or type_ == "Board":
+        _alone(ctx, f, type_, of)
+    start = du.fy_of(on)
+    n = sum(m["type"] == "Board" and du.fy_of(m["on"]) == start and m["on"] < on for m in f.meetings) + 1
+    data = yr.Meet(no=f"{n:02d}/{du.fy(start)}" if type_ == "Board" else "", place=event["place"] if event else "", present=_list(f, type_, on), items=yr.usual(f, type_, on, bool(of)))
+    m = RocMeeting(firm_id=c.firm_id, client_id=c.id, type=type_, on=on, fy=of, data=data.model_dump(mode="json"), event_id=body.event if event else None, created_by=ctx.user.id)
+    ctx.db.add(m)
+    ctx.db.flush()
+    base._log(ctx, "meeting_add", c, "roc_meeting", m.id, type=type_, on=on)
+    return {"id": m.id}
+
+
+def _one(ctx: Ctx, mid: int, action: str = "view") -> tuple[RocMeeting, Client, yr.File, dict]:
+    m = ctx.db.get(RocMeeting, mid)
+    if m is None:
+        raise HTTPException(404, "This meeting is not there any more")
+    base._client(ctx, m.client_id, action, lock=action != "view")
+    ctx.db.refresh(m)
+    first = du.first_fy(date.fromisoformat(base._company(ctx, ctx.db.get(Client, m.client_id)).data["incorporated"]))
+    c, f, _, _ = _open(ctx, m.client_id, m.fy or du.fy(max(du.FIRST_FY, first, min(du.fy_of(m.on), du.fy_of(date.today())))), action)
+    return m, c, f, next(x for x in f.meetings if x["id"] == m.id)
+
+
+@router.get("/meetings/{mid}")
+def meeting(mid: int, ctx: Ctx = Depends(current_ctx)):
+    m, c, f, x = _one(ctx, mid)
+    return {**_meeting_out(f, x, _kept(ctx, c.id), True), "client": c.id, "name": c.name, "year": f.fy, "can": {a: any(has_permission(ctx, c.id, k, a) for k in FILE_MODULES) for a in ("prepare", "approve")}, "people": [{"id": i, "name": p["name"], "folio": p["folio"]} for i, p in f.people.items()]}
+
+
+class MeetingIn(BaseModel):
+    on: date
+    data: dict
+
+
+def _signed(ctx: Ctx, m: RocMeeting) -> bool:
+    return ctx.db.scalar(select(RocFile.id).where(RocFile.client_id == m.client_id, RocFile.register == f"meeting:{m.id}").limit(1)) is not None
+
+
+@router.put("/meetings/{mid}")
+def change_meeting(mid: int, body: MeetingIn, ctx: Ctx = Depends(current_ctx)):
+    m, c, f, x = _one(ctx, mid, "prepare")
+    if _signed(ctx, m):
+        raise HTTPException(409, "The signed minutes are kept here, so they can't be changed")
+    try:
+        d = yr.Meet.model_validate(body.data)
+    except ValidationError as e:
+        raise HTTPException(400, base._words(e)) from e
+    if x["held"] and body.on != m.on:
+        raise HTTPException(409, "The meeting is recorded as held on this date. Undo that first to change the date.")
+    if body.on < f.inc or body.on > f.today + timedelta(days=400):
+        raise HTTPException(400, "The date is not right")
+    if m.fy and body.on <= f.end:
+        raise HTTPException(400, f"The accounts are approved after the year ends on {rc.dmy(f.end)}")
+    ids = {i for i in (d.chair, d.notice_by) if i} | {p.who for p in d.present} | {i for y in d.items for i in (y.by, y.second, *y.interested) if i}
+    if not ids <= set(f.people):
+        raise HTTPException(400, "Choose a person from the list")
+    if len({p.who for p in d.present}) != len(d.present):
+        raise HTTPException(400, "The same person is there twice")
+    if d.end and d.start and d.end < d.start:
+        raise HTTPException(400, "The meeting ends before it starts")
+    known = yr.BOARD_ITEMS if m.type == "Board" else {**yr.AGM_ITEMS}
+    if any(y.key not in known for y in d.items):
+        raise HTTPException(400, "This item is not in the list")
+    data = d.model_dump(mode="json")
+    if x["held"]:
+        data["items"] = [yr.told(f, {**x, **data, "notice_on": d.notice_on}, y) for y in data["items"]]
+    m.on, m.data = body.on, data
+    base._log(ctx, "meeting", c, "roc_meeting", m.id, on=m.on)
+    return {"ok": True}
+
+
+@router.delete("/meetings/{mid}")
+def drop_meeting(mid: int, ctx: Ctx = Depends(current_ctx)):
+    m, c, _, x = _one(ctx, mid, "prepare")
+    if x["held"] or _signed(ctx, m):
+        raise HTTPException(409, "This meeting was held, so it stays")
+    base._log(ctx, "meeting_delete", c, "roc_meeting", m.id, type=m.type, on=m.on)
+    ctx.db.delete(m)
+    return {"ok": True}
+
+
+class HeldIn(BaseModel):
+    really: bool  # the person says that it was held on this day
+
+
+@router.post("/meetings/{mid}/held")
+def held(mid: int, body: HeldIn, ctx: Ctx = Depends(current_ctx)):
+    """Puts the meeting into the company record, so the due dates go by it. The words of the minutes stay from here as they are."""
+    m, c, f, x = _one(ctx, mid, "approve")
+    if x["held"]:
+        raise HTTPException(409, "This meeting is already recorded as held")
+    if not body.really:
+        raise HTTPException(400, "Confirm that the meeting was held on this day")
+    if m.on > f.today:
+        raise HTTPException(400, "The day of the meeting is still to come")
+    came = [y for y in x["present"] if y["how"] != "absent" and (m.type == "Board" or y["how"] != "proxy")]
+    need = max(2, -(-len(f.board(m.on)) // 3)) if m.type == "Board" else 2
+    if len(came) < need:
+        raise HTTPException(400, f"The quorum is {need} and {len(came)} were present. Without it the meeting was not valid.")
+    if not (x["chair"] and x["start"] and x["end"]):
+        raise HTTPException(400, "Fill in who took the chair, and when the meeting started and ended")
+    if x["chair"] not in {y["who"] for y in came}:
+        raise HTTPException(400, "The one in the chair is not in the list of those present")
+    if m.type == "AGM" and not m.fy:
+        raise HTTPException(400, "The year of the AGM is missing")
+    r = base._company(ctx, c)
+    ev = base.EventIn(kind="meeting", on=m.on, data={"type": m.type, "fy": m.fy if m.type == "AGM" else None, "place": x["place"], "note": x["no"]})
+    data = base._typed(ctx, c, r, ev)
+    full, _, _, pos = base._try(c, base._events(ctx, c.id), "meeting", m.on, data)
+    e = RocEvent(firm_id=c.firm_id, client_id=c.id, kind="meeting", on=m.on, data=full, created_by=ctx.user.id, pos=pos, confirmed_by=ctx.user.name, confirmed_at=datetime.now(timezone.utc))
+    ctx.db.add(e)
+    ctx.db.flush()
+    m.event_id, m.data = e.id, {**m.data, "items": [yr.told(f, x, y) for y in x["items"]]}
+    base._log(ctx, "meeting_held", c, "roc_meeting", m.id, type=m.type, on=m.on, event=e.id)
+    return {"ok": True}
+
+
+@router.post("/meetings/{mid}/undo")
+def undo(mid: int, body: base.ReasonIn, ctx: Ctx = Depends(current_ctx)):
+    """It was recorded as held by mistake: the entry in the company record is cancelled with the reason."""
+    m, c, f, x = _one(ctx, mid, "approve")
+    if not x["held"]:
+        raise HTTPException(409, "This meeting is not recorded as held")
+    if _signed(ctx, m):
+        raise HTTPException(409, "The signed minutes are kept here. Take them away first.")
+    done = base._done(ctx, c.id)
+    if m.fy and (f"aoc4:{m.fy}" in done or f"mgt7:{m.fy}" in done):
+        raise HTTPException(409, "A form of this year is marked as filed with this meeting, so it stays")
+    base.cancel(m.event_id, body, ctx)
+    m.event_id = None
+    return {"ok": True}
+
+
+@router.post("/meetings/{mid}/files")
+def keep_minutes(mid: int, file: UploadFile = File(...), ctx: Ctx = Depends(current_ctx)):
+    m, c, _, x = _one(ctx, mid, "prepare")
+    if not x["held"]:
+        raise HTTPException(409, "Record the meeting as held first")
+    return base._keep(ctx, c, file, register=f"meeting:{m.id}")
+
+
+# ---- papers --------------------------------------------------------------------------------------------------------------------------------------
+def _own(ctx: Ctx, c: Client) -> bytes | None:
+    r = base._rules(ctx, c.firm_id).get("paper")
+    return files.load(r["storage_key"]) if r else None
+
+
+def _make(c: Client, f: yr.File, es: list[pp.E], title: str, kind: str, own: bytes | None, mark: bytes | None) -> bytes:
+    if kind == "pdf":
+        return pp.pdf(es, title, c.name, mark)
+    if own:
+        return pp.in_format(own, es, {k: v for k, v in (("company", c.name), ("cin", f.cin), ("address", f.office(f.today))) if v}, mark)
+    return pp.word(es, mark)
+
+
+def _sheet(f: yr.File, form: str) -> tuple[str, bytes]:
+    name = "AOC-4" if form == "aoc4" else "MGT-7A" if f.small else "MGT-7"
+    return f"{name} {f.fy}", plain_sheet(name, ["Part", "What the form asks", "Value", "From"], [[x["part"], x["label"], x["value"], x["from"]] for x in (yr.aoc4_fields if form == "aoc4" else yr.mgt7_fields)(f)])
+
+
+@router.get("/clients/{cid}/years/{fy}/papers/{key}.{kind}")
+def get_year_paper(cid: int, fy: str, key: str, kind: Literal["pdf", "docx"], ctx: Ctx = Depends(current_ctx)):
+    c, f, _, _ = _open(ctx, cid, fy)
+    p = next((p for p in yr.papers(f) if p.key == key), None)
+    if p is None:
+        raise HTTPException(404, "This paper is not in the list any more. Open the page again.")
+    base._log(ctx, "paper_download", c, "client", c.id, fy=fy, paper=key)
+    return _file(_make(c, f, p.make(), p.name, kind, _own(ctx, c) if p.own else None, logo.of(c)), _named(p, c.name, kind), base.PDF if kind == "pdf" else DOCX)
+
+
+def _named(p: yr.Paper, who: str, kind: str) -> str:
+    return f"{'' if p.group == 'The year' else p.group + ' '}{p.name}{' ' + who if who else ''}.{kind}"
+
+
+@router.get("/clients/{cid}/years/{fy}/papers.zip")
+def get_papers(cid: int, fy: str, ctx: Ctx = Depends(current_ctx)):
+    """Every paper of the year in Word and as a PDF, and the sheets for the two forms. Minutes of a meeting still to come are left out."""
+    c, f, _, _ = _open(ctx, cid, fy)
+    own, mark, out = _own(ctx, c), logo.of(c), io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        used: dict[str, int] = {}
+        for p in yr.papers(f):
+            if p.later:
+                continue
+            es, group = p.make(), p.group.replace("/", "-")
+            n = used[f"{group}/{p.name}"] = used.get(f"{group}/{p.name}", 0) + 1
+            for kind in ("docx", "pdf"):
+                z.writestr(f"{group}/{p.name}{f' {n}' if n > 1 else ''}.{kind}", _make(c, f, es, p.name, kind, own if p.own else None, mark))
+        for form in ("aoc4", "mgt7"):
+            name, data = _sheet(f, form)
+            z.writestr(f"Filing/{name}.xlsx", data)
+    base._log(ctx, "paper_download", c, "client", c.id, fy=fy, paper="all")
+    return _file(out.getvalue(), f"Annual filing {fy} {c.name}.zip", "application/zip")
+
+
+@router.get("/clients/{cid}/years/{fy}/{form}.xlsx")
+def get_sheet(cid: int, fy: str, form: Literal["aoc4", "mgt7"], ctx: Ctx = Depends(current_ctx)):
+    c, f, _, _ = _open(ctx, cid, fy)
+    name, data = _sheet(f, form)
+    return _file(data, f"{name} {c.name}.xlsx")
+
+
+def _extract(f: yr.File, x: dict, items: str, by: int | None, on: date | None) -> list[pp.E]:
+    try:
+        which = sorted({int(i) for i in items.split(",") if i})
+    except ValueError as e:
+        raise HTTPException(400, "Choose the resolutions") from e
+    if not which or which[0] < 0 or which[-1] >= len(x["items"]):
+        raise HTTPException(400, "Choose at least one resolution")
+    if any(x["items"][i]["result"] == "lost" or not yr.told(f, x, x["items"][i])["resolution"].strip() for i in which):
+        raise HTTPException(400, "Choose only items with a resolution that was passed")
+    if not x["held"]:
+        raise HTTPException(409, "An extract is given after the meeting is held")
+    if by is not None and by not in {d["who"] for d in f.at(on or f.today).sitting()}:
+        raise HTTPException(400, "The one who certifies must be a Director or Secretary on that date")
+    if on and not x["on"] <= on <= f.today:
+        raise HTTPException(400, "The date of the copy must be between the meeting and today")
+    return yr.extract(f, x, which, by, on)
+
+
+@router.get("/meetings/{mid}/extract.{kind}")
+def get_extract(mid: int, kind: Literal["pdf", "docx"], items: str = "", by: int | None = None, on: date | None = None, ctx: Ctx = Depends(current_ctx)):
+    m, c, f, x = _one(ctx, mid)
+    es = _extract(f, x, items, by, on)
+    base._log(ctx, "paper_download", c, "roc_meeting", m.id, paper="extract", items=items)
+    return _file(_make(c, f, es, "Extract of minutes", kind, _own(ctx, c), logo.of(c)), f"Extract {m.type} {rc.dmy(m.on)} {c.name}.{kind}", base.PDF if kind == "pdf" else DOCX)
+
+
+@router.get("/meetings/{mid}/papers/{key}.{kind}")
+def get_meeting_paper(mid: int, key: str, kind: Literal["pdf", "docx"], ctx: Ctx = Depends(current_ctx)):
+    m, c, f, x = _one(ctx, mid)
+    p = next((p for p in yr.papers_of(f, x) if p.key == key), None)
+    if p is None:
+        raise HTTPException(404, "This paper is not in the list any more. Open the page again.")
+    base._log(ctx, "paper_download", c, "roc_meeting", m.id, paper=key)
+    return _file(_make(c, f, p.make(), p.name, kind, _own(ctx, c) if p.own else None, logo.of(c)), _named(p, c.name, kind), base.PDF if kind == "pdf" else DOCX)
+
+
+@router.get("/meetings/{mid}/text")
+def minutes_text(mid: int, ctx: Ctx = Depends(current_ctx)):
+    """The full minutes, to read on the screen."""
+    _, _, f, x = _one(ctx, mid)
+    return [{"kind": e.kind, "text": e.text, "rows": e.rows, "indent": e.indent, "right": e.right, "align": e.align} for e in yr.minutes(f, x)]
+
+
+# ---- the firm's own Word format ----------------------------------------------------------------------------------------------------------------------
+@router.get("/format")
+def get_format(ctx: Ctx = Depends(current_ctx)):
+    r = base._rules(ctx, ctx.firm_id).get("paper") if ctx.firm_id else None
+    return {"name": r["name"] if r else None, "has": r["has"] if r else [], "can_change": ctx.is_firm_admin}
+
+
+@router.get("/format/file")
+def format_file(ctx: Ctx = Depends(current_ctx)):
+    r = base._rules(ctx, ctx.firm_id).get("paper") if ctx.firm_id else None
+    if r is None:
+        raise HTTPException(404, "There is no format here")
+    return files.send(r["name"], r["storage_key"])
+
+
+@router.put("/format")
+def put_format(background: BackgroundTasks, file: UploadFile = File(...), ctx: Ctx = Depends(require_firm_admin)):
+    if ctx.firm_id is None:
+        raise HTTPException(404, "No firm")
+    name, data = files.read_now(file)
+    if not name.lower().endswith(".docx"):
+        raise HTTPException(400, "Send a Word file (.docx)")
+    try:
+        has = pp.check_format(data)
+        pp.in_format(data, [pp.p("Text"), pp.t([["a", "b"], ["1", "2"]], [8, 8]), pp.sign(["A"], ["B"])], {"company": "A"})
+    except tp.Bad as x:
+        raise HTTPException(400, str(x)) from x
+    was = base._rules(ctx, ctx.firm_id).get("paper")
+    base._rule(ctx, "paper", {**files.save(ctx.firm_id, name, data), "name": name, "has": has})
+    if was:
+        background.add_task(files.remove, [was["storage_key"]])
+    return {"ok": True}
+
+
+@router.delete("/format")
+def drop_format(background: BackgroundTasks, ctx: Ctx = Depends(require_firm_admin)):
+    was = base._rules(ctx, ctx.firm_id).get("paper") if ctx.firm_id else None
+    if was:
+        ctx.db.execute(delete(base.RocRule).where(base.RocRule.firm_id == ctx.firm_id, base.RocRule.key == "paper"))
+        base.audit(ctx.db, ctx.user, "roc.rule", "roc_rule", "paper", before={"name": was["name"]}, after=None)
+        background.add_task(files.remove, [was["storage_key"]])
+    return {"ok": True}

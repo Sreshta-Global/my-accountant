@@ -57,6 +57,7 @@ export const SECTIONS: Section[] = [
       { to: '/roc/companies', label: 'All companies', icon: ListChecks, about: 'Every company, OPC and LLP, and what is due next.' },
       { to: '/roc/record', label: 'Company record', icon: Building2, about: 'Directors, shareholders or partners, capital and charges, and every change to them.' },
       { to: '/roc/registers', label: 'Statutory registers', icon: BookOpenCheck, about: 'Registers, share certificates and lists, filled from the company record.' },
+      { to: '/roc/compliances', label: 'Compliances', icon: CalendarCheck, about: 'The yearly work of each company: Board meetings, AGM, Board\'s Report, AOC-4 and MGT-7.' },
       { to: '/roc/rules', label: 'Forms and rules', icon: Scale, about: 'The last date of each form, and the rule or circular behind it.' },
     ],
   },
