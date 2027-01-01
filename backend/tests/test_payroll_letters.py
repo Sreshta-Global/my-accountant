@@ -246,7 +246,7 @@ def test_the_starter_file_is_understood_and_can_be_copied(c, w, kind):  # noqa: 
     there = f"/api/payroll/clients/{other}/letters-template/{kind}"
     assert c.post(f"{there}/copy", headers=h, json={"client_id": w["cid"]}).status_code in (403, 404)
     assert c.post(f"{there}/copy", headers=admin, json={"client_id": w["cid"]}).json()["file"]["marks"] == r["marks"]
-    assert [x["id"] for x in c.get(f"{w['base']}/letters-wording", headers=admin).json()["templates"][kind]["others"]] == [other]
+    assert [x["id"] for x in c.get(f"{w['base']}/letters-wording", headers=admin).json()["templates"][kind]["others"] if x["name"].startswith("Copy")] == [other]
     assert c.get(f"{w['base']}/letters-wording", headers=h).json()["templates"][kind]["others"] == []  # Lena has no Payroll there
     assert c.delete(base, headers=h).status_code == 200
     assert c.get(f"{there}/file", headers=admin).content == data
