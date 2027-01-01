@@ -49,6 +49,7 @@ import { RocMeetingPage } from './pages/roc/Meeting'
 import { RocRecordPage } from './pages/roc/Record'
 import { RocRegistersPage } from './pages/roc/Registers'
 import { RocRulesPage } from './pages/roc/Rules'
+import { RocTransferPage } from './pages/roc/Transfer'
 import { RocYearPage } from './pages/roc/Year'
 import { ProposalsPage } from './pages/Proposals'
 import { RecoListPage } from './pages/RecoList'
@@ -152,6 +153,7 @@ export default function App() {
         <Route path="/roc/compliances" element={<RocCompliancesPage />} />
         <Route path="/roc/compliances/year" element={<RocYearPage />} />
         <Route path="/roc/compliances/meeting/:id" element={<RocMeetingPage />} />
+        <Route path="/roc/compliances/transfer/:id" element={<RocTransferPage />} />
         <Route path="/roc/rules" element={<RocRulesPage />} />
         <Route path="/proposals" element={<Navigate to="/proposals/list" replace />} />
         <Route path="/proposals/list" element={<AdminOnly><ProposalsPage /></AdminOnly>} />

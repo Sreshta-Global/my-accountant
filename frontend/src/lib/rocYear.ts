@@ -25,7 +25,7 @@ export type Year = {
 }
 export type There = { who: number; how: 'person' | 'video' | 'proxy' | 'representative' | 'absent'; by: string }
 export type Words = { title: string; note: string; minutes: string; resolution: string }
-export type Item = { key: string; title: string | null; note: string | null; minutes: string | null; resolution: string | null; kind: 'ordinary' | 'special'; by: number | null; second: number | null; result: 'unanimous' | 'majority' | 'lost'; dissent: string; interested: number[] }
+export type Item = { key: string; title: string | null; note: string | null; minutes: string | null; resolution: string | null; kind: 'ordinary' | 'special'; by: number | null; second: number | null; result: 'unanimous' | 'majority' | 'lost'; dissent: string; interested: number[]; work?: number | null }
 export type MeetData = { no: string; start: string | null; end: string | null; place: string; notice_on: string | null; notice_by: number | null; shorter: boolean; chair: number | null; present: There[]; others: string; items: Item[] }
 export type MeetingPage = YearMeeting & {
   client: number; name: string; year: string; can: { prepare: boolean; approve: boolean }; people: { id: number; name: string; folio: string | null }[]; data: MeetData; told: Words[]; auto: Words[]; checks: Check[]; should: number[]; shares: Record<string, number>

@@ -2443,3 +2443,17 @@ class RocMeeting(Base):
     event_id: Mapped[int | None] = mapped_column(ForeignKey("roc_events.id", ondelete="SET NULL"), index=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RocWork(Base):
+    """One piece of work that a company goes through now and then, such as a share transfer. Its Board meeting is the one with it on the agenda."""
+
+    __tablename__ = "roc_works"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # transfer
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # {deal: app.roc.deals.Deal, pinned: numbers told to the Board, refused: who and when}
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("roc_events.id", ondelete="SET NULL"), index=True)  # its entry in the company record
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

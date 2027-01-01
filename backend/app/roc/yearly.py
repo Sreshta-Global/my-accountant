@@ -235,6 +235,7 @@ class Item(Typed):
     result: Literal["unanimous", "majority", "lost"] = "unanimous"
     dissent: Annotated[Text, Field(max_length=500)] = ""
     interested: list[Pid] = Field(default=[], max_length=50)
+    work: Pid | None = None  # the share transfer it is for
 
 
 class Meet(Typed):
@@ -270,6 +271,7 @@ class File:
     meetings: list[dict] = field(default_factory=list)  # {id, type, on, fy, held, **Meet}
     words: dict = field(default_factory=dict)  # sections of the report changed by hand
     today: date = field(default_factory=date.today)
+    work: Callable[[int, dict], dict] = lambda i, m: {}  # words of an item that comes from a share transfer
 
     @property
     def fy(self) -> str:
@@ -374,6 +376,8 @@ def words(f: File, m: dict, x: dict) -> dict[str, str]:
     def give(title, note="", minutes="", resolution="") -> dict[str, str]:
         return {**out, "title": title, "note": note, "minutes": minutes, "resolution": resolution}
 
+    if k == "transfer":
+        return {**out, **f.work(x["work"], m)}
     if board:
         last = next((y for y in sorted(f.meetings, key=lambda y: y["on"], reverse=True) if y["type"] == "Board" and y["on"] < on), None)
         prev = f"Meeting No. {last['no']} held on {day(last['on'])}" if last else "[the last meeting, with its number and date]"
