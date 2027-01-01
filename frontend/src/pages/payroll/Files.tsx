@@ -3,6 +3,7 @@ import { Check, Download, FileSpreadsheet, FileText } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { TallyPost } from '@/components/TallyPost'
+import { PageTabs } from '@/components/PageTabs'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -10,7 +11,7 @@ import { Select } from '@/components/ui/input'
 import { PostToZoho } from '@/components/Zoho'
 import { api, download } from '@/lib/api'
 import { dmy } from '@/lib/drafting'
-import { monthName, usePayMonth, usePayroll, type Due, type PayMonth, type PaySettings } from '@/lib/payroll'
+import { monthFile, monthName, usePayMonth, usePayroll, type Due, type PayMonth, type PaySettings } from '@/lib/payroll'
 import { Empty, Head, MonthPick, PayrollOf, Refused, Said, TH, n } from './shared'
 
 type Line = { role: string; what: string; side: 'Dr' | 'Cr'; amount: number; ledger: string | null; guessed: boolean }
@@ -30,9 +31,9 @@ function Files() {
   const mark = useMutation({ mutationFn: (d: Due) => api(`/api/payroll/months/${m!.id}/done`, { body: { key: d.key, done: !d.done } }), onSuccess: fresh })
   const numbers = useMutation({ mutationFn: () => api<{ changed: number }>(`/api/payroll/months/${m!.id}/refresh-numbers`, { method: 'POST' }), onSuccess: (r) => { file.reset(); setSaid(r.changed ? `New numbers taken for ${r.changed} ${r.changed === 1 ? 'employee' : 'employees'}. Download the file again.` : 'No new numbers were found under Employees.') } })
   const tag = `${client?.name} ${monthName(month)}`
-  const NAME = (k: string) => (k === 'pf' ? `PF ECR ${tag}.txt` : `${k === 'bank' ? 'Bank' : k === 'esi' ? 'ESI' : k.startsWith('pt:') ? `Professional tax ${k.slice(3)}` : `Welfare fund ${k.slice(4)}`} ${tag}.xlsx`)
   return (
     <div className="mx-auto max-w-6xl space-y-5">
+      <PageTabs />
       <Head title="Files and entries" about={`${monthName(month)}. Download, pay or upload on the portal, then mark as done.`}>
         <MonthPick />
         {m?.status === 'approved' && <><Button variant="outline" disabled={file.isPending} onClick={() => file.mutate(['register', `Salary register ${tag}.xlsx`])}><FileSpreadsheet className="h-4 w-4" /> Salary register</Button><Button disabled={file.isPending} onClick={() => file.mutate(['payslips', `Payslips ${tag}.${own?.own_payslip ? 'zip' : 'pdf'}`])}><FileText className="h-4 w-4" /> All payslips, {own?.own_payslip ? 'Word' : 'PDF'}</Button></>}
@@ -51,7 +52,7 @@ function Files() {
                   <tr key={d.key} className="[&>td]:px-3 [&>td]:py-2.5 [&>td]:align-top">
                     <td><span className="font-medium">{d.label}</span><span className="block text-xs text-muted-foreground">{d.about}</span></td><td className="text-right tabular-nums">{n(d.amount)}</td><td className="whitespace-nowrap">{d.due ? dmy(d.due) : 'See the state portal'}</td>
                     <td>{d.done ? <><Badge tone="high">Done</Badge><span className="block text-xs text-muted-foreground">{d.done.by}, {dmy(d.done.at)}</span></> : <Badge>Not done</Badge>}</td>
-                    <td className="whitespace-nowrap text-right">{d.key !== 'tds' && <Button size="sm" variant="outline" disabled={file.isPending} aria-label={`Download ${d.label}`} onClick={() => file.mutate([d.key, NAME(d.key)])}><Download className="h-3.5 w-3.5" /> Download</Button>}
+                    <td className="whitespace-nowrap text-right">{d.key !== 'tds' && <Button size="sm" variant="outline" disabled={file.isPending} aria-label={`Download ${d.label}`} onClick={() => file.mutate([d.key, monthFile(d.key, tag)])}><Download className="h-3.5 w-3.5" /> Download</Button>}
                       {prepare && <Button size="sm" variant="ghost" className="ml-1" disabled={mark.isPending} aria-label={d.done ? `${d.label}: not done` : `Mark ${d.label} as done`} onClick={() => mark.mutate(d)}>{d.done ? 'Not done' : <><Check className="h-3.5 w-3.5" /> Mark as done</>}</Button>}</td>
                   </tr>
                 ))}

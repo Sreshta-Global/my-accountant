@@ -1,4 +1,4 @@
-import { BadgePercent, BarChart3, BookOpen, BookOpenCheck, Boxes, BriefcaseBusiness, CalendarCheck, CalendarDays, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Users, Wallet, type LucideIcon } from 'lucide-react'
+import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, CalendarCheck, CalendarDays, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Users, Wallet, type LucideIcon } from 'lucide-react'
 
 export type Tab = { to: string; label: string }
 /** tabs: the parts of a page, shown on top of it. */
@@ -12,6 +12,10 @@ const GST_TABS: Tab[] = [
 
 const NOTICE_TABS: Tab[] = [
   { to: '/drafting/notices', label: 'All' }, { to: '/drafting/notices/gst', label: 'GST' }, { to: '/drafting/notices/income-tax', label: 'Income Tax' }, { to: '/drafting/notices/roc', label: 'ROC' },
+]
+
+const PAYROLL_TABS: Tab[] = [
+  { to: '/payroll/reports', label: 'All reports' }, { to: '/payroll/registers', label: 'Registers and forms' }, { to: '/payroll/files', label: 'Files and entries' }, { to: '/payroll/letters', label: 'Letters' },
 ]
 
 /** The parts of the main menu that open a menu of their own. */
@@ -44,9 +48,7 @@ export const SECTIONS: Section[] = [
       { to: '/payroll/leave', label: 'Leave', icon: CalendarDays, about: 'Types of leave, balances, leave taken and loss of pay.' },
       { to: '/payroll/attendance', label: 'Attendance', icon: ClipboardList, about: 'Unpaid days, overtime, bonus, loan recovery and TDS.' },
       { to: '/payroll/month', label: 'Monthly pay', icon: Calculator, about: 'Check the salaries, then approve and lock the month.' },
-      { to: '/payroll/files', label: 'Files and entries', icon: FolderOutput, about: 'Payslips, bank, PF and ESI files, and the entry for the books.' },
-      { to: '/payroll/letters', label: 'Letters', icon: Mail, about: 'Offer, appointment and promotion letters of the employees.' },
-      { to: '/payroll/registers', label: 'Registers', icon: BookOpenCheck, about: 'Registers and forms under the Karnataka Shops Act, and daily attendance.' },
+      { to: '/payroll/reports', label: 'Reports', icon: FolderOutput, about: 'Salary register, payslips, statutory registers and forms, bank, PF and ESI files, and letters.', tabs: PAYROLL_TABS },
       { to: '/payroll/rules', label: 'Rules by state', icon: Scale, about: 'Professional tax, labour welfare fund and minimum wages.' },
     ],
   },

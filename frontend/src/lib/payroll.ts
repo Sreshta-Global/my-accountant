@@ -57,6 +57,8 @@ const FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'A
 export const FIRST = '2026-04'
 export const monthName = (m: string) => `${FULL[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`
 export const MONTHS = FULL
+/** The name a file of a month is saved under. tag: the company and the month. */
+export const monthFile = (k: string, tag: string) => (k === 'pf' ? `PF ECR ${tag}.txt` : `${k === 'bank' ? 'Bank' : k === 'esi' ? 'ESI' : k.startsWith('pt:') ? `Professional tax ${k.slice(3)}` : `Welfare fund ${k.slice(4)}`} ${tag}.xlsx`)
 
 const text = (y: number, m: number) => { const d = new Date(y, m, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
 /** The months one can choose, the newest first: up to this one. */

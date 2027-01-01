@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Download, Trash2, Upload } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
+import { PageTabs } from '@/components/PageTabs'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -24,20 +25,22 @@ function Loaded() {
   const { cid, client, prepare } = usePayroll()
   const [month] = usePayMonth()
   const qc = useQueryClient()
-  const [tab, setTab] = useState<Tab>('forms')
+  const [q] = useSearchParams()
+  const [tab, setTab] = useState<Tab>(TABS.find(([k]) => k === q.get('tab'))?.[0] ?? 'forms')
   const [said, setSaid] = useState('')
   const [set, setSet] = useState(false)
   const { data, error } = useQuery<Registers>({ queryKey: ['pay-registers', cid, month], queryFn: () => api(`/api/payroll/clients/${cid}/registers?month=${month}`), placeholderData: (x, q) => (q?.queryKey[1] === cid ? x : undefined) })
   const done: Done = async (t) => { await qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('pay-') }); setSaid(t) }
   const change = prepare && <Button variant="outline" onClick={() => setSet(true)}>Settings</Button>
-  if (!data) return <div className="mx-auto max-w-6xl space-y-5"><Head title="Registers"><MonthPick /></Head><Refused e={error} /></div>
+  if (!data) return <div className="mx-auto max-w-6xl space-y-5"><PageTabs /><Head title="Registers"><MonthPick /></Head><Refused e={error} /></div>
   return (
     <div className="mx-auto max-w-7xl space-y-5">
+      <PageTabs />
       <Head title="Registers" about={`${client?.name}. Karnataka Shops and Commercial Establishments Act.`}>{(tab === 'forms' || tab === 'days') && <MonthPick />}{change}</Head>
       <Said text={said} /><Refused e={error} />
       {data.law === 'codes' ? <Empty title="This company is marked as not under the Karnataka Shops Act">So its registers are not prepared here. To change this, press Settings above.</Empty> : (
         <>
-          <nav aria-label="Parts of registers" className="flex gap-1 overflow-x-auto border-b border-border">{TABS.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} onClick={() => { setTab(k); setSaid('') }} className={cn('-mb-px cursor-pointer whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', tab === k ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground')}>{l}</button>)}</nav>
+          <nav aria-label="Parts of registers" className="flex gap-1 overflow-x-auto">{TABS.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} onClick={() => { setTab(k); setSaid('') }} className={cn('cursor-pointer whitespace-nowrap rounded-full px-3 py-1.5 text-sm font-medium', tab === k ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground')}>{l}</button>)}</nav>
           {tab === 'forms' && <FormsTab key={`${cid}-${month}`} data={data} month={month} done={done} go={setTab} settings={() => setSet(true)} />}
           {tab === 'days' && <DaysTab key={`${cid}-${month}`} month={month} done={done} />}
           {tab === 'display' && <DisplayTab key={cid} data={data} month={month} done={done} />}
@@ -174,7 +177,8 @@ function FileOf({ url, name, done }: { url: string; name?: string; done: Done })
 function ReturnTab({ done }: { done: Done }) {
   const { cid } = usePayroll()
   const now = new Date()
-  const [year, setYear] = useState(Math.max(2026, now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear()))
+  const [q] = useSearchParams()
+  const [year, setYear] = useState(Number(q.get('year')) || Math.max(2026, now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear()))
   const { data, error } = useQuery<AnnualReturn>({ queryKey: ['pay-return', cid, year], queryFn: () => api(`/api/payroll/clients/${cid}/registers/return?year=${year}`) })
   if (!data) return <Refused e={error} />
   return <ReturnForm key={`${year}-${JSON.stringify(data.typed)}`} r={data} year={year} setYear={setYear} done={done} />

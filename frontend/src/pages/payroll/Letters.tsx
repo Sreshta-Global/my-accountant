@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PenLine, Plus, Receipt, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { PageTabs } from '@/components/PageTabs'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -37,6 +38,7 @@ function Letters() {
   const lack = data?.lacking ?? []
   return (
     <div className="mx-auto max-w-6xl space-y-5">
+      <PageTabs />
       <Head title="Letters" about={`Offer, appointment and promotion letters of ${client?.name}.`}>
         <Link to="/payroll/letters/wording?tab=payslip"><Button variant="outline" tabIndex={-1}><Receipt className="h-4 w-4" /> Payslip format</Button></Link>
         <Link to="/payroll/letters/wording"><Button variant="outline" tabIndex={-1}><PenLine className="h-4 w-4" /> Wording of the letters</Button></Link>
@@ -51,7 +53,7 @@ function Letters() {
           {prepare && <Button size="sm" variant="outline" onClick={() => setWho(true)}>See them</Button>}
         </div>
       )}
-      <nav aria-label="Kinds of letters" className="flex gap-1 overflow-x-auto border-b border-border">{TABS.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)} className={cn('-mb-px cursor-pointer whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', tab === k ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground')}>{l}</button>)}</nav>
+      <nav aria-label="Kinds of letters" className="flex gap-1 overflow-x-auto">{TABS.map(([k, l]) => <button key={k} type="button" aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)} className={cn('cursor-pointer whitespace-nowrap rounded-full px-3 py-1.5 text-sm font-medium', tab === k ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground')}>{l}</button>)}</nav>
       {data && !rows.length && <Empty title="No letter yet">Press New letter. The post, joining date and pay of an employee are filled in from Payroll.</Empty>}
       {rows.length > 0 && (
         <Card className="relative overflow-x-auto">
