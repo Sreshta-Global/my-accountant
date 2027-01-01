@@ -1,4 +1,4 @@
-import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, CalendarCheck, CalendarDays, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Users, Wallet, type LucideIcon } from 'lucide-react'
+import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, CalendarCheck, CalendarDays, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Stamp, Building2, BookOpenCheck, Users, Wallet, type LucideIcon } from 'lucide-react'
 
 export type Tab = { to: string; label: string }
 /** tabs: the parts of a page, shown on top of it. */
@@ -50,6 +50,14 @@ export const SECTIONS: Section[] = [
       { to: '/payroll/month', label: 'Monthly pay', icon: Calculator, about: 'Check the salaries, then approve and lock the month.' },
       { to: '/payroll/reports', label: 'Reports', icon: FolderOutput, about: 'Salary register, payslips, statutory registers and forms, bank, PF and ESI files, and letters.', tabs: PAYROLL_TABS },
       { to: '/payroll/rules', label: 'Rules by state', icon: Scale, about: 'Professional tax, labour welfare fund and minimum wages.' },
+    ],
+  },
+  {
+    to: '/roc', label: 'ROC', icon: Stamp, about: 'The record of each company and LLP, its statutory registers, and what is due at the Registrar.', items: [
+      { to: '/roc/companies', label: 'All companies', icon: ListChecks, about: 'Every company, OPC and LLP, and what is due next.' },
+      { to: '/roc/record', label: 'Company record', icon: Building2, about: 'Directors, shareholders or partners, capital and charges, and every change to them.' },
+      { to: '/roc/registers', label: 'Statutory registers', icon: BookOpenCheck, about: 'Registers, share certificates and lists, filled from the company record.' },
+      { to: '/roc/rules', label: 'Forms and rules', icon: Scale, about: 'The last date of each form, and the rule or circular behind it.' },
     ],
   },
   {

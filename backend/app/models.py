@@ -2329,3 +2329,89 @@ class PayRule(Base):
     note: Mapped[str | None] = mapped_column(String(300))
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RocCompany(Base):
+    """The company record a company secretary works from. What changes in the life of the company is a RocEvent."""
+
+    __tablename__ = "roc_companies"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), unique=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # app.roc.record.COMPANY
+
+
+class RocPerson(Base):
+    """A shareholder, director or partner of one company: a person or a body corporate."""
+
+    __tablename__ = "roc_people"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    folio: Mapped[str | None] = mapped_column(String(20))  # given with the first shares or contribution
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # app.roc.record.PERSON
+    pan: Mapped[str | None] = mapped_column(Text)  # encrypted (app.core.crypto)
+
+
+class RocEvent(Base):
+    """One change, such as an allotment or a new director. A confirmed one is never altered or deleted: a mistake is cancelled with the reason, and entered again."""
+
+    __tablename__ = "roc_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # app.roc.record.KINDS
+    on: Mapped[dt.date] = mapped_column(Date)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    source: Mapped[str] = mapped_column(String(10), default="app")  # app | upload
+    pos: Mapped[int | None] = mapped_column(Integer)  # the order of confirming, for changes of the same day. None on a draft
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    confirmed_by: Mapped[str | None] = mapped_column(String(200))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_by: Mapped[str | None] = mapped_column(String(200))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancel_reason: Mapped[str | None] = mapped_column(String(500))
+
+
+class RocFile(Base):
+    """A signed paper: of a change, or a signed page of a register."""
+
+    __tablename__ = "roc_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("roc_events.id", ondelete="CASCADE"), index=True)
+    register: Mapped[str | None] = mapped_column(String(20))
+    filename: Mapped[str] = mapped_column(String(255))
+    storage_key: Mapped[str] = mapped_column(String(300))
+    added_by: Mapped[str | None] = mapped_column(String(200))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RocDone(Base):
+    """Something that was due and is done: a form filed with its SRN, or certificates given."""
+
+    __tablename__ = "roc_done"
+    __table_args__ = (UniqueConstraint("client_id", "key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    key: Mapped[str] = mapped_column(String(40))  # app.roc.due
+    srn: Mapped[str | None] = mapped_column(String(30))
+    on: Mapped[dt.date] = mapped_column(Date)
+    by: Mapped[str | None] = mapped_column(String(200))
+
+
+class RocRule(Base):
+    """What the firm has set over the built-in list of forms (app.roc.due.FORMS): later last dates, and when it was checked."""
+
+    __tablename__ = "roc_rules"
+    __table_args__ = (UniqueConstraint("firm_id", "key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    key: Mapped[str] = mapped_column(String(20))
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_by: Mapped[str | None] = mapped_column(String(200))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

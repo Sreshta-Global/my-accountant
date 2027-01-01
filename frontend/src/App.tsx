@@ -42,6 +42,11 @@ import { PayLettersPage } from './pages/payroll/Letters'
 import { PayWordingPage } from './pages/payroll/LetterWording'
 import { PayMonthPage } from './pages/payroll/Monthly'
 import { PayRulesPage } from './pages/payroll/Rules'
+import { RocChangePage } from './pages/roc/Change'
+import { RocCompaniesPage } from './pages/roc/Companies'
+import { RocRecordPage } from './pages/roc/Record'
+import { RocRegistersPage } from './pages/roc/Registers'
+import { RocRulesPage } from './pages/roc/Rules'
 import { ProposalsPage } from './pages/Proposals'
 import { RecoListPage } from './pages/RecoList'
 import { ReviewPage } from './pages/Review'
@@ -136,6 +141,12 @@ export default function App() {
         <Route path="/payroll/letters/wording" element={<PayWordingPage />} />
         <Route path="/payroll/letters/:id" element={<PayLetterPage />} />
         <Route path="/payroll/rules" element={<PayRulesPage />} />
+        <Route path="/roc" element={<Navigate to="/roc/companies" replace />} />
+        <Route path="/roc/companies" element={<RocCompaniesPage />} />
+        <Route path="/roc/record" element={<RocRecordPage />} />
+        <Route path="/roc/record/change" element={<RocChangePage />} />
+        <Route path="/roc/registers" element={<RocRegistersPage />} />
+        <Route path="/roc/rules" element={<RocRulesPage />} />
         <Route path="/proposals" element={<Navigate to="/proposals/list" replace />} />
         <Route path="/proposals/list" element={<AdminOnly><ProposalsPage /></AdminOnly>} />
         <Route path="/proposals/list/:id" element={<AdminOnly><ProposalEditPage /></AdminOnly>} />
