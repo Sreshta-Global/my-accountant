@@ -17,8 +17,11 @@ import { Field, Table, useFresh } from './shared'
 
 const WORK = ['Annual filing', 'Share transfer', 'Appointment of directors', 'Retirement of directors', 'Private placement', 'Rights issue', 'Strike off']
 
+export type Work = 'year' | 'transfer' | 'appoint'
+const READY: Work[] = ['year', 'transfer', 'appoint']
+
 /** The work a private company has under Compliances. Those not built yet are shown, and can't be opened. */
-export const Works = ({ at, go }: { at: 'year' | 'transfer'; go: (w: 'year' | 'transfer') => void }) => <nav aria-label="Work" className="flex flex-wrap gap-2">{WORK.map((w, i) => { const on = i === (at === 'year' ? 0 : 1); return <button key={w} type="button" disabled={i > 1} aria-current={on ? 'page' : undefined} onClick={() => go(i ? 'transfer' : 'year')} className={cn('rounded-full px-3 py-1.5 text-sm font-medium', on ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground', i > 1 ? 'opacity-60' : 'cursor-pointer hover:text-foreground')}>{w}{i > 1 && <span className="ml-1.5 text-xs font-normal">later</span>}</button> })}</nav>
+export const Works = ({ at, go }: { at: Work; go: (w: Work) => void }) => <nav aria-label="Work" className="flex flex-wrap gap-2">{WORK.map((w, i) => { const on = READY[i] === at, later = i >= READY.length; return <button key={w} type="button" disabled={later} aria-current={on ? 'page' : undefined} onClick={() => go(READY[i])} className={cn('rounded-full px-3 py-1.5 text-sm font-medium', on ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground', later ? 'opacity-60' : 'cursor-pointer hover:text-foreground')}>{w}{later && <span className="ml-1.5 text-xs font-normal">later</span>}</button> })}</nav>
 
 export function Transfers() {
   const { client } = useAuth()

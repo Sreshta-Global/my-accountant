@@ -31,7 +31,7 @@ def _open(ctx: Ctx, cid: int, action: str = "view", lock: bool = False) -> tuple
 
 def _one(ctx: Ctx, wid: int, action: str = "view") -> tuple[RocWork, Client, yr.File, dl.Case]:
     w = ctx.db.get(RocWork, wid)
-    if w is None:
+    if w is None or w.kind != "transfer":
         raise HTTPException(404, "This share transfer is not there any more")
     c, f, events = _open(ctx, w.client_id, action, lock=action != "view")
     ctx.db.refresh(w)

@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 import app.jobs.tasks  # noqa: F401  (registers background tasks)
-from app.api import admin, audit, audit_log, auth, banking, bills, books, drafting, eco, files, fixed_assets, mailbox, messages, payroll, payroll_leave, payroll_letters, payroll_registers, portal, portal_admin, portal_files, portal_messages, portal_registration, proposals, reco, registration, roc, roc_work, roc_year, sales, statements, tally, tds, tracker, whatsapp, zoho
+from app.api import admin, audit, audit_log, auth, banking, bills, books, drafting, eco, files, fixed_assets, mailbox, messages, payroll, payroll_leave, payroll_letters, payroll_registers, portal, portal_admin, portal_files, portal_messages, portal_registration, proposals, reco, registration, roc, roc_appoint, roc_work, roc_year, sales, statements, tally, tds, tracker, whatsapp, zoho
 from app.core.config import get_settings
 
 logging.basicConfig(level=logging.INFO)
@@ -18,7 +18,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-for r in (auth.router, admin.router, files.router, reco.router, banking.router, bills.router, sales.router, eco.router, zoho.router, audit_log.router, audit.router, books.router, statements.router, fixed_assets.router, tally.router, tds.router, portal.router, portal_admin.router, portal_files.router, portal_messages.router, mailbox.router, whatsapp.router, tracker.router, messages.router, drafting.router, registration.router, portal_registration.router, proposals.router, payroll.router, payroll_leave.router, payroll_letters.router, payroll_registers.router, roc.router, roc_year.router, roc_work.router):
+for r in (auth.router, admin.router, files.router, reco.router, banking.router, bills.router, sales.router, eco.router, zoho.router, audit_log.router, audit.router, books.router, statements.router, fixed_assets.router, tally.router, tds.router, portal.router, portal_admin.router, portal_files.router, portal_messages.router, mailbox.router, whatsapp.router, tracker.router, messages.router, drafting.router, registration.router, portal_registration.router, proposals.router, payroll.router, payroll_leave.router, payroll_letters.router, payroll_registers.router, roc.router, roc_year.router, roc_work.router, roc_appoint.router):
     app.include_router(r)
 
 

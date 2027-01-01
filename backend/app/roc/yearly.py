@@ -235,7 +235,7 @@ class Item(Typed):
     result: Literal["unanimous", "majority", "lost"] = "unanimous"
     dissent: Annotated[Text, Field(max_length=500)] = ""
     interested: list[Pid] = Field(default=[], max_length=50)
-    work: Pid | None = None  # the share transfer it is for
+    work: Pid | None = None  # the share transfer or appointment it is for
 
 
 class Meet(Typed):
@@ -271,7 +271,7 @@ class File:
     meetings: list[dict] = field(default_factory=list)  # {id, type, on, fy, held, **Meet}
     words: dict = field(default_factory=dict)  # sections of the report changed by hand
     today: date = field(default_factory=date.today)
-    work: Callable[[int, dict], dict] = lambda i, m: {}  # words of an item that comes from a share transfer
+    work: Callable[[int, dict, str], dict] = lambda i, m, k: {}  # words of an item that comes from a share transfer or an appointment
 
     @property
     def fy(self) -> str:
@@ -318,6 +318,11 @@ class File:
 
     def board(self, on: date) -> list[dict]:
         return [d for d in self.at(on).sitting() if "director" in d["post"].lower()]
+
+    def room(self, m: dict) -> list[dict]:
+        """The Directors of a Board meeting: one it appointed from the same day was not there as a Director."""
+        there = {x["who"] for x in m["present"]}
+        return [d for d in self.board(m["on"]) if not there or d["who"] in there or d["from"] != m["on"]]
 
     def signer(self, i, on: date) -> list[str]:
         if i not in self.people:
@@ -376,8 +381,8 @@ def words(f: File, m: dict, x: dict) -> dict[str, str]:
     def give(title, note="", minutes="", resolution="") -> dict[str, str]:
         return {**out, "title": title, "note": note, "minutes": minutes, "resolution": resolution}
 
-    if k == "transfer":
-        return {**out, **f.work(x["work"], m)}
+    if x.get("work"):
+        return {**out, **f.work(x["work"], m, k)}
     if board:
         last = next((y for y in sorted(f.meetings, key=lambda y: y["on"], reverse=True) if y["type"] == "Board" and y["on"] < on), None)
         prev = f"Meeting No. {last['no']} held on {day(last['on'])}" if last else "[the last meeting, with its number and date]"
@@ -431,6 +436,9 @@ BOARD_ITEMS = {"last": "Minutes of the last meeting", "interest": "Interest of D
 AGM_ITEMS = {"adopt": "Adopt the accounts and reports", "dividend": "Declare the final dividend", "auditor": "Appoint the Auditors", "director": "Make an Additional Director a Director", "own": "Something else, in your own words"}
 
 
+WORKS = ("transfer", "appoint", "appoint_note", "appoint_call")  # items put on the agenda from the page of a work
+
+
 def usual(f: File, type_: str, on: date, accounts: bool) -> list[dict]:
     """The items a new meeting starts with."""
     pays, ends = bool(f.num("dividend")), f.answers.get("aud_ends") == "yes"
@@ -481,7 +489,7 @@ def sheet(f: File, m: dict) -> list[E]:
     """The attendance sheet, to be signed at the meeting."""
     head = [*top(c(f.name.upper(), 14, after=0), c(f"CIN: {f.cin or '[CIN]'}", 10, False, 10)), c("ATTENDANCE SHEET")]
     if m["type"] == "Board":
-        rows = [["No.", "Director", "DIN", "How present", "Signature"]] + [[str(i), f.who(d["who"]), f.people[d["who"]]["din"], "", "\n"] for i, d in enumerate(f.board(m["on"]), 1)]
+        rows = [["No.", "Director", "DIN", "How present", "Signature"]] + [[str(i), f.who(d["who"]), f.people[d["who"]]["din"], "", "\n"] for i, d in enumerate(f.room(m), 1)]
         what, widths = f"Meeting No. {m['no'] or '[number]'} of the Board of Directors", [1.2, 5.3, 2.8, 3, 3.7]
     else:
         rows = [["No.", "Folio", "Member", "Shares", "Name of the proxy, if any", "Signature"]] + [[str(n), f.people[i]["folio"] or "", f.who(i), inr(v), "", "\n"] for n, (i, v) in enumerate(members(f, m["on"]).items(), 1)]
@@ -888,7 +896,7 @@ def checks(f: File, m: dict) -> list[dict]:
             add(False, "The notice is dated after the meeting")
         else:
             add(bool(m["shorter"]), f"Notice sent {gap} days before. 7 are needed, " + ("so it is marked as shorter notice for urgent business" if m["shorter"] else "or mark it as shorter notice for urgent business"))
-        came, all_ = [x for x in m["present"] if x["how"] != "absent"], f.board(on)
+        came, all_ = [x for x in m["present"] if x["how"] != "absent"], f.room(m)
         need = max(2, -(-len(all_) // 3))
         free = [x for x in came if not any(x["who"] in i["interested"] for i in m["items"])]
         if on <= f.today or m["held"]:
