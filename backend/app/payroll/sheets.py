@@ -25,6 +25,7 @@ PEOPLE = [("code", "Employee number"), ("name", "Name"), ("designation", "Design
           *((k, v[0]) for k, v in g.PART_KINDS.items())]
 MONTH = [("code", "Employee number"), ("name", "Name"), ("off", "Unpaid days"), ("overtime", "Overtime"), ("bonus", "Bonus or incentive"), ("arrears", "Arrears"),
          ("loan", "Loan recovery"), ("tds", "TDS")]
+OTHER = "Other unpaid days, not in Leave"
 DATES = {"dob", "joined", "left", "starts"}
 TEXT = {"code", "pan", "uan", "esi_no", "account", "ifsc", "mobile"}
 
@@ -75,11 +76,36 @@ def people_template() -> bytes:
     return out(wb)
 
 
+def plain_sheet(title: str, heads: list[str], rows: list[list]) -> bytes:
+    wb = Workbook()
+    wb.active.title = title
+    sheet(wb.active, heads, rows)
+    return out(wb)
+
+
+def leave_template(heads: list[str], types: list[str]) -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Leave"
+    sheet(ws, heads, [])
+    for r in range(2, 502):
+        ws.cell(r, 1).number_format = "@"
+        ws.cell(r, 4).number_format = ws.cell(r, 5).number_format = "dd-mm-yyyy"
+    st = wb.create_sheet("Types")
+    for t in types:
+        st.append([plain(t)])
+    dv = DataValidation(type="list", formula1=f"Types!$A$1:$A${max(1, len(types))}", allow_blank=True)
+    ws.add_data_validation(dv)
+    dv.add("C2:C501")
+    return out(wb)
+
+
 def month_template(rows: list[dict]) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "Attendance"
-    sheet(ws, [h for _, h in MONTH], [[r["person"]["code"], r["person"]["name"], *(float(r["given"].get(k) or 0) for k in GIVEN)] for r in rows], [16, 28, 13, 13, 18, 13, 14, 13])
+    other = any(r.get("leave") for r in rows)  # loss of pay from Leave is not typed again
+    sheet(ws, [OTHER if k == "off" and other else h for k, h in MONTH], [[r["person"]["code"], r["person"]["name"], *(float(r["given"].get(k) or 0) for k in GIVEN)] for r in rows], [16, 28, 13, 13, 18, 13, 14, 13])
     return out(wb)
 
 
@@ -95,6 +121,7 @@ def _rows(data: bytes, cols: list[tuple[str, str]]) -> list[tuple[int, dict]]:
         heads = [str(h or "").strip().lower() for h in next(it)]
     except Exception as exc:  # noqa: BLE001  (openpyxl raises many kinds for a file that is not a workbook)
         raise Unreadable("This file can't be read. Use the Excel template (.xlsx) from this page.") from exc
+    heads = ["unpaid days" if h == OTHER.lower() else h for h in heads]
     where = {k: heads.index(h.lower()) for k, h in cols if h.lower() in heads}
     if "code" not in where:
         raise Unreadable("The column Employee number is missing. Use the Excel template from this page.")

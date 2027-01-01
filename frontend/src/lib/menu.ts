@@ -1,4 +1,4 @@
-import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, CalendarCheck, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Users, Wallet, type LucideIcon } from 'lucide-react'
+import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, CalendarCheck, CalendarDays, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Users, Wallet, type LucideIcon } from 'lucide-react'
 
 export type Tab = { to: string; label: string }
 /** tabs: the parts of a page, shown on top of it. */
@@ -41,6 +41,7 @@ export const SECTIONS: Section[] = [
     to: '/payroll', label: 'Payroll', icon: Wallet, perm: 'payroll:view', about: 'Salaries, payslips, PF, ESI and professional tax of all clients.', items: [
       { to: '/payroll/companies', label: 'All companies', icon: CalendarCheck, about: 'Where the salary of each client stands this month.' },
       { to: '/payroll/employees', label: 'Employees', icon: Users, about: 'Their details, salary, and how PF, ESI and tax apply.' },
+      { to: '/payroll/leave', label: 'Leave', icon: CalendarDays, about: 'Types of leave, balances, leave taken and loss of pay.' },
       { to: '/payroll/attendance', label: 'Attendance', icon: ClipboardList, about: 'Unpaid days, overtime, bonus, loan recovery and TDS.' },
       { to: '/payroll/month', label: 'Monthly pay', icon: Calculator, about: 'Check the salaries, then approve and lock the month.' },
       { to: '/payroll/files', label: 'Files and entries', icon: FolderOutput, about: 'Payslips, bank, PF and ESI files, and the entry for the books.' },

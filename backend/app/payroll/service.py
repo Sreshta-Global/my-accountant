@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.crypto import decrypt, encrypt
 from app.models import Client, PayEmployee, PayLine, PayMonth, PayRule, PaySettings
 from app.payroll import engine as g
+from app.payroll import leave
 from app.payroll import rules as R
 
 SECRET = ("pan", "uan", "esi_no", "account", "ifsc")
@@ -40,6 +41,7 @@ def settings(db: Session, c: Client) -> dict:
     s = db.scalar(select(PaySettings).where(PaySettings.client_id == c.id))
     out = {**DEFAULTS, **((s.data if s else None) or {})}
     out.pop("letters", None)  # the wording of the letters, see app.payroll.letters
+    out.pop("leave", None)  # see app.payroll.leave
     out["name"] = out["name"] or c.name
     out["org_id"] = out["org_id"] if out["org_id"] in {o.id for o in c.orgs} else (c.orgs[0].id if c.orgs else None)
     return out
@@ -109,6 +111,7 @@ def work_out(db: Session, c: Client, month: date, m: PayMonth | None, company: d
         if e.left is None or e.left >= last:
             heads[e.state] = heads.get(e.state, 0) + 1
     given = given_of(db, m)
+    away = leave.of_month(db, c, month, people)
     year = g.fin_year(month)
     past: dict[int, dict[date, dict]] = {}
     span = {*year, *g.esi_period(month), g.add_months(month, -1)}
@@ -132,8 +135,14 @@ def work_out(db: Session, c: Client, month: date, m: PayMonth | None, company: d
                 got = g.salary_of(p["salaries"], a, b)
                 incomes[k] = sum(g.rupee(Decimal(str(x["amount"]))) for x in got[-1][1]) if got else 0
         before = any(mine[k]["esi_covered"] for k in g.esi_period(month) if k < month and k in mine)
-        r = g.pay(p, given.get(e.id, {}), month, company=company, rules=rules, heads=heads, esi_before=before, incomes=incomes,
+        typed, out_ = given.get(e.id, {}), away.get(e.id)
+        r = g.pay(p, {**typed, "off": float(typed.get("off") or 0) + out_["lop"]} if out_ else typed, month, company=company, rules=rules, heads=heads, esi_before=before, incomes=incomes,
                   last_full=(mine.get(g.add_months(month, -1)) or {}).get("full"))
+        if out_:
+            r["leave"] = out_
+            r["points"] += [{"stop": False, "text": f"Loss of pay waived for {w}"} for w in out_["why"]]
+            if out_["lop"] and typed.get("off"):
+                r["points"].append({"stop": False, "text": f"{typed['off']:g} unpaid days are typed in Attendance, besides the loss of pay from Leave ({out_['lop']:g}). Check that no day is cut twice"})
         shown = {k: (v.isoformat() if isinstance(v, date) else v) for k, v in p.items() if k != "salaries"}
         out.append({"employee_id": e.id, "person": shown, "given": given.get(e.id, {}), **r})
     return out
@@ -168,6 +177,7 @@ def approve(db: Session, c: Client, m: PayMonth, user_id: int, seen_net: int, no
         x.person = encrypt(json.dumps(r["person"]))
     for x in lines.values():  # typed for someone who is not on the rolls any more
         db.delete(x)
+    leave.freeze(db, c, m.month, on_rolls(db, c.id, m.month))
     m.status, m.totals, m.company, m.approved_by, m.approved_at, m.done = "approved", t, company, user_id, now, {}
     db.flush()
     return t

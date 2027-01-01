@@ -70,6 +70,8 @@ def make(company: dict, month: date, rows: list[dict], logo: bytes | None = None
         net.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), TINT), ("SPAN", (0, 1), (1, 1)), ("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12), ("TOPPADDING", (0, 0), (-1, 0), 10), ("BOTTOMPADDING", (0, 1), (-1, 1), 10)]))
         paid = [f"{n} ₹{inr(a)}" for n, a in (("PF", r["pf"]), ("ESI", r["esi_co"]), ("labour welfare fund", r["lwf_co"])) if a]
         story += [top, Spacer(1, 12), who, Spacer(1, 12), tab, Spacer(1, 16), net, Spacer(1, 12)]
+        if (r.get("leave") or {}).get("left"):
+            story.append(P("Leave left at the end of the month: " + ", ".join(f"{n} {d:g}" for n, d in r["leave"]["left"]) + ".", small))
         if paid:
             story.append(P("The company also paid for you: " + ", ".join(paid) + ".", small))
         story.append(P("Made by computer, so it needs no signature.", small))

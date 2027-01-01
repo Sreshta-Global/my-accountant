@@ -73,7 +73,7 @@ function Working({ r }: { r: PayRow }) {
       {list('Pay', r.earnings.map((x) => [x.name, x.amount]))}
       {list('Wages by law', [['Total pay', r.gross], ['Allowances left out', -r.left_out], ['Added back, over half', r.added_back], ['Wages by law', r.wages], ['PF is worked out on', r.pf_wages]])}
       {list('Company pays', [['Pension', r.pension], ['PF', r.pf_co], ['ESI', r.esi_co], ['Welfare fund', r.lwf_co]])}
-      {list('Days', [['On the rolls', String(r.on_rolls)], ['Unpaid', String(r.off)], ['Works in', r.state]])}
+      {list('Days', [['On the rolls', String(r.on_rolls)], ['Unpaid', String(r.off)], ...(r.leave?.waived ? [['Loss of pay waived', String(r.leave.waived)] as [string, string]] : []), ['Works in', r.state]])}
     </div>
   )
 }

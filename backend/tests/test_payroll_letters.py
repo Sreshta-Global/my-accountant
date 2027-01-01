@@ -270,14 +270,14 @@ def test_own_payslip_format(c, w):  # noqa: F811
     url = f"{base}/letters-template/payslip"
     send = lambda data: c.post(url, headers=h, files={"file": ("Slip.docx", data)}).json()["file"]  # noqa: E731
 
-    f = send(_word("{Employee Name} {Month}", "Basic {Basic} HRA [HRA] PF {PF} PT {P.Tax} Gross {Gross} Cuts {Total Deductions} Net {Net Salary} {In words}", "Leave {Leave balance}", head="{Company name}"))
+    f = send(_word("{Employee Name} {Month}", "Basic {Basic} HRA [HRA] PF {PF} PT {P.Tax} Gross {Gross} Cuts {Total Deductions} Net {Net Salary} {In words}", "Leave {Shoe size}", head="{Company name}"))
     got = {m["text"]: m["meaning"] for m in f["marks"]}
-    assert got == {"Employee Name": "name", "Month": "month", "Basic": "e_basic", "HRA": "e_hra", "PF": "d_pf", "P.Tax": "d_pt", "Gross": "gross", "Total Deductions": "deductions", "Net Salary": "net", "In words": "net_words", "Leave balance": "ask", "Company name": "company"}
+    assert got == {"Employee Name": "name", "Month": "month", "Basic": "e_basic", "HRA": "e_hra", "PF": "d_pf", "P.Tax": "d_pt", "Gross": "gross", "Total Deductions": "deductions", "Net Salary": "net", "In words": "net_words", "Shoe size": "ask", "Company name": "company"}
     assert "Days paid" in f["not_found"] and "Net pay" not in f["not_found"]
     assert get("payslips").content[:4] == b"%PDF" and not c.get(f"{base}/settings", headers=h).json()["own_payslip"]
-    assert "Leave balance" in c.put(url, headers=h, json={"on": True}).json()["detail"]
-    assert "Sample Employee" in _all(c.post(f"{url}/sample", headers=h, json={"on": False, "meaning": {"leavebalance": "blank"}}).content)
-    assert c.put(url, headers=h, json={"on": True, "meaning": {"leavebalance": "blank"}}).status_code == 200
+    assert "Shoe size" in c.put(url, headers=h, json={"on": True}).json()["detail"]
+    assert "Sample Employee" in _all(c.post(f"{url}/sample", headers=h, json={"on": False, "meaning": {"shoesize": "blank"}}).content)
+    assert c.put(url, headers=h, json={"on": True, "meaning": {"shoesize": "blank"}}).status_code == 200
     assert c.get(f"{base}/settings", headers=h).json()["own_payslip"]
     # Asha's lines add up; Ravi has two amounts this format has no place for
     one = _all(get(f"payslip-{ids['P1']}").content)

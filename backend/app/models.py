@@ -2223,6 +2223,58 @@ class PayLine(Base):
     person: Mapped[str | None] = mapped_column(Text)  # the employee's details when approved, encrypted, for the payslip and files
 
 
+class PayLeaveType(Base):
+    """A kind of leave of one company. data: how it is given and what happens to the rest, see app.payroll.leave."""
+
+    __tablename__ = "pay_leave_types"
+    __table_args__ = (UniqueConstraint("client_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    name: Mapped[str] = mapped_column(String(60))
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    off: Mapped[bool] = mapped_column(Boolean, default=False)  # no longer given, but used in the past
+
+
+class PayLeave(Base):
+    """Leave taken by one employee, always inside one month. paid, paid_also and lop are set when the month is approved, and stay."""
+
+    __tablename__ = "pay_leaves"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("pay_employees.id"), index=True)
+    type_id: Mapped[int] = mapped_column(ForeignKey("pay_leave_types.id"))
+    also_id: Mapped[int | None] = mapped_column(ForeignKey("pay_leave_types.id"))  # where days over the balance are taken from first
+    start: Mapped[dt.date] = mapped_column(Date)
+    end: Mapped[dt.date] = mapped_column(Date)
+    days: Mapped[Decimal] = mapped_column(Numeric(5, 1))
+    waived: Mapped[Decimal] = mapped_column(Numeric(5, 1), default=0)  # loss of pay that is paid all the same
+    reason: Mapped[str] = mapped_column(String(200), default="")
+    waived_by: Mapped[str] = mapped_column(String(200), default="")
+    note: Mapped[str] = mapped_column(String(200), default="")
+    paid: Mapped[Decimal | None] = mapped_column(Numeric(5, 1))
+    paid_also: Mapped[Decimal | None] = mapped_column(Numeric(5, 1))
+    lop: Mapped[Decimal | None] = mapped_column(Numeric(5, 1))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PayLeaveCredit(Base):
+    """Days given by hand, and the opening balance (one for each employee and type)."""
+
+    __tablename__ = "pay_leave_credits"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("pay_employees.id"), index=True)
+    type_id: Mapped[int] = mapped_column(ForeignKey("pay_leave_types.id"))
+    day: Mapped[dt.date] = mapped_column(Date)
+    days: Mapped[Decimal] = mapped_column(Numeric(6, 1))
+    opening: Mapped[bool] = mapped_column(Boolean, default=False)
+    note: Mapped[str] = mapped_column(String(200), default="")
+
+
 class PayLetter(Base):
     """An offer, appointment or promotion letter. Once given, the words stay as they were given."""
 

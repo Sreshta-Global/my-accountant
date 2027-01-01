@@ -17,9 +17,9 @@ from app.core.audit import audit
 from app.core.crypto import decrypt, encrypt
 from app.core import logo
 from app.core.deps import Ctx, current_ctx, require, require_firm_admin, visible_client_ids
-from app.models import Client, Grant, Org, PayEmployee, PayLetter, PayLine, PayMonth, PayRule, PaySalary, PaySettings, User, ZohoConnection, ZohoPost
+from app.models import Client, Grant, Org, PayEmployee, PayLeave, PayLeaveCredit, PayLetter, PayLine, PayMonth, PayRule, PaySalary, PaySettings, User, ZohoConnection, ZohoPost
 from app.payroll import engine as g
-from app.payroll import entry, payslip, sheets, slip, template
+from app.payroll import entry, leave, payslip, sheets, slip, template
 from app.payroll import rules as R
 from app.payroll import service as sv
 from app.portal import files
@@ -269,6 +269,8 @@ def drop_employee(eid: int, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(409, "This employee has been given a letter, so the record must stay. Type the last working day instead.")
     ctx.db.execute(delete(PayLetter).where(PayLetter.employee_id == e.id))
     ctx.db.execute(delete(PayLine).where(PayLine.employee_id == e.id))
+    ctx.db.execute(delete(PayLeave).where(PayLeave.employee_id == e.id))
+    ctx.db.execute(delete(PayLeaveCredit).where(PayLeaveCredit.employee_id == e.id))
     _log(ctx, "employee_delete", c, "pay_employee", e.id, code=e.code)
     ctx.db.delete(e)
     return {"ok": True}
@@ -504,6 +506,7 @@ def reopen(mid: int, ctx: Ctx = Depends(require_firm_admin)):
     m.status, m.totals, m.company, m.approved_by, m.approved_at, m.done = "calculated", None, None, None, None, {}
     for x in ctx.db.scalars(select(PayLine).where(PayLine.month_id == m.id)):
         x.result = x.person = None
+    leave.loosen(ctx.db, c, m.month)
     _log(ctx, "reopen", c, "pay_month", m.id, month=f"{m.month:%Y-%m}", was_done=before)
     return {"ok": True}
 

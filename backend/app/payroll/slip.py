@@ -11,7 +11,7 @@ CUT = {"pf": "PF", "esi": "ESI", "pt": "Professional tax", "lwf": "Labour welfar
 COMMON = {"company": "Name of the company", "company_address": "Address of the company", "logo": "Logo of the company", "pf_code": "PF code of the company", "esi_code": "ESI code of the company",
           "month": "Month and year", "month_from": "First day of the month", "month_to": "Last day of the month", "month_days": "Days in the month", "keep": "", "blank": ""}  # the same for everyone
 OPTIONS = {k: v for k, v in COMMON.items() if v} | {
-    "paid_days": "Days paid", "unpaid_days": "Unpaid days", "name": "Name of the employee", "code": "Employee number", "designation": "Post", "state": "State of work", "joined": "Joining date",
+    "paid_days": "Days paid", "unpaid_days": "Unpaid days", "leave_taken": "Days of paid leave in the month", "leave_left": "Leave left, each type", "name": "Name of the employee", "code": "Employee number", "designation": "Post", "state": "State of work", "joined": "Joining date",
     "left": "Last working day", "dob": "Date of birth", "gender": "Gender", "pan": "PAN", "uan": "Universal Account Number (UAN)", "esi_no": "ESI number", "account": "Bank account number",
     "account_end": "Bank account, last 4 digits", "ifsc": "IFSC", "pay_table": "Table of earnings and deductions", "full": "Salary of a full month",
     **{f"e_{k}": f"Earning: {v}" for k, v in EARN.items()}, "other_earnings": "Earning: all those with no place of their own", "gross": "Total earnings",
@@ -22,6 +22,7 @@ SAME = {
     "company_address": "addressofcompany companyaddress officeaddress registeredoffice address", "logo": "companylogo", "pf_code": "pfcode pfestablishmentcode pfregistrationno", "esi_code": "esicode esiccode",
     "month": "monthyear payslipmonth salarymonth wageperiod payperiod period monthof formonth formonthof", "month_from": "periodfrom fromdate", "month_to": "periodto todate",
     "month_days": "daysinmonth totaldays calendardays noofdays monthdays", "paid_days": "dayspaid payabledays workeddays daysworked presentdays dayspresent paiddays attendance netpayabledays",
+    "leave_left": "leavebalance balanceleave leavebalances leaveleft balanceofleave", "leave_taken": "leavetaken leaveavailed paidleave leavedays leaveswithpay leavewithpay",
     "unpaid_days": "lop lopdays lwp lwpdays lossofpay lossofpaydays absentdays daysabsent leavewithoutpay", "name": "employeename nameofemployee employee fullname nameoftheemployee",
     "code": "employeeid empid empcode employeecode employeeno empno", "designation": "position jobtitle role title", "state": "location worklocation", "joined": "doj dateofjoining joiningdate",
     "left": "dateofleaving dol lastworkingday", "dob": "birthdate", "gender": "sex", "pan": "panno pannumber", "uan": "uanno uannumber universalaccountnumber", "esi_no": "esino esicno esinumber esicnumber ipnumber",
@@ -70,6 +71,8 @@ def values(used: set[str], company: dict, month: date, r: dict) -> tuple[dict[st
     v = {k: x or "-" for k, x in v.items()}
     v |= {"company": company["name"], "company_address": company.get("address") or "", "pf_code": company.get("pf_code") or "-", "esi_code": company.get("esi_code") or "-"}
     v |= {"month": f"{month:%B %Y}", "month_from": L._day(a.isoformat()), "month_to": L._day(b.isoformat()), "month_days": str(r["days"]), "paid_days": f"{r['paid_days']:g}", "unpaid_days": f"{r['off']:g}"}
+    lv = r.get("leave") or {}
+    v |= {"leave_taken": f"{lv.get('paid', 0) + lv.get('waived', 0):g}", "leave_left": ", ".join(f"{n} {d:g}" for n, d in lv.get("left", [])) or "-"}
     for lines, keys, rest in ((earn, [f"e_{k}" for k in EARN], "other_earnings"), (cut, [f"d_{k}" for k in CUT], "other_deductions")):
         v |= {k: inr(sum(x for k2, _, x in lines if k2 == k)) for k in keys}
         v[rest] = inr(sum(x for k, _, x in lines if k not in used))
@@ -85,4 +88,4 @@ def sample() -> dict:
     parts = [("basic", "Basic", 18000), ("hra", "House rent allowance", 7000), ("special", "Special allowance", 4000)]
     return {"person": {"name": "Sample Employee", "code": "000", "designation": "Accountant", "joined": "2025-06-01", "dob": "1995-05-14", "gender": "F", "pan": "ABCPX0000K", "uan": "100000000000", "account": "50100000000000", "ifsc": "HDFC0000000"},
             "earnings": [{"kind": k, "name": n, "amount": a} for k, n, a in parts], "gross": 29000, "full": 29000, "wages": 22000, "days": 31, "paid_days": 31, "off": 0, "esi_covered": False, "state": "Karnataka",
-            "pf": 2640, "esi": 0, "pt": 200, "lwf": 0, "tds": 0, "loan": 0, "deductions": 2840, "net": 26160, "esi_co": 0, "lwf_co": 0}
+            "pf": 2640, "esi": 0, "pt": 200, "lwf": 0, "tds": 0, "loan": 0, "deductions": 2840, "net": 26160, "esi_co": 0, "lwf_co": 0, "leave": {"paid": 1, "waived": 0, "left": [["Casual and sick leave", 9], ["Earned leave", 12.5]]}}

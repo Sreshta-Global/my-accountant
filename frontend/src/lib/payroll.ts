@@ -16,7 +16,7 @@ export type Point = { stop: boolean; text: string }
 export type PayRow = {
   employee_id: number; person: { code: string; name: string; designation?: string }; given: Given; days: number; on_rolls: number; off: number; paid_days: number; earnings: Part[]
   gross: number; left_out: number; added_back: number; wages: number; pf_wages: number; pf: number; pension: number; pf_co: number; esi: number; esi_co: number; pt: number; lwf: number; lwf_co: number; tds: number; loan: number; deductions: number; net: number
-  state: string; points: Point[]
+  state: string; points: Point[]; leave?: { days: number; paid: number; lop: number; waived: number; left: [string, number][] }
 }
 export type Due = { key: string; label: string; amount: number; due: string | null; about: string; done: { at: string; by: string } | null }
 export type PayMonth = {
