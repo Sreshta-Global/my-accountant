@@ -13,7 +13,7 @@ import type { Deal, FairIn, Transfer } from '@/lib/rocWork'
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Head, Refused, Said } from '../payroll/shared'
-import { AREA, AddPaper, Field, Lines, Papers, PersonForm, Remove, Tabs, gone, useFresh, useSave, useSuper } from './shared'
+import { AREA, AddPaper, EditLine, EditPassed, type Editing, Field, Lines, Papers, PersonForm, Remove, Tabs, gone, useEditing, useFresh, useSave, useSuper } from './shared'
 import { Box, Checks, Docs, Say } from './yearParts'
 
 const TABS = [['steps', 'Steps'], ['details', 'Details'], ['board', 'Board meeting'], ['documents', 'Documents'], ['after', 'After approval']] as const
@@ -42,6 +42,7 @@ function Loaded({ d }: { d: Transfer }) {
   const tab: Tab = TABS.find(([k]) => k === q.get('tab') && (k !== 'after' || d.decided === 'approved'))?.[0] ?? 'steps'
   const [dirty, setDirty] = useState(false)
   const [leave, setLeave] = useState<Tab | null>(null)
+  const edit = useEditing()
   const go = (t: string) => { setDirty(false); setLeave(null); setQ({ tab: t }, { replace: true }); window.scrollTo(0, 0) }
   const url = `/api/roc/transfers/${d.id}`
   return (
@@ -49,15 +50,17 @@ function Loaded({ d }: { d: Transfer }) {
       <Head title={d.how === 'After a death' ? 'Shares after a death' : d.how === 'Gift' ? 'Gift of shares' : 'Share transfer'} about={`${d.title}, ${d.name}`}>
         <Button variant="outline" onClick={() => nav('/roc/compliances?work=transfer')}><ArrowLeft className="h-4 w-4" /> All share transfers</Button>
         <Badge tone={d.decided === 'refused' ? 'low' : !d.state.open || d.decided ? 'high' : d.state.late ? 'low' : 'medium'}>{d.decided ? `${d.decided === 'approved' ? 'Approved' : 'Refused'} on ${dmy(d.decided_on!)}` : 'Open'}</Badge>
+        {d.locked && !edit.why && <EditPassed go={(why) => { edit.start(why); go(tab === 'board' && d.decided === 'refused' ? 'board' : 'details') }} />}
         <Remove of={d.delete} what="this share transfer" url={url} info={gone(d.delete)} after={() => nav('/roc/compliances?work=transfer', { replace: true })} />
         <Button disabled={get.isPending || dirty} title={dirty ? 'Save first' : undefined} onClick={() => get.mutate({ url: `${url}/papers.zip`, name: `Share transfer ${d.name}.zip` })}><Download className="h-4 w-4" /> All documents</Button>
       </Head>
       <Tabs label="Parts of the share transfer" tabs={TABS.filter(([k]) => k !== 'after' || d.decided === 'approved')} at={tab} go={(t) => (dirty && t !== tab ? setLeave(t) : go(t))} />
       <Refused e={get.error as Error | null} />
+      <EditLine edit={edit} of={d.edited} stop={() => setDirty(false)} />
       {d.cancelled && !d.decided && <p className="rounded-md border border-warning/40 bg-warning/10 px-4 py-2 text-sm">The approval was recorded and then cancelled: {d.cancelled}</p>}
       {tab === 'steps' && <Steps d={d} go={go} />}
-      {tab === 'details' && <Details key={String(d.locked)} d={d} url={url} setDirty={setDirty} />}
-      {tab === 'board' && <Board d={d} url={url} go={go} />}
+      {tab === 'details' && <Details key={`${d.locked} ${edit.round}`} edit={edit} d={d} url={url} setDirty={setDirty} />}
+      {tab === 'board' && <Board key={`${d.decided} ${edit.round}`} edit={edit} d={d} url={url} go={go} />}
       {tab === 'documents' && <Documents d={d} url={url} />}
       {tab === 'after' && d.decided === 'approved' && <After d={d} url={url} />}
       {leave && <Dialog title="Leave without saving?" close={() => setLeave(null)}><p className="text-sm">What you typed here is not saved yet.</p><div className="mt-4 flex justify-end gap-2"><Button variant="outline" onClick={() => setLeave(null)}>Stay here</Button><Button variant="danger" onClick={() => go(leave)}>Leave</Button></div></Dialog>}
@@ -78,17 +81,17 @@ function Steps({ d, go }: { d: Transfer; go: (t: string) => void }) {
 
 const Holders = ({ d }: { d: Transfer }) => <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b border-border text-left text-xs text-muted-foreground [&>th]:px-4 [&>th]:py-2 [&>th]:font-medium"><th>Shareholder</th><th className="text-right">Before</th><th className="text-right">After</th><th className="text-right">Part</th></tr></thead><tbody className="divide-y divide-border [&_td]:px-4 [&_td]:py-2 [&_td+td]:text-right [&_td+td]:tabular-nums">{d.holders.map(([n, a, b, c]) => <tr key={n} className={a !== b ? 'font-medium' : ''}><td>{n}</td><td>{inr(a)}</td><td>{inr(b)}</td><td>{c}</td></tr>)}</tbody></table></div>
 
-function Details({ d, url, setDirty }: { d: Transfer; url: string; setDirty: (v: boolean) => void }) {
+function Details({ d, edit, url, setDirty }: { d: Transfer; edit: Editing; url: string; setDirty: (v: boolean) => void }) {
   const fresh = useFresh()
   const [f, setF] = useState<Deal>(d.deal)
   const [said, setSaid] = useState('')
   const [who, setWho] = useState<null | { side?: 'giver' | 'to'; id?: number }>(null)
   const [touched, setTouched] = useState(false)
-  const can = d.can.prepare && !d.locked, dead = f.how === 'transmission', sale = f.how === 'transfer'
+  const can = d.can.prepare && (!d.locked || !!edit.why), dead = f.how === 'transmission', sale = f.how === 'transfer'
   const set = (x: Partial<Deal>) => { setSaid(''); setTouched(true); setDirty(true); setF((v) => ({ ...v, ...x })) }
   const save = useMutation({
-    mutationFn: () => api(url, { method: 'PUT', body: { ...f, shares: plain(f.shares), price: plain(f.price), stamp: plain(f.stamp), fair: f.fair && { on: f.fair.on, ...Object.fromEntries(FAIR.map(([k]) => [k, plain(f.fair![k]) ?? '0'])) } } }),
-    onSuccess: async () => { const r = await api<Transfer>(url); await fresh(); setF(r.deal); setTouched(false); setDirty(false); setSaid('Saved.') },
+    mutationFn: () => api(url, { method: 'PUT', body: { ...f, shares: plain(f.shares), price: plain(f.price), stamp: plain(f.stamp), fair: f.fair && { on: f.fair.on, ...Object.fromEntries(FAIR.map(([k]) => [k, plain(f.fair![k]) ?? '0'])) }, edit_reason: edit.why } }),
+    onSuccess: async () => { const r = await api<Transfer>(url); await fresh(); setF(r.deal); setTouched(false); setDirty(false); edit.end(); setSaid('Saved.') },
   })
   const text = (k: keyof Deal, label: string, more: { num?: boolean; place?: string; wide?: boolean; max?: number } = {}) => <Field label={label} wide={more.wide}><Input inputMode={more.num ? 'decimal' : undefined} maxLength={more.max ?? 300} placeholder={more.place} value={(f[k] as string | number | null) ?? ''} onChange={(e) => set({ [k]: e.target.value } as Partial<Deal>)} /></Field>
   const day = (k: keyof Deal, label: string, ahead = false) => <Field label={label}><Input type="date" max={ahead ? undefined : today()} value={(f[k] as string | null) ?? ''} onChange={(e) => set({ [k]: e.target.value || null } as Partial<Deal>)} /></Field>
@@ -96,7 +99,7 @@ function Details({ d, url, setDirty }: { d: Transfer; url: string; setDirty: (v:
   const person = (side: 'giver' | 'to', label: string) => <div><Field label={label}><Select value={f[side] ?? ''} onChange={(e) => (e.target.value === 'new' ? setWho({ side }) : set({ [side]: Number(e.target.value) || null }))}><option value="">Choose</option>{d.people.filter((p) => side === 'to' || p.folio || p.id === f[side]).map((p) => <option key={p.id} value={p.id}>{p.name}{p.folio ? `, folio ${p.folio}` : ''}</option>)}{side === 'to' && <option value="new">Add someone new…</option>}</Select></Field>{f[side] && can && <button type="button" className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setWho({ id: f[side]! })}>Name, PAN, address and other details</button>}</div>
   const fair = f.fair, setFair = (x: Partial<FairIn>) => set({ fair: { ...(fair ?? { on: null, a: '0', b: '0', c: '0', d: '0', l: '0' }), ...x } })
   return <div className="space-y-4"><Said text={said} />
-    {d.locked && <p className="rounded-md border border-border bg-card px-4 py-3 text-sm">The Board meeting is recorded with this, so it can't be changed.</p>}
+    {d.locked && !edit.why && <p className="rounded-md border border-border bg-card px-4 py-3 text-sm">It is passed and recorded. Press Edit above to change it. </p>}
     <div className="grid items-start gap-4 lg:grid-cols-[1fr_21rem]"><fieldset disabled={!can} className="min-w-0 space-y-4">
       <Box title="The shares"><div className="grid gap-3 sm:grid-cols-3">
         <Field label="Type"><Select value={f.how} onChange={(e) => set({ how: e.target.value as Deal['how'] })}><option value="transfer">Sale</option><option value="gift">Gift</option><option value="transmission">After the death of a shareholder</option></Select></Field>{person('giver', dead ? 'Shareholder who died' : 'From')}{person('to', dead ? 'Who claims the shares' : 'To')}
@@ -118,7 +121,7 @@ function Details({ d, url, setDirty }: { d: Transfer; url: string; setDirty: (v:
   </div>
 }
 
-function Board({ d, url, go }: { d: Transfer; url: string; go: (t: string) => void }) {
+function Board({ d, edit, url, go }: { d: Transfer; edit: Editing; url: string; go: (t: string) => void }) {
   const fresh = useFresh()
   const m = d.meeting
   const [pick, setPick] = useState('')
@@ -131,25 +134,25 @@ function Board({ d, url, go }: { d: Transfer; url: string; go: (t: string) => vo
   const changed = board !== d.deal.board || (board === 'refuse' && (why !== d.deal.reason || article !== d.deal.refuse_article))
   const put = useMutation({ mutationFn: () => api(`${url}/meeting`, { body: pick && pick !== 'new' ? { meeting: Number(pick) } : { on } }), onSuccess: fresh })
   const off = useMutation({ mutationFn: () => api(`${url}/meeting`, { method: 'DELETE' }), onSuccess: async () => { setPick(''); await fresh() } })
-  const say = useMutation({ mutationFn: () => api(url, { method: 'PUT', body: { ...d.deal, board, reason: why, refuse_article: article } }), onSuccess: fresh })
+  const say = useMutation({ mutationFn: () => api(url, { method: 'PUT', body: { ...d.deal, board, reason: why, refuse_article: article, edit_reason: edit.why } }), onSuccess: async () => { await fresh(); edit.end() } })
   const decide = useMutation({ mutationFn: () => api(`${url}/decide`, { body: { really: sure } }), onSuccess: async () => { await fresh(); go(d.deal.board === 'approve' ? 'after' : 'documents') } })
   const undo = useMutation({ mutationFn: () => api(`${url}/undo`, { body: { reason } }), onSuccess: async () => { setReason(null); await fresh() } })
   const boss = useSuper()
   const words = m?.told ?? d.words
   return <div className="grid items-start gap-4 lg:grid-cols-[1fr_21rem]"><div className="min-w-0 space-y-4">
     <Box title={m ? `Board meeting of ${dmy(m.on)}${m.no ? `, No. ${m.no}` : ''}` : 'Which Board meeting?'} side={m?.held && <Badge tone="info">Held</Badge>}>{m ? <div className="space-y-3 text-sm">
-      <p>{m.ready ? `Notice ${m.notice_on ? `sent on ${dmy(m.notice_on)}` : 'date not typed'}. ${m.came[0]} of ${m.came[1]} Directors marked as present.` : 'Open the meeting to type its time, the chair, the notice date and who was present.'}</p><div className="flex flex-wrap gap-2"><Link to={`/roc/compliances/meeting/${m.id}`}><Button type="button" size="sm" variant={m.ready ? 'outline' : 'default'}>Open the meeting</Button></Link>{d.can.prepare && !d.decided && !m.files.length && <Button size="sm" variant="outline" disabled={off.isPending} onClick={() => off.mutate()}>Take it off this agenda</Button>}</div><Refused e={off.error as Error | null} /></div>
+      <p>{m.ready ? `Notice ${m.notice_on ? `sent on ${dmy(m.notice_on)}` : 'date not typed'}. ${m.came[0]} of ${m.came[1]} Directors marked as present.` : 'Open the meeting to type its time, the chair, the notice date and who was present.'}</p><div className="flex flex-wrap gap-2"><Link to={`/roc/compliances/meeting/${m.id}`}><Button type="button" size="sm" variant={m.ready ? 'outline' : 'default'}>Open the meeting</Button></Link>{d.can.prepare && !d.decided && !m.files.length && (boss || !m.held) && <Button size="sm" variant="outline" disabled={off.isPending} onClick={() => off.mutate()}>Take it off this agenda</Button>}</div><Refused e={off.error as Error | null} /></div>
       : d.can.prepare ? <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); put.mutate() }}><Field label="Meeting"><Select required className="w-72" value={pick} onChange={(e) => setPick(e.target.value)}><option value="">Choose</option><option value="new">A new Board meeting</option>{d.meetings.map((x) => <option key={x.id} value={x.id}>{dmy(x.on)}{x.no ? `, No. ${x.no}` : ''}{x.held ? ', held' : ''}</option>)}</Select></Field>{pick === 'new' && <Field label="Date of the meeting"><Input required type="date" value={on} onChange={(e) => setOn(e.target.value)} /></Field>}<Button disabled={put.isPending}>Put it on the agenda</Button><Refused e={put.error as Error | null} /></form> : <p className="text-sm text-muted-foreground">Not on the agenda of a meeting yet.</p>}</Box>
     <Box title="Resolution" side={m && !d.locked && d.can.prepare && <Link className="text-xs text-primary hover:underline" to={`/roc/compliances/meeting/${m.id}`}>Change the words in the meeting</Link>}><div className="space-y-2.5 text-justify text-sm leading-relaxed">{words.resolution.split('\n').map((x, i) => <p key={i}><Say text={x} /></p>)}</div></Box>
     <Box title="For the minutes"><div className="space-y-2.5 text-justify text-sm leading-relaxed">{words.minutes.split('\n').map((x, i) => <p key={i}><Say text={x} /></p>)}</div></Box>
   </div><div className="space-y-4">
-    <Box title="Decision of the Board">{d.decided ? <div className="space-y-3 text-sm"><p>{d.decided === 'approved' ? 'Approved, and entered in the register of members.' : 'Refused. Send the letter of refusal to both.'}</p>{d.can.approve && (boss || !d.delete.done) && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => { undo.reset(); setReason('') }}>It was recorded by mistake</button>}</div> : <div className="space-y-3 text-sm">
-      <fieldset disabled={d.locked || !d.can.prepare} className="space-y-3">{([['approve', 'Approve'], ['refuse', 'Refuse, with the reason']] as const).map(([k, l]) => <label key={k} className="flex items-center gap-2"><input type="radio" name="board" checked={board === k} onChange={() => setBoard(k)} /> {l}</label>)}
+    <Box title="Decision of the Board">{d.decided && !(edit.why && d.decided === 'refused') ? <div className="space-y-3 text-sm"><p>{d.decided === 'approved' ? 'Approved, and entered in the register of members.' : 'Refused. Send the letter of refusal to both.'}</p>{boss && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => { undo.reset(); setReason('') }}>It was recorded by mistake</button>}</div> : <div className="space-y-3 text-sm">
+      <fieldset disabled={(d.locked && !edit.why) || !d.can.prepare} className="space-y-3">{([['approve', 'Approve'], ['refuse', 'Refuse, with the reason']] as const).map(([k, l]) => <label key={k} className="flex items-center gap-2"><input type="radio" name="board" checked={board === k} onChange={() => setBoard(k)} /> {l}</label>)}
         {board === 'refuse' && <><Field label="Reason"><textarea rows={3} maxLength={2000} className={AREA} value={why} onChange={(e) => setWhy(e.target.value)} /></Field><Field label="Under which article"><Input maxLength={100} placeholder="article 14" value={article} onChange={(e) => setArticle(e.target.value)} /></Field></>}</fieldset>
       {changed && <><p className="text-xs text-muted-foreground">Save this first. The resolution follows it.</p><Button size="sm" variant="outline" disabled={say.isPending} onClick={() => say.mutate()}>Save</Button></>}<Refused e={say.error as Error | null} />
-      {!changed && d.can.approve && m && <form className="space-y-3 border-t border-border pt-3" onSubmit={(e) => { e.preventDefault(); decide.mutate() }}>{m.on > today() ? <p className="text-muted-foreground">The day of the meeting is still to come. Record the decision after it.</p> : <><label className="flex items-start gap-2"><input type="checkbox" required className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} /><span>The Board really {d.deal.board === 'approve' ? 'approved' : 'refused'} this at its meeting of {dmy(m.on)}.</span></label><Button disabled={decide.isPending}>{decide.isPending ? 'Saving…' : d.deal.board === 'approve' ? 'Record, and enter in the register' : 'Record the refusal'}</Button>{!m.held && <p className="text-xs text-muted-foreground">The meeting is recorded as held too.</p>}</>}<Refused e={decide.error as Error | null} /></form>}</div>}</Box>
+      {!changed && !d.decided && d.can.approve && m && <form className="space-y-3 border-t border-border pt-3" onSubmit={(e) => { e.preventDefault(); decide.mutate() }}>{m.on > today() ? <p className="text-muted-foreground">The day of the meeting is still to come. Record the decision after it.</p> : <><label className="flex items-start gap-2"><input type="checkbox" required className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} /><span>The Board really {d.deal.board === 'approve' ? 'approved' : 'refused'} this at its meeting of {dmy(m.on)}.</span></label><Button disabled={decide.isPending}>{decide.isPending ? 'Saving…' : d.deal.board === 'approve' ? 'Record, and enter in the register' : 'Record the refusal'}</Button>{!m.held && <p className="text-xs text-muted-foreground">The meeting is recorded as held too.</p>}</>}<Refused e={decide.error as Error | null} /></form>}</div>}</Box>
     <Box title="Checks"><Checks rows={d.checks} /></Box></div>
-    {reason !== null && <Dialog title="Recorded by mistake" close={() => setReason(null)}><form className="space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); undo.mutate() }}><p>{d.event ? 'The entry in the register is cancelled, and stays there with the reason.' : 'The refusal is taken back.'} The meeting stays as held. To change the transfer, undo the meeting on its own page too.</p><Field label="Reason"><Input required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></Field><Refused e={undo.error as Error | null} /><div className="flex justify-end"><Button variant="danger" disabled={undo.isPending}>Undo</Button></div></form></Dialog>}
+    {reason !== null && <Dialog title="Recorded by mistake" close={() => setReason(null)}><form className="space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); undo.mutate() }}><p>{d.event ? 'The entry in the register is cancelled, and stays there with the reason.' : 'The refusal is taken back.'} The meeting stays as held. To change something in it, use Edit instead.</p><Field label="Reason"><Input required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></Field><Refused e={undo.error as Error | null} /><div className="flex justify-end"><Button variant="danger" disabled={undo.isPending}>Undo</Button></div></form></Dialog>}
   </div>
 }
 

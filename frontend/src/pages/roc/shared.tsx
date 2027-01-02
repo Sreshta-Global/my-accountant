@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, Lock, Paperclip, Trash2, Upload } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
+import { Download, Lock, Paperclip, Pencil, Trash2, Upload } from 'lucide-react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/input'
 import { api, download } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { dmy } from '@/lib/drafting'
-import { today, type Due, type Gone, type Paper, type Person, type RocList } from '@/lib/roc'
+import { today, type Due, type Edit, type Gone, type Paper, type Person, type RocList } from '@/lib/roc'
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Refused, TH } from '../payroll/shared'
@@ -87,6 +87,34 @@ export function Remove({ of, what, url, info, after, small, children }: { of: Go
       {of.done && <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2"><Lock className="mt-0.5 h-4 w-4 shrink-0" /> This is done. You can delete it because you are a Super Admin.</p>}<p>{info}</p>{children}
       {of.reason && <Field label="Reason"><Input required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>}
       <Refused e={go.error as Error | null} /><div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setAsk(false)}>Keep it</Button><Button variant="danger" disabled={go.isPending}>{go.isPending ? 'Deleting…' : 'Delete'}</Button></div></form></Dialog>}</>
+}
+/** Editing what is passed: the reason is given first, and goes with what is saved. `round` starts a form anew. */
+export function useEditing() {
+  const [v, setV] = useState({ why: '', round: 0 })
+  const start = useCallback((why: string) => setV((x) => ({ why, round: x.round + 1 })), [])
+  return { ...v, start, stop: () => setV((x) => ({ why: '', round: x.round + 1 })), end: () => setV((x) => ({ ...x, why: '' })) }
+}
+export type Editing = ReturnType<typeof useEditing>
+
+/** What is passed is edited by a Super Admin. The others are sent to their reporting partner. */
+export function EditPassed({ go }: { go: (why: string) => void }) {
+  const boss = useSuper()
+  const [ask, setAsk] = useState(false)
+  const [why, setWhy] = useState('')
+  const close = () => setAsk(false)
+  return <><Button variant="outline" onClick={() => { setWhy(''); setAsk(true) }}><Pencil className="h-4 w-4" /> Edit</Button>
+    {ask && !boss && <Dialog title="Contact your reporting partner" close={close}><p className="text-sm">This is passed and recorded. Contact your reporting partner to edit this.</p><div className="mt-4 flex justify-end"><Button onClick={close}>OK</Button></div></Dialog>}
+    {ask && boss && <Dialog title="Edit what is passed?" close={close}><form className="space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); close(); go(why.trim()) }}>
+      <p>You can edit it because you are a Super Admin. The minutes and papers follow what you change. If the company record changes, the old entry stays there as cancelled, with your reason.</p>
+      <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2">Signed papers and filed forms do not change. If they say something else after this, sign or file them again.</p>
+      <Field label="Reason"><Input required minLength={3} maxLength={500} value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
+      <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={close}>Cancel</Button><Button disabled={why.trim().length < 3}>Start editing</Button></div></form></Dialog>}</>
+}
+
+/** While it is edited, and who edited it last. */
+export function EditLine({ edit, of, stop }: { edit?: Editing; of: Edit | null; stop?: () => void }) {
+  if (edit?.why) return <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm"><p>You are editing what is passed. Reason: {edit.why}</p><Button type="button" size="sm" variant="outline" onClick={() => { edit.stop(); stop?.() }}>Stop editing</Button></div>
+  return of && <p className="text-xs text-muted-foreground">Edited by {of.by} on {dmy(of.at)}. Reason: {of.why}</p>
 }
 export const YEAR_GONE = 'What was typed for the year, its signed papers and the marks of its forms are deleted for good. Meetings that were held stay in the company record. A meeting not held yet is deleted too.'
 export const gone = (of: Gone) => of.reason ? 'Its entries in the registers are cancelled with your reason, and stay to be seen there. Its signed papers are deleted for good. The minutes of a meeting already held keep their words.' : 'What was typed is deleted for good, and it leaves the agenda of its meetings.'

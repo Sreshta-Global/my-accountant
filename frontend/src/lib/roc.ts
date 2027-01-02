@@ -46,4 +46,5 @@ export function useRecord() {
   return { cid: client?.id ?? 0, client, data: q.data, error: q.error }
 }
 /** Whether a work is done, and whether this person may delete it. */
+export type Edit = { by: string; at: string; why: string }
 export type Gone = { done: boolean; may: boolean; reason: boolean }

@@ -13,7 +13,7 @@ import type { Leave, Leaving } from '@/lib/rocLeave'
 import type { Part, SeatMeeting } from '@/lib/rocSeat'
 import { Dialog } from '../Registrations'
 import { Head, Refused, Said } from '../payroll/shared'
-import { AREA, Field, PersonForm, Remove, Tabs, gone, useFresh, useSave, useSuper } from './shared'
+import { AREA, EditLine, EditPassed, type Editing, Field, PersonForm, Remove, Tabs, gone, useEditing, useFresh, useSave, useSuper } from './shared'
 import { Extract, FileIt, FormRows, Kept, MeetingBox, Paras, StepList } from './workParts'
 import { Box, Checks, Docs } from './yearParts'
 
@@ -42,21 +42,24 @@ function Loaded({ d }: { d: Leaving }) {
   const tab: Tab = tabs.find(([k]) => k === q.get('tab'))?.[0] ?? 'steps'
   const [dirty, setDirty] = useState(false)
   const [leave, setLeave] = useState<Tab | null>(null)
+  const edit = useEditing()
   const go = (t: string) => { setDirty(false); setLeave(null); setQ({ tab: t === 'general' ? 'members' : t }, { replace: true }); window.scrollTo(0, 0) }
   const url = `/api/roc/leavings/${d.id}`, lost = d.marks[d.main] === 'lost'
   return <div className="mx-auto max-w-6xl space-y-5">
     <Head title="A Director leaves" about={`${d.seat.who ? d.who : 'Not chosen yet'}, ${d.how}, ${d.name}`}>
       <Button variant="outline" onClick={() => nav(LIST)}><ArrowLeft className="h-4 w-4" /> All who leave</Button>
       <Badge tone={d.marks.entry ? 'high' : lost ? 'low' : 'medium'}>{d.marks.entry ? `${d.seat.how === 'post' ? 'Post ended on' : 'Left on'} ${dmy(d.last!)}` : lost ? 'Stays' : 'Open'}</Badge>
+      {d.locked && !edit.why && <EditPassed go={(why) => { edit.start(why); go('details') }} />}
       <Remove of={d.delete} what="this" url={url} info={gone(d.delete)} after={() => nav(LIST, { replace: true })} />
       <Button disabled={get.isPending || dirty} title={dirty ? 'Save first' : undefined} onClick={() => get.mutate({ url: `${url}/papers.zip`, name: `A Director leaves ${d.name}.zip` })}><Download className="h-4 w-4" /> All documents</Button>
     </Head>
     <Tabs label="Parts of the work" tabs={tabs} at={tab} go={(t) => (dirty && t !== tab ? setLeave(t) : go(t))} />
     <Refused e={get.error as Error | null} />
+    <EditLine edit={edit} of={d.edited} stop={() => setDirty(false)} />
     {d.cancelled && <p className="rounded-md border border-warning/40 bg-warning/10 px-4 py-2 text-sm">It was recorded and then cancelled: {d.cancelled}</p>}
     {d.few && !d.marks.entry && <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm"><p>Fewer than 2 Directors would remain. A private company needs 2, so appoint another one before the last day.</p><Link to="/roc/compliances?work=appoint"><Button type="button" size="sm" variant="outline">Appointment of directors</Button></Link></div>}
     {tab === 'steps' && <Steps d={d} go={go} />}
-    {tab === 'details' && <Details key={String(d.locked)} d={d} url={url} setDirty={setDirty} />}
+    {tab === 'details' && <Details key={`${d.locked} ${edit.round}`} edit={edit} d={d} url={url} setDirty={setDirty} />}
     {tab === 'board' && <Meeting key="board" part="board" d={d} url={url} />}
     {tab === 'members' && <Meeting key="general" part="general" d={d} url={url} />}
     {tab === 'documents' && <Documents d={d} url={url} />}
@@ -75,15 +78,15 @@ function Steps({ d, go }: { d: Leaving; go: (t: string) => void }) {
   </div>
 }
 
-function Details({ d, url, setDirty }: { d: Leaving; url: string; setDirty: (v: boolean) => void }) {
+function Details({ d, edit, url, setDirty }: { d: Leaving; edit: Editing; url: string; setDirty: (v: boolean) => void }) {
   const fresh = useFresh()
   const [f, setF] = useState<Leave>(d.seat)
   const [said, setSaid] = useState('')
   const [touched, setTouched] = useState(false)
   const [who, setWho] = useState<number | null>(null)
-  const can = d.can.prepare && !d.locked, how = f.how
+  const can = d.can.prepare && (!d.locked || !!edit.why), how = f.how
   const set = (x: Partial<Leave>) => { setSaid(''); setTouched(true); setDirty(true); setF((v) => ({ ...v, ...x })) }
-  const save = useMutation({ mutationFn: () => api(url, { method: 'PUT', body: f }), onSuccess: async () => { const r = await api<Leaving>(url); await fresh(); setF(r.seat); setTouched(false); setDirty(false); setSaid('Saved.') } })
+  const save = useMutation({ mutationFn: () => api(url, { method: 'PUT', body: { ...f, edit_reason: edit.why } }), onSuccess: async () => { const r = await api<Leaving>(url); await fresh(); setF(r.seat); setTouched(false); setDirty(false); edit.end(); setSaid('Saved.') } })
   const text = (k: 'article' | 'named_by' | 'guarantee' | 'loan', label: string, place: string, max = 300) => <Field label={label}><Input maxLength={max} placeholder={place} value={f[k]} onChange={(e) => set({ [k]: e.target.value })} /></Field>
   const day = (k: 'letter_on' | 'received_on' | 'ends' | 'copy_on' | 'since', label: string, ahead = false) => <Field label={label}><Input type="date" max={ahead ? undefined : today()} value={f[k] ?? ''} onChange={(e) => set({ [k]: e.target.value || null })} /></Field>
   const pick = (k: 'reply' | 'ground' | 'bank' | 'portals', label: string, opts: [string, string][]) => <Field label={label}><Select value={f[k] ?? ''} onChange={(e) => set({ [k]: e.target.value || null })}><option value="">Choose</option>{opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
@@ -91,7 +94,7 @@ function Details({ d, url, setDirty }: { d: Leaving; url: string; setDirty: (v: 
   const letter = ['resign', 'post', 'nominee', 'removal'].includes(how)
   const last = { resign: 'Last day in the letter', death: 'Date of death', additional: 'Date of the AGM', post: 'Last day in the post' }[how] ?? 'The office ended on'
   return <div className="space-y-4"><Said text={said} />
-    {d.locked && <p className="rounded-md border border-border bg-card px-4 py-3 text-sm">It is recorded with this, so it can't be changed. What is open with the Director can still be marked below.</p>}
+    {d.locked && !edit.why && <p className="rounded-md border border-border bg-card px-4 py-3 text-sm">It is passed and recorded. Press Edit above to change it. What is open with the Director can still be marked below.</p>}
     <div className="grid items-start gap-4 [&>*]:min-w-0 lg:grid-cols-[1fr_21rem]"><div className="min-w-0 space-y-4"><fieldset disabled={!can} className="min-w-0 space-y-4">
       <Box title="Who leaves, and why"><div className="grid gap-3 sm:grid-cols-3">
         <div>{person('who', 'Director', d.sitting)}{f.who && can && <button type="button" className="mt-1 cursor-pointer text-xs text-primary hover:underline" onClick={() => setWho(f.who)}>DIN, address and other details</button>}</div>
@@ -136,7 +139,7 @@ function Meeting({ part, d, url }: { part: Part; d: Leaving; url: string }) {
   const decide = useMutation({ mutationFn: () => api(`${url}/${part}/decide`, { body: { really: sure, passed, heard, against } }), onSuccess: fresh })
   const yes = d.voters.filter((v) => !against.includes(v.id)), no = d.voters.filter((v) => against.includes(v.id)), sum = (x: typeof yes) => x.reduce((a, v) => a + v.shares, 0)
   const edit = m && !m.held && d.can.prepare && <Link className="text-xs text-primary hover:underline" to={`/roc/compliances/meeting/${m.id}`}>Change the words in the meeting</Link>
-  const wrong = (p: 'board' | 'general' | 'entry') => d.can.approve && (boss || !d.delete.done) && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => setUndo(p)}>It was recorded by mistake</button>
+  const wrong = (p: 'board' | 'general' | 'entry') => boss && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => setUndo(p)}>It was recorded by mistake</button>
   const [a, b] = board ? [d.seat.how === 'post' ? 'The Board agreed' : 'The Board noted it', d.seat.how === 'post' ? 'The Board did not agree' : ''] : removal ? ['Removed', 'Not removed'] : ['Left, and the place is not filled', 'Stays as Director']
   return <div className="grid items-start gap-4 [&>*]:min-w-0 lg:grid-cols-[1fr_21rem]"><div className="min-w-0 space-y-4">
     {calls && <p className="rounded-md border border-border bg-card px-4 py-3 text-sm">{d.seat.how === 'removal' ? 'Only the members can remove a Director. The Board notes the special notice and calls their meeting.' : 'The Director retires at the AGM. The Board calls it. This is not needed here when the AGM is already called in the annual filing.'}</p>}

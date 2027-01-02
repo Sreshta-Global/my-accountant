@@ -149,7 +149,7 @@ def test_by_circulation(c, w):  # noqa: F811
     told = str(c.get(f"/api/roc/meetings/{mid}", headers=w["see"]).json()["told"])
     assert "Resolution by circulation No. 01/" in told and "2 for and 1 against" in told
     ok(c.post(f"/api/roc/meetings/{mid}/held", headers=w["okay"], json={"really": True}))
-    assert post(i, "undo", "okay", reason="Wrong").status_code == 409
+    assert post(i, "undo", "admin", reason="Wrong").status_code == 409
     # kept and finished, so only a Super Admin deletes it; the minutes keep their words
     ok(c.post(f"/api/roc/resolutions/{i}/files/minutes", headers=w["make"], files={"file": ("signed.pdf", PDF, "application/pdf")}))
     assert get(i)["state"]["text"] == "Finished"
@@ -199,7 +199,7 @@ def test_the_members(c, w):  # noqa: F811
     assert get(j)["delete"] == {"done": True, "may": False, "reason": True} and post(j, "undo", "okay", reason="Wrong").status_code == 403
     # recorded by mistake
     assert c.request("DELETE", f"/api/roc/resolutions/{i}", headers=w["make"], json={"reason": "Wrong"}).status_code == 403
-    ok(post(i, "undo", "okay", reason="Wrong number"))
+    ok(post(i, "undo", "admin", reason="Wrong number"))
     assert next(x for x in record(c, w)["classes"] if x["cls"] == "Equity")["shares"] == 20000 and get(i)["cancelled"] == "Wrong number" and not get(i)["forms"]
     ok(c.request("DELETE", f"/api/roc/resolutions/{i}", headers=w["okay"], json={"reason": "Not needed"}))
     assert "Increase the authorised capital" in str(c.get(f"/api/roc/meetings/{egm}", headers=w["see"]).json()["told"])
@@ -220,7 +220,7 @@ def test_a_class_and_the_creditors(c, w):  # noqa: F811
     ok(post(i, "own/decide", "okay", really=True))
     d = get(i)
     assert [x["title"] for x in d["forms"]] == ["MGT-14"] and "SEPARATE MEETING" in paper(c, w, i, "minutes") and "100.00%" in paper(c, w, i, "minutes")
-    assert own(i, chair="x").status_code == 409
+    assert own(i, chair="x").status_code == 403
     # the creditors, from an Excel sheet and in writing
     i = new("creditors", "time")
     ok(save(i, {"as_on": ago(20), "number": "6", "from": ago(-20)}, how="consent", why="To pay all in full."))

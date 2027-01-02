@@ -73,7 +73,7 @@ def test_an_additional_director_becomes_a_director(c, w):  # noqa: F811
     fill(c, w, mid)
     ok(post(i, "board/decide", "admin", really=True))
     d = get(i)
-    assert d["marks"] == {"board": "passed"} and d["locked"] and save(i, why="x").status_code == 409 and sitting(c, w)[w["n"]] == "Additional Director"
+    assert d["marks"] == {"board": "passed"} and d["locked"] and save(i, why="x").status_code == 403 and sitting(c, w)[w["n"]] == "Additional Director"
     room = c.get(f"/api/roc/meetings/{mid}", headers=w["see"]).json()  # the new one was not there as a Director
     assert "Nisha" not in text(c.get(f"/api/roc/meetings/{mid}/papers/m{mid}-attendance.pdf", headers=w["see"]).content) and not [x for x in room["checks"] if x["ok"] is False and "Directors" in x["text"]]
     f = d["forms"][0]
@@ -82,7 +82,7 @@ def test_an_additional_director_becomes_a_director(c, w):  # noqa: F811
     assert any(e["kind"] == "interest" and e["data"]["firm"] == "Sample Exports Private Limited" for e in rec["events"])
     m = c.get(f"/api/roc/meetings/{mid}", headers=w["see"]).json()
     drop = {**m["data"], "items": [y for y in m["data"]["items"] if y["key"] != "appoint"]}
-    assert c.put(f"/api/roc/meetings/{mid}", headers=w["make"], json={"on": m["on"], "data": drop}).status_code == 409  # decided, so it stays
+    assert c.put(f"/api/roc/meetings/{mid}", headers=w["admin"], json={"on": m["on"], "data": drop, "why": "Not needed"}).status_code == 409  # decided, so it stays
     assert c.post(f"/api/roc/meetings/{mid}/undo", headers=w["admin"], json={"reason": "by mistake"}).status_code == 409
     fill(c, w, gid)
     ok(post(i, "general/decide", "admin", really=True))

@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowLeft, ArrowUp, Download, Pencil, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input, Select } from '@/components/ui/input'
@@ -12,7 +12,7 @@ import { inr, today } from '@/lib/roc'
 import type { Item, MeetData, MeetingPage, Piece, There, Words } from '@/lib/rocYear'
 import { Dialog } from '../Registrations'
 import { Head, Refused, Said } from '../payroll/shared'
-import { AREA, AddPaper, Field, Papers, Remove, Tabs, useFresh, useSave, useSuper } from './shared'
+import { AREA, AddPaper, EditLine, EditPassed, Field, Papers, Remove, Tabs, useEditing, useFresh, useSave, useSuper } from './shared'
 import { Box, Checks, Docs, Read } from './yearParts'
 
 const NEW: Item = { key: 'own', title: null, note: null, minutes: null, resolution: null, kind: 'ordinary', by: null, second: null, result: 'unanimous', dissent: '', interested: [] }
@@ -47,11 +47,16 @@ function Loaded({ d }: { d: MeetingPage }) {
   const [edit, setEdit] = useState<number | null>(null)
   const [ask, setAsk] = useState<null | 'held' | 'undo'>(null)
   const [sure, setSure] = useState(false)
+  const editing = useEditing()
   const [reason, setReason] = useState('')
-  const signed = d.files.length > 0, can = d.can.prepare && !signed
+  const signed = d.files.length > 0, passed = d.held || signed, can = d.can.prepare && (!passed || !!editing.why)
+  const { start } = editing, asked = (useLocation().state as { why?: string } | null)?.why
+  useEffect(() => { // the reason was given on the page of its resolutions
+    if (asked) { start(asked); setTab('meeting'); nav('.', { replace: true, state: null }) }
+  }, [asked, nav, start])
   const set = (x: Partial<MeetData>) => { setSaid(''); setDirty(true); setF((v) => ({ ...v, ...x })) }
   const name = (i: number | null) => d.people.find((p) => p.id === i)?.name ?? ''
-  const save = useMutation({ mutationFn: (x: MeetData) => api(url, { method: 'PUT', body: { on, data: x } }), onSuccess: async () => { const r = await api<MeetingPage>(url); await fresh(); setF(r.data); setDirty(false); setSaid('Saved.') } })
+  const save = useMutation({ mutationFn: (x: MeetData) => api(url, { method: 'PUT', body: { on, data: x, why: editing.why } }), onSuccess: async () => { const r = await api<MeetingPage>(url); await fresh(); setF(r.data); setDirty(false); setSaid('Saved.') } })
   const boss = useSuper()
   const act = useMutation({ mutationFn: () => (ask === 'undo' ? api(`${url}/undo`, { body: { reason } }) : api(`${url}/held`, { body: { really: sure } })), onSuccess: async () => { setAsk(null); await fresh() } })
   const change = (items: Item[]) => save.mutate({ ...f, items })
@@ -66,14 +71,15 @@ function Loaded({ d }: { d: MeetingPage }) {
       <Head title={board ? `Board ${d.title.toLowerCase().replace('no.', 'No.').replace('board ', '')}` : d.title} about={`${d.name}, ${dmy(d.on)}`}>
         <Button variant="outline" onClick={() => nav(back)}><ArrowLeft className="h-4 w-4" /> Annual filing</Button>
         <Remove of={d.delete} what="this meeting" url={url} info={d.held ? 'Its agenda, words and signed papers are deleted for good. Its entry in the company record is cancelled with your reason, and stays to be seen there.' : 'Its agenda and words are deleted for good.'} after={() => nav(back, { replace: true })} />
+        {passed && !editing.why && <EditPassed go={(why) => { editing.start(why); setSaid(''); setTab('meeting') }} />}
         {signed ? <Badge tone="high">Minutes signed</Badge> : d.held ? <Badge tone="info">Held</Badge> : d.can.approve && <Button disabled={dirty || d.on > today()} title={dirty ? 'Save first' : d.on > today() ? 'The day of the meeting is still to come' : undefined} onClick={() => { act.reset(); setSure(false); setAsk('held') }}>Record as held</Button>}
       </Head>
       <Tabs label="Parts of the meeting" tabs={[['meeting', 'Meeting'], ['minutes', 'Minutes and extract']] as const} at={tab} go={setTab} />
-      <Said text={said} /><Refused e={save.error as Error | null} />
+      <EditLine edit={editing} of={d.edited} stop={() => { save.reset(); setF(d.data); setOn(d.on); setDirty(false) }} /><Said text={said} /><Refused e={save.error as Error | null} />
       <div className="grid items-start gap-4 lg:grid-cols-[1fr_21rem]">
         {tab === 'meeting' ? <fieldset disabled={!can} className="min-w-0 space-y-4">
           <Box title="Day and place"><div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Date"><Input type="date" disabled={d.held} value={on} onChange={(e) => { setSaid(''); setDirty(true); setOn(e.target.value) }} /></Field><Field label="Started at"><Input type="time" value={f.start ?? ''} onChange={(e) => set({ start: e.target.value || null })} /></Field><Field label="Ended at"><Input type="time" value={f.end ?? ''} onChange={(e) => set({ end: e.target.value || null })} /></Field>
+            <Field label="Date"><Input type="date" max={d.held ? today() : undefined} value={on} onChange={(e) => { setSaid(''); setDirty(true); setOn(e.target.value) }} /></Field><Field label="Started at"><Input type="time" value={f.start ?? ''} onChange={(e) => set({ start: e.target.value || null })} /></Field><Field label="Ended at"><Input type="time" value={f.end ?? ''} onChange={(e) => set({ end: e.target.value || null })} /></Field>
             {board && <Field label="Meeting number"><Input maxLength={30} value={f.no} onChange={(e) => set({ no: e.target.value })} /></Field>}<Field label="Notice sent on"><Input type="date" value={f.notice_on ?? ''} onChange={(e) => set({ notice_on: e.target.value || null })} /></Field><Field label="Notice signed by"><Who people={d.people} label="Notice signed by" v={f.notice_by} go={(i) => set({ notice_by: i })} ids={board ? ids : d.people.map((p) => p.id)} /></Field>
             <div className="sm:col-span-3"><Field label="Place. Left empty, it is the registered office"><Input maxLength={600} value={f.place} onChange={(e) => set({ place: e.target.value })} /></Field></div>
             <label className="flex items-start gap-2 text-sm sm:col-span-3"><input type="checkbox" className="mt-0.5" checked={f.shorter} onChange={(e) => set({ shorter: e.target.checked })} /><span>Called at shorter notice<span className="block text-xs text-muted-foreground">{board ? 'For urgent business, with less than 7 days of notice.' : 'With less than 21 clear days. Members holding 95% must agree, and a consent is made for each.'}</span></span></label></div></Box>
@@ -92,18 +98,18 @@ function Loaded({ d }: { d: MeetingPage }) {
                 {x.result === 'majority' && <Field label="Who was against, or did not vote"><Input maxLength={500} value={x.dissent} onChange={(e) => own(i, { dissent: e.target.value })} /></Field>}
                 {board && <Field label="Interested Director, if any"><Who people={d.people} label="Interested Director" v={x.interested[0] ?? null} go={(v) => own(i, { interested: v ? [v] : [] })} ids={here} /></Field>}</div>}</div> })}</div>
             {can && <div className="border-t border-border p-4"><Select className="w-80" aria-label="Add an item" value="" disabled={save.isPending} onChange={(e) => { if (e.target.value) change([...f.items, { ...NEW, key: e.target.value }]) }}><option value="">Add an item</option>{left.map((l) => <option key={l.key} value={l.key}>{l.label}</option>)}</Select></div>}</Box>
-          {can && <div className="sticky bottom-0 flex items-center justify-end gap-3 border-t border-border bg-background/95 py-3"><div className="flex items-center gap-3">{dirty && <span className="text-sm text-muted-foreground">Not saved yet</span>}<Button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate(f)}>{save.isPending ? 'Saving…' : 'Save'}</Button></div></div>}
+          {can && <div className="sticky bottom-0 flex items-center justify-end gap-3 border-t border-border bg-background/95 py-3"><div className="flex items-center gap-3">{dirty && <span className="text-sm text-muted-foreground">Not saved yet</span>}<Button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate(f, { onSuccess: editing.end })}>{save.isPending ? 'Saving…' : 'Save'}</Button></div></div>}
         </fieldset> : <Minutes d={d} dirty={dirty} />}
         <div className="space-y-4">
           <Box title="Checks"><Checks rows={d.checks} /></Box>
           <Box tight title="Documents">{dirty && <p className="px-4 pt-3 text-xs text-muted-foreground">Save first, so the papers have your changes.</p>}<Docs rows={d.papers} url={url} name={`${d.name} ${d.on}`} off={dirty} /></Box>
-          {d.held && <Box title="Signed minutes"><div className="space-y-2 text-sm">{d.dates!.map((x) => <div key={x.text} className="flex justify-between gap-3"><span className="text-muted-foreground">{x.text}</span><span className={x.late ? 'whitespace-nowrap text-danger' : 'whitespace-nowrap'}>By {dmy(x.by)}</span></div>)}<Papers files={d.files} canDrop={boss} />{d.can.prepare && <div className="-ml-2.5"><AddPaper url={`${url}/files`} label="Add signed copy" /></div>}<p className="text-xs text-muted-foreground">Once the signed copy is here, the minutes can't be changed, and only a Super Admin can take it away.</p>
-            {d.can.approve && !signed && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => { act.reset(); setReason(''); setAsk('undo') }}>It was recorded by mistake</button>}</div></Box>}
+          {d.held && <Box title="Signed minutes"><div className="space-y-2 text-sm">{d.dates!.map((x) => <div key={x.text} className="flex justify-between gap-3"><span className="text-muted-foreground">{x.text}</span><span className={x.late ? 'whitespace-nowrap text-danger' : 'whitespace-nowrap'}>By {dmy(x.by)}</span></div>)}<Papers files={d.files} canDrop={boss} />{d.can.prepare && <div className="-ml-2.5"><AddPaper url={`${url}/files`} label="Add signed copy" /></div>}<p className="text-xs text-muted-foreground">Only a Super Admin can edit the minutes of a meeting that is held, or take a signed copy away.</p>
+            {boss && !signed && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => { act.reset(); setReason(''); setAsk('undo') }}>It was recorded by mistake</button>}</div></Box>}
         </div>
       </div>
       {edit !== null && d.told[edit] && <ItemForm key={edit} d={d} i={edit} item={f.items[edit]} board={board} close={() => setEdit(null)} save={(x) => { change(f.items.map((y, j) => (j === edit ? x : y))); setEdit(null) }} />}
       {ask && <Dialog title={ask === 'held' ? 'Record this meeting as held' : 'Recorded by mistake'} close={() => setAsk(null)}><form className="space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); act.mutate() }}>
-        {ask === 'held' && <><p>It goes into the company record, and the last dates of the forms follow it. The date can't be changed after that.</p><label className="flex items-start gap-2"><input type="checkbox" required className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} /><span>The meeting was really held on {dmy(d.on)}, with the persons marked as present.</span></label></>}
+        {ask === 'held' && <><p>It goes into the company record, and the last dates of the forms follow it. After that, only a Super Admin can edit it.</p><label className="flex items-start gap-2"><input type="checkbox" required className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} /><span>The meeting was really held on {dmy(d.on)}, with the persons marked as present.</span></label></>}
         {ask === 'undo' && <><p>The entry in the company record is cancelled, and stays there with the reason.</p><Field label="Reason"><Input required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></Field></>}
         <Refused e={act.error as Error | null} /><div className="flex justify-end"><Button variant={ask === 'held' ? 'default' : 'danger'} disabled={act.isPending}>{ask === 'held' ? 'Record as held' : 'Cancel the entry'}</Button></div></form></Dialog>}
       <p className="text-xs text-muted-foreground"><Link className="text-primary hover:underline" to={`/roc/compliances/year?fy=${d.year}&tab=documents`}>All documents of FY {d.year}</Link></p>

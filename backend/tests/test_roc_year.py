@@ -147,7 +147,7 @@ def test_a_year_from_accounts_to_filing(c, w):  # noqa: F811
     assert "quorum" in held(board).json()["detail"]
     ok(save(board, on, d))
     ok(held(board))
-    assert held(board).status_code == 409 and save(board, on + timedelta(days=1), d).status_code == 409
+    assert held(board).status_code == 409 and save(board, on + timedelta(days=1), d).status_code == 403
     # the words were kept: an answer changed later doesn't change what was resolved
     assert "the registered office" in one(board)["told"][6]["resolution"] and one(board)["data"]["items"][2]["resolution"].startswith("RESOLVED THAT under section 134")
     got = text(c.get(f"/api/roc/meetings/{board}/papers/m{board}-minutes.pdf", headers=see).content)
@@ -191,7 +191,9 @@ def test_a_year_from_accounts_to_filing(c, w):  # noqa: F811
     for k in ("accounts", "audit", "report"):
         ok(c.post(f"{base}/files/{k}", headers=make, files=pdf))
     fid = ok(c.post(f"/api/roc/meetings/{agm}/files", headers=make, files=pdf))["id"]
-    assert save(agm, agm_on, d).status_code == 409 and c.post(f"/api/roc/meetings/{agm}/undo", headers=h, json={"reason": "Wrong day"}).status_code == 409
+    assert save(agm, agm_on, d).status_code == 403  # only a Super Admin, with the reason, also when the signed minutes are kept
+    ok(c.put(f"/api/roc/meetings/{agm}", headers=h, json={"on": str(agm_on), "data": d, "why": "Time of the end"}))
+    assert c.post(f"/api/roc/meetings/{agm}/undo", headers=h, json={"reason": "Wrong day"}).status_code == 409
     assert c.delete(f"/api/roc/files/{fid}", headers=make).status_code == 403
     put(c, w, w["co"], "auditor", agm_on, name="New Sample Auditors")
     assert step() == [True] * 8 + [False, False]

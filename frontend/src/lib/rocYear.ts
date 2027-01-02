@@ -1,4 +1,4 @@
-import type { Due, Gone, Paper, RocCompanies, RocType } from './roc'
+import type { Due, Edit, Gone, Paper, RocCompanies, RocType } from './roc'
 
 export type YearRow = {
   delete?: Gone & { any: boolean }; id: number; name: string; type: RocType; small: boolean; id_no: string; forms: { form: string; by: string; state: Due['state']; srn: string | null }[]
@@ -10,7 +10,7 @@ export type Question = { key: string; ask: string; kind: 'yn' | 'why' | 'num' | 
 export type Side = Record<'revenue' | 'other_income' | 'expenses' | 'depreciation' | 'finance' | 'exceptional' | 'current_tax' | 'deferred_tax' | 'reserves', string>
 export type Doc = { key: string; name: string; group: string; later: string; left: string[] }
 export type Field = { part: string; label: string; value: string; from: string }
-export type YearMeeting = {
+export type YearMeeting = { edited: Edit | null;
   id: number | null; event: number | null; type: 'Board' | 'AGM' | 'EGM'; on: string; fy: string | null; held: boolean; no: string; start: string | null; end: string | null; place: string; title: string
   files: Paper[]; items: number; came: [number, number]; look?: number; dates?: { text: string; by: string; late: boolean }[]
 }

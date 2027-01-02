@@ -95,6 +95,7 @@ class Case:
     own: Own = field(default_factory=Own)
     known: dict = field(default_factory=dict)  # marks of forms of the company
     signed: bool = False
+    loose: bool = False  # its words as they would be made now, to change what is passed
     key = "pass"
 
     @property
@@ -124,6 +125,8 @@ class Case:
 
     def fixed(self, what: str) -> str | None:
         """What was decided keeps its words, also when the standard words change later."""
+        if self.loose:
+            return None
         if self.main == "own":
             return (self.marks.get("own") or {}).get(what)
         m = self.general if self.main == "general" else self.board

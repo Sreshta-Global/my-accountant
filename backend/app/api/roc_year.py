@@ -40,7 +40,7 @@ KEPT = {"photo": "Photo of the directors at the registered office", "accounts": 
 
 # ---- putting a year together --------------------------------------------------------------------------------------------------
 def _meet(m: RocMeeting, held: bool) -> dict:
-    return {**yr.Meet.model_validate(m.data).model_dump(mode="json"), "notice_on": date.fromisoformat(m.data["notice_on"]) if m.data.get("notice_on") else None, "id": m.id, "type": m.type, "on": m.on, "fy": m.fy, "held": held, "event": m.event_id}
+    return {**yr.Meet.model_validate({k: v for k, v in m.data.items() if k != "edited"}).model_dump(mode="json"), "edited": m.data.get("edited"), "notice_on": date.fromisoformat(m.data["notice_on"]) if m.data.get("notice_on") else None, "id": m.id, "type": m.type, "on": m.on, "fy": m.fy, "held": held, "event": m.event_id}
 
 
 def _meetings(ctx: Ctx, cid: int, events: list[RocEvent]) -> list[dict]:
@@ -156,7 +156,7 @@ def _passing(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork
     """A resolution. What it asks the Registrar for hangs on its entries in the company record."""
     x, done, rules = pz.Res.model_validate(w.data.get("res") or {}), base._done(ctx, c.id), base._rules(ctx, c.firm_id)
     s = sd.of(x.key, x.who, rules.get("words") or {}) or sd.OWN[x.who]
-    k = pz.Case(id=w.id, x=x, s=s, f=f, circ=pz.Circ.model_validate(w.data.get("circ") or {}), own=pz.Own.model_validate(w.data.get("own") or {}), ticks=w.data.get("ticks") or [], known=done, **more)
+    k = pz.Case(id=w.id, x=x, s=s, f=f, circ=pz.Circ.model_validate(w.data.get("circ") or {}), own=pz.Own.model_validate(w.data.get("own") or {}), ticks=w.data.get("ticks") or [], known=done, loose=f.loose, **more)
     if k.main == "general" and k.general and k.board is None:  # called by the Board together with another resolution of that meeting
         mates = {y.get("work") for y in k.general["items"] if y["key"] == "pass"}
         k.board = next((m for m in f.meetings if m["type"] == "Board" and any(y["key"] == "pass_call" and y.get("work") in mates for y in m["items"])), None)
@@ -344,7 +344,7 @@ def _steps(f: yr.File, forms: dict[str, dict], kept: dict[str, list]) -> list[di
 
 def _meeting_out(f: yr.File, m: dict, kept: dict[str, list], full: bool = False) -> dict:
     held = m["held"]
-    out = {k: m[k] for k in ("id", "type", "on", "fy", "held", "event", "no", "start", "end", "place")}
+    out = {"edited": m.get("edited"), **{k: m[k] for k in ("id", "type", "on", "fy", "held", "event", "no", "start", "end", "place")}}
     out |= {"title": f"Meeting No. {m['no']}" if m["type"] == "Board" and m["no"] else "Board meeting" if m["type"] == "Board" else yr.title_of(f, m) if m["type"] == "EGM" or m["fy"] else "AGM", "files": kept.get(f"meeting:{m['id']}", []) if m["id"] else [], "items": len(m["items"]), "came": [sum(x["how"] != "absent" for x in m["present"]), len(m["present"])]}
     if m["id"]:
         cs = yr.checks(f, m)
@@ -615,6 +615,7 @@ def meeting(mid: int, ctx: Ctx = Depends(current_ctx)):
 class MeetingIn(BaseModel):
     on: date
     data: dict
+    why: str = Field("", max_length=500)  # the reason, once the meeting is held
 
 
 def _signed(ctx: Ctx, m: RocMeeting) -> bool:
@@ -627,15 +628,15 @@ def _signed_id(ctx: Ctx, cid: int, mid: int) -> bool:
 
 @router.put("/meetings/{mid}")
 def change_meeting(mid: int, body: MeetingIn, ctx: Ctx = Depends(current_ctx)):
+    from app.api import roc_edit as ed
+
     m, c, f, x = _one(ctx, mid, "prepare")
-    if _signed(ctx, m):
-        raise HTTPException(409, "The signed minutes are kept here, so they can't be changed")
+    signed = _signed(ctx, m)
+    why = ed.allow(ctx, body.why) if x["held"] or signed else ""
     try:
         d = yr.Meet.model_validate(body.data)
     except ValidationError as e:
         raise HTTPException(400, base._words(e)) from e
-    if x["held"] and body.on != m.on:
-        raise HTTPException(409, "The meeting is recorded as held on this date. Undo that first to change the date.")
     if body.on < f.inc or body.on > f.today + timedelta(days=400):
         raise HTTPException(400, "The date is not right")
     if m.fy and body.on <= f.end:
@@ -663,7 +664,11 @@ def change_meeting(mid: int, body: MeetingIn, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(400, "This item is not in the list")
     data = d.model_dump(mode="json")
     if x["held"]:
-        data["items"] = [yr.told(f, {**x, **data, "notice_on": d.notice_on}, y) for y in data["items"]]
+        now = {**x, **data, "notice_on": d.notice_on}
+        _valid(f, now, body.on)
+        data["items"] = [yr.told(f, now, y) for y in data["items"]]
+        ed.meeting(ctx, c, m, x, body.on, data, why)
+        return {"ok": True}
     m.on, m.data = body.on, data
     base._log(ctx, "meeting", c, "roc_meeting", m.id, on=m.on)
     return {"ok": True}
@@ -690,6 +695,20 @@ def drop_meeting(mid: int, background: BackgroundTasks, body: DropIn | None = No
     return {"ok": True}
 
 
+def _valid(f: yr.File, x: dict, on: date) -> None:
+    """Without these it was no valid meeting."""
+    if on > f.today:
+        raise HTTPException(400, "The day of the meeting is still to come")
+    came = [y for y in x["present"] if y["how"] != "absent" and (x["type"] == "Board" or y["how"] != "proxy")]
+    need = max(2, -(-len(f.board(on)) // 3)) if x["type"] == "Board" else 2
+    if len(came) < need:
+        raise HTTPException(400, f"The quorum is {need} and {len(came)} were present. Without it the meeting was not valid.")
+    if not (x["chair"] and x["start"] and x["end"]):
+        raise HTTPException(400, "Fill in who took the chair, and when the meeting started and ended")
+    if x["chair"] not in {y["who"] for y in came}:
+        raise HTTPException(400, "The one in the chair is not in the list of those present")
+
+
 class HeldIn(BaseModel):
     really: bool  # the person says that it was held on this day
 
@@ -702,16 +721,7 @@ def held(mid: int, body: HeldIn, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(409, "This meeting is already recorded as held")
     if not body.really:
         raise HTTPException(400, "Confirm that the meeting was held on this day")
-    if m.on > f.today:
-        raise HTTPException(400, "The day of the meeting is still to come")
-    came = [y for y in x["present"] if y["how"] != "absent" and (m.type == "Board" or y["how"] != "proxy")]
-    need = max(2, -(-len(f.board(m.on)) // 3)) if m.type == "Board" else 2
-    if len(came) < need:
-        raise HTTPException(400, f"The quorum is {need} and {len(came)} were present. Without it the meeting was not valid.")
-    if not (x["chair"] and x["start"] and x["end"]):
-        raise HTTPException(400, "Fill in who took the chair, and when the meeting started and ended")
-    if x["chair"] not in {y["who"] for y in came}:
-        raise HTTPException(400, "The one in the chair is not in the list of those present")
+    _valid(f, x, m.on)
     if m.type == "AGM" and not m.fy:
         raise HTTPException(400, "The year of the AGM is missing")
     _pin(ctx, c, f, base._events(ctx, c.id), x)
@@ -731,7 +741,10 @@ def held(mid: int, body: HeldIn, ctx: Ctx = Depends(current_ctx)):
 @router.post("/meetings/{mid}/undo")
 def undo(mid: int, body: base.ReasonIn, ctx: Ctx = Depends(current_ctx)):
     """It was recorded as held by mistake: the entry in the company record is cancelled with the reason."""
+    from app.api import roc_edit as ed
+
     m, c, f, x = _one(ctx, mid, "approve")
+    ed.boss(ctx)
     if not x["held"]:
         raise HTTPException(409, "This meeting is not recorded as held")
     if _signed(ctx, m):

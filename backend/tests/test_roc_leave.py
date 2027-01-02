@@ -73,7 +73,7 @@ def test_a_director_resigns(c, w):  # noqa: F811
     assert post(i, "board/decide", really=True).status_code == 403
     ok(post(i, "board/decide", "okay", really=True))
     d = get(i)
-    assert d["marks"] == {"board": "passed", "entry": "passed"} and w["b"] not in sitting(c, w) and d["locked"] and save(i, reason="x").status_code == 409
+    assert d["marks"] == {"board": "passed", "entry": "passed"} and w["b"] not in sitting(c, w) and d["locked"] and save(i, reason="x").status_code == 403
     row = next(x for x in record(c, w)["directors"] if x["who"] == w["b"])
     assert row["to"] == ago(25) and row["reason"] == "Resignation"
     f = d["forms"][0]
@@ -84,7 +84,7 @@ def test_a_director_resigns(c, w):  # noqa: F811
     z = zipfile.ZipFile(io.BytesIO(c.get(f"/api/roc/leavings/{i}/papers.zip", headers=w["see"]).content))
     assert {"After the office ends/DIR-12.xlsx", "From the Director/Letter of resignation.pdf"} <= set(z.namelist()) and any("Extract" in n for n in z.namelist())
     # undo of the entry, and entering it again
-    assert post(i, "entry/undo", "okay", reason="Wrong day").status_code == 200 and w["b"] in sitting(c, w)
+    assert post(i, "entry/undo", "admin", reason="Wrong day").status_code == 200 and w["b"] in sitting(c, w)
     assert get(i)["cancelled"] == "Wrong day" and get(i)["marks"] == {"board": "passed"}
     ok(post(i, "enter", "okay", really=True))
     # the form, what is open, and the lock
@@ -132,8 +132,8 @@ def test_removal_by_the_members(c, w):  # noqa: F811
     ok(c.put(f"/api/roc/appointments/{s}", headers=w["make"], json={**seat, "who": w["c"]}))
     assert any("can't appoint a removed Director again" in x["text"] and x["ok"] is False for x in ok(c.get(f"/api/roc/appointments/{s}", headers=w["see"]))["checks"])
     ok(c.delete(f"/api/roc/appointments/{s}", headers=w["make"]))
-    assert post(i, "entry/undo", "okay", reason="Mistake").status_code == 409
-    ok(post(i, "general/undo", "okay", reason="Recorded by mistake"))
+    assert post(i, "entry/undo", "admin", reason="Mistake").status_code == 409
+    ok(post(i, "general/undo", "admin", reason="Recorded by mistake"))
     assert w["c"] in sitting(c, w) and get(i)["marks"] == {}
 
 

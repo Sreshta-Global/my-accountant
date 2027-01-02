@@ -13,7 +13,7 @@ import type { Book, PassSet, SetRow } from '@/lib/rocPass'
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Head, Refused } from '../payroll/shared'
-import { Field, Remove, Tabs, gone, useFresh, useSuper } from './shared'
+import { EditLine, EditPassed, Field, Remove, Tabs, gone, useFresh, useSuper } from './shared'
 import { Paras } from './workParts'
 import { Box, Checks, Docs } from './yearParts'
 
@@ -37,7 +37,9 @@ export function RocResolutionSetPage() {
   return <div className="mx-auto max-w-6xl space-y-5">
     <Head title={d.first ? 'First Board meeting after incorporation' : `Resolutions of the ${board ? 'Board meeting' : 'members’ meeting'} of ${dmy(m.on)}`} about={`${d.name}${d.first ? `, formed on ${dmy(d.incorporated)}` : ''}`}>
       <Button variant="outline" onClick={() => nav('/roc/resolutions')}><ArrowLeft className="h-4 w-4" /> All resolutions</Button>
-      <Badge tone={m.held ? 'high' : last && last.by < today() ? 'low' : 'medium'}>{m.held ? `Held on ${dmy(m.on)}` : last ? `Hold it by ${dmy(last.by)}` : `On ${dmy(m.on)}`}</Badge></Head>
+      <Badge tone={m.held ? 'high' : last && last.by < today() ? 'low' : 'medium'}>{m.held ? `Held on ${dmy(m.on)}` : last ? `Hold it by ${dmy(last.by)}` : `On ${dmy(m.on)}`}</Badge>
+      {m.held && <EditPassed go={(why) => nav(`/roc/compliances/meeting/${d.id}`, { state: { why } })} />}</Head>
+    {m.held && <EditLine of={m.edited} />}
     <Tabs label="Parts of the work" tabs={TABS} at={tab} go={(t) => setQ({ tab: t }, { replace: true })} />
     {tab === 'agenda' && <div className="grid items-start gap-4 [&>*]:min-w-0 lg:grid-cols-[1fr_21rem]"><Agenda d={d} /><div className="space-y-4">{d.dates.length > 0 && <Box title="Last dates"><ul className="space-y-2 text-sm">{d.dates.map((x) => <li key={x.text} className="flex justify-between gap-3"><span className="text-muted-foreground">{x.text}</span><b className={cn('whitespace-nowrap', x.by < today() && 'text-muted-foreground')}>{dmy(x.by)}</b></li>)}</ul></Box>}<Decide d={d} left={open} />{board && d.can.prepare && <Members d={d} />}<Box title="Checks"><Checks rows={d.checks} /></Box></div></div>}
     {tab === 'meeting' && <div className="grid items-start gap-4 [&>*]:min-w-0 lg:grid-cols-[1fr_21rem]"><Box title={`${m.title} of ${dmy(m.on)}`} side={m.held && <Badge tone="info">Held</Badge>}><div className="space-y-3 text-sm"><p>{m.ready ? `Notice ${m.notice_on ? `sent on ${dmy(m.notice_on)}` : 'date not typed'}. ${m.came[0]} of ${m.came[1]} ${board ? 'Directors' : 'members'} marked as present.` : 'Open the meeting to type its time, the chair, the notice date and who was present.'}</p><Link to={`/roc/compliances/meeting/${d.id}`}><Button type="button" size="sm">Open the meeting</Button></Link></div></Box><Box title="Checks"><Checks rows={d.checks} /></Box></div>}

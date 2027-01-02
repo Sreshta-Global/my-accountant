@@ -271,6 +271,7 @@ class File:
     meetings: list[dict] = field(default_factory=list)  # {id, type, on, fy, held, **Meet}
     words: dict = field(default_factory=dict)  # sections of the report changed by hand
     today: date = field(default_factory=date.today)
+    loose: bool = False  # words as they would be made now, also of what is passed
     work: Callable[[int, dict, str], dict] = lambda i, m, k: {}  # words of an item that comes from a share transfer or an appointment
 
     @property

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 
 from app.api import roc as base
+from app.api import roc_edit as ed
 from app.api import roc_year as ry
 from app.api.payroll import _file
 from app.core import logo
@@ -127,11 +128,11 @@ def transfer(wid: int, ctx: Ctx = Depends(current_ctx)):
     e = ctx.db.get(RocEvent, w.event_id) if w.event_id else None
     v = dl.fair(k)
     return {
-        "delete": ry.stand(ctx, c.id, ry.over(k, files), ry.recorded(k, files)), "id": w.id, "client": c.id, "name": c.name, "small": c.small_company, "title": k.title, "how": dl.HOW[x.how], "deal": x.model_dump(mode="json"), "can": {a: any(has_permission(ctx, c.id, y, a) for y in FILE_MODULES) for a in ("prepare", "approve")},
+        "delete": ry.stand(ctx, c.id, ry.over(k, files), ry.recorded(k, files)), "edited": w.data.get("edited"), "id": w.id, "client": c.id, "name": c.name, "small": c.small_company, "title": k.title, "how": dl.HOW[x.how], "deal": x.model_dump(mode="json"), "can": {a: any(has_permission(ctx, c.id, y, a) for y in FILE_MODULES) for a in ("prepare", "approve")},
         "decided": k.decided, "decided_on": m["on"] if k.decided and m else None, "locked": bool(k.decided or m and m["held"]), "event": k.event, "given": k.given, "certs_by": dl.month(k.came) if k.came else None, "cancelled": e.cancel_reason if e and e.cancelled_at else None,
         "numbers": {"nos": k.numbers if k.nos else "", "cert": k.cert, "rest": k.rest, "old": k.old, "folio": k.folio}, "stamp": dl.stamp(k), "fair": v, "accounts": _accounts(ctx, c, k), "state": dl.state(k, files), "steps": dl.steps(k, files), "checks": dl.checks(k),
         "papers": [{"key": p.key, "name": p.name, "group": p.group, "later": p.later, "left": [] if p.later else pp.blanks(p.make())} for p in dl.papers(k)], "holders": rows, "certs": certs, "meeting": meet, "words": dl.words(k, m or {"on": f.today}),
-        "meetings": [{"id": y["id"], "on": y["on"], "no": y["no"], "held": y["held"]} for y in reversed(f.meetings) if y["type"] == "Board" and y["id"] and not (k.came and y["on"] < k.came) and not ry._signed_id(ctx, c.id, y["id"])],
+        "meetings": [{"id": y["id"], "on": y["on"], "no": y["no"], "held": y["held"]} for y in reversed(f.meetings) if y["type"] == "Board" and y["id"] and (not y["held"] or ctx.is_firm_admin) and not (k.came and y["on"] < k.came) and not ry._signed_id(ctx, c.id, y["id"])],
         "people": list(f.people.values()), "directors": [y["who"] for y in f.board(f.today)], "classes": list(k.before.classes), "kept": [{"key": y, "name": n, "files": files[y]} for y, n in dl.KEPT.items() if y == "other" or (y == "claim") == (x.how == "transmission") and (y != "offer" or x.offer == "yes")],
     }
 
@@ -139,7 +140,18 @@ def transfer(wid: int, ctx: Ctx = Depends(current_ctx)):
 @router.put("/transfers/{wid}")
 def change(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
     w, c, f, k = _one(ctx, wid, "prepare")
-    _free(w, k)
+    why = body.pop("edit_reason", None)
+
+    def apply() -> None:
+        _change(ctx, w, c, f, k, body)
+
+    if ed.locked(k):
+        return ed.rework(ctx, w, why, apply)
+    apply()
+    return {"ok": True}
+
+
+def _change(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: dl.Case, body: dict) -> None:
     try:
         d = dl.Deal.model_validate(body)
     except ValidationError as e:
@@ -162,7 +174,6 @@ def change(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(400, str(e)) from e
     w.data = {**w.data, "deal": d.model_dump(mode="json")}
     base._log(ctx, "transfer", c, "roc_work", w.id)
-    return {"ok": True}
 
 
 @router.delete("/transfers/{wid}")
@@ -203,6 +214,8 @@ def put_on_agenda(wid: int, body: MeetingIn, ctx: Ctx = Depends(current_ctx)):
             raise HTTPException(404, "This meeting is not there any more")
         if ry._signed_id(ctx, c.id, x["id"]):
             raise HTTPException(409, "The signed minutes of this meeting are kept, so nothing can be added")
+        if x["held"]:
+            ed.boss(ctx)
         on, mid = x["on"], x["id"]
     else:
         on, x = body.on, None
@@ -236,6 +249,8 @@ def take_off_agenda(wid: int, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(409, "It is not on the agenda of a meeting")
     if ry._signed_id(ctx, c.id, k.meeting["id"]):
         raise HTTPException(409, "The signed minutes of this meeting are kept, so it stays there")
+    if k.meeting["held"]:
+        ed.boss(ctx)
     _take_off(ctx, k)
     w.data = {y: v for y, v in w.data.items() if y != "pinned"}
     base._log(ctx, "transfer_meeting", c, "roc_work", w.id, meeting=None)
@@ -280,14 +295,16 @@ def decide(wid: int, body: ry.HeldIn, ctx: Ctx = Depends(current_ctx)):
     return {"ok": True}
 
 
+ed.AGAIN["transfer"] = lambda ctx, w, was: decide(w.id, ry.HeldIn(really=True), ctx)
+
+
 @router.post("/transfers/{wid}/undo")
 def undo(wid: int, body: base.ReasonIn, ctx: Ctx = Depends(current_ctx)):
     """Recorded by mistake. The entry in the register is cancelled and stays to be seen, with the reason. The meeting stays as held."""
     w, c, _, k = _one(ctx, wid, "approve")
+    ed.boss(ctx)
     if not k.decided:
         raise HTTPException(409, "No decision is recorded")
-    if ry.over(k, _kept(ctx, c.id, w.id)):
-        base._super(ctx)
     if k.given:
         raise HTTPException(409, "The certificates are marked as given. Take that mark away first.")
     if k.event:

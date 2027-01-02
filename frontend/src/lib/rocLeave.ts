@@ -8,7 +8,7 @@ export type Leave = {
   bank: string | null; portals: string | null; guarantee: string; loan: string
 }
 type Form = Omit<Appointment['forms'][number], 'part'> & { part: 'entry' | 'dir11'; need: string[] }
-export type Leaving = Pick<Appointment, 'delete' | 'id' | 'client' | 'name' | 'small' | 'title' | 'how' | 'who' | 'can' | 'main' | 'asks' | 'locked' | 'cancelled' | 'state' | 'steps' | 'checks' | 'papers' | 'board' | 'general' | 'words' | 'meetings' | 'people' | 'kinds' | 'kept'> & {
+export type Leaving = Pick<Appointment, 'delete' | 'edited' | 'id' | 'client' | 'name' | 'small' | 'title' | 'how' | 'who' | 'can' | 'main' | 'asks' | 'locked' | 'cancelled' | 'state' | 'steps' | 'checks' | 'papers' | 'board' | 'general' | 'words' | 'meetings' | 'people' | 'kinds' | 'kept'> & {
   seat: Leave; free: boolean; marks: Partial<Record<Part | 'entry', 'passed' | 'lost'>>; last: string | null; few: boolean; lacks: string[]; directors: { who: string; post: string; since: string | null; leaves: boolean }[]; forms: Form[]
   sitting: number[]; holders: number[]; voters: { id: number; name: string; shares: number }[]; grounds: Record<string, string>; settle: { key: string; name: string; done: boolean; open: boolean }[]; report: string
 }

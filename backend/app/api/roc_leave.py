@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from app.api import roc as base
 from app.api import roc_appoint as ap
+from app.api import roc_edit as ed
 from app.api import roc_year as ry
 from app.api.payroll import _file
 from app.core import logo
@@ -70,10 +71,10 @@ def leaving(wid: int, ctx: Ctx = Depends(current_ctx)):
     files, kept, main, x = _kept(ctx, c.id, w.id), ry._kept(ctx, c.id), ap._main(k), k.x
     gone = [e.cancel_reason for v in (w.data.get("marks") or {}).values() if v["event"] and (e := ctx.db.get(RocEvent, v["event"])) and e.cancelled_at] + list((w.data.get("undone") or {}).values())
     rows = [{"who": f.who(d["who"]), "post": d["post"], "since": d["from"], "leaves": d["who"] == x.who} for d in k.before.sitting() if "director" in d["post"].lower()]
-    can_meet = lambda board: [{"id": y["id"], "on": y["on"], "no": y["no"] or y["type"], "held": y["held"]} for y in reversed(f.meetings) if (y["type"] == "Board") == board and y["id"] and not ry._signed_id(ctx, c.id, y["id"]) and (board or not y["held"]) and (board or x.how != "rotation" or y["type"] == "AGM")]  # noqa: E731
+    can_meet = lambda board: [{"id": y["id"], "on": y["on"], "no": y["no"] or y["type"], "held": y["held"]} for y in reversed(f.meetings) if (y["type"] == "Board") == board and y["id"] and not ry._signed_id(ctx, c.id, y["id"]) and (not y["held"] or board and ctx.is_firm_admin) and (board or x.how != "rotation" or y["type"] == "AGM")]  # noqa: E731
     form = lambda part, title, mark: {"part": part, "title": title, "rows": lv.fields(k, part), "ready": bool(k.done("entry")), "need": lv._proof(k) if part == "entry" else ["Letter of resignation", "Proof that it was sent", "Receipt by the Company, if it was given"], **mark}  # noqa: E731
     return {
-        "delete": ry.stand(ctx, c.id, ry.over(k, files), ry.recorded(k, files)), "id": w.id, "client": c.id, "name": c.name, "small": c.small_company, "title": k.title, "how": lv.HOW[x.how], "who": k.name, "seat": x.model_dump(mode="json"), "can": {a: any(has_permission(ctx, c.id, y, a) for y in FILE_MODULES) for a in ("prepare", "approve")}, "main": k.main, "asks": k.asks, "free": k.free,
+        "delete": ry.stand(ctx, c.id, ry.over(k, files), ry.recorded(k, files)), "edited": w.data.get("edited"), "id": w.id, "client": c.id, "name": c.name, "small": c.small_company, "title": k.title, "how": lv.HOW[x.how], "who": k.name, "seat": x.model_dump(mode="json"), "can": {a: any(has_permission(ctx, c.id, y, a) for y in FILE_MODULES) for a in ("prepare", "approve")}, "main": k.main, "asks": k.asks, "free": k.free,
         "marks": {p: v["result"] for p, v in k.marks.items()}, "last": k.begins, "locked": bool(k.marks or main and main["held"]), "cancelled": gone[-1] if gone and not k.done("entry") else None, "state": lv.state(k, files), "steps": lv.steps(k, files), "checks": lv.checks(k), "directors": rows, "few": bool(x.who) and x.how != "post" and len(k.left) < 2, "lacks": lv.lacks(k),
         "papers": [{"key": p.key, "name": p.name, "group": p.group, "later": p.later, "left": [] if p.later else pp.blanks(p.make())} for p in lv.papers(k)], "board": ap._meet(ctx, f, k, k.board, kept), "general": ap._meet(ctx, f, k, k.general, kept),
         "words": {"board": lv.words(k, k.board or {"type": "Board", "on": f.today}, "leave" if k.main == "board" else "leave_call"), "general": lv.words(k, k.general or {"type": "AGM" if x.how == "rotation" else "EGM", "on": f.today}, "leave") if k.asks else None}, "meetings": {"board": can_meet(True), "general": can_meet(False)},
@@ -86,14 +87,25 @@ def leaving(wid: int, ctx: Ctx = Depends(current_ctx)):
 @router.put("/leavings/{wid}")
 def change(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
     w, c, f, k = _one(ctx, wid, "prepare")
-    ap._free(k)
+    why = body.pop("edit_reason", None)
+
+    def apply() -> None:
+        _change(ctx, w, c, f, k, body)
+
+    if ed.locked(k):
+        return ed.rework(ctx, w, why, apply)
+    apply()
+    return {"ok": True}
+
+
+def _change(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: lv.Case, body: dict) -> None:
     try:
         d = lv.Leave.model_validate(body)
     except ValidationError as e:
         raise HTTPException(400, base._words(e)) from e
     if not {i for i in (d.who, d.by, d.member) if i} <= set(f.people):
         raise HTTPException(400, "Choose a person from the list")
-    if d.who and d.who not in {x["who"] for x in f.board(f.today)}:
+    if d.who and d.who != k.x.who and d.who not in {x["who"] for x in f.board(f.today)}:
         raise HTTPException(400, "Choose one of the Directors")
     for day, name in ((d.letter_on, "the letter"), (d.received_on, "its receipt"), (d.copy_on, "the copy")):
         if day and day > f.today:
@@ -114,7 +126,6 @@ def change(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
         have = {y["key"] for y in items if y.get("work") == w.id}
         m.data = {**m.data, "items": [*items, *(y.model_dump(mode="json") for n, y in want.items() if n not in have and n in lv.ASIDE)]}
     base._log(ctx, "leave", c, "roc_work", w.id)
-    return {"ok": True}
 
 
 class SettleIn(BaseModel):
@@ -234,16 +245,30 @@ def enter(wid: int, body: ry.HeldIn, ctx: Ctx = Depends(current_ctx)):
     return {"ok": True}
 
 
+def _again(ctx: Ctx, w: RocWork, was: dict) -> None:
+    told = {p: {**v, "event": None, "more": []} for p, v in was["marks"].items() if p != "entry"}
+    w.data = {**w.data, "marks": told}
+    ctx.db.flush()
+    if "entry" not in was["marks"]:
+        return
+    w, c, f, k = _one(ctx, w.id, "approve")
+    if k.free and (bad := lv.bad(k, max(f.today, k.begins or f.today))):
+        raise HTTPException(400, bad)
+    _enter(ctx, w, c, f, k, (getattr(k, k.main) or {}).get("on") if k.main in told else None)
+
+
+ed.AGAIN["leave"] = _again
+
+
 @router.post("/leavings/{wid}/{part}/undo")
 def undo(wid: int, part: Literal["board", "general", "entry"], body: base.ReasonIn, ctx: Ctx = Depends(current_ctx)):
     """Recorded by mistake. The entry is cancelled and stays to be seen, with the reason. The meeting stays as held."""
     w, c, _, k = _one(ctx, wid, "approve")
+    ed.boss(ctx)
     if not k.done(part):
         raise HTTPException(409, "Nothing is recorded here")
     if part == "entry" and not k.free:
         raise HTTPException(409, "Undo the decision of the meeting. The entry goes with it.")
-    if ry.over(k, _kept(ctx, c.id, w.id)):
-        base._super(ctx)
     parts = [part] if k.free else [part, *(["entry"] if k.done("entry") else [])]
     if "entry" in parts:
         if (k.filed.get("entry") or {}).get("done"):

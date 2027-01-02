@@ -14,7 +14,7 @@ import type { Part } from '@/lib/rocSeat'
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Head, Refused, Said } from '../payroll/shared'
-import { AREA, Field, Remove, Tabs, gone, useFresh, useSave, useSuper } from './shared'
+import { AREA, EditLine, EditPassed, type Editing, Field, Remove, Tabs, gone, useEditing, useFresh, useSave, useSuper } from './shared'
 import { FileIt, FormRows, Kept, MeetingBox, Paras, StepList } from './workParts'
 import { Box, Checks, Docs } from './yearParts'
 
@@ -44,6 +44,7 @@ function Loaded({ d }: { d: Pass }) {
   const tab: Tab = tabs.find(([k]) => k === q.get('tab'))?.[0] ?? 'details'
   const [dirty, setDirty] = useState(false)
   const [leave, setLeave] = useState<Tab | null>(null)
+  const edit = useEditing()
   const go = (t: string) => { setDirty(false); setLeave(null); setQ({ tab: t }, { replace: true }); window.scrollTo(0, 0) }
   const url = `/api/roc/resolutions/${d.id}`, mark = d.marks[d.main]
   const by = `${d.asks === 'special' ? 'Special resolution of the members' : d.asks ? 'Ordinary resolution of the members' : d.res.who === 'board' ? 'Board resolution' : d.who}, ${d.name}`
@@ -51,16 +52,18 @@ function Loaded({ d }: { d: Pass }) {
     <Head title={d.own_words && !d.res.title ? 'A resolution in your own words' : d.title} about={by}>
       <Button variant="outline" onClick={() => nav(LIST)}><ArrowLeft className="h-4 w-4" /> All resolutions</Button>
       <Badge tone={mark === 'passed' ? 'high' : mark ? 'low' : 'medium'}>{mark === 'passed' ? `Passed on ${dmy(d.begins!)}` : mark ? 'Not passed' : 'Not passed yet'}</Badge>
+      {d.locked && !edit.why && <EditPassed go={(why) => { edit.start(why); go(tab === 'own' ? 'own' : 'details') }} />}
       <Remove of={d.delete} what="this resolution" url={url} info={gone(d.delete)} after={() => nav(LIST, { replace: true })} />
       <Button disabled={get.isPending || dirty} title={dirty ? 'Save first' : undefined} onClick={() => get.mutate({ url: `${url}/papers.zip`, name: `Resolution ${d.name}.zip` })}><Download className="h-4 w-4" /> All documents</Button>
     </Head>
     <Tabs label="Parts of the work" tabs={tabs} at={tab} go={(t) => (dirty && t !== tab ? setLeave(t) : go(t))} />
     <Refused e={get.error as Error | null} />
+    <EditLine edit={edit} of={d.edited} stop={() => setDirty(false)} />
     {d.cancelled && <p className="rounded-md border border-warning/40 bg-warning/10 px-4 py-2 text-sm">It was recorded and then cancelled: {d.cancelled}</p>}
-    {tab === 'details' && <Details key={String(d.locked)} d={d} url={url} setDirty={setDirty} go={go} next={tabs[1][0]} />}
+    {tab === 'details' && <Details key={`${d.locked} ${edit.round}`} edit={edit} d={d} url={url} setDirty={setDirty} go={go} next={tabs[1][0]} />}
     {tab === 'board' && <Meeting key="board" part="board" d={d} url={url} />}
     {tab === 'members' && <Meeting key="general" part="general" d={d} url={url} />}
-    {tab === 'own' && (round ? <Round d={d} url={url} setDirty={setDirty} /> : <Theirs d={d} url={url} setDirty={setDirty} />)}
+    {tab === 'own' && (round ? <Round key={edit.round} edit={edit} d={d} url={url} setDirty={setDirty} /> : <Theirs key={edit.round} edit={edit} d={d} url={url} setDirty={setDirty} />)}
     {tab === 'documents' && <Documents d={d} url={url} />}
     {tab === 'after' && <After d={d} url={url} go={go} />}
     {leave && <Dialog title="Leave without saving?" close={() => setLeave(null)}><p className="text-sm">What you typed here is not saved yet.</p><div className="mt-4 flex justify-end gap-2"><Button variant="outline" onClick={() => setLeave(null)}>Stay here</Button><Button variant="danger" onClick={() => go(leave)}>Leave</Button></div></Dialog>}
@@ -72,14 +75,14 @@ const WAY: Record<string, [string, string]> = {
   'creditors:meeting': ['At a meeting of the creditors', ''], 'creditors:consent': ['In writing, each creditor signs', ''], 'debenture:meeting': ['At a meeting of the holders', ''], 'debenture:consent': ['In writing, each holder signs', ''],
 }
 
-function Details({ d, url, setDirty, go, next }: { d: Pass; url: string; setDirty: (v: boolean) => void; go: (t: string) => void; next: Tab }) {
+function Details({ d, edit, url, setDirty, go, next }: { d: Pass; edit: Editing; url: string; setDirty: (v: boolean) => void; go: (t: string) => void; next: Tab }) {
   const fresh = useFresh()
-  const [f, setF] = useState<Res>(d.res)
+  const [f, setF] = useState<Res>(edit.why && d.drift ? { ...d.res, text: d.text, title: d.title } : d.res) // the minutes may have words of their own
   const [said, setSaid] = useState('')
   const [touched, setTouched] = useState(false)
-  const [own, setOwn] = useState(d.mine && !d.own_words)
+  const [own, setOwn] = useState((d.mine || (!!edit.why && d.drift)) && !d.own_words)
   const [live, setLive] = useState<{ text: string; title: string; standard: string; left: string[] } | null>(null)
-  const sent = d.res.how === 'circulation' && !!d.circ.sent_on, can = d.can.prepare && !d.locked && !sent
+  const sent = d.res.how === 'circulation' && !!d.circ.sent_on, can = d.can.prepare && (d.locked ? !!edit.why : !sent)
   const set = (x: Partial<Res>) => { setSaid(''); setTouched(true); setDirty(true); setF((v) => ({ ...v, ...x })) }
   const val = (k: string, v: string | number[]) => set({ values: { ...f.values, [k]: v } })
   useEffect(() => { // the words follow what is typed
@@ -88,7 +91,7 @@ function Details({ d, url, setDirty, go, next }: { d: Pass; url: string; setDirt
     const t = setTimeout(() => api(`${url}/preview`, { body: f }).then((r) => on && setLive(r), () => undefined), 350)
     return () => { on = false; clearTimeout(t) }
   }, [f, touched, url])
-  const save = useMutation({ mutationFn: () => api(url, { method: 'PUT', body: f }), onSuccess: async () => { const r = await api<Pass>(url); await fresh(); setF(r.res); setLive(null); setTouched(false); setDirty(false); setSaid('Saved.') } })
+  const save = useMutation({ mutationFn: () => api(url, { method: 'PUT', body: { ...f, edit_reason: edit.why } }), onSuccess: async () => { const r = await api<Pass>(url); await fresh(); setF(r.res); setLive(null); setTouched(false); setDirty(false); edit.end(); setSaid('Saved.') } })
   const text = live?.text ?? d.text, man = (i: number) => d.people.find((p) => p.id === i)?.name
   const ask = (a: Ask) => {
     const v = String(f.values[a.key] ?? '')
@@ -104,7 +107,7 @@ function Details({ d, url, setDirty, go, next }: { d: Pass; url: string; setDirt
   }
   const members = f.who === 'members'
   return <div className="space-y-4"><Said text={said} />
-    {(d.locked || sent) && <p className="rounded-md border border-border bg-card px-4 py-3 text-sm">{d.locked ? 'It is recorded with these words, so they can’t be changed.' : 'It is sent to the Directors, so its words stay. Take away the day it was sent, under Circulation, to change it.'}</p>}
+    {!can && (d.locked || sent) && <p className="rounded-md border border-border bg-card px-4 py-3 text-sm">{d.locked ? 'It is passed and recorded. Press Edit above to change it.' : 'It is sent to the Directors, so its words stay. Take away the day it was sent, under Circulation, to change it.'}</p>}
     <div className="grid items-start gap-4 [&>*]:min-w-0 lg:grid-cols-[25rem_1fr]"><fieldset disabled={!can} className="min-w-0 space-y-4">
       <Box title="Fill in"><div className="grid gap-3 sm:grid-cols-2">
         {d.own_words && <><Field wide label="Title"><Input maxLength={300} value={f.title ?? ''} onChange={(e) => set({ title: e.target.value || null })} /></Field><Field wide label="The resolution"><textarea rows={8} maxLength={6000} className={AREA} placeholder="RESOLVED THAT " value={f.text ?? ''} onChange={(e) => set({ text: e.target.value })} /></Field></>}
@@ -136,7 +139,7 @@ function Decide({ d, url, part, who, wait }: { d: Pass; url: string; part: Part 
   const [sure, setSure] = useState(false)
   const [undo, setUndo] = useState(false)
   const go = useMutation({ mutationFn: () => api(`${url}/${part}/decide`, { body: { really: sure, passed } }), onSuccess: fresh })
-  return <Box title={`Decision of the ${who}`}>{mark ? <div className="space-y-3 text-sm"><p>{mark === 'lost' ? 'It was not passed. Nothing is entered in the company record.' : `It was passed on ${dmy(d.begins!)}.`}</p>{d.can.approve && (boss || !d.delete.done) && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => setUndo(true)}>It was recorded by mistake</button>}</div>
+  return <Box title={`Decision of the ${who}`}>{mark ? <div className="space-y-3 text-sm"><p>{mark === 'lost' ? 'It was not passed. Nothing is entered in the company record.' : `It was passed on ${dmy(d.begins!)}.`}</p>{boss && <button type="button" className="cursor-pointer text-xs text-danger hover:underline" onClick={() => setUndo(true)}>It was recorded by mistake</button>}</div>
     : wait ? <p className="text-sm text-muted-foreground">{wait}</p> : !d.can.approve ? <p className="text-sm text-muted-foreground">Someone with the approve permission records it.</p>
     : <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); go.mutate() }}>{([[true, 'Passed'], [false, 'Not passed']] as const).map(([v, l]) => <label key={l} className="flex items-center gap-2"><input type="radio" name="passed" checked={passed === v} onChange={() => setPassed(v)} /> {l}</label>)}<label className="flex items-start gap-2 border-t border-border pt-3"><input type="checkbox" required className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} /><span>This was really decided{part !== 'own' ? ` at the meeting of ${dmy(d[part]!.on)}` : d.res.how === 'meeting' && d.own.on ? ` at the meeting of ${dmy(d.own.on)}` : ''}.</span></label><Button disabled={go.isPending}>{go.isPending ? 'Saving…' : 'Record the decision'}</Button>{part !== 'own' && !d[part]!.held && <p className="text-xs text-muted-foreground">The meeting is recorded as held too.</p>}<Refused e={go.error as Error | null} /></form>}
     {undo && <Undo url={`${url}/undo`} entry={!!d.marks.entry || d.forms.length > 0} close={() => setUndo(false)} done={async () => { setUndo(false); setSure(false); await fresh() }} />}</Box>
@@ -165,13 +168,13 @@ function Meeting({ part, d, url }: { part: Part; d: Pass; url: string }) {
 }
 
 /** A circulation: when it was sent, and what each Director replied. */
-function Round({ d, url, setDirty }: { d: Pass; url: string; setDirty: (v: boolean) => void }) {
+function Round({ d, edit, url, setDirty }: { d: Pass; edit: Editing; url: string; setDirty: (v: boolean) => void }) {
   const fresh = useFresh()
   const [f, setF] = useState<Circ>(d.circ)
   const [touched, setTouched] = useState(false)
-  const done = !!d.marks.own, can = d.can.prepare && !done
+  const done = !!d.marks.own, can = d.can.prepare && (!done || !!edit.why)
   const set = (x: Partial<Circ>) => { setTouched(true); setDirty(true); setF((v) => ({ ...v, ...x })) }
-  const save = useMutation({ mutationFn: () => api(`${url}/circulation`, { method: 'PUT', body: f }), onSuccess: async () => { const r = await api<Pass>(url); await fresh(); setF(r.circ); setTouched(false); setDirty(false) } })
+  const save = useMutation({ mutationFn: () => api(`${url}/circulation`, { method: 'PUT', body: { ...f, edit_reason: edit.why } }), onSuccess: async () => { const r = await api<Pass>(url); await fresh(); setF(r.circ); setTouched(false); setDirty(false); edit.end() } })
   const reply = (who: number, x: { vote?: Vote | ''; on?: string }) => {
     const was = f.replies.find((r) => r.who === who), vote = x.vote ?? was?.vote ?? ''
     set({ replies: vote ? [...f.replies.filter((r) => r.who !== who), { who, vote, on: x.on ?? was?.on ?? today() }] : f.replies.filter((r) => r.who !== who) })
@@ -186,16 +189,16 @@ function Round({ d, url, setDirty }: { d: Pass; url: string; setDirty: (v: boole
 }
 
 /** The meeting of a class of shareholders, of creditors or debenture holders, or their consents. */
-function Theirs({ d, url, setDirty }: { d: Pass; url: string; setDirty: (v: boolean) => void }) {
+function Theirs({ d, edit, url, setDirty }: { d: Pass; edit: Editing; url: string; setDirty: (v: boolean) => void }) {
   const fresh = useFresh()
   const get = useSave()
   const ref = useRef<HTMLInputElement>(null)
   const [f, setF] = useState<Own>(d.own)
   const [touched, setTouched] = useState(false)
-  const done = !!d.marks.own, can = d.can.prepare && !done, meet = d.res.how === 'meeting', shares = d.res.who === 'preference'
+  const done = !!d.marks.own, can = d.can.prepare && (!done || !!edit.why), meet = d.res.how === 'meeting', shares = d.res.who === 'preference'
   const set = (x: Partial<Own>) => { setTouched(true); setDirty(true); setF((v) => ({ ...v, ...x })) }
   const one = (i: number, x: Partial<Holder>) => set({ holders: f.holders.map((h, j) => (j === i ? { ...h, ...x } : h)) })
-  const save = useMutation({ mutationFn: () => api(`${url}/own`, { method: 'PUT', body: { ...f, holders: f.holders.filter((h) => h.name.trim() || h.value) } }), onSuccess: async () => { const r = await api<Pass>(url); await fresh(); setF(r.own); setTouched(false); setDirty(false) } })
+  const save = useMutation({ mutationFn: () => api(`${url}/own`, { method: 'PUT', body: { ...f, holders: f.holders.filter((h) => h.name.trim() || h.value), edit_reason: edit.why } }), onSuccess: async () => { const r = await api<Pass>(url); await fresh(); setF(r.own); setTouched(false); setDirty(false); edit.end() } })
   const read = useMutation({ mutationFn: (x: File) => { const form = new FormData(); form.append('file', x); return api<{ holders: Holder[] }>(`${url}/holders`, { form }) }, onSuccess: (r) => set({ holders: r.holders }) })
   const total = f.holders.reduce((a, h) => a + (Number(h.value) || 0), 0), part = (v: string) => (total ? `${(((Number(v) || 0) * 100) / total).toFixed(2)}%` : '')
   const word = d.unit[0].toUpperCase() + d.unit.slice(1)

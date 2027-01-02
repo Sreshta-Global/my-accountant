@@ -1,4 +1,4 @@
-import type { Gone, Paper, Person } from './roc'
+import type { Edit, Gone, Paper, Person } from './roc'
 import type { Check, Doc, YearMeeting } from './rocYear'
 
 export type SeatRow = { delete: Gone; id: number; client: number; name: string; now: number; who: string; din: string; how: string; start: string | null; form: boolean; members: boolean; text: string; by: string | null; late: boolean; open: boolean }
@@ -13,7 +13,7 @@ type Words = { title: string; note: string; minutes: string; resolution: string 
 export type SeatMeeting = YearMeeting & { item: number | null; told: Words | null; result: string | null; kind: string | null; extra: string[]; papers: Omit<Doc, 'group'>[]; ready: boolean; notice_on: string | null }
 type Pick = { id: number; on: string; no: string; held: boolean }
 export type Appointment = {
-  delete: Gone; id: number; client: number; name: string; small: boolean; title: string; how: string; who: string; seat: Seat; can: { prepare: boolean; approve: boolean }; new: boolean; main: Part; asks: string | null; marks: Partial<Record<Part, 'passed' | 'lost'>>; since: string | null; locked: boolean; cancelled: string | null
+  edited: Edit | null; delete: Gone; id: number; client: number; name: string; small: boolean; title: string; how: string; who: string; seat: Seat; can: { prepare: boolean; approve: boolean }; new: boolean; main: Part; asks: string | null; marks: Partial<Record<Part, 'passed' | 'lost'>>; since: string | null; locked: boolean; cancelled: string | null
   state: { text: string; by: string | null; late: boolean; open: boolean }; steps: { text: string; done: boolean; note: string; by: string | null; tab: string; late: boolean }[]; checks: Check[]; directors_after: { who: string; post: string; since: string | null; new: boolean }[]; papers: Doc[]
   board: SeatMeeting | null; general: SeatMeeting | null; words: { board: Words; general: Words | null }; meetings: Record<Part, Pick[]>
   forms: { part: Part; title: string; rows: [string, string][]; ready: boolean; key: string | null; by: string | null; done: { srn: string; on: string } | null }[]

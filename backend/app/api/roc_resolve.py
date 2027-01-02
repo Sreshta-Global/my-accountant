@@ -14,6 +14,7 @@ from sqlalchemy import delete, select
 
 from app.api import roc as base
 from app.api import roc_appoint as ap
+from app.api import roc_edit as ed
 from app.api import roc_year as ry
 from app.api.payroll import _file
 from app.core import logo
@@ -266,18 +267,26 @@ def resolution(wid: int, ctx: Ctx = Depends(current_ctx)):
     files, kept, x, s = _kept(ctx, c.id, w.id), ry._kept(ctx, c.id), k.x, k.s
     gone = [e.cancel_reason for v in (w.data.get("marks") or {}).values() if v["event"] and (e := ctx.db.get(RocEvent, v["event"])) and e.cancelled_at] + list((w.data.get("undone") or {}).values())
     m = k.general if k.main == "general" else k.board if k.main == "board" else None
-    can_meet = lambda board: [{"id": y["id"], "on": y["on"], "no": y["no"] or y["type"], "held": y["held"]} for y in reversed(f.meetings) if (y["type"] == "Board") == board and y["id"] and not ry._signed_id(ctx, c.id, y["id"]) and (board or not y["held"])]  # noqa: E731
+    can_meet = lambda board: [{"id": y["id"], "on": y["on"], "no": y["no"] or y["type"], "held": y["held"]} for y in reversed(f.meetings) if (y["type"] == "Board") == board and y["id"] and not ry._signed_id(ctx, c.id, y["id"]) and (not y["held"] or board and ctx.is_firm_admin)]  # noqa: E731
     board = f.board(min(k.circ.sent_on or f.today, f.today))
     return {
-        "delete": ry.stand(ctx, c.id, ry.over(k, files), ry.recorded(k, files)), "id": w.id, "client": c.id, "name": c.name, "res": x.model_dump(mode="json"), "title": k.title, "who": sd.WHO[x.who], "unit": k.unit, "main": k.main, "asks": k.asks, "begins": k.begins, "own_words": s.key == "own", "ways": s.how, "need": pz.NEED.get(s.need),
+        "delete": ry.stand(ctx, c.id, ry.over(k, files), ry.recorded(k, files)), "edited": w.data.get("edited"), "id": w.id, "client": c.id, "name": c.name, "res": x.model_dump(mode="json"), "title": k.title, "who": sd.WHO[x.who], "unit": k.unit, "main": k.main, "asks": k.asks, "begins": k.begins, "own_words": s.key == "own", "ways": s.how, "need": pz.NEED.get(s.need),
         "can": {a: any(has_permission(ctx, c.id, y, a) for y in FILE_MODULES) for a in ("prepare", "approve")}, "marks": {p: v["result"] for p, v in k.marks.items()}, "locked": bool(k.marks or m and m["held"]), "cancelled": gone[-1] if gone and not k.marks else None,
-        "asked": [{"key": a.key, "label": a.label, "kind": a.kind, "options": a.options, "need": a.need, "hint": a.hint, "default": a.default} for a in s.asks], "text": k.text, "standard": k.words(s.text), "mine": x.text is not None, "state": pz.state(k, files), "steps": pz.steps(k, files), "checks": pz.checks(k),
+        "asked": [{"key": a.key, "label": a.label, "kind": a.kind, "options": a.options, "need": a.need, "hint": a.hint, "default": a.default} for a in s.asks], "text": k.text, "drift": k.fixed("text") is not None and (k.fixed("text"), k.fixed("title")) != _now(k), "standard": k.words(s.text), "mine": x.text is not None, "state": pz.state(k, files), "steps": pz.steps(k, files), "checks": pz.checks(k),
         "papers": [{"key": p.key, "name": p.name, "group": p.group, "later": p.later, "left": [] if p.later else pp.blanks(p.make())} for p in pz.papers(k)], "board": _meet(ctx, f, k, k.board, kept), "general": _meet(ctx, f, k, k.general, kept), "meetings": {"board": can_meet(True), "general": can_meet(False)},
         "words": {"board": pz.words(k, k.board or {"type": "Board", "on": f.today}, {"board": "pass", "general": "pass_call", "own": "pass_note"}[k.main]), "general": pz.words(k, k.general or {"type": "EGM", "on": f.today}, "pass") if k.main == "general" else None},
         "circ": k.circ.model_dump(mode="json"), "own": k.own.model_dump(mode="json"), "tally": pz.tally(k) if k.main == "own" else None, "voters": [{"id": d["who"], "name": f.who(d["who"]), "interested": d["who"] in x.interested} for d in board], "classes": [{"cls": y, "issued": f.at(f.today).issued(y), "shares": v["shares"], "face": v["face"]} for y, v in f.at(f.today).classes.items()],
         "forms": [{"title": d["form"], "what": d["what"], "rows": pz.form(k) if d["form"] == "MGT-14" else [], "ready": True, "key": d["key"], "by": d["by"], "done": d["done"]} for d in k.filed.values()], "mgt14": pz.mgt14(k), "todo": pz.todo(k), "effect": s.effect, "effect_on": pz._from(k) if s.effect else None, "entered": k.entered,
         "people": list(f.people.values()), "directors": [d["who"] for d in f.board(f.today)], "kept": [{"key": y, "name": n, "files": files[y]} for y, n in pz.KEPT.items() if k.main == "own" or y not in ("minutes", "consents")],
     }
+
+
+def _now(k: pz.Case) -> tuple[str, str]:
+    """Its words as they would be made now. The minutes may have others, changed on the page of the meeting."""
+    k.loose = True
+    out = (k.text, k.title)
+    k.loose = False
+    return out
 
 
 def _typed_in(f: yr.File, k: pz.Case, body: dict) -> pz.Res:
@@ -303,16 +312,27 @@ def _typed_in(f: yr.File, k: pz.Case, body: dict) -> pz.Res:
 def preview(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
     """The words as they become with what is typed, before it is saved."""
     _, _, f, k = _one(ctx, wid)
-    k.x = _typed_in(f, k, body)
+    k.x, k.loose = _typed_in(f, k, body), True
     return {"text": k.text, "title": k.title, "standard": k.words(k.s.text), "left": pz.lacks(k)}
 
 
 @router.put("/resolutions/{wid}")
 def change(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
     w, c, f, k = _one(ctx, wid, "prepare")
-    ap._free(k) if k.main != "own" else _open_still(k)
+    why = body.pop("edit_reason", None)
+
+    def apply() -> None:
+        _change(ctx, w, c, f, k, body)
+
+    if ed.locked(k):
+        return ed.rework(ctx, w, why, apply)
     if k.circular and k.circ.sent_on:
         raise HTTPException(409, "It is sent to the Directors, so its words stay. Take away the day it was sent to change it.")
+    apply()
+    return {"ok": True}
+
+
+def _change(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: pz.Case, body: dict) -> None:
     d = _typed_in(f, k, body)
     was, cls = k.main, k.x.cls
     w.data = {**w.data, "res": d.model_dump(mode="json")}
@@ -320,17 +340,16 @@ def change(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
         if k.board["held"]:
             raise HTTPException(409, "The meeting is recorded as held, so this can't be changed like this")
         ap._take_off(ctx, k, "board")
-    elif was == "board" and k.board and not k.board["held"]:
+    elif was == "board" and k.board:
         k.x = d
         m, want = ctx.db.get(RocMeeting, k.board["id"]), pz.interested(k)
         m.data = {**m.data, "items": [{**y, "interested": want} if y.get("work") == w.id else y for y in m.data["items"]]}
-    elif was == "general" and k.general and not k.general["held"] and k.s.key == "own":
+    elif was == "general" and k.general and k.s.key == "own":
         m = ctx.db.get(RocMeeting, k.general["id"])
         m.data = {**m.data, "items": [{**y, "kind": d.kind} if y.get("work") == w.id else y for y in m.data["items"]]}
     if d.who == "preference" and d.cls != cls:
         w.data = {**w.data, "own": {**k.own.model_dump(mode="json"), "holders": pz.Own(holders=_members_of(f, d.cls, f.today)).model_dump(mode="json")["holders"]}}
     base._log(ctx, "pass", c, "roc_work", w.id)
-    return {"ok": True}
 
 
 def _right(a: sd.Ask, v) -> None:
@@ -408,7 +427,18 @@ def put_circulation(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
     w, c, f, k = _one(ctx, wid, "prepare")
     if not k.circular:
         raise HTTPException(409, "This resolution does not go by circulation")
-    _open_still(k)
+    why = body.pop("edit_reason", None)
+
+    def apply() -> None:
+        _circulation(ctx, w, c, f, k, body)
+
+    if k.marks:
+        return ed.rework(ctx, w, why, apply, force=True)
+    apply()
+    return {"ok": True}
+
+
+def _circulation(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: pz.Case, body: dict) -> None:
     try:
         d = pz.Circ.model_validate(body)
     except ValidationError as e:
@@ -433,7 +463,6 @@ def put_circulation(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
         d.reply_by = d.sent_on + timedelta(days=7)
     w.data = {**w.data, "circ": d.model_dump(mode="json")}
     base._log(ctx, "pass_circulation", c, "roc_work", w.id, sent=d.sent_on)
-    return {"ok": True}
 
 
 @router.put("/resolutions/{wid}/own")
@@ -441,7 +470,18 @@ def put_own(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
     w, c, f, k = _one(ctx, wid, "prepare")
     if k.main != "own" or k.circular:
         raise HTTPException(409, "This resolution goes to a meeting of the company")
-    _open_still(k)
+    why = body.pop("edit_reason", None)
+
+    def apply() -> None:
+        _theirs(ctx, w, c, f, body)
+
+    if k.marks:
+        return ed.rework(ctx, w, why, apply, force=True)
+    apply()
+    return {"ok": True}
+
+
+def _theirs(ctx: Ctx, w: RocWork, c: Client, f: yr.File, body: dict) -> None:
     try:
         d = pz.Own.model_validate(body)
     except ValidationError as e:
@@ -456,7 +496,6 @@ def put_own(wid: int, body: dict, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(400, "A consent can't come in the future")
     w.data = {**w.data, "own": d.model_dump(mode="json")}
     base._log(ctx, "pass_own", c, "roc_work", w.id, on=d.on, holders=len(d.holders))
-    return {"ok": True}
 
 
 @router.post("/resolutions/{wid}/holders")
@@ -597,16 +636,27 @@ def enter(wid: int, ctx: Ctx = Depends(current_ctx)):
     return {"ok": True}
 
 
+def _again(ctx: Ctx, w: RocWork, was: dict) -> None:
+    w, c, f, k = _one(ctx, w.id, "approve")
+    passed = was["marks"][k.main]["result"] == "passed"
+    if k.main == "own":
+        decide(w.id, "own", ap.DecideIn(really=True, passed=passed), ctx)
+    else:
+        _record(ctx, w, c, f, k, k.main, passed, getattr(k, k.main)["on"])
+
+
+ed.AGAIN["pass"] = _again
+
+
 @router.post("/resolutions/{wid}/undo")
 def undo(wid: int, body: base.ReasonIn, ctx: Ctx = Depends(current_ctx)):
     """Recorded by mistake. The entries are cancelled and stay to be seen, with the reason. A meeting stays as held."""
     w, c, _, k = _one(ctx, wid, "approve")
+    ed.boss(ctx)
     if not k.marks:
         raise HTTPException(409, "No decision is recorded")
     if k.circular and k.board and k.board["held"]:
         raise HTTPException(409, "The Board noted it at a meeting that is held. Undo that on the page of the meeting first.")
-    if ry.over(k, _kept(ctx, c.id, w.id)):
-        base._super(ctx)
     if d := next((d for d in k.filed.values() if d["done"]), None):
         raise HTTPException(409, f"{d['form']} is marked as filed. Take that mark away first.")
     for part in ("entry", k.main):

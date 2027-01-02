@@ -68,6 +68,7 @@ def _done(ctx: Ctx, cid: int) -> dict[str, dict]:
     return {d.key: {"srn": d.srn, "on": d.on, "by": d.by} for d in ctx.db.scalars(select(RocDone).where(RocDone.client_id == cid))}
 
 
+PARTNER = "This is passed and recorded. Contact your reporting partner to edit this."
 LOCKED = "This is marked as done, so it is locked. Only a Super Admin can take it back or delete it."
 
 
@@ -625,7 +626,16 @@ class ReasonIn(BaseModel):
 
 
 @router.post("/events/{eid}/cancel")
-def cancel(eid: int, body: ReasonIn, ctx: Ctx = Depends(current_ctx)):
+def cancel_entry(eid: int, body: ReasonIn, ctx: Ctx = Depends(current_ctx)):
+    """An entry made by a meeting, or by what it decided, is passed: only a Super Admin takes it back."""
+    e, c = _draft(ctx, eid, "approve")
+    made = ctx.db.scalar(select(RocMeeting.id).where(RocMeeting.event_id == e.id).limit(1)) is not None or any(w.event_id == e.id or any(e.id in (v.get("event"), *(v.get("more") or [])) for v in (w.data.get("marks") or {}).values()) for w in ctx.db.scalars(select(RocWork).where(RocWork.client_id == c.id)))
+    if made and not ctx.is_firm_admin:
+        raise HTTPException(403, PARTNER)
+    return cancel(eid, body, ctx)
+
+
+def cancel(eid: int, body: ReasonIn, ctx: Ctx) -> dict:
     """A mistake: the entry stops counting but stays to be seen in the register, with the reason."""
     e, c = _draft(ctx, eid, "approve")
     if e.confirmed_at is None or e.cancelled_at is not None:

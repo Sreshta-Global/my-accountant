@@ -1,4 +1,4 @@
-import type { Gone, Paper, Person } from './roc'
+import type { Edit, Gone, Paper, Person } from './roc'
 import type { Part, SeatMeeting } from './rocSeat'
 import type { Check, Doc } from './rocYear'
 
@@ -24,7 +24,7 @@ export type Own = { on: string | null; start: string | null; end: string | null;
 export type Result = 'passed' | 'lost'
 type Words = { title: string; note: string; minutes: string; resolution: string }
 export type Pass = {
-  delete: Gone; id: number; client: number; name: string; res: Res; title: string; who: string; unit: string; main: 'board' | 'general' | 'own'; asks: string | null; begins: string | null; own_words: boolean; ways: How[]; need: string | null
+  edited: Edit | null; drift: boolean; delete: Gone; id: number; client: number; name: string; res: Res; title: string; who: string; unit: string; main: 'board' | 'general' | 'own'; asks: string | null; begins: string | null; own_words: boolean; ways: How[]; need: string | null
   can: { prepare: boolean; approve: boolean }; marks: Partial<Record<Part | 'own' | 'entry', Result>>; locked: boolean; cancelled: string | null; asked: Ask[]; text: string; standard: string; mine: boolean
   state: { text: string; by: string | null; late: boolean; open: boolean }; steps: { text: string; done: boolean; note: string; by: string | null; tab: string; late: boolean; tick: string }[]; checks: Check[]; papers: Doc[]
   board: SeatMeeting | null; general: SeatMeeting | null; meetings: Record<Part, { id: number; on: string; no: string; held: boolean }[]>; words: { board: Words; general: Words | null }

@@ -114,7 +114,7 @@ def test_a_sale_from_the_offer_to_the_certificate(c, w):  # noqa: F811
     ok(post(i, "decide", "admin", really=True))
     d = get(i)
     assert " None " in paper(c, w, i, "sh4")  # the buyer had no folio when the form was signed
-    assert d["decided"] == "approved" and d["locked"] and d["meeting"]["held"] and save(i, shares=1).status_code == 409 and c.delete(f"/api/roc/transfers/{i}", headers=w["make"]).status_code == 403
+    assert d["decided"] == "approved" and d["locked"] and d["meeting"]["held"] and save(i, shares=1).status_code == 403 and c.delete(f"/api/roc/transfers/{i}", headers=w["make"]).status_code == 403
     assert [(x["no"], x["who"], x["shares"]) for x in d["certs"]] == [("4", "Ravi Sample", 2000), ("5", "Meena Sample", 3000)] and not d["steps"][-1]["done"] and d["steps"][-1]["by"] == str(dl.month(TODAY - timedelta(days=17)))
     rec = c.get(f"/api/roc/clients/{w['co']}", headers=w["see"]).json()
     assert next(p for p in rec["people"] if p["id"] == r)["folio"] == "4" and next(e for e in rec["events"] if e["kind"] == "transfer")["on"] == ago(5) and rec["holders"] == 4
@@ -122,7 +122,7 @@ def test_a_sale_from_the_offer_to_the_certificate(c, w):  # noqa: F811
     assert "Folio 4" in got and "Share certificate no. 5, for the balance" in got
     # the words of the meeting stay, and the decision can't be taken out of the minutes
     one = c.get(f"/api/roc/meetings/{mid}", headers=w["see"]).json()
-    assert c.put(f"/api/roc/meetings/{mid}", headers=w["make"], json={"on": one["on"], "data": {**one["data"], "items": one["data"]["items"][:-1]}}).status_code == 409
+    assert c.put(f"/api/roc/meetings/{mid}", headers=w["admin"], json={"on": one["on"], "why": "Not needed", "data": {**one["data"], "items": one["data"]["items"][:-1]}}).status_code == 409
     assert c.post(f"/api/roc/meetings/{mid}/undo", headers=w["admin"], json={"reason": "Wrong"}).status_code == 409
     ok(c.put(f"/api/roc/clients/{w['co']}/done", headers=w["make"], json={"key": f"certs:{d['event']}", "on": str(TODAY)}))
     assert get(i)["state"]["text"] == "Finished" and post(i, "undo", "admin", reason="Wrong one").status_code == 409
@@ -191,13 +191,14 @@ def test_after_a_death_on_a_meeting_already_held(c, w):  # noqa: F811
     mid = ok(c.post(f"/api/roc/clients/{w['co']}/years/{fy}/meetings", headers=w["make"], json={"type": "Board", "on": ago(4)}))["id"]
     fill(c, w, mid)
     ok(c.post(f"/api/roc/meetings/{mid}/held", headers=w["admin"], json={"really": True}))
-    assert mid in [x["id"] for x in get(i)["meetings"]]
-    ok(post(i, "meeting", meeting=mid))
+    meets = lambda who: [x["id"] for x in ok(c.get(f"/api/roc/transfers/{i}", headers=w[who]))["meetings"]]  # noqa: E731
+    assert mid in meets("admin") and mid not in meets("make") and post(i, "meeting", meeting=mid).status_code == 403  # a held one is changed by a Super Admin
+    ok(post(i, "meeting", "admin", meeting=mid))
     d = get(i)
-    assert d["locked"] and "section 56(2)" in d["meeting"]["told"]["resolution"] and save(i, shares=10).status_code == 409
-    ok(c.delete(f"/api/roc/transfers/{i}/meeting", headers=w["make"]))
+    assert d["locked"] and "section 56(2)" in d["meeting"]["told"]["resolution"] and save(i, shares=10).status_code == 403
+    ok(c.delete(f"/api/roc/transfers/{i}/meeting", headers=w["admin"]))
     ok(save(i, proof="Form SH-13 dated 1 May 2021"))
-    ok(post(i, "meeting", meeting=mid))
+    ok(post(i, "meeting", "admin", meeting=mid))
     ok(post(i, "decide", "admin", really=True))
     d = get(i)
     assert d["decided"] == "approved" and "Form SH-13 dated 1 May 2021" in d["meeting"]["told"]["minutes"] and d["certs"][0]["who"] == "Asha Sample" and "YOUR" not in paper(c, w, i, "letters")
