@@ -58,7 +58,7 @@ export const SECTIONS: Section[] = [
       { to: '/roc/record', label: 'Company record', icon: Building2, about: 'Directors, shareholders or partners, capital and charges, and every change to them.' },
       { to: '/roc/registers', label: 'Statutory registers', icon: BookOpenCheck, about: 'Registers, share certificates and lists, filled from the company record.' },
       { to: '/roc/resolutions', label: 'Resolutions', icon: Gavel, about: 'Resolutions of the Board, the members, preference shareholders and creditors, from standard words.' },
-      { to: '/roc/compliances', label: 'Compliances', icon: CalendarCheck, about: 'Annual filing with its meetings and Board\'s Report, share transfers, and Directors who are appointed or leave.' },
+      { to: '/roc/compliances', label: 'Compliances', icon: CalendarCheck, about: 'Annual filing, share transfers, Directors and other compliances, and the registrations of a company.' },
       { to: '/roc/rules', label: 'Forms and rules', icon: Scale, about: 'The last date of each form, and the words of the standard resolutions.' },
     ],
   },
