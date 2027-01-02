@@ -1,4 +1,4 @@
-import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, CalendarCheck, CalendarDays, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Users, Wallet, type LucideIcon } from 'lucide-react'
+import { BadgePercent, BarChart3, BookOpen, Boxes, BriefcaseBusiness, CalendarCheck, CalendarDays, ClipboardList, FileText, FolderOutput, Handshake, Package, Calculator, ClipboardCheck, Files, Gavel, IdCard, Landmark, ListChecks, Mail, MailWarning, PenLine, Receipt, Scale, ShoppingCart, Stamp, Building2, BookOpenCheck, Users, Wallet, type LucideIcon } from 'lucide-react'
 
 export type Tab = { to: string; label: string }
 /** tabs: the parts of a page, shown on top of it. */
@@ -53,9 +53,19 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
+    to: '/roc', label: 'ROC', icon: Stamp, about: 'The record of each company and LLP, its statutory registers, and what is due at the Registrar.', items: [
+      { to: '/roc/companies', label: 'All companies', icon: ListChecks, about: 'Every company, OPC and LLP, and what is due next.' },
+      { to: '/roc/record', label: 'Company record', icon: Building2, about: 'Directors, shareholders or partners, capital and charges, and every change to them.' },
+      { to: '/roc/registers', label: 'Statutory registers', icon: BookOpenCheck, about: 'Registers, share certificates and lists, filled from the company record.' },
+      { to: '/roc/resolutions', label: 'Resolutions', icon: Gavel, about: 'Resolutions of the Board, the members, preference shareholders and creditors, from standard words.' },
+      { to: '/roc/compliances', label: 'Compliances', icon: CalendarCheck, about: 'Annual filing, share transfers, Directors and other compliances, and the registrations of a company.' },
+      { to: '/roc/rules', label: 'Forms and rules', icon: Scale, about: 'The last date of each form, and the words of the standard resolutions.' },
+    ],
+  },
+  {
     to: '/drafting', label: 'Drafting', icon: PenLine, about: 'Write replies, resolutions and letters, with your own AI login where you want it.', items: [
       { to: '/drafting/notices', label: 'Notice replies', icon: MailWarning, about: 'Replies to GST, Income Tax and ROC notices from Work Tracker.', tabs: NOTICE_TABS },
-      { to: '/drafting/resolutions', label: 'Resolutions', icon: Gavel, about: 'Board and members resolutions. Being built next.' },
+      { to: '/drafting/resolutions', label: 'Resolutions', icon: Gavel, about: 'Board, members and other resolutions. They are under ROC.' },
       { to: '/drafting/letters', label: 'Letters', icon: Mail, about: 'Authorisation letters and other letters. Being built next.' },
       { to: '/drafting/other', label: 'Other documents', icon: Files, about: 'Anything else you need written. Being built next.' },
     ],

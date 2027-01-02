@@ -13,6 +13,7 @@ It also points a Zoho client's saved redirect address at this server when it sti
 
 import base64
 import hashlib
+import json
 import os
 import sys
 from pathlib import Path
@@ -68,6 +69,20 @@ def main() -> int:
                     conn.execute(text(f"UPDATE {table} SET {col} = :v WHERE id = :id"),
                                  {"v": new.encrypt(plain).decode(), "id": rid})
                     changed += 1
+        # The firm's keys for data.gov.in and Verizol are inside the rules of the ROC module.
+        for rid, data in conn.execute(text("SELECT id, data FROM roc_rules WHERE key IN ('data_gov', 'verizol')")).all():
+            try:
+                new.decrypt(data["key"].encode())
+                kept += 1
+            except InvalidToken:
+                try:
+                    plain = old.decrypt(data["key"].encode())
+                except InvalidToken:
+                    unreadable += 1
+                    print(f"key for MCA data, id {rid}: opens with neither key, left as is (type it again in the app)")
+                    continue
+                conn.execute(text("UPDATE roc_rules SET data = CAST(:d AS json) WHERE id = :id"), {"d": json.dumps({**data, "key": new.encrypt(plain).decode()}), "id": rid})
+                changed += 1
         # Client documents are kept encrypted on disk with the same key.
         for did, key in conn.execute(text("SELECT id, storage_key FROM portal_docs WHERE cleared_at IS NULL "
                                           "UNION ALL SELECT id, storage_key FROM inbound_files "
