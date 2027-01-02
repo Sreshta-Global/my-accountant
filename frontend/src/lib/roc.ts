@@ -31,7 +31,7 @@ export type Started = {
 export type Suggest = { type: RocType | null; type_set: boolean; small: boolean; cin: string; office: string; email: string; phone: string; from: string[]; people: string[] }
 export type RocRecord = Started | { started: false; name: string; suggest: Suggest; can: { prepare: boolean; approve: boolean } }
 export type Preview = { data: Record<string, any>; heads: string[]; rows: string[][]; total: string[] | null; makes: string[]; checks: { ok: boolean; text: string }[]; todo: { form: string; by: string }[] }
-export type RocList = { on: string; heads: string[]; rows: string[][]; total: string | null }
+export type RocList = { on: string; heads: string[]; rows: string[][]; total: string | null; who: number[] }
 export type RocRules = { forms: { key: string; form: string; what: string; who: string; when: string; law: string; later: { fy: string; on: string; source: string }[] | null }[]; checked: { on: string; by?: string }; years: string[]; can_change: boolean }
 
 export const TYPE: Record<RocType, string> = { private_company: 'Private company', opc: 'One person company (OPC)', llp: 'LLP' }

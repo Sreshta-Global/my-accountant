@@ -909,7 +909,7 @@ def _list(ctx: Ctx, c: Client, what: str, on: date) -> tuple[str, rg.T, rc.State
 def see_list(cid: int, what: str, on: date | None = None, ctx: Ctx = Depends(current_ctx)):
     c, on = _client(ctx, cid), _day(on)
     _, t, s, _ = _list(ctx, c, what, on)
-    return {"on": on, "heads": t.heads, "rows": t.rows, "total": rc.inr(sum(x.b - x.a + 1 for x in s.lots)) if what == "holders" else None}
+    return {"on": on, "heads": t.heads, "rows": t.rows, "total": rc.inr(sum(x.b - x.a + 1 for x in s.lots)) if what == "holders" else None, "who": [x[7] for x in rg.holders(s, _people(ctx, c.id))] if what == "holders" else []}
 
 
 @router.get("/clients/{cid}/lists/{what}/file.{kind}")

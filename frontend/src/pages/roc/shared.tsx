@@ -40,7 +40,7 @@ export function Table({ heads, rows, empty, right = [] }: { heads: string[]; row
 }
 
 /** Shareholders, directors or partners as they stood on a day. */
-export function ListOn({ cid, name, what, title, start }: { cid: number; name: string; what: 'holders' | 'directors' | 'partners'; title: string; start: string }) {
+export function ListOn({ cid, name, what, title, start, drop }: { drop?: boolean; cid: number; name: string; what: 'holders' | 'directors' | 'partners'; title: string; start: string }) {
   const [on, setOn] = useState(today())
   const { data, error } = useQuery<RocList>({ queryKey: ['roc-list', cid, what, on], queryFn: () => api(`/api/roc/clients/${cid}/lists/${what}?on=${on}`), enabled: !!on, placeholderData: (x, q) => (q?.queryKey[1] === cid ? x : undefined) })
   const get = useSave()
@@ -52,7 +52,7 @@ export function ListOn({ cid, name, what, title, start }: { cid: number; name: s
         <div className="flex items-center gap-2 text-sm"><label className="flex items-center gap-2 whitespace-nowrap">As on <Input type="date" className="w-40" min={start} max={today()} value={on} onChange={(e) => setOn(e.target.value)} /></label>
           {(['pdf', 'xlsx'] as const).map((k) => <Button key={k} variant="outline" disabled={!on || !data?.rows.length || get.isPending} onClick={() => get.mutate({ url: `/api/roc/clients/${cid}/lists/${what}/file.${k}?on=${on}`, name: `${title} ${name} ${on}.${k}` })}>{k === 'pdf' && <Download className="h-4 w-4" />} {k === 'pdf' ? 'PDF' : 'Excel'}</Button>)}</div></div>
       <Refused e={(error ?? get.error) as Error | null} />
-      {data && <Table heads={data.heads} rows={[...data.rows, ...(data.total && data.rows.length ? [data.heads.map((h, i) => <strong key={i}>{i === 1 ? 'Total' : h === 'Shares' ? data.total : ''}</strong>)] : [])]} right={right} empty="Nobody on this day." />}
+      {data && <Table heads={drop ? [...data.heads, ''] : data.heads} rows={[...data.rows.map((r, i) => (drop ? [...r, <div className="text-right"><DeletePerson cid={cid} what="holders" pid={data.who[i]} name={r[1]} /></div>] : r)), ...(data.total && data.rows.length ? [(drop ? [...data.heads, ''] : data.heads).map((h, i) => <strong key={i}>{i === 1 ? 'Total' : h === 'Shares' ? data.total : ''}</strong>)] : [])]} right={right} empty="Nobody on this day." />}
     </section>
   )
 }
@@ -88,6 +88,28 @@ export function Remove({ of, what, url, info, after, small, children }: { of: Go
       {of.reason && <Field label="Reason"><Input required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>}
       <Refused e={go.error as Error | null} /><div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setAsk(false)}>Keep it</Button><Button variant="danger" disabled={go.isPending}>{go.isPending ? 'Deleting…' : 'Delete'}</Button></div></form></Dialog>}</>
 }
+/** A director or shareholder typed or fetched by mistake. A Super Admin sees what goes with it; the others are sent to their reporting partner. */
+export function DeletePerson({ cid, what, pid, name }: { cid: number; what: 'directors' | 'holders'; pid: number; name: string }) {
+  const fresh = useFresh()
+  const boss = useSuper()
+  const [ask, setAsk] = useState(false)
+  const [reason, setReason] = useState('')
+  const url = `/api/roc/clients/${cid}/remove/${what}/${pid}`
+  const look = useQuery<{ entries: { on: string; title: string; more: string }[] }>({ queryKey: ['roc-remove', cid, what, pid], queryFn: () => api(url), enabled: ask && boss, gcTime: 0, staleTime: 0, retry: false })
+  const go = useMutation({ mutationFn: () => api(url, { method: 'DELETE', body: { reason } }), onSuccess: async () => { setAsk(false); await fresh() } })
+  const close = () => setAsk(false)
+  const as = what === 'directors' ? 'director' : 'shareholder'
+  return <><Button size="sm" variant="ghost" aria-label={`Delete ${as} ${name}`} onClick={() => { go.reset(); setReason(''); setAsk(true) }}><Trash2 className="h-4 w-4" /> Delete</Button>
+    {ask && !boss && <Dialog title="Contact your reporting partner" close={close}><p className="whitespace-normal text-left text-sm">This is recorded in the register. Contact your reporting partner to delete it.</p><div className="mt-4 flex justify-end"><Button onClick={close}>OK</Button></div></Dialog>}
+    {ask && boss && <Dialog title={`Delete ${as} ${name}?`} close={close}><form className="space-y-4 whitespace-normal text-left text-sm" onSubmit={(e) => { e.preventDefault(); go.mutate() }}>
+      <p>Use this when the {as} was recorded by mistake. {what === 'directors' ? 'For a director who left, use A director leaves, so that the register shows the last day.' : 'For a shareholder who sold or gave the shares, record the transfer, so that the register shows who has them now.'}</p>
+      <Refused e={look.error as Error | null} />
+      {look.data && <><div><p className="font-medium">These entries are cancelled:</p><ul className="mt-1 list-disc space-y-1 pl-5">{look.data.entries.map((e, i) => <li key={i}>{e.title}, {dmy(e.on)}{e.more && `. ${e.more}`}</li>)}</ul></div>
+        <p className="text-muted-foreground">They stop counting, and stay in the register as cancelled, with your reason. The name stays under People.</p>
+        <Field label="Reason"><Input required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></Field></>}
+      <Refused e={go.error as Error | null} /><div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={close}>Keep it</Button>{look.data && <Button variant="danger" disabled={go.isPending}>{go.isPending ? 'Deleting…' : 'Delete'}</Button>}</div></form></Dialog>}</>
+}
+
 /** Editing what is passed: the reason is given first, and goes with what is saved. `round` starts a form anew. */
 export function useEditing() {
   const [v, setV] = useState({ why: '', round: 0 })

@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Empty, Head, Refused, Said, UploadButton } from '../payroll/shared'
 import { FromMca, facts } from './FromMca'
-import { AREA, AddPaper, Field, Lines, ListOn, Papers, PersonForm, Table, Tabs, WHEN, useFresh, useSave, useSuper } from './shared'
+import { AREA, AddPaper, DeletePerson, Field, Lines, ListOn, Papers, PersonForm, Table, Tabs, WHEN, useFresh, useSave, useSuper } from './shared'
 
 const COMPANY = [['details', 'Details'], ['directors', 'Directors'], ['shareholders', 'Shareholders'], ['capital', 'Share capital'], ['charges', 'Charges'], ['auditor', 'Auditor and meetings'], ['people', 'People'], ['due', 'Due dates'], ['history', 'History']] as const
 const LLP = [['details', 'Details'], ['partners', 'Partners'], ['charges', 'Charges'], ['auditor', 'Auditor and meetings'], ['people', 'People'], ['due', 'Due dates'], ['history', 'History']] as const
@@ -77,10 +77,10 @@ function Loaded({ d, cid }: P) {
       )}
       {tab === 'directors' && <>
         <Waiting d={d} kinds={['director_in', 'director_out']} what="director" />
-        <Table heads={['Name', 'DIN', 'Post', 'From', 'Until', '']} empty="No directors recorded yet." rows={[...d.directors].sort((a, b) => Number(!!a.to) - Number(!!b.to)).map((x) => { const p = d.people.find((y) => y.id === x.who)!; return [<span className={x.to ? 'text-muted-foreground' : 'font-medium'}>{p.name}</span>, p.din, x.post, dmy(x.from), x.to ? <>{dmy(x.to)}<span className="block text-xs text-muted-foreground">{x.reason}</span></> : '', d.can.prepare && <div className="text-right"><Button size="sm" variant="outline" onClick={() => setForm(p)}>Details</Button></div>] })} />
+        <Table heads={['Name', 'DIN', 'Post', 'From', 'Until', '']} empty="No directors recorded yet." rows={[...d.directors].sort((a, b) => Number(!!a.to) - Number(!!b.to)).map((x) => { const p = d.people.find((y) => y.id === x.who)!; return [<span className={x.to ? 'text-muted-foreground' : 'font-medium'}>{p.name}</span>, p.din, x.post, dmy(x.from), x.to ? <>{dmy(x.to)}<span className="block text-xs text-muted-foreground">{x.reason}</span></> : '', d.can.prepare && <div className="flex justify-end gap-1"><Button size="sm" variant="outline" onClick={() => setForm(p)}>Details</Button><DeletePerson cid={cid} what="directors" pid={x.who} name={p.name} /></div>] })} />
         {d.can.prepare && <div className="flex gap-2"><Button variant="outline" onClick={() => change('director_in')}>A director joins or changes post</Button>{d.directors.some((x) => !x.to) && <Button variant="outline" onClick={() => change('director_out')}>A director leaves</Button>}</div>}
       </>}
-      {tab === 'shareholders' && <><ListOn cid={cid} name={d.name} what="holders" title="Shareholders" start={d.incorporated} /><Changes d={d} kinds={['allot', 'transfer', 'call_paid', 'reduce', 'reissue', 'restore', 'demat', 'certificate']} title="Changes in shareholding" /></>}
+      {tab === 'shareholders' && <><ListOn cid={cid} name={d.name} what="holders" title="Shareholders" start={d.incorporated} drop={d.can.prepare} /><Changes d={d} kinds={['allot', 'transfer', 'call_paid', 'reduce', 'reissue', 'restore', 'demat', 'certificate']} title="Changes in shareholding" /></>}
       {tab === 'capital' && <><Waiting d={d} kinds={['capital']} what="capital" /><Table right={[1, 2, 3, 4]} heads={['Class', 'Face value ₹', 'Authorised', 'Issued', 'Not issued yet']} empty="No authorised capital recorded yet." rows={d.classes.map((c) => [<span className="font-medium">{c.cls}</span>, inr(c.face), inr(c.shares), inr(c.issued), inr(c.shares - c.issued)])} /><Changes d={d} kinds={['capital', 'allot', 'call_paid', 'reduce', 'reissue', 'restore']} title="Changes in capital" />{d.can.prepare && <div className="flex gap-2"><Button variant="outline" onClick={() => change('capital')}>Change the authorised capital</Button><Button variant="outline" onClick={() => change('allot')}>Allot shares</Button></div>}</>}
       {tab === 'partners' && <>
         <ListOn cid={cid} name={d.name} what="partners" title="Partners" start={d.incorporated} />
