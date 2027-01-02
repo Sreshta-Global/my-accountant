@@ -12,14 +12,15 @@ DONE = "Only a Super Admin"
 
 
 @pytest.fixture(scope="module")
-def w(c):  # noqa: F811
+def w(c, request):  # noqa: F811
+    at = request.module.__name__.rsplit("_", 1)[1] + ".test"  # test_roc_edit has the same people
     h = login(c, "admin@sreshta.local")
     cid = c.post("/api/admin/clients", headers=h, json={"name": "Lock Foods Private Limited"}).json()["id"]
     made = {"admin": h, "co": cid}
     for who, can in (("see", ["bills:view"]), ("make", ["bills:view", "bills:prepare"]), ("okay", ["bills:view", "bills:prepare", "bills:approve"])):
-        uid = c.post("/api/admin/users", headers=h, json={"name": who, "email": f"{who}@lock.test", "password": "Something-1234"}).json()["id"]
+        uid = c.post("/api/admin/users", headers=h, json={"name": who, "email": f"{who}@{at}", "password": "Something-1234"}).json()["id"]
         assert c.put(f"/api/admin/users/{uid}/grants", headers=h, json={"client_id": cid, "permissions": can}).status_code == 200
-        made[who] = {"Authorization": "Bearer " + c.post("/api/auth/login", json={"email": f"{who}@lock.test", "password": "Something-1234"}).json()["token"]}
+        made[who] = {"Authorization": "Bearer " + c.post("/api/auth/login", json={"email": f"{who}@{at}", "password": "Something-1234"}).json()["token"]}
     assert c.put(f"/api/roc/clients/{cid}", headers=h, json=START).status_code == 200
     a, b = (person(c, h, cid, n, din=d, address="2 Sample Street") for n, d in (("Asha Sample", "00000001"), ("Bala Sample", "00000002")))
     n = person(c, h, cid, "Nisha Sample", din="00000004", address="7 Sample Street", father="Parent Sample", dob="1985-02-03", nationality="Indian", occupation="Business")
