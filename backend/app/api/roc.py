@@ -742,7 +742,7 @@ async def upload(cid: int, file: UploadFile = File(...), ctx: Ctx = Depends(curr
     if any(e.source == "app" for e in old):
         raise HTTPException(409, "Changes are already recorded here, so the sheet can't replace them. Record the rest one by one.")
     bad: list[str] = []
-    gone = [e for e in old if e.source == "upload" or e.kind == "capital" or (got["Directors"] and e.kind in ("director_in", "director_out"))]  # the directors of MCA's data stay, when the sheet has none
+    gone = [e for e in old if e.source == "upload" or (e.kind == "capital" and (got["Share capital"] or got["Shares"])) or (got["Directors"] and e.kind in ("director_in", "director_out"))]  # what MCA's data gave stays, when the sheet has nothing of it
     ctx.db.execute(delete(RocEvent).where(RocEvent.id.in_([e.id for e in gone])))
     kept = sorted((e for e in old if e not in gone and e.confirmed_at is not None), key=lambda e: e.pos or 0)
     there = {sh.key(p.name): p for p in ctx.db.scalars(select(RocPerson).where(RocPerson.client_id == c.id))}

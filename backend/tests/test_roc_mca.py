@@ -276,8 +276,8 @@ def test_old_registers_can_still_come_after_a_fetch(c, w):  # noqa: F811
     now = c.get(at, headers=h).json()
     assert len(now["directors"]) == 1 and not any("DIR-12" in x["form"] for x in now["dues"])  # MCA has it already
 
-    def sheet(directors):
-        rows = {"People": [{"name": "ASHA SAMPLE"}], "Share capital": [{"on": date(2021, 6, 1), "cls": "Equity", "face": 10, "shares": 1000}], "Directors": directors}
+    def sheet(directors, capital=True):
+        rows = {"People": [{"name": "ASHA SAMPLE"}], "Share capital": [{"on": date(2021, 6, 1), "cls": "Equity", "face": 10, "shares": 1000}] if capital else [], "Directors": directors}
         wb = load_workbook(io.BytesIO(sh.template()))
         for name, lines in rows.items():
             for n, line in enumerate(lines, 2):
@@ -286,7 +286,9 @@ def test_old_registers_can_still_come_after_a_fetch(c, w):  # noqa: F811
         f = io.BytesIO()
         wb.save(f)
         return ok(c.post(at + "/upload", headers=h, files={"file": ("r.xlsx", f.getvalue())}))
-    assert sheet([])["entries"] == 1 and len(c.get(at, headers=h).json()["directors"]) == 1 and [x["shares"] for x in c.get(at, headers=h).json()["classes"]] == [1000]  # the capital is the sheet's
+    sheet([{"who": "ASHA SAMPLE", "post": "Director", "on": date(2021, 6, 1)}], capital=False)
+    assert [x["shares"] for x in c.get(at, headers=h).json()["classes"]] == [50000]  # nothing of capital in the sheet: MCA's stays
+    assert sheet([])["entries"] == 1 and [x["shares"] for x in c.get(at, headers=h).json()["classes"]] == [1000]  # the capital is the sheet's
     sheet([{"who": "ASHA SAMPLE", "post": "Managing Director", "on": date(2021, 6, 1)}])
     now = c.get(at, headers=h).json()
     assert [(x["post"], x["from"]) for x in now["directors"]] == [("Managing Director", "2021-06-01")] and len(now["events"]) == 2
