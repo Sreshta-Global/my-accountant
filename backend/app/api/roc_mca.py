@@ -47,13 +47,13 @@ def put_key(body: KeyIn, ctx: Ctx = Depends(require_firm_admin)):
     if ctx.firm_id is None:
         raise HTTPException(404, "No firm")
     if not (20 <= len(new) <= 120 and new.isalnum()):
-        raise HTTPException(400, "This does not look like a key of data.gov.in. Copy it again from My Account there.")
+        raise HTTPException(400, "This does not look like a key of data.gov.in. Copy it again from your account page there.")
     said = ""
     try:
         mca.fetch(new, mca.TEST)
     except mca.Bad as x:
         if "does not accept" in str(x):
-            raise HTTPException(400, "data.gov.in does not accept this key. Copy it again from My Account there.") from x
+            raise HTTPException(400, "data.gov.in does not accept this key. Copy it again from your account page there.") from x
         said = f"The key is saved, but it could not be tried: {x}"
     r = _rule(ctx, ctx.firm_id)
     if r is None:
