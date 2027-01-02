@@ -15,6 +15,7 @@ from app.roc.paper import BR, E, c, h, p, sign, t
 from app.roc.record import D, Money, Pid, State, Text, Typed, dmy, inr
 from app.roc.yearly import (
     File,
+    Item,
     Long,
     Paper,
     _for,
@@ -30,6 +31,8 @@ from app.roc.yearly import (
 HOW = {"additional": "Additional Director", "members": "Director, by the members", "vacancy": "Place of a Director who left", "md": "Managing Director", "wtd": "Whole-time Director", "nominee": "Nominee Director", "alternate": "Alternate Director"}
 POST = {"additional": "Additional Director", "members": "Director", "vacancy": "Director (casual vacancy)", "md": "Managing Director", "wtd": "Whole-time Director", "nominee": "Nominee Director", "alternate": "Alternate Director"}
 KEPT = {"dir2": "Signed Form DIR-2, with proof of identity and address", "dir8": "Signed Form DIR-8", "mbp1": "Signed Form MBP-1", "letter": "Letter of appointment, accepted", "dir12": "Form DIR-12 as filed, with its challan", "other": "Other papers"}
+ASIDE = ("appoint_note",)  # items that only go along with another one
+WORD = "the appointment"
 FILE, MOST, SEATS = 30, 15, 20  # days for DIR-12; Directors without a special resolution; companies one person may be a Director of
 
 
@@ -89,6 +92,7 @@ class Case:
     general: dict | None = None
     marks: dict[str, dict] = field(default_factory=dict)  # board, general: {result, event}
     filed: dict[str, dict] = field(default_factory=dict)  # part: {key, by, done}
+    key = "appoint"
 
     @property
     def man(self) -> dict:
@@ -234,6 +238,8 @@ def checks(k: Case) -> list[dict]:
             add(None, "Choose whether clearance of the Ministry of Home Affairs is needed. It is for citizens of countries that share a land border with India")
         elif x.clearance == "yes":
             add(False, "Keep the clearance of the Ministry of Home Affairs before the appointment, and attach it to Form DIR-2")
+    if x.who and k.new and not over and any(d["who"] == x.who and d["reason"] == "Removed by the members" for d in k.before.directors):
+        add(k.main == "general", f"{k.name} was removed by the members. The Board can't appoint a removed Director again" + (", and the members can" if k.main == "general" else ""))
     if x.how in ("additional", "nominee", "alternate") and not x.article:
         add(None, "Look at the articles: the Board can appoint this way only if they allow it" + (", or the members have passed a resolution" if x.how == "alternate" else ""))
     if x.how == "alternate":
@@ -306,6 +312,17 @@ def state(k: Case, files: dict[str, list]) -> dict:
     if left is None:
         return {"text": "Not appointed" if "lost" in (k.done("board"), k.done("general")) else "Finished", "by": None, "late": False, "open": False}
     return {"text": left["text"], "by": left["by"], "late": left["late"], "open": True}
+
+
+def agenda(k: Case, part: str) -> list[Item]:
+    """What goes on the agenda of its Board or members' meeting."""
+    sit = {d["who"] for d in k.f.board(k.f.today)}
+    main = Item(key="appoint", work=k.id, kind=k.asks or "ordinary") if part == "general" else Item(key="appoint", work=k.id, interested=[k.x.who] if k.x.who in sit else [])
+    if part == "general":
+        return [main]
+    if k.main == "general":
+        return [Item(key="appoint_call", work=k.id)]
+    return [main, *([Item(key="appoint_note", work=k.id)] if k.new else []), *([Item(key="appoint_call", work=k.id)] if k.general else [])]
 
 
 # ---- words for the meetings ---------------------------------------------------------------------------------------------------------------

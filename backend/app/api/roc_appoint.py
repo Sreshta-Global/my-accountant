@@ -31,34 +31,34 @@ def _open(ctx: Ctx, cid: int, action: str = "view", lock: bool = False) -> tuple
     return c, f, events
 
 
-def _one(ctx: Ctx, wid: int, action: str = "view") -> tuple[RocWork, Client, yr.File, st.Case]:
+def _one(ctx: Ctx, wid: int, action: str = "view", kind: str = "appoint") -> tuple[RocWork, Client, yr.File, ry.Seated]:
     w = ctx.db.get(RocWork, wid)
-    if w is None or w.kind != "appoint":
-        raise HTTPException(404, "This appointment is not there any more")
+    if w is None or w.kind != kind:
+        raise HTTPException(404, "This is not there any more")
     c, f, events = _open(ctx, w.client_id, action, lock=action != "view")
     ctx.db.refresh(w)
     return w, c, f, ry._seat(ctx, c, f, events, w)
 
 
-def _kept(ctx: Ctx, cid: int, wid: int) -> dict[str, list[dict]]:
+def _kept(ctx: Ctx, cid: int, wid: int, kind: str = "appoint") -> dict[str, list[dict]]:
     kept = ry._kept(ctx, cid)
-    return {key: kept.get(f"w{wid}:{key}", []) for key in st.KEPT}
+    return {key: kept.get(f"w{wid}:{key}", []) for key in ry.LIB[kind].KEPT}
 
 
-def _main(k: st.Case) -> dict | None:
+def _main(k: ry.Seated) -> dict | None:
     return k.general if k.main == "general" else k.board
 
 
-def _free(k: st.Case) -> None:
+def _free(k: ry.Seated) -> None:
     """What the meeting was told stays as it was told."""
     if k.marks:
         raise HTTPException(409, "The decision is recorded, so this can't be changed. Undo it first.")
     if (m := _main(k)) and m["held"]:
-        raise HTTPException(409, "The meeting is recorded as held with this appointment, so it can't be changed. Undo that on the page of the meeting first.")
+        raise HTTPException(409, "The meeting is recorded as held with this, so it can't be changed. Undo that on the page of the meeting first.")
 
 
-def _item(k: st.Case, m: dict) -> int | None:
-    return next((i for i, y in enumerate(m["items"]) if y.get("work") == k.id and y["key"] == "appoint"), None)
+def _item(k: ry.Seated, m: dict) -> int | None:
+    return next((i for i, y in enumerate(m["items"]) if y.get("work") == k.id and y["key"] == k.key), None)
 
 
 @router.get("/appointments")
@@ -93,12 +93,12 @@ def add(cid: int, ctx: Ctx = Depends(current_ctx)):
     return {"id": w.id}
 
 
-def _meet(ctx: Ctx, f: yr.File, k: st.Case, m: dict | None, kept: dict) -> dict | None:
+def _meet(ctx: Ctx, f: yr.File, k: ry.Seated, m: dict | None, kept: dict) -> dict | None:
     if m is None:
         return None
     n = _item(k, m)
     return {**ry._meeting_out(f, m, kept), "item": n, "told": {y: v for y, v in yr.told(f, m, m["items"][n]).items() if y in ("title", "note", "minutes", "resolution")} if n is not None else None, "result": m["items"][n]["result"] if n is not None else None, "kind": m["items"][n]["kind"] if n is not None else None,
-            "extra": [yr.told(f, m, y)["title"] for y in m["items"] if y.get("work") == k.id and y["key"] != "appoint"], "papers": [{"key": p.key, "name": p.name, "later": p.later, "left": pp.blanks(p.make())} for p in yr.papers_of(f, m)], "ready": bool(m["start"] and m["end"] and m["chair"]), "notice_on": m["notice_on"]}
+            "extra": [yr.told(f, m, y)["title"] for y in m["items"] if y.get("work") == k.id and y["key"] != k.key], "papers": [{"key": p.key, "name": p.name, "later": p.later, "left": pp.blanks(p.make())} for p in yr.papers_of(f, m)], "ready": bool(m["start"] and m["end"] and m["chair"]), "notice_on": m["notice_on"]}
 
 
 @router.get("/appointments/{wid}")
@@ -175,27 +175,31 @@ class MeetingIn(BaseModel):
     on: date | None = None  # or a new one: a Board meeting, or an EGM
 
 
-def _take_off(ctx: Ctx, k: st.Case, part: str) -> None:
+def _take_off(ctx: Ctx, k: ry.Seated, part: str) -> None:
     if old := getattr(k, part):
         m = ctx.db.get(RocMeeting, old["id"])
         m.data = {**m.data, "items": [y for y in m.data["items"] if y.get("work") != k.id]}
 
 
-def _call(ctx: Ctx, k: st.Case) -> None:
+def _call(ctx: Ctx, k: ry.Seated) -> None:
     """The Board calls the members' meeting: on its agenda, while that meeting is not held yet."""
-    if not k.board or k.board["held"] or any(y.get("work") == k.id and y["key"] == "appoint_call" for y in k.board["items"]):
+    if not k.board or k.board["held"] or any(y.get("work") == k.id and y["key"] == f"{k.key}_call" for y in k.board["items"]):
         return
     m = ctx.db.get(RocMeeting, k.board["id"])
-    m.data = {**m.data, "items": [*m.data["items"], yr.Item(key="appoint_call", work=k.id).model_dump(mode="json")]}
+    m.data = {**m.data, "items": [*m.data["items"], yr.Item(key=f"{k.key}_call", work=k.id).model_dump(mode="json")]}
 
 
 @router.post("/appointments/{wid}/{part}/meeting")
 def put_on_agenda(wid: int, part: Part, body: MeetingIn, ctx: Ctx = Depends(current_ctx)):
-    w, c, f, k = _one(ctx, wid, "prepare")
+    return on_agenda(ctx, *_one(ctx, wid, "prepare"), part, body)
+
+
+def on_agenda(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: ry.Seated, part: str, body: MeetingIn) -> dict:
+    lib = ry.LIB[w.kind]
     if k.done(part) or (now := getattr(k, part)) and now["held"]:
         raise HTTPException(409, "The meeting for this is recorded as held. Undo that on its page first.")
     if part == "general" and not k.asks:
-        raise HTTPException(400, "This kind of appointment doesn't need the members")
+        raise HTTPException(400, "This kind doesn't need the members")
     if part == "general" and k.main == "board" and k.done("board") != "passed" and not k.board:
         raise HTTPException(400, "Choose the Board meeting first")
     if (body.meeting is None) == (body.on is None):
@@ -213,23 +217,15 @@ def put_on_agenda(wid: int, part: Part, body: MeetingIn, ctx: Ctx = Depends(curr
         raise HTTPException(400, f"The Board meeting is on {rc.dmy(k.board['on'])}. The members' meeting comes after it.")
     if part == "board" and k.general and on > k.general["on"]:
         raise HTTPException(400, f"The members' meeting is on {rc.dmy(k.general['on'])}. The Board meeting comes before it.")
-    if part == k.main and (why := st.bad(k, on)):
+    if part == k.main and (why := lib.bad(k, on)):
         raise HTTPException(400, why)
     if x is None:
         mid = ry.add_meeting(c.id, ry._fy_for(ctx, c.id, on), ry.NewMeetingIn(type="Board" if part == "board" else "EGM", on=on), ctx)["id"]
     _take_off(ctx, k, part)
     m = ctx.db.get(RocMeeting, mid)
-    board = {d["who"] for d in f.board(min(on, f.today))}
-    main = yr.Item(key="appoint", work=w.id, kind=k.asks if part == "general" else "ordinary", interested=[k.x.who] if part == "board" and k.x.who in board else [])
-    if part == "general":
-        items = [main]
-        if x is None:  # a new EGM has only an empty item
-            m.data = {**m.data, "items": []}
-    elif k.main == "general":
-        items = [yr.Item(key="appoint_call", work=w.id)]
-    else:
-        items = [main, *([yr.Item(key="appoint_note", work=w.id)] if k.new else []), *([yr.Item(key="appoint_call", work=w.id)] if k.general else [])]
-    m.data = {**m.data, "items": [*m.data["items"], *(y.model_dump(mode="json") for y in items)]}
+    if part == "general" and x is None:  # a new EGM has only an empty item
+        m.data = {**m.data, "items": []}
+    m.data = {**m.data, "items": [*m.data["items"], *(y.model_dump(mode="json") for y in lib.agenda(k, part))]}
     ctx.db.flush()
     if x and x["held"]:  # its minutes are not signed yet: the words are kept as for the other items
         _, _, f, now = ry._one(ctx, mid, "prepare")
@@ -237,13 +233,16 @@ def put_on_agenda(wid: int, part: Part, body: MeetingIn, ctx: Ctx = Depends(curr
         m.data = {**m.data, "items": [yr.told(f, now, y) for y in m.data["items"]]}
     if part == "general":
         _call(ctx, k)
-    base._log(ctx, "appoint_meeting", c, "roc_work", w.id, part=part, meeting=mid)
+    base._log(ctx, f"{w.kind}_meeting", c, "roc_work", w.id, part=part, meeting=mid)
     return {"meeting": mid}
 
 
 @router.delete("/appointments/{wid}/{part}/meeting")
 def take_off_agenda(wid: int, part: Part, ctx: Ctx = Depends(current_ctx)):
-    w, c, _, k = _one(ctx, wid, "prepare")
+    return off_agenda(ctx, *_one(ctx, wid, "prepare"), part)
+
+
+def off_agenda(ctx: Ctx, w: RocWork, c: Client, _: yr.File, k: ry.Seated, part: str) -> dict:
     now = getattr(k, part)
     if k.done(part):
         raise HTTPException(409, "The decision is recorded. Undo it first.")
@@ -254,8 +253,8 @@ def take_off_agenda(wid: int, part: Part, ctx: Ctx = Depends(current_ctx)):
     _take_off(ctx, k, part)
     if part == "general" and k.board and not k.board["held"] and k.main == "board":
         m = ctx.db.get(RocMeeting, k.board["id"])
-        m.data = {**m.data, "items": [y for y in m.data["items"] if not (y.get("work") == k.id and y["key"] == "appoint_call")]}
-    base._log(ctx, "appoint_meeting", c, "roc_work", w.id, part=part, meeting=None)
+        m.data = {**m.data, "items": [y for y in m.data["items"] if not (y.get("work") == k.id and y["key"] == f"{k.key}_call")]}
+    base._log(ctx, f"{w.kind}_meeting", c, "roc_work", w.id, part=part, meeting=None)
     return {"ok": True}
 
 
@@ -264,10 +263,8 @@ class DecideIn(BaseModel):
     passed: bool = True
 
 
-@router.post("/appointments/{wid}/{part}/decide")
-def decide(wid: int, part: Part, body: DecideIn, ctx: Ctx = Depends(current_ctx)):
-    """The meeting decided. An appointment is entered in the register of Directors; a meeting not yet recorded as held is recorded too."""
-    w, c, f, k = _one(ctx, wid, "approve")
+def settle_meeting(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: ry.Seated, part: str, body: DecideIn) -> None:
+    """The result goes into the minutes, and the meeting is recorded as held if it was not."""
     now = getattr(k, part)
     if k.done(part):
         raise HTTPException(409, "The decision is already recorded")
@@ -292,6 +289,13 @@ def decide(wid: int, part: Part, body: DecideIn, ctx: Ctx = Depends(current_ctx)
     if not now["held"]:
         ry.held(now["id"], ry.HeldIn(really=True), ctx)
         ctx.db.flush()
+
+
+@router.post("/appointments/{wid}/{part}/decide")
+def decide(wid: int, part: Part, body: DecideIn, ctx: Ctx = Depends(current_ctx)):
+    """The meeting decided. An appointment is entered in the register of Directors; a meeting not yet recorded as held is recorded too."""
+    w, c, f, k = _one(ctx, wid, "approve")
+    settle_meeting(ctx, w, c, f, k, part, body)
     w, c, f, k = _one(ctx, wid, "approve")
     now, made = getattr(k, part), []
     if body.passed and (part == k.main or k.x.how == "additional"):
@@ -343,7 +347,7 @@ def undo(wid: int, part: Part, body: base.ReasonIn, ctx: Ctx = Depends(current_c
 
 
 # ---- papers ----------------------------------------------------------------------------------------------------------------------------------------
-def _sheet(k: st.Case) -> bytes:
+def _sheet(k: ry.Seated) -> bytes:
     return plain_sheet("DIR-12", ["Form", "What the form asks", "Value"], [[str(i), *row] for i, p in enumerate(st.parts(k), 1) for row in st.fields(k, p)])
 
 

@@ -21,6 +21,7 @@ from app.payroll.sheets import plain_sheet
 from app.portal import files
 from app.roc import deals as dl
 from app.roc import due as du
+from app.roc import leaving as lv
 from app.roc import paper as pp
 from app.roc import record as rc
 from app.roc import seats as st
@@ -28,6 +29,9 @@ from app.roc import yearly as yr
 
 router = APIRouter(prefix="/api/roc", tags=["roc"])
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+LIB = {"appoint": st, "leave": lv}  # the works that go to the Board, the members or both, in one shape
+Seated = st.Case | lv.Case
+PARTS = ("board", "general", "entry")  # of a seated work: what each meeting decided, and the entry in the register where it stands apart
 FY = r"^20\d\d-\d\d$"
 KEPT = {"photo": "Photo of the directors at the registered office", "accounts": "Signed financial statements", "audit": "Signed Auditors' report", "report": "Signed Board's Report", "aoc4": "AOC-4 as filed, with its challan", "mgt7": "MGT-7 or 7A as filed, with its challan"}
 
@@ -81,7 +85,7 @@ def _open(ctx: Ctx, cid: int, fy: str, action: str = "view", lock: bool = False)
     return c, f, y, events
 
 
-# ---- share transfers and appointments on the agenda of a meeting -----------------------------------------------------------------------------
+# ---- share transfers, and Directors who come and go, on the agenda of a meeting -----------------------------------------------------------------------------
 def _work_meeting(f: yr.File, wid: int) -> dict | None:
     return next((m for m in f.meetings if any(x.get("work") == wid for x in m["items"])), None)
 
@@ -90,8 +94,8 @@ def _words_of(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], wid: int,
     w = ctx.db.get(RocWork, wid) if wid else None
     if w is None or w.client_id != c.id:
         return {"title": "[work that is not here any more]"}
-    if w.kind == "appoint":
-        return st.words(_seat(ctx, c, f, events, w), m, key)
+    if w.kind in LIB:
+        return LIB[w.kind].words(_seat(ctx, c, f, events, w), m, key)
     return dl.words(_case(ctx, c, f, events, w), m)
 
 
@@ -124,17 +128,20 @@ def _case(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork) -
     return k
 
 
-def _seat(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork) -> st.Case:
-    """An appointment, with its meetings and what was decided there."""
-    x, live = st.Seat.model_validate(w.data.get("seat") or {}), {e.id: e for e in base._sure(events)}
-    on = lambda board: next((m for m in f.meetings if (m["type"] == "Board") == board and any(i.get("work") == w.id and i["key"] != "appoint_note" for i in m["items"])), None)
+def _seat(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork) -> Seated:
+    """An appointment or a leaving, with its meetings and what was decided there."""
+    lib, live = LIB[w.kind], {e.id: e for e in base._sure(events)}
+    on = lambda board: next((m for m in f.meetings if (m["type"] == "Board") == board and any(i.get("work") == w.id and i["key"] not in lib.ASIDE for i in m["items"])), None)
     marks = {part: v for part, v in (w.data.get("marks") or {}).items() if v["event"] is None or v["event"] in live}
-    k = st.Case(id=w.id, x=x, f=f, before=f.at(f.today), board=on(True), general=on(False), marks=marks)
-    first = next((live[v["event"]] for v in (marks.get("board"), marks.get("general")) if v and v["event"]), None)
+    more = {"before": f.at(f.today), "board": on(True), "general": on(False), "marks": marks}
+    k = st.Case(id=w.id, x=st.Seat.model_validate(w.data.get("seat") or {}), f=f, **more) if w.kind == "appoint" else lv.Case(id=w.id, x=lv.Leave.model_validate(w.data.get("seat") or {}), f=f, settled=w.data.get("settled") or [], **more)
+    first = next((live[v["event"]] for v in (marks.get(part) for part in PARTS) if v and v["event"]), None)
     if first:
         k.before = base._replay(c, [y for y in base._sure(events) if (y.on, y.pos or 0) < (first.on, first.pos or 0)])
     elif k.begins:
         k.before = f.at(min(k.begins, f.today))
+        if w.kind == "leave" and k.seat is None:  # the post is the one held on the last day
+            k.before = f.at(f.today) if any(d["who"] == k.x.who for d in f.at(f.today).sitting()) else k.before
     if any(v["event"] for v in marks.values()):
         due = {d["key"]: d for d in du.dues(f.at(f.today), events, c.entity_type, c.small_company, f.inc, base._done(ctx, c.id), base._rules(ctx, c.firm_id), f.today)}
         k.filed = {part: {"key": key, "by": due[key]["by"], "done": due[key]["done"]} for part, v in marks.items() if v["event"] and (key := f"dir12:{v['event']}") in due}
@@ -155,13 +162,13 @@ def _pin(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], m: dict) -> No
         w = ctx.db.get(RocWork, y["work"]) if y.get("work") else None
         if w is None:
             continue
-        if w.kind == "appoint":
-            k = _seat(ctx, c, f, events, w)
-            if y["key"] != "appoint" or y["result"] == "lost" or (m["type"] == "Board") != (k.main == "board"):
+        if w.kind in LIB:
+            k, lib = _seat(ctx, c, f, events, w), LIB[w.kind]
+            if y["key"] != w.kind or y["result"] == "lost" or (m["type"] == "Board") != (k.main == "board"):
                 continue
-            if miss := st.lacks(k):
+            if miss := lib.lacks(k):
                 raise HTTPException(400, f"{k.title}: still to type: {yr.joined(miss)}")
-            if why := st.bad(k, m["on"]):
+            if why := lib.bad(k, m["on"]):
                 raise HTTPException(400, why)
             continue
         k = _case(ctx, c, f, events, w)
@@ -183,10 +190,10 @@ def _works_in(ctx: Ctx, f: yr.File, x: dict) -> dict[int, tuple[RocWork, bool]]:
     out = {}
     for y in x["items"]:
         if w := ctx.db.get(RocWork, y["work"]) if y.get("work") else None:
-            if w.kind == "appoint":
+            if w.kind in LIB:
                 v = (w.data.get("marks") or {}).get("board" if x["type"] == "Board" else "general")
                 e = ctx.db.get(RocEvent, v["event"]) if v and v["event"] else None
-                out[w.id] = (w, out.get(w.id, (w, False))[1] or y["key"] == "appoint" and bool(v) and (e is None or e.cancelled_at is None))
+                out[w.id] = (w, out.get(w.id, (w, False))[1] or y["key"] == w.kind and bool(v) and (e is None or e.cancelled_at is None))
                 continue
             e = ctx.db.get(RocEvent, w.event_id) if w.event_id else None
             out[w.id] = (w, bool(w.data.get("refused") or e and e.cancelled_at is None))
@@ -203,18 +210,18 @@ def filed(ctx: Ctx, cid: int, fy: str) -> bool:
     return f"aoc4:{fy}" in done or f"mgt7:{fy}" in done
 
 
-def over(k: dl.Case | st.Case, files: dict[str, list]) -> bool:
+def over(k: dl.Case | Seated, files: dict[str, list]) -> bool:
     """A work is done, and locked, once nothing is left, or once something of it went out: a form filed, or the certificates given."""
-    if isinstance(k, st.Case):
-        return any(x["done"] for x in k.filed.values()) or not st.state(k, files)["open"]
+    if not isinstance(k, dl.Case):
+        return any(x["done"] for x in k.filed.values()) or not LIB[k.key].state(k, files)["open"]
     return bool(k.given) or not dl.state(k, files)["open"]
 
 
-def look(ctx: Ctx, c: Client, w: RocWork) -> tuple[dl.Case | st.Case, bool]:
+def look(ctx: Ctx, c: Client, w: RocWork) -> tuple[dl.Case | Seated, bool]:
     c, f, _, events = _open(ctx, c.id, _fy_for(ctx, c.id, date.today()))
     kept = _kept(ctx, c.id)
-    k = (_seat if w.kind == "appoint" else _case)(ctx, c, f, events, w)
-    return k, over(k, {y: kept.get(f"w{w.id}:{y}", []) for y in (st.KEPT if w.kind == "appoint" else dl.KEPT)})
+    k = (_seat if w.kind in LIB else _case)(ctx, c, f, events, w)
+    return k, over(k, {y: kept.get(f"w{w.id}:{y}", []) for y in (LIB[w.kind].KEPT if w.kind in LIB else dl.KEPT)})
 
 
 def stand(ctx: Ctx, cid: int, done: bool, recorded: bool) -> dict:
@@ -245,19 +252,19 @@ def drop_files(ctx: Ctx, cid: int, register: str, background: BackgroundTasks) -
     return len(rows)
 
 
-def recorded(k: dl.Case | st.Case, files: dict[str, list]) -> bool:
+def recorded(k: dl.Case | Seated, files: dict[str, list]) -> bool:
     """More than a draft: decided, held, or with signed papers."""
-    meets = (k.board, k.general) if isinstance(k, st.Case) else (k.meeting,)
-    return bool(k.marks if isinstance(k, st.Case) else k.decided) or any(m and m["held"] for m in meets) or any(files.values())
+    meets = (k.meeting,) if isinstance(k, dl.Case) else (k.board, k.general)
+    return bool(k.decided if isinstance(k, dl.Case) else k.marks) or any(m and m["held"] for m in meets) or any(files.values())
 
 
-def drop_work(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: dl.Case | st.Case, files: dict[str, list], body: DropIn | None, background: BackgroundTasks) -> dict:
-    """Deletes a share transfer or an appointment. Its entries in the registers are cancelled with the reason, and stay to be seen there;
+def drop_work(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: dl.Case | Seated, files: dict[str, list], body: DropIn | None, background: BackgroundTasks) -> dict:
+    """Deletes a work. Its entries in the registers are cancelled with the reason, and stay to be seen there;
     the minutes of a meeting that was held keep their words, as an item of their own."""
     done = over(k, files)
     why = may_drop(ctx, c.id, done, recorded(k, files), body)
-    if isinstance(k, st.Case):
-        ids = [i for p in ("general", "board") if p in k.marks for i in (*reversed(k.marks[p]["more"]), k.marks[p]["event"]) if i]
+    if not isinstance(k, dl.Case):
+        ids = [i for p in reversed(PARTS) if p in k.marks for i in (*reversed(k.marks[p].get("more") or []), k.marks[p]["event"]) if i]
     else:
         ids = [k.event] if k.event else []
     for m in [m for m in f.meetings if m["id"] and any(y.get("work") == w.id for y in m["items"])]:
@@ -619,12 +626,12 @@ def change_meeting(mid: int, body: MeetingIn, ctx: Ctx = Depends(current_ctx)):
     there = _works_in(ctx, f, x)
     asked = [(y.key, y.work) for y in d.items if y.work or y.key in yr.WORKS]
     if len(set(asked)) != len(asked) or not set(asked) <= {(y["key"], y["work"]) for y in x["items"] if y.get("work") in there}:
-        raise HTTPException(400, "A share transfer or an appointment is put on the agenda from its own page")
+        raise HTTPException(400, "This is put on the agenda from its own page, such as a share transfer or an appointment")
     for i, (w, decided) in there.items():
-        mine = next((y for y in d.items if y.work == i and y.key in ("transfer", "appoint")), None)
-        lost = w.kind == "appoint" and w.data["marks"]["board" if m.type == "Board" else "general"]["result"] == "lost" if decided else False
+        mine = next((y for y in d.items if y.work == i and y.key == w.kind), None)
+        lost = w.kind in LIB and w.data["marks"]["board" if m.type == "Board" else "general"]["result"] == "lost" if decided else False
         if decided and (mine is None or (mine.result == "lost") != lost or mine.resolution is not None and not mine.resolution.strip()):
-            raise HTTPException(409, f"The decision on this {'appointment' if w.kind == 'appoint' else 'share transfer'} is recorded, so it stays in the minutes as it is. Undo it on its own page first.")
+            raise HTTPException(409, f"The decision on {LIB[w.kind].WORD if w.kind in LIB else 'this share transfer'} is recorded, so it stays in the minutes as it is. Undo it on its own page first.")
         if mine is None and w.data.get("pinned"):
             w.data = {k: v for k, v in w.data.items() if k != "pinned"}
     known = yr.BOARD_ITEMS if m.type == "Board" else {**yr.AGM_ITEMS}
@@ -646,7 +653,7 @@ def drop_meeting(mid: int, background: BackgroundTasks, body: DropIn | None = No
     why = may_drop(ctx, c.id, signed, x["held"], body)
     works = _works_in(ctx, f, x)
     if any(decided for _, decided in works.values()):
-        raise HTTPException(409, "The decision on a share transfer or an appointment of this meeting is recorded. Delete that on its own page first.")
+        raise HTTPException(409, "The decision on a share transfer, an appointment or a Director who leaves is recorded for this meeting. Delete that on its own page first.")
     if x["held"]:
         if m.fy and filed(ctx, c.id, m.fy):
             raise HTTPException(409, f"The annual filing of FY {m.fy} is done with this meeting. Delete that first, on its own page.")
@@ -710,7 +717,7 @@ def undo(mid: int, body: base.ReasonIn, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(409, "A form of this year is marked as filed with this meeting, so it stays")
     works = _works_in(ctx, f, x)
     if any(decided for _, decided in works.values()):
-        raise HTTPException(409, "The decision on a share transfer or an appointment of this meeting is recorded. Undo it on its own page first.")
+        raise HTTPException(409, "The decision on a share transfer, an appointment or a Director who leaves is recorded for this meeting. Undo it on its own page first.")
     items = [{**y, **dict.fromkeys(yr.words(f, x, y))} if y.get("work") and all(y.get(k) == v for k, v in yr.words(f, x, y).items()) else y for y in x["items"]]  # the app's words follow the transfer again
     base.cancel(m.event_id, body, ctx)
     m.event_id, m.data = None, {**m.data, "items": items}

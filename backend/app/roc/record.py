@@ -110,6 +110,7 @@ class DirectorIn(Typed):
 class DirectorOut(Typed):
     who: Pid
     reason: Text = ""
+    told_on: date | None = None  # when the letter of resignation was received: Form DIR-12 is due by it
 
 
 class Auditor(Typed):

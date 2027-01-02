@@ -314,15 +314,18 @@ class File:
         return self.people[i]["name"] if i in self.people else "[name]"
 
     def post(self, i, on: date) -> str:
-        return next((d["post"] for d in self.at(on).sitting() if d["who"] == i), "Director")
+        s = self.at(on)
+        return next((d["post"] for d in s.sitting() if d["who"] == i), None) or next((d["post"] for d in s.directors if d["who"] == i and d["to"] == on), "Director")  # the last day counts
 
     def board(self, on: date) -> list[dict]:
         return [d for d in self.at(on).sitting() if "director" in d["post"].lower()]
 
     def room(self, m: dict) -> list[dict]:
-        """The Directors of a Board meeting: one it appointed from the same day was not there as a Director."""
-        there = {x["who"] for x in m["present"]}
-        return [d for d in self.board(m["on"]) if not there or d["who"] in there or d["from"] != m["on"]]
+        """The Directors of a Board meeting: one it appointed from the same day was not there as a Director, and one who left at the close of the day was."""
+        there, now = {x["who"] for x in m["present"]}, self.board(m["on"])
+        have = {d["who"] for d in now}
+        gone = {d["who"]: d for d in self.at(m["on"]).directors if d["to"] == m["on"] and d["who"] in there - have and "director" in d["post"].lower()}
+        return [d for d in now if not there or d["who"] in there or d["from"] != m["on"]] + list(gone.values())
 
     def signer(self, i, on: date) -> list[str]:
         if i not in self.people:
@@ -436,7 +439,7 @@ BOARD_ITEMS = {"last": "Minutes of the last meeting", "interest": "Interest of D
 AGM_ITEMS = {"adopt": "Adopt the accounts and reports", "dividend": "Declare the final dividend", "auditor": "Appoint the Auditors", "director": "Make an Additional Director a Director", "own": "Something else, in your own words"}
 
 
-WORKS = ("transfer", "appoint", "appoint_note", "appoint_call")  # items put on the agenda from the page of a work
+WORKS = ("transfer", "appoint", "appoint_note", "appoint_call", "leave", "leave_call", "leave_sign")  # items put on the agenda from the page of a work
 
 
 def usual(f: File, type_: str, on: date, accounts: bool) -> list[dict]:

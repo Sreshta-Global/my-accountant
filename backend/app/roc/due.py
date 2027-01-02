@@ -121,6 +121,8 @@ def dues(s: State, events: list, kind: str, small: bool, incorporated: date, don
             add(f"certs:{e.id}", "certs", _month(d.sh4_received or e.on, 1), f"Transfer of {on}", event=e.id)
         elif e.kind == "capital" and e.on > incorporated:
             after("sh7", 30, f"Change of {on}")
+        elif e.kind == "director_out" and d.told_on and e.on > incorporated:  # rule 15: 30 days from the receipt of the letter, and not before the office ends
+            add(f"dir12:{e.id}", "dir12", max(e.on, d.told_on + timedelta(days=30)), f"Change of {on}", event=e.id)
         elif e.kind in ("director_in", "director_out") and e.on > incorporated:
             after("dir12", 30, f"Change of {on}")
         elif e.kind == "auditor" and kind != "llp":

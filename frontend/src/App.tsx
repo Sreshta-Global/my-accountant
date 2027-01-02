@@ -45,6 +45,7 @@ import { PayRulesPage } from './pages/payroll/Rules'
 import { RocChangePage } from './pages/roc/Change'
 import { RocCompaniesPage } from './pages/roc/Companies'
 import { RocCompliancesPage } from './pages/roc/Compliances'
+import { RocLeavePage } from './pages/roc/Leave'
 import { RocMeetingPage } from './pages/roc/Meeting'
 import { RocRecordPage } from './pages/roc/Record'
 import { RocRegistersPage } from './pages/roc/Registers'
@@ -156,6 +157,7 @@ export default function App() {
         <Route path="/roc/compliances/meeting/:id" element={<RocMeetingPage />} />
         <Route path="/roc/compliances/transfer/:id" element={<RocTransferPage />} />
         <Route path="/roc/compliances/appointment/:id" element={<RocSeatPage />} />
+        <Route path="/roc/compliances/leaving/:id" element={<RocLeavePage />} />
         <Route path="/roc/rules" element={<RocRulesPage />} />
         <Route path="/proposals" element={<Navigate to="/proposals/list" replace />} />
         <Route path="/proposals/list" element={<AdminOnly><ProposalsPage /></AdminOnly>} />
