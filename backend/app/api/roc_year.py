@@ -566,7 +566,7 @@ def year(cid: int, fy: str, ctx: Ctx = Depends(current_ctx)):
     sitting = {d["who"] for d in f.board(min(yr.report_day(f), f.today))}
     return {
         "name": c.name, "fy": f.fy, "small": c.small_company, "full": f.full, "started": y is not None, "last_agm_day": f.last_agm_day, "begin": f.begin, "end": f.end, "can": {a: any(has_permission(ctx, c.id, m, a) for m in FILE_MODULES) for a in ("prepare", "approve")},
-        "years": [du.fy(x) for x in range(du.fy_of(f.today), max(du.FIRST_FY, du.first_fy(f.inc)) - 1, -1)], "answers": f.answers, "questions": [{"key": q.key, "ask": q.ask, "kind": q.kind, "group": q.group, "hint": q.hint, "need": q.need} for q in asks], "left": [q.key for q in yr.left(f.answers, f.full)],
+        "years": [du.fy(x) for x in range(du.fy_of(f.today), max(du.FIRST_FY, du.first_fy(f.inc)) - 1, -1)], "answers": f.answers, "questions": [{"key": q.key, "ask": q.ask, "kind": q.kind, "group": q.group, "hint": q.hint, "need": q.need, "options": q.options} for q in asks], "left": [q.key for q in yr.left(f.answers, f.full)],
         "figures": {**{k: f.fig[k] for k in ("cur", "pri")}, "sums": {k: yr.sums(f.fig[k]) for k in ("cur", "pri")}, "source": f.fig["source"], "by": f.fig.get("by"), "at": f.fig.get("at"), "lines": len(f.fig.get("lines") or [])} if f.fig else None, "books": books, "sees_books": may,
         "people": [{"id": i, "name": p["name"]} for i, p in f.people.items()], "directors": sorted(sitting), "sections": [{"key": x["key"], "title": x["title"], "text": x["text"], "changed": x["changed"], "table": x["table"].rows if x["table"] else None} for x in yr.sections(f)],
         "meetings": [_meeting_out(f, m, kept) for m in mine], "checks": yr.year_checks(f), "steps": _steps(f, forms, kept), "papers": [{"key": p.key, "name": p.name, "group": p.group, "later": p.later, "left": pp.blanks(p.make())} for p in lot],
@@ -666,7 +666,7 @@ def take_figures(cid: int, fy: str, body: TakeIn, ctx: Ctx = Depends(current_ctx
     got = yr.from_statements(r)
     if not any(yr.D(v) for k in ("cur", "pri") for v in got[k].values()):
         raise HTTPException(409, "These financial statements have no figures yet. Bring in the trial balance there first.")
-    y.data = {**data, "figures": {**got, "lines": yr.lines_of(r), "source": "statements" if s.status == "final" else "draft", "set": s.id, "by": ctx.user.name, "at": datetime.now(timezone.utc).isoformat()}}
+    y.data = {**data, "figures": {**got, "lines": yr.lines_of(r), "parts": yr.parts_of(r), "source": "statements" if s.status == "final" else "draft", "set": s.id, "by": ctx.user.name, "at": datetime.now(timezone.utc).isoformat()}}
     base._log(ctx, "year", c, "client", c.id, fy=fy, figures=s.id)
     return {"ok": True}
 

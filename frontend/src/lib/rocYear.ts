@@ -6,7 +6,7 @@ export type YearRow = {
 }
 export type Compliances = { fy: string; years: string[]; companies: YearRow[]; not_started: RocCompanies['not_started'] }
 export type Check = { ok: boolean | null; text: string }
-export type Question = { key: string; ask: string; kind: 'yn' | 'why' | 'num' | 'text' | 'person'; group: string; hint: string; need: boolean }
+export type Question = { key: string; ask: string; kind: 'yn' | 'why' | 'num' | 'text' | 'person' | 'pick'; group: string; hint: string; need: boolean; options: [string, string][] }
 export type Side = Record<'revenue' | 'other_income' | 'expenses' | 'depreciation' | 'finance' | 'exceptional' | 'current_tax' | 'deferred_tax' | 'reserves', string>
 export type Doc = { key: string; name: string; group: string; later: string; left: string[] }
 export type Field = { part: string; label: string; value: string; from: string }
@@ -33,3 +33,5 @@ export type MeetingPage = YearMeeting & {
   library: { key: string; label: string }[]; papers: Omit<Doc, 'group'>[]; last_day: string | null
 }
 export type Piece = { kind: string; text: string; rows: string[][]; indent: number; right: number[]; align: string }
+/** What came back after filling the Excel files of MCA. */
+export type Offline = { name: string; zip: string; filed: boolean; forms: { form: string; title: string; file: string; filled: number; left: { cell: string; what: string; why: string }[]; differs: { cell: string; what: string; mca: string; app: string }[]; look: string[] }[] }

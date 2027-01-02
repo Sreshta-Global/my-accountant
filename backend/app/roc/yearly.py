@@ -109,6 +109,12 @@ def from_statements(r: dict) -> dict:
     return out
 
 
+def parts_of(r: dict) -> dict:
+    """The lines and their sub-heads by name, for MCA's own Excel."""
+    two = lambda x: {w: str(x.get(w) or 0) for w in ("cur", "pri")}  # noqa: E731
+    return {"rows": {x["id"]: two(x) for k in ("bs", "pl") for x in flat(r["statements"][k]) if x.get("id") and x.get("kind") in ("line", "total")}, "subs": {k: two(x) for k, x in (r.get("subs") or {}).items()}}
+
+
 def flat(stmt: dict) -> list[dict]:
     """The rows of a statement, also when it is shown with two sides."""
     return [x for k in ("rows", "left", "right") for x in (stmt.get(k) or []) if isinstance(x, dict)]
@@ -124,12 +130,13 @@ def lines_of(r: dict) -> list[dict]:
 class Q:
     key: str
     ask: str
-    kind: str  # yn: yes or no | why: no, or the details | num | text | person
+    kind: str  # yn: yes or no | why: no, or the details | num | text | person | pick: one of options
     group: str
     short: bool = True  # also asked when the report is in the shorter form
     hint: str = ""
     need: bool = True
     when: tuple = ()  # only when this other answer is yes
+    options: tuple = ()  # for pick: (what is stored, what is shown)
 
 
 QS = [
@@ -177,11 +184,21 @@ QS = [
     Q("site", "Is the annual return put on a website?", "why", "Annual return", hint="Give the web address"),
     Q("turnover", "Main activities with their share of turnover", "text", "Annual return", hint="For example: Packed foods, NIC 10799, 100%"),
     Q("pay", "Pay of the directors and key managers in the year", "text", "Annual return", hint="Name and amount of each, or None"),
+    Q("nic", "Main activity: first two digits of the NIC code", "text", "For MCA's Excel files", hint="For example 62 for software", need=False),
+    Q("goods", "Are the goods sold made by the company, or bought and sold?", "pick", "For MCA's Excel files", need=False, options=(("none", "It sells no goods"), ("made", "Made by the company"), ("bought", "Bought and sold"))),
+    Q("fx_pri", "Foreign exchange earned in the year before", "num", "For MCA's Excel files", hint="0 if there was none. Leave it empty in the first year", need=False),
+    Q("prod4", "Code of the main product or service, 4 digits", "text", "For MCA's Excel files", hint="ITC or NPCS code, as AOC-4 asks", need=False),
+    Q("prod8", "Code of the one with the highest turnover, 8 digits", "text", "For MCA's Excel files", need=False),
+    Q("prod_name", "Description of that product or service", "text", "For MCA's Excel files", need=False),
+    Q("prom", "Are all shareholders promoters?", "yn", "For MCA's Excel files", need=False),
+    Q("resident", "Are all shareholders who are persons Indians living in India?", "yn", "For MCA's Excel files", need=False),
+    Q("sh_f", "Women among the shareholders on 31 March", "num", "For MCA's Excel files", need=False),
+    Q("sh_t", "Transgender persons among the shareholders on 31 March", "num", "For MCA's Excel files", need=False),
     Q("sign1", "First Director who signs the report", "person", "Signing"),
     Q("sign2", "Second Director who signs the report", "person", "Signing"),
 ]
 BY = {q.key: q for q in QS}
-CARRY = ("business", "cost", "site", "turnover", "icc", "risk", "sign1", "sign2")  # taken over from last year, to be looked at
+CARRY = ("business", "cost", "site", "turnover", "icc", "risk", "sign1", "sign2", "nic", "goods", "prod4", "prod8", "prod_name", "prom", "resident")  # taken over from last year, to be looked at
 
 
 def asked(a: dict, full: bool) -> list[Q]:
@@ -202,7 +219,7 @@ def check_answer(key: str, v: Any, people: set[int]) -> Any:
             n = D(str(v).replace(",", "").strip())
         except Exception as x:
             raise ValueError(f"{q.ask}: type a number") from x
-        if not n.is_finite() or n < 0 or n > D("1e13") or (key.startswith(("emp", "posh")) and n != n.to_integral_value()):
+        if not n.is_finite() or n < 0 or n > D("1e13") or (key.startswith(("emp", "posh", "sh_")) and n != n.to_integral_value()):
             raise ValueError(f"{q.ask}: the number is not right")
         return format(n.normalize(), "f")
     if q.kind == "person":
@@ -213,6 +230,10 @@ def check_answer(key: str, v: Any, people: set[int]) -> Any:
         raise ValueError(f"{q.ask}: the text is too long")
     if q.kind == "yn" and v not in ("yes", "no"):
         raise ValueError(f"{q.ask}: choose yes or no")
+    if q.kind == "pick" and v not in [x for x, _ in q.options]:
+        raise ValueError(f"{q.ask}: choose from the list")
+    if (n := {"nic": 2, "prod4": 4, "prod8": 8}.get(key)) and v.strip() and not (v.strip().isascii() and v.strip().isdigit() and len(v.strip()) == n):
+        raise ValueError(f"{q.ask}: type {n} digits")
     return v.strip() or None
 
 

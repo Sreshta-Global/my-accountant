@@ -12,6 +12,7 @@ import { dmy } from '@/lib/drafting'
 import { inr, today } from '@/lib/roc'
 import type { Question, Side, Year, YearMeeting } from '@/lib/rocYear'
 import { Dialog } from '../Registrations'
+import { OfflineExcel } from './OfflineExcel'
 import { Empty, Head, Refused, Said } from '../payroll/shared'
 import { AREA, AddPaper, Field, Papers, Remove, Table, Tabs, WHEN, YEAR_GONE, useFresh, useSave, useSuper } from './shared'
 import { Box, Checks, Docs, Grid, Say } from './yearParts'
@@ -114,6 +115,7 @@ function Questions({ d, base, can }: { d: Year; base: string; can: boolean }) {
   const box = (q: Question) => {
     const v = val(q.key)
     if (q.kind === 'yn') return <Select aria-label={q.ask} value={String(v)} onChange={(e) => set(q.key, e.target.value || null)}><option value="">Not answered</option><option value="yes">Yes</option><option value="no">No</option></Select>
+    if (q.kind === 'pick') return <Select aria-label={q.ask} value={String(v)} onChange={(e) => set(q.key, e.target.value || null)}><option value="">Not answered</option>{q.options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select>
     if (q.kind === 'person') return <Select aria-label={q.ask} value={String(v)} onChange={(e) => set(q.key, Number(e.target.value) || null)}><option value="">Choose</option>{d.people.filter((p) => d.directors.includes(p.id) || p.id === v).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select>
     if (q.kind === 'num') return <Input inputMode="decimal" aria-label={q.ask} value={String(v)} onChange={(e) => set(q.key, e.target.value)} />
     if (q.kind === 'text') return <textarea rows={2} aria-label={q.ask} className={AREA} value={String(v)} onChange={(e) => set(q.key, e.target.value)} />
@@ -221,6 +223,7 @@ function Filing({ d, cid, base }: P) {
       {x?.done ? <p>Filed on {dmy(x.done.on)}, SRN {x.done.srn}, noted by {x.done.by}.</p> : x && <p>Last date without extra fee: <strong>{dmy(x.by)}</strong>{!x.usual && ', later than usual by a circular'}</p>}
       <div className="flex flex-wrap gap-2">{d.can.prepare && x && (x.done ? boss && <Button size="sm" variant="outline" disabled={undo.isPending} onClick={() => undo.mutate(x.key)}>Take the mark away</Button> : <Button size="sm" onClick={() => { setF({ on: today(), srn: '' }); done.reset(); setMark(k) }}>Mark as filed</Button>)}<Button size="sm" variant="outline" disabled={get.isPending} onClick={() => get.mutate({ url: `${base}/${k}.xlsx`, name: `${name[k]} ${d.fy} ${d.name}.xlsx` })}><Download className="h-3.5 w-3.5" /> Details in Excel</Button></div></div></Box> })}</div>
     <Refused e={(undo.error ?? get.error) as Error | null} />
+    <OfflineExcel d={d} base={base} second={name.mgt7} />
     <Tabs label="Form" tabs={[['aoc4', `${name.aoc4} details`], ['mgt7', `${name.mgt7} details`]] as const} at={form} go={setForm} />
     <div className="grid items-start gap-4 lg:grid-cols-[1fr_18rem]">
       <Card className="overflow-x-auto"><table className="w-full text-sm"><tbody>{parts.map((p) => [<tr key={p} className="border-b border-border bg-muted/60"><th colSpan={4} className="px-3 py-2 text-left text-xs font-semibold">{p}</th></tr>, ...rows.filter((r) => r.part === p).map((r, i) => { const id = `${form} ${p} ${i}`; return <tr key={id} className="border-b border-border last:border-0 [&>td]:px-3 [&>td]:py-2 [&>td]:align-top"><td className="w-2/5">{r.label}</td><td className="break-words font-medium">{r.value || <Badge tone="medium">To fill in</Badge>}</td><td className="whitespace-nowrap text-xs text-muted-foreground">{r.from}</td><td className="text-right">{r.value && <button type="button" aria-label={`Copy ${r.label}`} title="Copy" className="cursor-pointer p-1 text-muted-foreground hover:text-primary" onClick={() => copy(id, r.from === 'Accounts' ? r.value.split('   ')[0].replace(/,/g, '').replace(/^\((.*)\)$/, '-$1') : r.value)}>{copied === id ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}</button>}</td></tr> })])}</tbody></table></Card>
