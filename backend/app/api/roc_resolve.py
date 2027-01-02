@@ -92,7 +92,7 @@ def resolutions(ctx: Ctx = Depends(current_ctx)):
             m = k.general if k.main == "general" else k.board if k.main == "board" else None
             done = ry.over(k, files)
             how = {"meeting": m["type"] if m and m["type"] != "Board" else "Meeting" if k.main != "own" or k.x.who != "preference" else "Their own meeting", "circulation": "Circulation", "consent": "In writing"}[k.x.how]
-            x = {"id": w.id, "client": c.id, "name": c.name, "who": k.x.who, "title": k.title, "sub": "Special resolution" if k.asks == "special" else f"No. {k.circ.no}" if k.circular and k.circ.no else k.x.cls if k.x.who == "preference" else "", "how": how, "on": k.begins or (k.circ.sent_on if k.circular else None), **pz.state(k, files), "passed": k.done(k.main) == "passed", "draft": not k.done(k.main), "locked": done, "to": f"/roc/resolutions/{w.id}", "count": 1,
+            x = {"id": w.id, "client": c.id, "name": c.name, "who": k.x.who, "title": "In your own words, no title yet" if k.title.startswith("[") else k.title, "sub": "Special resolution" if k.asks == "special" else f"No. {k.circ.no}" if k.circular and k.circ.no else k.x.cls if k.x.who == "preference" else "", "how": how, "on": k.begins or (k.circ.sent_on if k.circular else None), **pz.state(k, files), "passed": k.done(k.main) == "passed", "draft": not k.done(k.main), "locked": done, "to": f"/roc/resolutions/{w.id}", "count": 1,
                  "file": any(not d["done"] for d in k.filed.values()), "delete": ry.stand(ctx, c.id, done, ry.recorded(k, files))}
             if m and m["id"]:
                 sets.setdefault(m["id"], []).append(x)
@@ -101,7 +101,7 @@ def resolutions(ctx: Ctx = Depends(current_ctx)):
             if len(xs) > 3:  # a first Board meeting is one line, and not twelve
                 out = [x for x in out if x not in xs]
                 lead = min(xs, key=lambda x: (not x["open"], x["by"] or date.max))
-                out.append({**lead, "id": None, "title": f"{len(xs)} resolutions in one meeting", "sub": ", ".join(x["title"] for x in xs[:3]) + " and others", "to": f"/roc/resolutions/meeting/{mid}", "count": len(xs), "passed": all(x["passed"] for x in xs), "draft": any(x["draft"] for x in xs), "open": any(x["open"] for x in xs), "locked": all(x["locked"] for x in xs), "file": any(x["file"] for x in xs), "delete": None})
+                out.append({**lead, "id": None, "title": "First Board meeting after incorporation" if any(works[cid][x["id"]].data["res"]["key"] in ("certificate", "first_directors") for x in xs) else f"{len(xs)} resolutions in one meeting", "sub": f"{len(xs)} resolutions: " + ", ".join(x["title"] for x in xs[:3]) + " and others", "to": f"/roc/resolutions/meeting/{mid}", "count": len(xs), "passed": all(x["passed"] for x in xs), "draft": any(x["draft"] for x in xs), "open": any(x["open"] for x in xs), "locked": all(x["locked"] for x in xs), "file": any(x["file"] for x in xs), "delete": None})
     out.sort(key=lambda x: (not x["open"], x["by"] or date.max, -(x["on"] or date.min).toordinal()))
     return {"resolutions": out, "who": sd.WHO, "tiles": {"pass": sum(x["count"] for x in out if x["draft"]), "file": sum(bool(x.get("file")) for x in out), "sign": sign, "year": sum(x["count"] for x in out if x["passed"] and x["on"] and du.fy_of(x["on"]) == this)}, "companies": _companies(ctx, rows)}
 

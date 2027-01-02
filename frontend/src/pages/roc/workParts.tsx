@@ -16,7 +16,7 @@ import { Box, Say } from './yearParts'
 
 // Parts of the page of a work that goes to a meeting: an appointment, a Director who leaves, a resolution.
 
-export const Paras = ({ text }: { text: string }) => <div className="space-y-2.5 text-justify text-sm leading-relaxed">{text.split('\n').map((y, i) => <p key={i}><Say text={y} /></p>)}</div>
+export const Paras = ({ text }: { text: string }) => <div className="space-y-2.5 text-justify text-sm leading-relaxed">{text.split('\n').map((y, i) => <p key={i}><Say text={y.replace(/^(RESOLVED (?:FURTHER )?THAT)/i, '**$1**')} /></p>)}</div>
 
 export function StepList({ steps, go }: { steps: Appointment['steps']; go: (t: string) => void }) {
   return <Box tight title="What to do"><ol className="divide-y divide-border">{steps.map((s, i) => <li key={s.text} className="flex items-start gap-3 px-4 py-3 text-sm"><span className={cn('grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-semibold', s.done ? 'bg-success/15 text-success' : s.late ? 'bg-danger/15 text-danger' : 'bg-muted text-muted-foreground')}>{s.done ? <Check aria-label="Done" className="h-3.5 w-3.5" /> : i + 1}</span>
@@ -52,7 +52,7 @@ export function Extract({ name, by, m }: { name: string; by: number | null; m: S
 export function FormRows({ title, rows }: { title: string; rows: [string, string][] }) {
   const [copied, setCopied] = useState('')
   const copy = async (k: string, v: string) => { try { await navigator.clipboard.writeText(v); setCopied(k) } catch { setCopied('') } }
-  return <Box tight title={title}><div className="overflow-x-auto"><table className="w-full text-sm"><tbody className="divide-y divide-border">{rows.map(([k, v]) => <tr key={k}><td className="px-4 py-2 text-muted-foreground">{k}</td><td className="py-2 font-medium"><Say text={v} /></td><td className="px-4 py-2 text-right"><Button size="sm" variant="outline" aria-label={`Copy ${k}`} onClick={() => copy(k, v)}>{copied === k ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}</Button></td></tr>)}</tbody></table></div></Box>
+  return <Box tight title={title}><div className="relative overflow-x-auto"><table className="w-full text-sm"><tbody className="divide-y divide-border">{rows.map(([k, v]) => <tr key={k}><td className="px-4 py-2 text-muted-foreground">{k}</td><td className="py-2 font-medium"><Say text={v} /></td><td className="px-4 py-2 text-right"><Button size="sm" variant="outline" aria-label={`Copy ${k}`} onClick={() => copy(k, v)}>{copied === k ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}</Button></td></tr>)}</tbody></table></div></Box>
 }
 
 export function FileIt({ d, f, wait }: { d: Pick<Appointment, 'client' | 'can'>; f: Omit<Appointment['forms'][number], 'part'>; wait: string }) {
