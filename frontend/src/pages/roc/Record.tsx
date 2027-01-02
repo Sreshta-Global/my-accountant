@@ -12,6 +12,7 @@ import { TYPE, idLabel, inr, today, useRecord, type Due, type Person, type RocEv
 import { cn } from '@/lib/utils'
 import { Dialog } from '../Registrations'
 import { Empty, Head, Refused, Said, UploadButton } from '../payroll/shared'
+import { FromMca, facts } from './FromMca'
 import { AREA, AddPaper, Field, Lines, ListOn, Papers, PersonForm, Table, Tabs, WHEN, useFresh, useSave, useSuper } from './shared'
 
 const COMPANY = [['details', 'Details'], ['directors', 'Directors'], ['shareholders', 'Shareholders'], ['capital', 'Share capital'], ['charges', 'Charges'], ['auditor', 'Auditor and meetings'], ['people', 'People'], ['due', 'Due dates'], ['history', 'History']] as const
@@ -23,8 +24,14 @@ export function RocRecordPage() {
   const { cid, client, data: d, error } = useRecord()
   if (!client) return <Empty title="No client yet">Add the client first, under Clients.</Empty>
   if (!d) return <div className="mx-auto max-w-6xl space-y-5"><Head title={client.name} /><Refused e={error} /></div>
-  if (!d.started) return <div className="mx-auto max-w-3xl space-y-5"><Head title={client.name} about="Start the record of this company or LLP. The registers and dates come from it." /><Card><CardContent className="p-5">{d.can.prepare ? <DetailsForm key={cid} cid={cid} first={d.suggest} /> : <p className="text-sm text-muted-foreground">The record is not started yet, and you can only view this client.</p>}</CardContent></Card></div>
+  if (!d.started) return <div className="mx-auto max-w-3xl space-y-5"><Head title={client.name} about="Start the record of this company or LLP. The registers and dates come from it." />{d.can.prepare ? <Start key={cid} cid={cid} first={d.suggest} /> : <Card><CardContent className="p-5 text-sm text-muted-foreground">The record is not started yet, and you can only view this client.</CardContent></Card>}</div>
   return <Loaded key={cid} d={d} cid={cid} />
+}
+
+/** The number brings the details; or they are typed. */
+function Start({ cid, first }: { cid: number; first: import('@/lib/roc').Suggest }) {
+  const [got, setGot] = useState(false)
+  return <><FromMca cid={cid} no={first.cin} found={setGot} />{!got && <Card><CardHeader><CardTitle>Or type the details yourself</CardTitle></CardHeader><CardContent className="p-5"><DetailsForm cid={cid} first={first} /></CardContent></Card>}</>
 }
 
 function Loaded({ d, cid }: P) {
@@ -46,6 +53,7 @@ function Loaded({ d, cid }: P) {
     <div className="mx-auto max-w-6xl space-y-5">
       <Head title={d.name} about="All ROC papers and registers read from this record.">
         {!llp && clean && d.can.approve && <Button variant="outline" onClick={() => setForm('sheet')}>Upload old registers</Button>}
+        {d.can.prepare && <Button variant="outline" onClick={() => nav('/roc/record/mca')}>Get details from MCA</Button>}
         {d.can.prepare && <Button onClick={() => change(llp ? 'terms' : 'transfer')}><Plus className="h-4 w-4" /> Record a change</Button>}
       </Head>
       <Tabs label="Parts of the record" tabs={tabs} at={tab} go={(t) => { setSaid(''); setQ({ tab: t }, { replace: true }) }} />
@@ -63,6 +71,7 @@ function Loaded({ d, cid }: P) {
               : [...d.classes.flatMap((c) => [[`Authorised, ${c.cls}`, `${inr(c.shares)} shares of ₹${inr(c.face)}, ₹${inr(c.shares * Number(c.face))}`], [`Issued, ${c.cls}`, `${inr(c.issued)} shares`]] as [string, string][]), ['Paid up', `₹${inr(d.paid_up)}`], ['Shareholders', String(d.holders)], ['Shares held as', d.demat && d.paper ? 'Demat and paper certificates' : d.demat ? 'Demat' : d.paper ? 'Paper certificates' : ''], ...(d.isin ? [['ISIN', d.isin] as [string, string]] : [])]} />
               <h3 className="mt-4 text-sm font-semibold">Auditor</h3><Lines rows={[['Firm', d.auditors.at(-1)?.name], ['Appointed until', d.auditors.at(-1)?.until]]} /></CardContent></Card>
           </div>
+          {d.mca && <Card><CardHeader><CardTitle>At MCA</CardTitle><p className="text-xs text-muted-foreground">{d.mca.source === 'data.gov.in' ? `From data.gov.in${d.mca.as_on ? `, as it was on ${dmy(d.mca.as_on)}` : ''}` : "From MCA's own page"}. Brought in by {d.mca.by} on {dmy(d.mca.at)}.</p></CardHeader><CardContent className="grid gap-x-8 py-2 lg:grid-cols-2">{((rows) => [rows.slice(0, Math.ceil(rows.length / 2)), rows.slice(Math.ceil(rows.length / 2))].map((x, i) => <Lines key={i} rows={x} />))(facts(d.mca))}</CardContent></Card>}
           <Sources d={d} />
         </>
       )}

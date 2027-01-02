@@ -19,7 +19,7 @@ export type Missing = { text: string; person?: number; kind?: string; details?: 
 export type Register = { key: string; name: string; form: string; law: string; last: string | null; pages: Paper[]; lacks: number; unsigned: number }
 type Num = number | string
 export type Started = {
-  started: true; can: { prepare: boolean; approve: boolean }; name: string; type: RocType; small: boolean; cin: string; incorporated: string; roc: string; office: string; email: string; phone: string; isin: string; signs_name: string; signs_as: string; office_now: string
+  started: true; can: { prepare: boolean; approve: boolean }; name: string; type: RocType; small: boolean; cin: string; incorporated: string; roc: string; office: string; email: string; phone: string; isin: string; signs_name: string; signs_as: string; office_now: string; mca: Mca | null
   people: Person[]; classes: { cls: string; face: Num; shares: number; issued: number }[]; paid_up: Num; holders: number; demat: boolean; paper: boolean
   certificates: { cls: string; no: string; who: number; on: string; nos: string; shares: number; why: string; ended: string | null; end_why: string }[]
   directors: { who: number; post: string; from: string; to: string | null; reason: string }[]
@@ -48,3 +48,14 @@ export function useRecord() {
 /** Whether a work is done, and whether this person may delete it. */
 export type Edit = { by: string; at: string; why: string }
 export type Gone = { done: boolean; may: boolean; reason: boolean }
+
+/** What MCA had when it was last looked at. */
+export type Mca = { name?: string; status?: string; class?: string; category?: string; authorised?: string; paid_up?: string; listed?: string; industry?: string; agm_on?: string; balance_on?: string; source?: string; as_on?: string; at: string; by: string }
+export type McaDirector = { name: string; din: string; pan: string; post: string; from: string; to: string; person: number | null; state: 'new' | 'in' | 'left'; why: string; tick: boolean }
+export type McaCharge = { charge_id: string; holder: string; address: string; on: string; changed: string; paid: string; amount: string; state: 'new' | 'in' | 'paid'; note: string; why: string; tick: boolean }
+export type McaFound = {
+  found: Omit<Mca, 'at' | 'by'> & { cin: string; name: string; directors: McaDirector[] | null; charges: McaCharge[] | null }
+  rows: { key: string; label: string; mine: string; theirs: string; value: string; same: boolean; why: string; tick: boolean }[]
+  started: boolean; same_name: boolean; client: string; notes: string[]; llp: boolean; refused: string; confirm: boolean
+}
+export type McaKey = { set: boolean; by: string | null; at: string | null; can_change: boolean }

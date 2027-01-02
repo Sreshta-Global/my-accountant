@@ -10,12 +10,14 @@ import type { RocRules } from '@/lib/roc'
 import { Dialog } from '../Registrations'
 import { Head, Refused } from '../payroll/shared'
 import { Field, Table, Tabs, useFresh } from './shared'
+import { McaKeyCard } from './FromMca'
 import { StandardWords } from './StandardWords'
 
 export function RocRulesPage() {
   const fresh = useFresh()
   const [q, setQ] = useSearchParams()
-  const words = q.get('tab') === 'words'
+  const tab = (['words', 'mca'] as const).find((t) => t === q.get('tab')) ?? 'dates'
+  const words = tab !== 'dates'
   const { data: d, error } = useQuery<RocRules>({ queryKey: ['roc-rules'], queryFn: () => api('/api/roc/rules') })
   const [edit, setEdit] = useState<RocRules['forms'][number] | null>(null)
   const [f, setF] = useState({ fy: '', on: '', source: '' })
@@ -24,9 +26,10 @@ export function RocRulesPage() {
   const old = d ? Math.floor((Date.now() - new Date(d.checked.on).getTime()) / 86_400_000) : 0
   return (
     <div className="mx-auto max-w-6xl space-y-5">
-      <Head title="Forms and rules" about="The last date of each form, and the words of the standard resolutions." />
-      <Tabs label="Parts of the rules" tabs={[['dates', 'Last dates'], ['words', 'Standard resolutions']] as const} at={words ? 'words' : 'dates'} go={(t) => setQ(t === 'words' ? { tab: t } : {}, { replace: true })} />
-      {words && <StandardWords />}
+      <Head title="Forms and rules" about="The last date of each form, the words of the standard resolutions, and the key for MCA's open data." />
+      <Tabs label="Parts of the rules" tabs={[['dates', 'Last dates'], ['words', 'Standard resolutions'], ['mca', 'MCA data']] as const} at={tab} go={(t) => setQ(t !== 'dates' ? { tab: t } : {}, { replace: true })} />
+      {tab === 'words' && <StandardWords />}
+      {tab === 'mca' && <McaKeyCard />}
       <Refused e={(error ?? check.error) as Error | null} />
       {d && !words && <>
         <Card className={old > 31 ? 'border-warning/50 bg-warning/10' : ''}><CardContent className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm"><div><p className="font-medium">{old > 31 ? 'These dates need to be checked again' : `Last checked on ${dmy(d.checked.on)}${d.checked.by ? ` by ${d.checked.by}` : ''}`}</p><p className="text-muted-foreground">{old > 31 && `Last checked on ${dmy(d.checked.on)}. `}The list was made from professional websites, as the MCA site could not be read. Compare it with mca.gov.in once a month.</p></div>{d.can_change && <Button variant="outline" disabled={check.isPending} onClick={() => check.mutate()}>I have checked it today</Button>}</CardContent></Card>

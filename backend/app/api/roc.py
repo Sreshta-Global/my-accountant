@@ -261,7 +261,7 @@ def record(cid: int, ctx: Ctx = Depends(current_ctx)):
     regs = [{"lacks": lacks.get(k, 0), "unsigned": sum(x["signed_on"] is None for x in s.contracts) if k == "contracts" else 0, "key": k, "name": v[0], "form": v[1], "law": v[2], "last": rg.last(s, k), "pages": pages.get(k, [])} for k, v in rg.REGISTERS.items() if (v[3] == "llp") == llp]
     partner = lambda i, p: {"who": i, "since": p["since"], "left": p["left"], "reason": p["reason"], **p["rows"][-1]}  # noqa: E731
     return {
-        "started": True, "can": can, "name": c.name, "type": c.entity_type, "small": c.small_company, **{k: r.data.get(k, "") for k in rc.COMPANY}, "office_now": _office(r, s), "people": [{**p, "used": i in used} for i, p in people.items()],
+        "started": True, "can": can, "name": c.name, "type": c.entity_type, "small": c.small_company, **{k: r.data.get(k, "") for k in rc.COMPANY}, "office_now": _office(r, s), "mca": r.data.get("mca"), "people": [{**p, "used": i in used} for i, p in people.items()],
         "classes": [{"cls": k, "face": v["face"], "shares": v["shares"], "issued": s.issued(k)} for k, v in s.classes.items()], "paid_up": s.paid_up(), "holders": len({x.who for x in s.lots}), "demat": any(x.cert is None for x in s.lots), "paper": any(x.cert for x in s.lots),
         "certificates": [{**x, "nos": rc.said(x["nos"]), "shares": rc.size(x["nos"])} for x in sorted(s.certs, key=lambda x: (x["cls"], len(x["no"]), x["no"]))],
         "directors": [{k: x.get(k) for k in ("who", "post", "from", "to", "reason")} for x in s.directors], "partners": [partner(i, p) for i, p in s.partners.items()], "declared": s.declared, "auditors": s.auditors, "offices": s.offices, "meetings": s.meetings[::-1],
@@ -301,6 +301,8 @@ def save_record(cid: int, body: StartIn, ctx: Ctx = Depends(current_ctx)):
         raise HTTPException(409, "A company with entries can't be changed to an LLP, or an LLP to a company")
     data = {k: " ".join(v.split()) if isinstance(v := getattr(body, k), str) else v.isoformat() for k in rc.COMPANY}
     data["cin"] = data["cin"].upper()
+    if r is not None and r.data.get("mca"):  # what MCA had when it was last looked at (app.api.roc_mca)
+        data["mca"] = r.data["mca"]
     first, was = r is None, {"type": c.entity_type, "small": c.small_company, **(r.data if r else {})}
     if first:
         r = RocCompany(firm_id=c.firm_id, client_id=c.id)

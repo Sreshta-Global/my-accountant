@@ -49,6 +49,7 @@ import { RocLeavePage } from './pages/roc/Leave'
 import { RocCallPage } from './pages/roc/Call'
 import { RocPlacementPage } from './pages/roc/Placement'
 import { RocMeetingPage } from './pages/roc/Meeting'
+import { RocMcaPage } from './pages/roc/FromMca'
 import { RocRecordPage } from './pages/roc/Record'
 import { RocRegistersPage } from './pages/roc/Registers'
 import { RocResolutionPage } from './pages/roc/Resolution'
@@ -155,6 +156,7 @@ export default function App() {
         <Route path="/roc" element={<Navigate to="/roc/companies" replace />} />
         <Route path="/roc/companies" element={<RocCompaniesPage />} />
         <Route path="/roc/record" element={<RocRecordPage />} />
+        <Route path="/roc/record/mca" element={<RocMcaPage />} />
         <Route path="/roc/record/change" element={<RocChangePage />} />
         <Route path="/roc/registers" element={<RocRegistersPage />} />
         <Route path="/roc/compliances" element={<RocCompliancesPage />} />
