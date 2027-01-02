@@ -51,7 +51,7 @@ def _main(k: ry.Seated) -> dict | None:
 
 
 def _item(k: ry.Seated, m: dict) -> int | None:
-    return next((i for i, y in enumerate(m["items"]) if y.get("work") == k.id and y["key"] == k.key), None)
+    return next((i for i, y in enumerate(m["items"]) if y.get("work") == k.id and y["key"] in getattr(k, "keys", (k.key,))), None)
 
 
 @router.get("/appointments")
@@ -91,7 +91,7 @@ def _meet(ctx: Ctx, f: yr.File, k: ry.Seated, m: dict | None, kept: dict) -> dic
         return None
     n = _item(k, m)
     return {**ry._meeting_out(f, m, kept), "item": n, "told": {y: v for y, v in yr.told(f, m, m["items"][n]).items() if y in ("title", "note", "minutes", "resolution")} if n is not None else None, "result": m["items"][n]["result"] if n is not None else None, "kind": m["items"][n]["kind"] if n is not None else None,
-            "extra": [yr.told(f, m, y)["title"] for y in m["items"] if y.get("work") == k.id and y["key"] != k.key], "papers": [{"key": p.key, "name": p.name, "later": p.later, "left": pp.blanks(p.make())} for p in yr.papers_of(f, m)], "ready": bool(m["start"] and m["end"] and m["chair"]), "notice_on": m["notice_on"]}
+            "extra": [yr.told(f, m, y)["title"] for y in m["items"] if y.get("work") == k.id and y["key"] not in getattr(k, "keys", (k.key,))], "papers": [{"key": p.key, "name": p.name, "later": p.later, "left": pp.blanks(p.make())} for p in yr.papers_of(f, m)], "ready": bool(m["start"] and m["end"] and m["chair"]), "notice_on": m["notice_on"]}
 
 
 @router.get("/appointments/{wid}")
@@ -211,7 +211,7 @@ def on_agenda(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: ry.Seated, part: s
     if (body.meeting is None) == (body.on is None):
         raise HTTPException(400, "Choose a meeting, or type the date of a new one")
     if body.meeting:
-        x = next((y for y in f.meetings if y["id"] == body.meeting and (y["type"] == "Board") == (part == "board")), None)
+        x = next((y for y in f.meetings if y["id"] == body.meeting and (y["type"] == "Board") == (part != "general")), None)
         if x is None:
             raise HTTPException(404, "This meeting is not there any more")
         if ry._signed_id(ctx, c.id, x["id"]) or x["held"] and part == "general":
@@ -228,7 +228,7 @@ def on_agenda(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: ry.Seated, part: s
     if part == k.main and (why := lib.bad(k, on)):
         raise HTTPException(400, why)
     if x is None:
-        mid = ry.add_meeting(c.id, ry._fy_for(ctx, c.id, on), ry.NewMeetingIn(type="Board" if part == "board" else "EGM", on=on), ctx)["id"]
+        mid = ry.add_meeting(c.id, ry._fy_for(ctx, c.id, on), ry.NewMeetingIn(type="EGM" if part == "general" else "Board", on=on), ctx)["id"]
     _take_off(ctx, k, part)
     m = ctx.db.get(RocMeeting, mid)
     if part == "general" and x is None:  # a new EGM has only an empty item
@@ -291,7 +291,7 @@ def settle_meeting(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: ry.Seated, pa
         if ry._signed_id(ctx, c.id, now["id"]):
             raise HTTPException(409, f"The signed minutes say that it was {'not ' if lost else ''}passed")
         m = ctx.db.get(RocMeeting, now["id"])
-        m.data = {**m.data, "items": [{**y, "result": "unanimous" if body.passed else "lost"} if i == n else y for i, y in enumerate(m.data["items"]) if body.passed or i == n or not (y.get("work") == w.id)]}
+        m.data = {**m.data, "items": [{**y, "result": "unanimous" if body.passed else "lost"} if i == n else y for i, y in enumerate(m.data["items"]) if body.passed or i == n or not (y.get("work") == w.id) or y["key"] in ("place_value", "place_money")]}
         ctx.db.flush()
         if body.passed and now["held"]:
             _, _, f, x = ry._one(ctx, now["id"], "approve")

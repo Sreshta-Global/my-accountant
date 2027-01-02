@@ -13,6 +13,7 @@ import type { Compliances, YearRow } from '@/lib/rocYear'
 import { Empty, Head, Refused } from '../payroll/shared'
 import { Remove, Table, Tabs, YEAR_GONE } from './shared'
 import { Leaves } from './Leaves'
+import { Placements } from './Placements'
 import { Seats } from './Seats'
 import { Transfers, type Work, Works } from './Transfers'
 
@@ -27,7 +28,7 @@ export function RocCompliancesPage() {
   const [q, setQ] = useSearchParams()
   const [fy, setFy] = useState('')
   const tab = TABS.find(([k]) => k === q.get('type'))?.[0] ?? 'private_company'
-  const work: Work = tab !== 'private_company' ? 'year' : (['transfer', 'appoint', 'leave'] as const).find((x) => x === q.get('work')) ?? 'year'
+  const work: Work = tab !== 'private_company' ? 'year' : (['transfer', 'appoint', 'leave', 'place'] as const).find((x) => x === q.get('work')) ?? 'year'
   const { data: d, error } = useQuery<Compliances>({ queryKey: ['roc-compliances', fy], queryFn: () => api(`/api/roc/compliances${fy ? `?fy=${fy}` : ''}`), placeholderData: (x) => x })
   const rows = d?.companies.filter((r) => r.type === tab) ?? []
   const open = (id: number) => { setClientOrg(id); nav(`/roc/compliances/year?fy=${d!.fy}`) }
@@ -40,7 +41,7 @@ export function RocCompliancesPage() {
       <Head title="Compliances" about="Choose the kind of company, then the work.">{d && work === 'year' && <Select className="w-40" aria-label="Financial year" value={d.fy} onChange={(e) => setFy(e.target.value)}>{d.years.map((y) => <option key={y} value={y}>FY {y}</option>)}</Select>}</Head>
       <Tabs label="Type of company" tabs={TABS} at={tab} go={(t) => setQ({ type: t }, { replace: true })} />
       {tab === 'private_company' && <Works at={work} go={(w) => setQ(w === 'year' ? { type: tab } : { type: tab, work: w }, { replace: true })} />}
-      {work === 'transfer' ? <Transfers /> : work === 'appoint' ? <Seats /> : work === 'leave' ? <Leaves /> : <>
+      {work === 'transfer' ? <Transfers /> : work === 'appoint' ? <Seats /> : work === 'leave' ? <Leaves /> : work === 'place' ? <Placements /> : <>
       <Refused e={error as Error | null} />
       {d && !rows.length && <Empty title="Nothing here yet">{tab === 'private_company' ? <>Start the record of the company first, under <Link className="text-primary hover:underline" to="/roc/companies">All companies</Link>.</> : 'There is no company record of this type.'}</Empty>}
       {!!rows.length && tab === 'private_company' && <>

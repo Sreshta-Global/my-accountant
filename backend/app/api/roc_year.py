@@ -27,13 +27,14 @@ from app.roc import paper as pp
 from app.roc import record as rc
 from app.roc import seats as st
 from app.roc import standard as sd
+from app.roc import placing as pg
 from app.roc import yearly as yr
 
 router = APIRouter(prefix="/api/roc", tags=["roc"])
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-LIB = {"appoint": st, "leave": lv, "pass": pz}  # the works that go to the Board, the members or both, in one shape
-Seated = st.Case | lv.Case | pz.Case
-PARTS = ("board", "general", "own", "entry")  # of a seated work: what each meeting decided, and the entry in the register where it stands apart
+LIB = {"appoint": st, "leave": lv, "pass": pz, "place": pg}  # the works that go to the Board, the members or both, in one shape
+Seated = st.Case | lv.Case | pz.Case | pg.Case
+PARTS = ("board", "general", "allot", "own", "entry")  # of a seated work: what each meeting decided, and the entry in the register where it stands apart
 FY = r"^20\d\d-\d\d$"
 KEPT = {"photo": "Photo of the directors at the registered office", "accounts": "Signed financial statements", "audit": "Signed Auditors' report", "report": "Signed Board's Report", "aoc4": "AOC-4 as filed, with its challan", "mgt7": "MGT-7 or 7A as filed, with its challan"}
 
@@ -84,6 +85,7 @@ def _open(ctx: Ctx, cid: int, fy: str, action: str = "view", lock: bool = False)
     f = yr.File(name=c.name, cin=r.data.get("cin", ""), email=r.data.get("email", ""), phone=r.data.get("phone", ""), small=c.small_company, inc=inc, year=start, answers=data.get("answers") or {}, fig=data.get("figures"), people=base._people(ctx, c.id), at=at,
                 office=lambda on: base._office(r, at(on)), meetings=_meetings(ctx, c.id, events), words=data.get("words") or {}, today=today)
     f.work = lambda i, m, k: _words_of(ctx, c, f, events, i, m, k)
+    f.tables = lambda i, m, k: _tables_of(ctx, c, f, events, i, m, k)
     return c, f, y, events
 
 
@@ -99,6 +101,20 @@ def _words_of(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], wid: int,
     if w.kind in LIB:
         return LIB[w.kind].words(_seat(ctx, c, f, events, w), m, key)
     return dl.words(_case(ctx, c, f, events, w), m)
+
+
+def _tables_of(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], wid: int, m: dict, key: str) -> list:
+    w = ctx.db.get(RocWork, wid)
+    return pg.tables(_seat(ctx, c, f, events, w), m, key) if w is not None and w.client_id == c.id and w.kind == "place" else []
+
+
+def decides(kind: str, key: str) -> bool:
+    """Whether this item of the agenda is the one that is decided. The others only go along."""
+    return key == kind or kind == "place" and key == "place_allot"
+
+
+def part_of(key: str, board: bool) -> str:
+    return "allot" if key == "place_allot" else "board" if board else "general"
 
 
 def _case(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork) -> dl.Case:
@@ -136,6 +152,8 @@ def _seat(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork) -
     on = lambda board: next((m for m in f.meetings if (m["type"] == "Board") == board and any(i.get("work") == w.id and i["key"] not in lib.ASIDE for i in m["items"])), None)
     marks = {part: v for part, v in (w.data.get("marks") or {}).items() if v["event"] is None or v["event"] in live}
     more = {"before": f.at(f.today), "board": on(True), "general": on(False), "marks": marks}
+    if w.kind == "place":
+        return _placing(ctx, c, f, events, w, live, more)
     if w.kind == "pass":
         return _passing(ctx, c, f, events, w, live, more)
     k = st.Case(id=w.id, x=st.Seat.model_validate(w.data.get("seat") or {}), f=f, **more) if w.kind == "appoint" else lv.Case(id=w.id, x=lv.Leave.model_validate(w.data.get("seat") or {}), f=f, settled=w.data.get("settled") or [], **more)
@@ -172,6 +190,50 @@ def _passing(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork
     return k
 
 
+def _placing(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork, live: dict[int, RocEvent], more: dict) -> pg.Case:
+    """A private placement, with its three meetings and the numbers of the new shares."""
+    d, done = w.data, base._done(ctx, c.id)
+    has = lambda key, board: next((m for m in f.meetings if (m["type"] == "Board") == board and any(y.get("work") == w.id and y["key"] == key for y in m["items"])), None)  # noqa: E731
+    x = pg.Offer.model_validate(d.get("offer") or {})
+    k = pg.Case(id=w.id, x=x, f=f, **{**more, "board": has("place", True), "general": has("place", False)}, allot=has("place_allot", True), letter=pg.Letter.model_validate(d.get("letter") or {}), sent=[pg.Sent.model_validate(y) for y in d.get("sent") or []], money=[pg.Receipt.model_validate(y) for y in d.get("money") or []], back=[pg.Return_.model_validate(y) for y in d.get("back") or []], gone=d.get("gone"))
+    marks, sure = more["marks"], base._sure(events)
+    made = live.get((marks.get("allot") or {}).get("event"))
+    if made:
+        k.before = base._replay(c, [y for y in sure if (y.on, y.pos or 0) < (made.on, made.pos or 0)])
+    day = made.on if made else f.today
+    for e in sure:
+        if e.kind == "allot" and e.cancelled_at is None and e.on <= day and (made is None or (e.on, e.pos or 0) < (made.on, made.pos or 0)):
+            a = rc.typed("allot", e.data)
+            face = rc.D(str((k.before.classes.get(a.cls) or {"face": 0})["face"]))
+            k.past.append({"on": e.on, "how": a.how, "cls": a.cls, "shares": sum(y.shares for y in a.lines), "face": face, "price": a.price if a.price is not None or a.how != "subscribed" else face, "for": next((y.noncash for y in a.lines if y.noncash), "") or ("Bonus shares" if a.how == "bonus" else "Cash")})
+    if ids := {v["event"]: p for p, v in marks.items() if v["event"]}:
+        for y in du.dues(f.at(f.today), events, c.entity_type, c.small_company, f.inc, done, base._rules(ctx, c.firm_id), f.today):
+            if y["event"] in ids:
+                k.filed["certs" if y["rule"] == "certs" else ids[y["event"]]] = {"key": y["key"], "form": y["form"], "by": y["by"], "done": y["done"]}
+    folio = {i: (p["folio"] or "") for i, p in f.people.items()}
+    top = max((int(n) for n in folio.values() if n.isdigit()), default=0)
+    lines = made.data["lines"] if made else d.get("pinned")
+    if not lines and k.alloc and x.cls and x.price is not None:
+        on = min(k.allot["on"], f.today) if k.allot else f.today
+        try:
+            lines = base._try(c, events, "allot", on, rc.typed("allot", pg.entry(k)).model_dump(mode="json"))[0]["lines"]
+        except HTTPException as y:
+            k.bad = y.detail
+    for y in lines or []:
+        if not folio.get(y["to"]):
+            top += 1
+            folio[y["to"]] = str(top)
+        k.rows.append({"to": y["to"], "folio": folio[y["to"]], "shares": y["shares"], "nos": y["nos"], "cert": y["cert"]})
+    year, went = du.fy_of(min((y.on for y in k.sent), default=f.today)), min((y.on for y in k.sent), default=None)
+    for o in ctx.db.scalars(select(RocWork).where(RocWork.client_id == c.id, RocWork.kind == "place", RocWork.id != w.id)):
+        of, sent, m = pg.Offer.model_validate(o.data.get("offer") or {}), o.data.get("sent") or [], o.data.get("marks") or {}
+        if ("pref" in of.cls.lower()) == k.pref:
+            k.mates += sum(du.fy_of(date.fromisoformat(y["on"])) == year for y in sent)
+        if sent and "allot" not in m and not o.data.get("gone") and (went is None or date.fromisoformat(sent[0]["on"]) <= went):
+            k.busy = f"{rc.inr(sum(y.shares or 0 for y in of.lines))} {of.cls.lower()} shares, letters of {rc.dmy(date.fromisoformat(sent[0]['on']))}"
+    return k
+
+
 def _entry(x: dl.Deal, pin: dict | None = None) -> dict:
     """The entry for the company record."""
     out = {"how": x.how, "cls": x.cls, "giver": x.giver, "to": x.to, "shares": x.shares, "nos": x.nos, "price": x.price if x.how == "transfer" else None, "endorse": x.endorse}
@@ -188,7 +250,17 @@ def _pin(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], m: dict) -> No
             continue
         if w.kind in LIB:
             k, lib = _seat(ctx, c, f, events, w), LIB[w.kind]
-            if y["key"] != w.kind or y["result"] == "lost" or (m["type"] == "Board") != (k.main == "board"):
+            if not decides(w.kind, y["key"]) or y["result"] == "lost" or w.kind != "place" and (m["type"] == "Board") != (k.main == "board"):
+                continue
+            if w.kind == "place":
+                part = part_of(y["key"], m["type"] == "Board")
+                if miss := pg.lacks(k, part):
+                    raise HTTPException(400, f"{k.title}: still to type: {yr.joined(miss)}")
+                if why := pg.bad(k, m["on"], part):
+                    raise HTTPException(400, why)
+                if part == "allot":
+                    base._folios(ctx, c, list(k.alloc))
+                    w.data = {**w.data, "pinned": [{n: r[n] for n in ("to", "shares", "nos", "cert")} for r in k.rows]}
                 continue
             if miss := lib.lacks(k):
                 raise HTTPException(400, f"{k.title}: still to type: {yr.joined(miss)}")
@@ -215,9 +287,9 @@ def _works_in(ctx: Ctx, f: yr.File, x: dict) -> dict[int, tuple[RocWork, bool]]:
     for y in x["items"]:
         if w := ctx.db.get(RocWork, y["work"]) if y.get("work") else None:
             if w.kind in LIB:
-                v = (w.data.get("marks") or {}).get("board" if x["type"] == "Board" else "general")
+                v = (w.data.get("marks") or {}).get(part_of(y["key"], x["type"] == "Board"))
                 e = ctx.db.get(RocEvent, v["event"]) if v and v["event"] else None
-                out[w.id] = (w, out.get(w.id, (w, False))[1] or y["key"] == w.kind and bool(v) and (e is None or e.cancelled_at is None))
+                out[w.id] = (w, out.get(w.id, (w, False))[1] or decides(w.kind, y["key"]) and bool(v) and (e is None or e.cancelled_at is None))
                 continue
             e = ctx.db.get(RocEvent, w.event_id) if w.event_id else None
             out[w.id] = (w, bool(w.data.get("refused") or e and e.cancelled_at is None))
@@ -294,9 +366,11 @@ def drop_work(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: dl.Case | Seated, 
     for m in [m for m in f.meetings if m["id"] and any(y.get("work") == w.id for y in m["items"])]:
         row = ctx.db.get(RocMeeting, m["id"])
         mine = lambda y: y.get("work") == w.id  # noqa: E731
-        row.data = {**row.data, "items": [({**yr.told(f, m, y), "key": "own", "work": None} if mine(y) else y) for y in row.data["items"] if m["held"] or not mine(y)]}
+        also = "".join(f"\n{a}: {b}" for a, b in pg.facts(k)) if w.kind == "place" and m["held"] and m["type"] != "Board" else ""  # the tables of the statement go with the work
+        keep = lambda y: {**(told := yr.told(f, m, y)), "note": told["note"] + also, "key": "own", "work": None}  # noqa: E731
+        row.data = {**row.data, "items": [(keep(y) if mine(y) else y) for y in row.data["items"] if m["held"] or not mine(y)]}
     for i in ids:
-        ctx.db.execute(delete(RocDone).where(RocDone.client_id == c.id, RocDone.key.in_([f"{rule}:{i}" for rule in ("certs", "dir12", "mgt14", "sh7", "inc22", "adt1")])))
+        ctx.db.execute(delete(RocDone).where(RocDone.client_id == c.id, RocDone.key.in_([f"{rule}:{i}" for rule in ("certs", "pas3", "dir12", "mgt14", "sh7", "inc22", "adt1")])))
     ctx.db.flush()
     for i in ids:
         if (e := ctx.db.get(RocEvent, i)) and e.cancelled_at is None:
@@ -653,8 +727,8 @@ def change_meeting(mid: int, body: MeetingIn, ctx: Ctx = Depends(current_ctx)):
     if len(set(asked)) != len(asked) or not set(asked) <= {(y["key"], y["work"]) for y in x["items"] if y.get("work") in there}:
         raise HTTPException(400, "This is put on the agenda from its own page, such as a share transfer or an appointment")
     for i, (w, decided) in there.items():
-        mine = next((y for y in d.items if y.work == i and y.key == w.kind), None)
-        lost = w.kind in LIB and w.data["marks"]["board" if m.type == "Board" else "general"]["result"] == "lost" if decided else False
+        mine = next((y for y in d.items if y.work == i and decides(w.kind, y.key)), None)
+        lost = w.kind in LIB and w.data["marks"][next(part_of(y["key"], m.type == "Board") for y in x["items"] if y.get("work") == i and decides(w.kind, y["key"]))]["result"] == "lost" if decided else False
         if decided and (mine is None or (mine.result == "lost") != lost or mine.resolution is not None and not mine.resolution.strip()):
             raise HTTPException(409, f"The decision on {LIB[w.kind].WORD if w.kind in LIB else 'this share transfer'} is recorded, so it stays in the minutes as it is. Undo it on its own page first.")
         if mine is None and w.data.get("pinned"):

@@ -30,8 +30,8 @@ from app.roc import standard as sd
 from app.roc import yearly as yr
 
 router = APIRouter(prefix="/api/roc", tags=["roc"])
-LINK = {"transfer": "/roc/compliances/transfer/", "appoint": "/roc/compliances/appointment/", "leave": "/roc/compliances/leaving/"}
-FROM = {"transfer": "Share transfer", "appoint": "Appointment of directors", "leave": "Retirement of directors"}
+LINK = {"transfer": "/roc/compliances/transfer/", "appoint": "/roc/compliances/appointment/", "leave": "/roc/compliances/leaving/", "place": "/roc/compliances/placement/"}
+FROM = {"transfer": "Share transfer", "appoint": "Appointment of directors", "leave": "Retirement of directors", "place": "Private placement"}
 
 
 def _one(ctx: Ctx, wid: int, action: str = "view") -> tuple[RocWork, Client, yr.File, pz.Case]:
@@ -60,7 +60,7 @@ def _others(f: yr.File, c: Client, works: dict[int, RocWork], signed: set[int], 
         for y in m["items"]:
             w = works.get(y.get("work") or 0)
             if w and w.kind in LINK:
-                if y["key"] == w.kind:
+                if ry.decides(w.kind, y["key"]):
                     out.append(line(yr.told(f, m, y)["title"], f"From {FROM[w.kind]}", f"{LINK[w.kind]}{w.id}", y["result"] == "lost"))
             elif not (y["key"].startswith("pass") and y.get("work")) and y["key"] not in yr.WORKS:
                 x = yr.told(f, m, y)

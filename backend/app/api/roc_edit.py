@@ -16,6 +16,7 @@ from app.core.deps import Ctx
 from app.models import Client, RocDone, RocEvent, RocFile, RocMeeting, RocWork
 from app.roc import deals as dl
 from app.roc import passing as pz
+from app.roc import placing as pg
 from app.roc import yearly as yr
 
 WORDS = ("title", "note", "minutes", "resolution")
@@ -56,6 +57,8 @@ def _facts(k) -> tuple:
         return (ry._entry(x), x.board, x.board == "refuse" and bool(x.reason.strip() and x.refuse_article))
     if k.key == "pass":
         return (x.who, x.how, x.cls, k.title, x.section, pz.mgt14(k), pz.entry_of(k))
+    if k.key == "place":
+        return (pg.entry(k) | {"lines": k.alloc}, k.x.paid_in, k.x.given, k.title)
     if k.key == "appoint":
         return (x.how, x.who, k.begins, [y.model_dump() for y in x.firms])
     return (x.how, x.who, k.begins, x.received_on)
@@ -187,6 +190,8 @@ def meeting(ctx: Ctx, c: Client, m: RocMeeting, x: dict, on: date, data: dict, w
             k = _seat(ctx, w)[3]
             if not isinstance(k, dl.Case) and k.main != "own" and k.board and k.general and k.board["on"] > k.general["on"]:
                 raise HTTPException(400, "The Board meeting comes before the members' meeting. Check the date.")
+            if getattr(k, "allot", None) and k.general and k.general["on"] > k.allot["on"]:
+                raise HTTPException(400, "The shares are allotted after the members' meeting. Check the date.")
     _note(m, ctx, why)
     base._log(ctx, "meeting_edit", c, "roc_meeting", m.id, reason=why, was_on=was_on, on=on, before=before)
 

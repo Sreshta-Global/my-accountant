@@ -272,6 +272,7 @@ class File:
     words: dict = field(default_factory=dict)  # sections of the report changed by hand
     today: date = field(default_factory=date.today)
     loose: bool = False  # words as they would be made now, also of what is passed
+    tables: Callable[[int, dict, str], list] = lambda i, m, k: []  # tables that go with such an item in the explanatory statement
     work: Callable[[int, dict, str], dict] = lambda i, m, k: {}  # words of an item that comes from a share transfer or an appointment
 
     @property
@@ -440,7 +441,7 @@ BOARD_ITEMS = {"last": "Minutes of the last meeting", "interest": "Interest of D
 AGM_ITEMS = {"adopt": "Adopt the accounts and reports", "dividend": "Declare the final dividend", "auditor": "Appoint the Auditors", "director": "Make an Additional Director a Director", "own": "Something else, in your own words"}
 
 
-WORKS = ("transfer", "appoint", "appoint_note", "appoint_call", "leave", "leave_call", "leave_sign", "pass", "pass_call", "pass_note")  # items put on the agenda from the page of a work
+WORKS = ("transfer", "appoint", "appoint_note", "appoint_call", "leave", "leave_call", "leave_sign", "pass", "pass_call", "pass_note", "place", "place_value", "place_bank", "place_call", "place_money", "place_allot")  # items put on the agenda from the page of a work
 
 
 def usual(f: File, type_: str, on: date, accounts: bool) -> list[dict]:
@@ -604,7 +605,7 @@ def general_notice(f: File, m: dict) -> list[E]:
     if special:
         es += [BR, c("EXPLANATORY STATEMENT"), c("Under section 102 of the Companies Act, 2013", 10.5, False)]
         for i, x in enumerate(special, len(usual_) + 1):
-            es += [h(f"Item {i}.  {x['title']}"), *(paras(x["note"]) or [p("[Why the resolution is proposed, and the interest of each Director, key manager and their relatives in it.]")])]
+            es += [h(f"Item {i}.  {x['title']}"), *(paras(x["note"]) or [p("[Why the resolution is proposed, and the interest of each Director, key manager and their relatives in it.]")]), *(f.tables(x["work"], m, x["key"]) if x.get("work") else [])]
     return [*es, BR, c("MAP TO THE VENUE"), c(place(f, m), 11, False), t([["\n\n\n\n\nPaste the map here\n\n\n\n\n"]], [16], head=False)]
 
 
