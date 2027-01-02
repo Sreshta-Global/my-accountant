@@ -181,8 +181,11 @@ def _take_off(ctx: Ctx, k: ry.Seated, part: str) -> None:
         m.data = {**m.data, "items": [y for y in m.data["items"] if y.get("work") != k.id]}
 
 
-def _call(ctx: Ctx, k: ry.Seated) -> None:
-    """The Board calls the members' meeting: on its agenda, while that meeting is not held yet."""
+def _call(ctx: Ctx, k: ry.Seated, mid: int) -> None:
+    """The Board calls the members' meeting: on its agenda, while that meeting is not held yet. Resolutions of one meeting are called together."""
+    mates = {y.get("work") for y in ctx.db.get(RocMeeting, mid).data["items"] if y["key"] == "pass"}
+    if k.board and any(y["key"] == "pass_call" and y.get("work") in mates for y in k.board["items"]):
+        return
     if not k.board or k.board["held"] or any(y.get("work") == k.id and y["key"] == f"{k.key}_call" for y in k.board["items"]):
         return
     m = ctx.db.get(RocMeeting, k.board["id"])
@@ -232,7 +235,7 @@ def on_agenda(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: ry.Seated, part: s
         ry._pin(ctx, c, f, base._events(ctx, c.id), {**now, "items": [y for y in now["items"] if y.get("work") == w.id]})
         m.data = {**m.data, "items": [yr.told(f, now, y) for y in m.data["items"]]}
     if part == "general":
-        _call(ctx, k)
+        _call(ctx, k, mid)
     base._log(ctx, f"{w.kind}_meeting", c, "roc_work", w.id, part=part, meeting=mid)
     return {"meeting": mid}
 

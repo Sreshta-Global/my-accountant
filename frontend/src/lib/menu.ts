@@ -57,14 +57,15 @@ export const SECTIONS: Section[] = [
       { to: '/roc/companies', label: 'All companies', icon: ListChecks, about: 'Every company, OPC and LLP, and what is due next.' },
       { to: '/roc/record', label: 'Company record', icon: Building2, about: 'Directors, shareholders or partners, capital and charges, and every change to them.' },
       { to: '/roc/registers', label: 'Statutory registers', icon: BookOpenCheck, about: 'Registers, share certificates and lists, filled from the company record.' },
+      { to: '/roc/resolutions', label: 'Resolutions', icon: Gavel, about: 'Resolutions of the Board, the members, preference shareholders and creditors, from standard words.' },
       { to: '/roc/compliances', label: 'Compliances', icon: CalendarCheck, about: 'Annual filing with its meetings and Board\'s Report, share transfers, and Directors who are appointed or leave.' },
-      { to: '/roc/rules', label: 'Forms and rules', icon: Scale, about: 'The last date of each form, and the rule or circular behind it.' },
+      { to: '/roc/rules', label: 'Forms and rules', icon: Scale, about: 'The last date of each form, and the words of the standard resolutions.' },
     ],
   },
   {
     to: '/drafting', label: 'Drafting', icon: PenLine, about: 'Write replies, resolutions and letters, with your own AI login where you want it.', items: [
       { to: '/drafting/notices', label: 'Notice replies', icon: MailWarning, about: 'Replies to GST, Income Tax and ROC notices from Work Tracker.', tabs: NOTICE_TABS },
-      { to: '/drafting/resolutions', label: 'Resolutions', icon: Gavel, about: 'Board and members resolutions. Being built next.' },
+      { to: '/drafting/resolutions', label: 'Resolutions', icon: Gavel, about: 'Board, members and other resolutions. They are under ROC.' },
       { to: '/drafting/letters', label: 'Letters', icon: Mail, about: 'Authorisation letters and other letters. Being built next.' },
       { to: '/drafting/other', label: 'Other documents', icon: Files, about: 'Anything else you need written. Being built next.' },
     ],

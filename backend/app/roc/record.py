@@ -234,6 +234,13 @@ class Note(Typed):
     text: Annotated[str, Field(max_length=4000)] = ""
 
 
+class Resolution(Typed):
+    """A resolution that is filed with the Registrar in Form MGT-14, recorded from the page of the resolution."""
+    title: Annotated[Text, Field(min_length=1, max_length=300)]
+    by: Annotated[Text, Field(max_length=60)] = "Members"
+    section: Annotated[Text, Field(max_length=200)] = ""
+
+
 #      kind: (what is typed, its name, what the date is, who has it)
 BOTH = (*COMPANIES, LLP)
 KINDS: dict[str, tuple[type[Typed], str, str, tuple]] = {
@@ -259,6 +266,7 @@ KINDS: dict[str, tuple[type[Typed], str, str, tuple]] = {
     "terms": (Terms, "Partners, contribution or profit share", "From", (LLP,)),
     "declared": (Declared, "Declaration of beneficial interest", "Date the LLP received it", (LLP,)),
     "meeting": (Meeting, "Meeting held", "Date of the meeting", BOTH),
+    "resolution": (Resolution, "Resolution to file", "Date it was passed", COMPANIES),
     "note": (Note, "Something else", "Date", BOTH),
 }
 ALLOT_HOW = {"subscribed": "Subscribers to the memorandum", "private": "Private placement", "rights": "Rights issue", "bonus": "Bonus shares", "other": "Allotment", "opening": "Holding brought in"}
@@ -713,6 +721,8 @@ def line(e, names: dict[int, str]) -> tuple[str, str]:
         return f"{who(d.who)}, {d.post}", "Appointed"
     if k == "director_out":
         return f"{who(d.who)} left the Board or post", d.reason
+    if k == "resolution":
+        return d.title, f"Passed by: {d.by}"
     if k == "auditor":
         return f"{title}, {d.name}", f"Until {d.until}" if d.until else ""
     if k == "office":

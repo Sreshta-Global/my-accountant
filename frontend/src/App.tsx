@@ -49,6 +49,9 @@ import { RocLeavePage } from './pages/roc/Leave'
 import { RocMeetingPage } from './pages/roc/Meeting'
 import { RocRecordPage } from './pages/roc/Record'
 import { RocRegistersPage } from './pages/roc/Registers'
+import { RocResolutionPage } from './pages/roc/Resolution'
+import { RocResolutionSetPage } from './pages/roc/ResolutionSet'
+import { RocNewResolutionPage, RocResolutionsPage } from './pages/roc/Resolutions'
 import { RocRulesPage } from './pages/roc/Rules'
 import { RocSeatPage } from './pages/roc/Seat'
 import { RocTransferPage } from './pages/roc/Transfer'
@@ -121,7 +124,7 @@ export default function App() {
         <Route path="/drafting/notices" element={<NoticesPage />} />
         <Route path="/drafting/notices/:area" element={<NoticesPage />} />
         <Route path="/drafting/notices/draft/:id" element={<DraftPage />} />
-        <Route path="/drafting/resolutions" element={<ComingSoon title="Resolutions" phase="Next" text="Board and members resolutions, from the firm's own formats or with your AI login. This is being built after Notice replies." />} />
+        <Route path="/drafting/resolutions" element={<Navigate to="/roc/resolutions" replace />} />
         <Route path="/drafting/letters" element={<ComingSoon title="Letters" phase="Next" text="Authorisation letters and other routine letters, filled from the client's details in your saved format." />} />
         <Route path="/drafting/other" element={<ComingSoon title="Other documents" phase="Next" text="Any other document, written the same way as a notice reply." />} />
         <Route path="/compliance" element={<OldAudit />} />
@@ -158,6 +161,10 @@ export default function App() {
         <Route path="/roc/compliances/transfer/:id" element={<RocTransferPage />} />
         <Route path="/roc/compliances/appointment/:id" element={<RocSeatPage />} />
         <Route path="/roc/compliances/leaving/:id" element={<RocLeavePage />} />
+        <Route path="/roc/resolutions" element={<RocResolutionsPage />} />
+        <Route path="/roc/resolutions/new" element={<RocNewResolutionPage />} />
+        <Route path="/roc/resolutions/meeting/:id" element={<RocResolutionSetPage />} />
+        <Route path="/roc/resolutions/:id" element={<RocResolutionPage />} />
         <Route path="/roc/rules" element={<RocRulesPage />} />
         <Route path="/proposals" element={<Navigate to="/proposals/list" replace />} />
         <Route path="/proposals/list" element={<AdminOnly><ProposalsPage /></AdminOnly>} />

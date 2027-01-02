@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/input'
@@ -8,10 +9,13 @@ import { dmy } from '@/lib/drafting'
 import type { RocRules } from '@/lib/roc'
 import { Dialog } from '../Registrations'
 import { Head, Refused } from '../payroll/shared'
-import { Field, Table, useFresh } from './shared'
+import { Field, Table, Tabs, useFresh } from './shared'
+import { StandardWords } from './StandardWords'
 
 export function RocRulesPage() {
   const fresh = useFresh()
+  const [q, setQ] = useSearchParams()
+  const words = q.get('tab') === 'words'
   const { data: d, error } = useQuery<RocRules>({ queryKey: ['roc-rules'], queryFn: () => api('/api/roc/rules') })
   const [edit, setEdit] = useState<RocRules['forms'][number] | null>(null)
   const [f, setF] = useState({ fy: '', on: '', source: '' })
@@ -20,9 +24,11 @@ export function RocRulesPage() {
   const old = d ? Math.floor((Date.now() - new Date(d.checked.on).getTime()) / 86_400_000) : 0
   return (
     <div className="mx-auto max-w-6xl space-y-5">
-      <Head title="Forms and rules" about="The last date of each form, and the rule or circular behind it." />
+      <Head title="Forms and rules" about="The last date of each form, and the words of the standard resolutions." />
+      <Tabs label="Parts of the rules" tabs={[['dates', 'Last dates'], ['words', 'Standard resolutions']] as const} at={words ? 'words' : 'dates'} go={(t) => setQ(t === 'words' ? { tab: t } : {}, { replace: true })} />
+      {words && <StandardWords />}
       <Refused e={(error ?? check.error) as Error | null} />
-      {d && <>
+      {d && !words && <>
         <Card className={old > 31 ? 'border-warning/50 bg-warning/10' : ''}><CardContent className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm"><div><p className="font-medium">{old > 31 ? 'These dates need to be checked again' : `Last checked on ${dmy(d.checked.on)}${d.checked.by ? ` by ${d.checked.by}` : ''}`}</p><p className="text-muted-foreground">{old > 31 && `Last checked on ${dmy(d.checked.on)}. `}The list was made from professional websites, as the MCA site could not be read. Compare it with mca.gov.in once a month.</p></div>{d.can_change && <Button variant="outline" disabled={check.isPending} onClick={() => check.mutate()}>I have checked it today</Button>}</CardContent></Card>
         <Table heads={['Form', 'For whom', 'Last date', 'Under', 'Later last date']} empty="" rows={d.forms.map((x) => [<><span className="font-medium">{x.form}</span><span className="block text-xs text-muted-foreground">{x.what}</span></>, x.who, x.when, x.law,
           x.later ? <div className="space-y-1">{x.later.map((l) => <p key={l.fy}>FY {l.fy}: {dmy(l.on)}<span className="block text-xs text-muted-foreground">{l.source}</span></p>)}{d.can_change && <button type="button" className="cursor-pointer whitespace-nowrap text-primary hover:underline" onClick={() => { const y = x.later![0]; setF({ fy: y?.fy ?? d.years[0], on: y?.on ?? '', source: y?.source ?? '' }); save.reset(); setEdit(x) }}>{x.later.length ? 'Change' : 'Add a later date'}</button>}</div> : ''])} />

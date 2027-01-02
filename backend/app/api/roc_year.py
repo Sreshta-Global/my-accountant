@@ -22,16 +22,18 @@ from app.portal import files
 from app.roc import deals as dl
 from app.roc import due as du
 from app.roc import leaving as lv
+from app.roc import passing as pz
 from app.roc import paper as pp
 from app.roc import record as rc
 from app.roc import seats as st
+from app.roc import standard as sd
 from app.roc import yearly as yr
 
 router = APIRouter(prefix="/api/roc", tags=["roc"])
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-LIB = {"appoint": st, "leave": lv}  # the works that go to the Board, the members or both, in one shape
-Seated = st.Case | lv.Case
-PARTS = ("board", "general", "entry")  # of a seated work: what each meeting decided, and the entry in the register where it stands apart
+LIB = {"appoint": st, "leave": lv, "pass": pz}  # the works that go to the Board, the members or both, in one shape
+Seated = st.Case | lv.Case | pz.Case
+PARTS = ("board", "general", "own", "entry")  # of a seated work: what each meeting decided, and the entry in the register where it stands apart
 FY = r"^20\d\d-\d\d$"
 KEPT = {"photo": "Photo of the directors at the registered office", "accounts": "Signed financial statements", "audit": "Signed Auditors' report", "report": "Signed Board's Report", "aoc4": "AOC-4 as filed, with its challan", "mgt7": "MGT-7 or 7A as filed, with its challan"}
 
@@ -129,11 +131,13 @@ def _case(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork) -
 
 
 def _seat(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork) -> Seated:
-    """An appointment or a leaving, with its meetings and what was decided there."""
+    """An appointment, a leaving or a resolution, with its meetings and what was decided there."""
     lib, live = LIB[w.kind], {e.id: e for e in base._sure(events)}
     on = lambda board: next((m for m in f.meetings if (m["type"] == "Board") == board and any(i.get("work") == w.id and i["key"] not in lib.ASIDE for i in m["items"])), None)
     marks = {part: v for part, v in (w.data.get("marks") or {}).items() if v["event"] is None or v["event"] in live}
     more = {"before": f.at(f.today), "board": on(True), "general": on(False), "marks": marks}
+    if w.kind == "pass":
+        return _passing(ctx, c, f, events, w, live, more)
     k = st.Case(id=w.id, x=st.Seat.model_validate(w.data.get("seat") or {}), f=f, **more) if w.kind == "appoint" else lv.Case(id=w.id, x=lv.Leave.model_validate(w.data.get("seat") or {}), f=f, settled=w.data.get("settled") or [], **more)
     first = next((live[v["event"]] for v in (marks.get(part) for part in PARTS) if v and v["event"]), None)
     if first:
@@ -145,6 +149,26 @@ def _seat(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork) -
     if any(v["event"] for v in marks.values()):
         due = {d["key"]: d for d in du.dues(f.at(f.today), events, c.entity_type, c.small_company, f.inc, base._done(ctx, c.id), base._rules(ctx, c.firm_id), f.today)}
         k.filed = {part: {"key": key, "by": due[key]["by"], "done": due[key]["done"]} for part, v in marks.items() if v["event"] and (key := f"dir12:{v['event']}") in due}
+    return k
+
+
+def _passing(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork, live: dict[int, RocEvent], more: dict) -> pz.Case:
+    """A resolution. What it asks the Registrar for hangs on its entries in the company record."""
+    x, done, rules = pz.Res.model_validate(w.data.get("res") or {}), base._done(ctx, c.id), base._rules(ctx, c.firm_id)
+    s = sd.of(x.key, x.who, rules.get("words") or {}) or sd.OWN[x.who]
+    k = pz.Case(id=w.id, x=x, s=s, f=f, circ=pz.Circ.model_validate(w.data.get("circ") or {}), own=pz.Own.model_validate(w.data.get("own") or {}), ticks=w.data.get("ticks") or [], known=done, **more)
+    if k.main == "general" and k.general and k.board is None:  # called by the Board together with another resolution of that meeting
+        mates = {y.get("work") for y in k.general["items"] if y["key"] == "pass"}
+        k.board = next((m for m in f.meetings if m["type"] == "Board" and any(y["key"] == "pass_call" and y.get("work") in mates for y in m["items"])), None)
+    ids = [v["event"] for v in more["marks"].values() if v["event"]]
+    if ids:
+        first = min((live[i] for i in ids), key=lambda e: (e.on, e.pos or 0))
+        k.before = base._replay(c, [y for y in base._sure(events) if (y.on, y.pos or 0) < (first.on, first.pos or 0)])
+        k.filed = {d["key"]: {"key": d["key"], "form": d["form"], "what": d["what"], "by": d["by"], "done": d["done"]} for d in du.dues(f.at(f.today), events, c.entity_type, c.small_company, f.inc, done, rules, f.today) if d["event"] in ids}
+    elif k.begins:
+        k.before = f.at(min(k.begins, f.today))
+    m = k.general if k.main == "general" else k.board if k.main == "board" else None
+    k.signed = bool(m and m["id"] and _signed_id(ctx, c.id, m["id"]))
     return k
 
 
@@ -272,7 +296,7 @@ def drop_work(ctx: Ctx, w: RocWork, c: Client, f: yr.File, k: dl.Case | Seated, 
         mine = lambda y: y.get("work") == w.id  # noqa: E731
         row.data = {**row.data, "items": [({**yr.told(f, m, y), "key": "own", "work": None} if mine(y) else y) for y in row.data["items"] if m["held"] or not mine(y)]}
     for i in ids:
-        ctx.db.execute(delete(RocDone).where(RocDone.client_id == c.id, RocDone.key.in_([f"{rule}:{i}" for rule in ("certs", "dir12")])))
+        ctx.db.execute(delete(RocDone).where(RocDone.client_id == c.id, RocDone.key.in_([f"{rule}:{i}" for rule in ("certs", "dir12", "mgt14", "sh7", "inc22", "adt1")])))
     ctx.db.flush()
     for i in ids:
         if (e := ctx.db.get(RocEvent, i)) and e.cancelled_at is None:

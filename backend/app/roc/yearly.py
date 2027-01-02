@@ -439,7 +439,7 @@ BOARD_ITEMS = {"last": "Minutes of the last meeting", "interest": "Interest of D
 AGM_ITEMS = {"adopt": "Adopt the accounts and reports", "dividend": "Declare the final dividend", "auditor": "Appoint the Auditors", "director": "Make an Additional Director a Director", "own": "Something else, in your own words"}
 
 
-WORKS = ("transfer", "appoint", "appoint_note", "appoint_call", "leave", "leave_call", "leave_sign")  # items put on the agenda from the page of a work
+WORKS = ("transfer", "appoint", "appoint_note", "appoint_call", "leave", "leave_call", "leave_sign", "pass", "pass_call", "pass_note")  # items put on the agenda from the page of a work
 
 
 def usual(f: File, type_: str, on: date, accounts: bool) -> list[dict]:

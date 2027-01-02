@@ -21,6 +21,7 @@ FORMS: dict[str, tuple[str, str, str, str, str]] = {
     "dir12": ("DIR-12", "Director or manager joins, changes post or leaves", "Companies and OPC", "30 days", "Section 170"),
     "inc22": ("INC-22", "Registered office changed", "Companies and OPC", "30 days", "Section 12"),
     "pas3": ("PAS-3", "Shares allotted", "Companies and OPC", "30 days. Private placement: 15 days", "Sections 39 and 42"),
+    "mgt14": ("MGT-14", "Special resolution, or consent of a class of shareholders", "Companies", "30 days", "Section 117"),
     "sh7": ("SH-7", "Authorised capital changed", "Companies and OPC", "30 days", "Section 64"),
     "chg1": ("CHG-1", "Charge created or changed", "Companies and OPC", "30 days", "Sections 77 and 79"),
     "chg4": ("CHG-4", "Charge paid off", "Companies and OPC", "30 days", "Section 82"),
@@ -125,6 +126,8 @@ def dues(s: State, events: list, kind: str, small: bool, incorporated: date, don
             add(f"dir12:{e.id}", "dir12", max(e.on, d.told_on + timedelta(days=30)), f"Change of {on}", event=e.id)
         elif e.kind in ("director_in", "director_out") and e.on > incorporated:
             after("dir12", 30, f"Change of {on}")
+        elif e.kind == "resolution":
+            after("mgt14", 30, d.title)
         elif e.kind == "auditor" and kind != "llp":
             after("adt1", 15, d.name)
         elif e.kind == "office" and e.on > incorporated:
