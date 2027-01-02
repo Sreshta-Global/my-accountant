@@ -2364,7 +2364,7 @@ class RocEvent(Base):
     kind: Mapped[str] = mapped_column(String(20))  # app.roc.record.KINDS
     on: Mapped[dt.date] = mapped_column(Date)
     data: Mapped[dict] = mapped_column(JSON, default=dict)
-    source: Mapped[str] = mapped_column(String(10), default="app")  # app | upload
+    source: Mapped[str] = mapped_column(String(10), default="app")  # app | upload | mca
     pos: Mapped[int | None] = mapped_column(Integer)  # the order of confirming, for changes of the same day. None on a draft
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

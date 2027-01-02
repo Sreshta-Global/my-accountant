@@ -76,6 +76,7 @@ function Loaded({ d, cid }: P) {
         </>
       )}
       {tab === 'directors' && <>
+        <Waiting d={d} kinds={['director_in', 'director_out']} what="director" />
         <Table heads={['Name', 'DIN', 'Post', 'From', 'Until', '']} empty="No directors recorded yet." rows={[...d.directors].sort((a, b) => Number(!!a.to) - Number(!!b.to)).map((x) => { const p = d.people.find((y) => y.id === x.who)!; return [<span className={x.to ? 'text-muted-foreground' : 'font-medium'}>{p.name}</span>, p.din, x.post, dmy(x.from), x.to ? <>{dmy(x.to)}<span className="block text-xs text-muted-foreground">{x.reason}</span></> : '', d.can.prepare && <div className="text-right"><Button size="sm" variant="outline" onClick={() => setForm(p)}>Details</Button></div>] })} />
         {d.can.prepare && <div className="flex gap-2"><Button variant="outline" onClick={() => change('director_in')}>A director joins or changes post</Button>{d.directors.some((x) => !x.to) && <Button variant="outline" onClick={() => change('director_out')}>A director leaves</Button>}</div>}
       </>}
@@ -89,7 +90,7 @@ function Loaded({ d, cid }: P) {
         <Table right={[3]} heads={['Received on', 'In the register', 'Has the benefit', 'Contribution ₹', 'Nature']} empty="None declared." rows={d.declared.map((x) => [dmy(x.on), name(x.who), name(x.owner), inr(x.amount), x.nature])} />
         {d.can.prepare && <div className="flex gap-2"><Button variant="outline" onClick={() => change('declared')}>Record a declaration</Button></div>}
         <Changes d={d} kinds={['terms']} title="Changes of partners" /></>}
-      {tab === 'charges' && <><Table right={[3]} heads={['Charge holder', 'Charge ID', 'Date', 'Amount ₹', 'Property', 'Now']} empty="No charges recorded." rows={d.charges.map((c) => [c.holder, c.charge_id, dmy(c.on), inr(c.amount), c.property, c.ended ? <Badge>Paid off on {dmy(c.ended)}</Badge> : <Badge tone="info">Open</Badge>])} />{d.can.prepare && <div className="flex gap-2"><Button variant="outline" onClick={() => change('charge')}>A charge is created</Button>{d.charges.some((c) => !c.ended) && <><Button variant="outline" onClick={() => change('charge_change')}>A charge is changed</Button><Button variant="outline" onClick={() => change('charge_paid')}>A charge is paid off</Button></>}</div>}</>}
+      {tab === 'charges' && <><Waiting d={d} kinds={['charge', 'charge_change', 'charge_paid']} what="charge" /><Table right={[3]} heads={['Charge holder', 'Charge ID', 'Date', 'Amount ₹', 'Property', 'Now']} empty="No charges recorded." rows={d.charges.map((c) => [c.holder, c.charge_id, dmy(c.on), inr(c.amount), c.property, c.ended ? <Badge>Paid off on {dmy(c.ended)}</Badge> : <Badge tone="info">Open</Badge>])} />{d.can.prepare && <div className="flex gap-2"><Button variant="outline" onClick={() => change('charge')}>A charge is created</Button>{d.charges.some((c) => !c.ended) && <><Button variant="outline" onClick={() => change('charge_change')}>A charge is changed</Button><Button variant="outline" onClick={() => change('charge_paid')}>A charge is paid off</Button></>}</div>}</>}
       {tab === 'auditor' && <>
         <h2 className="font-semibold">Auditors</h2><Table heads={['Firm', 'Registration number', 'Appointed on', 'Until']} empty="No auditor recorded yet." rows={[...d.auditors].reverse().map((a) => [a.name, a.frn, dmy(a.on), a.until])} />
         <h2 className="font-semibold">Meetings</h2><Table heads={['Date', 'Meeting', 'Place', 'Note']} empty="No meetings recorded yet." rows={d.meetings.map((m) => [dmy(m.on), m.type + (m.fy ? ` for FY ${m.fy}` : ''), m.place, m.note])} />
@@ -100,7 +101,7 @@ function Loaded({ d, cid }: P) {
       {form === 'details' && <Dialog wide title="Details" close={() => setForm(null)}><DetailsForm cid={cid} now={d} done={() => setForm(null)} /></Dialog>}
       {form === 'sheet' && <Dialog title="Upload old registers" close={() => setForm(null)}><div className="space-y-4 text-sm">
         <p>1. Download the empty sheet and fill in the people, share capital, share movements and directors.</p><Button variant="outline" disabled={get.isPending} onClick={() => get.mutate({ url: '/api/roc/template', name: 'Company record.xlsx' })}>Download the empty sheet</Button>
-        <p>2. Upload it here. Every row is checked, and nothing is saved if one can't be used. {d.events.length ? 'It takes the place of what you uploaded before.' : 'You can upload it again until the first change is recorded here.'}</p>{up.button}<Refused e={(up.error ?? get.error) as Error | null} /></div></Dialog>}
+        <p>2. Upload it here. Every row is checked, and nothing is saved if one can't be used. {d.events.some((e) => e.source === 'upload') ? 'It takes the place of what you uploaded before.' : 'You can upload it again until the first change is recorded here.'}</p>{up.button}<Refused e={(up.error ?? get.error) as Error | null} /></div></Dialog>}
       {form && typeof form === 'object' && <PersonForm key={form.id} cid={cid} person={form} drop close={() => setForm(null)} />}
     </div>
   )
@@ -110,8 +111,8 @@ function Sources({ d }: { d: Started }) {
   const parts: [string, string[]][] = d.type === 'llp' ? [['Partners and contribution', ['terms', 'declared']], ['Charges', ['charge', 'charge_change', 'charge_paid']], ['Auditor', ['auditor']]] : [['Shareholders and capital', ['capital', 'allot', 'transfer', 'call_paid', 'reduce', 'reissue', 'restore', 'demat', 'certificate']], ['Directors', ['director_in', 'director_out']], ['Charges', ['charge', 'charge_change', 'charge_paid']], ['Auditor', ['auditor']]]
   return <section className="space-y-3"><div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="font-semibold">Where each part came from</h2><p className="text-xs text-muted-foreground">Only a recorded change alters these.</p></div>
     <Table heads={['Part', 'Taken from', 'Last change']} empty="" rows={parts.map(([name, kinds]) => {
-      const mine = d.events.filter((e) => kinds.includes(e.kind) && e.confirmed_at && !e.cancelled_at), up = mine.some((e) => e.source === 'upload'), typed = mine.some((e) => e.source === 'app')
-      return [name, mine.length ? [up && 'Excel upload of the old registers', typed && 'Changes recorded here'].filter(Boolean).join(', and ') : 'Nothing recorded', mine.length ? dmy(mine.map((e) => e.on).sort().at(-1)!) : '']
+      const mine = d.events.filter((e) => kinds.includes(e.kind) && e.confirmed_at && !e.cancelled_at), up = mine.some((e) => e.source === 'upload'), typed = mine.some((e) => e.source === 'app'), mca = mine.some((e) => e.source === 'mca')
+      return [name, mine.length ? [up && 'Excel upload of the old registers', mca && 'MCA data', typed && 'Changes recorded here'].filter(Boolean).join(', and ') : 'Nothing recorded', mine.length ? dmy(mine.map((e) => e.on).sort().at(-1)!) : '']
     })} /></section>
 }
 
@@ -145,7 +146,7 @@ function Entry({ e, d }: { e: RocEvent; d: Started }) {
   const [ask, setAsk] = useState<'cancel' | 'delete' | null>(null)
   const [reason, setReason] = useState('')
   const act = useMutation({ mutationFn: () => (ask === 'delete' ? api(`/api/roc/events/${e.id}`, { method: 'DELETE' }) : api(`/api/roc/events/${e.id}/cancel`, { body: { reason } })), onSuccess: async () => { setAsk(null); await fresh() } })
-  const by = e.cancelled_at ? `Cancelled by ${e.cancelled_by} on ${dmy(e.cancelled_at)}: ${e.cancel_reason}` : e.confirmed_at ? `${e.source === 'upload' ? 'Uploaded' : 'Confirmed'} by ${e.confirmed_by} on ${dmy(e.confirmed_at)}` : 'Draft. It is not in the registers until it is confirmed.'
+  const by = e.cancelled_at ? `Cancelled by ${e.cancelled_by} on ${dmy(e.cancelled_at)}: ${e.cancel_reason}` : e.confirmed_at ? `${e.source === 'upload' ? 'Uploaded' : e.source === 'mca' ? 'Brought in from MCA data, confirmed' : 'Confirmed'} by ${e.confirmed_by} on ${dmy(e.confirmed_at)}` : 'Draft. It is not in the registers until it is confirmed.'
   return (
     <li className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3 text-sm">
       <span className="w-24 shrink-0 whitespace-nowrap tabular-nums">{dmy(e.on)}</span>
@@ -163,6 +164,16 @@ function Entry({ e, d }: { e: RocEvent; d: Started }) {
 
 const List = ({ d, events }: { d: Started; events: RocEvent[] }) => <Card>{events.length ? <ul className="divide-y divide-border">{events.map((e) => <Entry key={e.id} e={e} d={d} />)}</ul> : <p className="p-8 text-center text-sm text-muted-foreground">No entries yet.</p>}</Card>
 const Changes = ({ d, kinds, title }: { d: Started; kinds: string[]; title: string }) => <section className="space-y-3"><h2 className="font-semibold">{title}</h2><List d={d} events={d.events.filter((e) => kinds.includes(e.kind))} /></section>
+
+/** Entries that are not in the register yet, where the person looks for them. */
+function Waiting({ d, kinds, what }: { d: Started; kinds: string[]; what: string }) {
+  const fresh = useFresh()
+  const rows = d.events.filter((e) => kinds.includes(e.kind) && !e.confirmed_at && !e.cancelled_at).sort((a, b) => a.on.localeCompare(b.on) || a.id - b.id)
+  const yes = useMutation({ mutationFn: async () => { for (const e of rows) await api(`/api/roc/events/${e.id}/confirm`, { method: 'POST' }) }, onSettled: fresh })
+  if (!rows.length) return <Refused e={yes.error as Error | null} />
+  return <div className="space-y-3 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm"><div className="flex flex-wrap items-center justify-between gap-3"><p className="font-medium">{rows.length === 1 ? `1 ${what} entry waits` : `${rows.length} ${what} entries wait`} to be confirmed</p>{d.can.approve ? <Button size="sm" disabled={yes.isPending} onClick={() => yes.mutate()}>{yes.isPending ? 'Confirming…' : rows.length === 1 ? 'Confirm it' : 'Confirm all'}</Button> : <span>Someone who approves confirms them.</span>}</div>
+    <ul className="space-y-1">{rows.map((e) => <li key={e.id}>{e.title}, {e.detail ? `${e.detail.charAt(0).toLowerCase()}${e.detail.slice(1)}, ` : ''}{dmy(e.on)}</li>)}</ul><Refused e={yes.error as Error | null} /></div>
+}
 
 function History({ d }: { d: Started }) {
   const drafts = d.events.filter((e) => !e.confirmed_at)

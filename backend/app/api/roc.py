@@ -742,7 +742,9 @@ async def upload(cid: int, file: UploadFile = File(...), ctx: Ctx = Depends(curr
     if any(e.source == "app" for e in old):
         raise HTTPException(409, "Changes are already recorded here, so the sheet can't replace them. Record the rest one by one.")
     bad: list[str] = []
-    ctx.db.execute(delete(RocEvent).where(RocEvent.client_id == c.id))
+    gone = [e for e in old if e.source == "upload" or (got["Directors"] and e.kind in ("director_in", "director_out"))]  # what MCA's data gave stays, when the sheet has no directors
+    ctx.db.execute(delete(RocEvent).where(RocEvent.id.in_([e.id for e in gone])))
+    kept = sorted((e for e in old if e not in gone and e.confirmed_at is not None), key=lambda e: e.pos or 0)
     there = {sh.key(p.name): p for p in ctx.db.scalars(select(RocPerson).where(RocPerson.client_id == c.id))}
     seen: set[str] = set()
     for n, row in got["People"]:
@@ -842,9 +844,11 @@ async def upload(cid: int, file: UploadFile = File(...), ctx: Ctx = Depends(curr
     if bad:
         ctx.db.rollback()
         raise HTTPException(400, "Nothing was saved. " + " · ".join(bad[:15]) + (f" · and {len(bad) - 15} more" if len(bad) > 15 else ""))
+    for n, e in enumerate(kept, len(made) + 1):
+        e.pos = n
     _folios(ctx, c, [i for e in made for i in _takers(e.kind, e.data)])
-    _log(ctx, "upload", c, "client", c.id, entries=len(made), replaced=len(old), people=len(got["People"]))
-    return {"entries": len(made), "people": len(got["People"]), "replaced": len(old)}
+    _log(ctx, "upload", c, "client", c.id, entries=len(made), replaced=len(gone), people=len(got["People"]))
+    return {"entries": len(made), "people": len(got["People"]), "replaced": len(gone)}
 
 
 # ---- registers, certificates, lists ------------------------------------------------------------------------------------------------------------

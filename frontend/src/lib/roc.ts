@@ -12,7 +12,7 @@ export type Person = {
 }
 export type Paper = { id: number; name: string; by: string; at: string }
 export type RocEvent = {
-  id: number; kind: string; label: string; on: string; title: string; detail: string; data: Record<string, any>; source: 'app' | 'upload'; confirmed_by: string | null; confirmed_at: string | null
+  id: number; kind: string; label: string; on: string; title: string; detail: string; data: Record<string, any>; source: 'app' | 'upload' | 'mca'; confirmed_by: string | null; confirmed_at: string | null
   cancelled_by: string | null; cancelled_at: string | null; cancel_reason: string | null; files: Paper[]
 }
 export type Missing = { text: string; person?: number; kind?: string; details?: boolean }
@@ -56,7 +56,7 @@ export type McaCharge = { charge_id: string; holder: string; address: string; on
 export type McaFound = {
   found: Omit<Mca, 'at' | 'by'> & { cin: string; name: string; directors: McaDirector[] | null; charges: McaCharge[] | null; left?: number | null; people_on?: string; incorporated?: string }
   rows: { key: string; label: string; mine: string; theirs: string; value: string; same: boolean; why: string; tick: boolean }[]
-  started: boolean; same_name: boolean; client: string; notes: string[]; llp: boolean; refused: string; confirm: boolean
+  started: boolean; same_name: boolean; client: string; notes: string[]; llp: boolean; refused: string; confirm: boolean; may: boolean
 }
 type KeyOf = { set: boolean; by: string | null; at: string | null }
 export type McaKeys = { can_change: boolean; data_gov: KeyOf; verizol: KeyOf }

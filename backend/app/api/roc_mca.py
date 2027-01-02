@@ -1,5 +1,5 @@
 """ROC > Company record > Details from MCA. What was fetched or pasted is put beside the record; only what the person ticks goes in.
-Directors and charges become drafts, which someone who approves confirms. No client is ever made here."""
+Directors and charges go into the record at once when the person may approve, and wait as drafts otherwise. No client is ever made here."""
 
 import re
 from datetime import date, datetime, timezone
@@ -13,7 +13,7 @@ from app.api import roc as base
 from app.api.payroll import _upload
 from app.core.audit import audit
 from app.core.crypto import decrypt, encrypt
-from app.core.deps import Ctx, current_ctx, require_firm_admin
+from app.core.deps import FILE_MODULES, Ctx, current_ctx, has_permission, require_firm_admin
 from app.models import Client, RocCompany, RocEvent, RocPerson, RocRule
 from app.roc import mca
 from app.roc import record as rc
@@ -130,7 +130,7 @@ def _beside(ctx: Ctx, c: Client, f: dict) -> dict:
     if f["charges"] is not None:
         charges = [_charge(x, events, s, start) for x in f["charges"]]
     return {"found": {**f, "directors": directors, "charges": charges}, "started": begun, "rows": rows, "same_name": not f["name"] or mca.same_name(f["name"], c.name), "client": c.name, "notes": notes, "llp": f["type"] == "llp" or (begun and c.entity_type == rc.LLP),
-            "refused": "This is a public company. The company record here is for private companies, OPCs and LLPs." if f["type"] == "public" else "", "confirm": not f["cin"]}
+            "refused": "This is a public company. The company record here is for private companies, OPCs and LLPs." if f["type"] == "public" else "", "confirm": not f["cin"], "may": _may(ctx, c.id)}
 
 
 def _known(people: dict[int, dict], din: str, pan: str, name: str) -> int | None:
@@ -285,7 +285,7 @@ def take(cid: int, body: TakeIn, ctx: Ctx = Depends(current_ctx)):
     if body.facts:
         facts = {k: str(v)[:300] for k, v in body.facts.items() if k in FACTS and v}
         r.data = {**r.data, "mca": {**facts, "name": body.name, "at": date.today().isoformat(), "by": ctx.user.name}}
-    added = drafts = 0
+    added = put = 0
     for d in body.directors:
         who, made = _person(ctx, c, d)
         added += made
@@ -295,21 +295,22 @@ def take(cid: int, body: TakeIn, ctx: Ctx = Depends(current_ctx)):
         if not any(e.kind == "director_in" and e.data.get("who") == who for e in events):
             if d.from_ is None or not d.post:
                 raise HTTPException(400, f"The date or the designation of {d.name} is missing. Type it first.")
-            drafts += _draft(ctx, c, r, "director_in", d.from_, {"who": who, "post": d.post})
+            put += _put(ctx, c, r, "director_in", d.from_, {"who": who, "post": d.post})
         if d.to and not any(e.kind == "director_out" and e.data.get("who") == who for e in events):
-            drafts += _draft(ctx, c, r, "director_out", d.to, {"who": who})
+            put += _put(ctx, c, r, "director_out", d.to, {"who": who})
     for x in body.charges:
         row = {"charge_id": x.charge_id, "holder": x.holder, "on": x.on.isoformat(), "paid": x.paid and x.paid.isoformat(), "changed": "", "other": "", "amount": str(x.amount)}
         events = [e for e in base._events(ctx, c.id) if e.cancelled_at is None]
         at = _charge(row, events, rc.State(), x.on)["event"]
         if at is None:
-            _draft(ctx, c, r, "charge", x.on, {"holder": x.holder, "holder_address": x.address, "charge_id": x.charge_id, "amount": x.amount})
-            drafts += 1
+            _put(ctx, c, r, "charge", x.on, {"holder": x.holder, "holder_address": x.address, "charge_id": x.charge_id, "amount": x.amount})
+            put += 1
             at = max(e.id for e in base._events(ctx, c.id))
         if x.paid and not any(e.kind == "charge_paid" and e.data.get("charge") == at for e in events):
-            drafts += _draft(ctx, c, r, "charge_paid", x.paid, {"charge": at})
-    base._log(ctx, "mca_take", c, "client", c.id, details=sorted(new), people=added, drafts=drafts, source=body.facts.get("source", ""))
-    return {"started": not begun, "details": len(new), "people": added, "drafts": drafts}
+            put += _put(ctx, c, r, "charge_paid", x.paid, {"charge": at})
+    may = _may(ctx, c.id)
+    base._log(ctx, "mca_take", c, "client", c.id, details=sorted(new), people=added, entries=put, confirmed=may, source=body.facts.get("source", ""))
+    return {"started": not begun, "details": len(new), "people": added, "drafts": 0 if may else put, "recorded": put if may else 0}
 
 
 def _person(ctx: Ctx, c: Client, d: TakeDirector) -> tuple[int, int]:
@@ -332,11 +333,19 @@ def _person(ctx: Ctx, c: Client, d: TakeDirector) -> tuple[int, int]:
     return p.id, 1
 
 
-def _draft(ctx: Ctx, c: Client, r: RocCompany, kind: str, on: date, data: dict) -> int:
+def _may(ctx: Ctx, cid: int) -> bool:
+    return any(has_permission(ctx, cid, m, "approve") for m in FILE_MODULES)
+
+
+def _put(ctx: Ctx, c: Client, r: RocCompany, kind: str, on: date, data: dict) -> int:
+    """Into the record at once, when the one who ticked it may approve. Else it waits for someone who may."""
     ctx.db.flush()
     full = base._typed(ctx, c, r, base.EventIn(kind=kind, on=on, data=data))
-    e = RocEvent(firm_id=c.firm_id, client_id=c.id, kind=kind, on=on, data=full, created_by=ctx.user.id)
+    e = RocEvent(firm_id=c.firm_id, client_id=c.id, kind=kind, on=on, data=full, source="mca", created_by=ctx.user.id)
     ctx.db.add(e)
     ctx.db.flush()
     base._log(ctx, "draft", c, "roc_event", e.id, kind=kind, on=on)
+    if _may(ctx, c.id):
+        base.confirm(e.id, ctx)
+        ctx.db.flush()
     return 1

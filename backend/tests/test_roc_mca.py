@@ -2,12 +2,14 @@
 
 import io
 import logging
+from datetime import date
 
 import httpx
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from app.roc import mca
+from app.roc import sheet as sh
 from tests.test_roc import c, login, put  # noqa: F401
 from tests.test_roc_call import ok
 
@@ -115,7 +117,7 @@ def test_by_cin_from_the_key_to_the_record(c, w, monkeypatch):  # noqa: F811
     assert not c.get(at, headers=w["see"]).json()["started"]  # reading changes nothing
     body = {"name": d["found"]["name"], "details": {x["key"]: x["value"] for x in d["rows"]}, "facts": {k: v for k, v in d["found"].items() if isinstance(v, str)}}
     assert c.post(at + "/mca/take", headers=w["see"], json=body).status_code == 403
-    assert ok(c.post(at + "/mca/take", headers=w["make"], json=body)) == {"started": True, "details": 5, "people": 0, "drafts": 0}
+    assert ok(c.post(at + "/mca/take", headers=w["make"], json=body)) == {"started": True, "details": 5, "people": 0, "drafts": 0, "recorded": 0}
     now = c.get(at, headers=w["see"]).json()
     assert (now["cin"], now["incorporated"], now["office"], now["type"]) == (CIN, "2021-06-01", "1 SAMPLE STREET, JAYANAGAR, KARNATAKA, 560011", "private_company") and now["mca"]["status"] == "Active" and now["mca"]["authorised"] == "1000000.00"
     ok(c.put(at, headers=w["make"], json={**{k: now[k] for k in ("type", "small", "cin", "incorporated", "roc", "office")}, "email": "me@example.com"}))
@@ -133,7 +135,7 @@ def test_directors_and_charges_become_drafts(c, w):  # noqa: F811
     email = next(x for x in d["rows"] if x["key"] == "email")
     assert not email["same"] and not email["tick"]  # the record has another one: kept unless it is ticked
     body = {"name": d["found"]["name"], "directors": [{k: x[k] or None for k in ("from", "to")} | {k: x[k] for k in ("name", "din", "pan", "post")} for x in d["found"]["directors"]], "charges": [{"charge_id": x["charge_id"], "holder": x["holder"], "address": x["address"], "amount": x["amount"], "on": x["on"], "paid": x["paid"] or None} for x in d["found"]["charges"]]}
-    assert ok(c.post(at + "/mca/take", headers=w["make"], json=body)) == {"started": False, "details": 0, "people": 4, "drafts": 8}
+    assert ok(c.post(at + "/mca/take", headers=w["make"], json=body)) == {"started": False, "details": 0, "people": 4, "drafts": 8, "recorded": 0}
     now = c.get(at, headers=w["see"]).json()
     assert now["directors"] == [] and now["charges"] == [] and len(now["events"]) == 8 and all(e["confirmed_at"] is None for e in now["events"])
     assert ok(c.post(at + "/mca/take", headers=w["make"], json=body))["drafts"] == 0  # twice makes no second draft
@@ -169,7 +171,7 @@ def test_an_llp_takes_people_but_no_drafts(c, w):  # noqa: F811
     d = ok(c.post(at + "/mca/page", headers=w["make"], json={"text": page}))
     x = d["found"]["directors"][0]
     got = ok(c.post(at + "/mca/take", headers=w["make"], json={"name": d["found"]["name"], "sure": True, "details": {x["key"]: x["value"] for x in d["rows"]}, "directors": [{"name": x["name"], "din": x["din"], "post": x["post"], "from": x["from"]}]}))
-    assert got == {"started": True, "details": 3, "people": 1, "drafts": 0} and c.get(at, headers=w["see"]).json()["type"] == "llp"
+    assert got == {"started": True, "details": 3, "people": 1, "drafts": 0, "recorded": 0} and c.get(at, headers=w["see"]).json()["type"] == "llp"
 
 
 VZ = "vz_live_abcdef0123456789"
@@ -226,14 +228,14 @@ def test_one_fetch_brings_the_directors(c, w, monkeypatch):  # noqa: F811
     assert [(x["name"], x["state"], x["tick"], bool(x["why"])) for x in d["found"]["directors"]] == [("ASHA SAMPLE", "new", True, False), ("KIRAN SAMPLE", "new", True, True)] and d["found"]["charges"] is None and d["found"]["left"] == 97
     x = d["found"]["directors"][0]
     body = {"name": d["found"]["name"], "details": {r["key"]: r["value"] for r in d["rows"]}, "facts": {k: v for k, v in d["found"].items() if isinstance(v, str)}, "directors": [{k: x[k] or None for k in ("from", "to")} | {k: x[k] for k in ("name", "din", "post")}]}
-    assert ok(c.post(at + "/mca/take", headers=h, json=body)) == {"started": True, "details": 5, "people": 1, "drafts": 1}
+    assert ok(c.post(at + "/mca/take", headers=h, json=body)) == {"started": True, "details": 5, "people": 1, "drafts": 0, "recorded": 1}
     now = c.get(at, headers=h).json()
-    assert now["directors"] == [] and now["mca"]["source"] == "Verizol" and now["events"][0]["confirmed_at"] is None
+    assert [x["post"] for x in now["directors"]] == ["Director"] and now["mca"]["source"] == "Verizol" and now["events"][0]["source"] == "mca"  # the one who fetched may approve: no second step
     x = d["found"]["directors"][1]  # the designation that was missing is typed on the screen
     assert "No designation" in x["why"]
     row = {"name": x["name"], "din": x["din"], "from": x["from"]}
     assert c.post(at + "/mca/take", headers=h, json={"name": d["found"]["name"], "directors": [row]}).status_code == 400
-    assert ok(c.post(at + "/mca/take", headers=h, json={"name": d["found"]["name"], "directors": [{**row, "post": "Director"}]}))["drafts"] == 1
+    assert ok(c.post(at + "/mca/take", headers=h, json={"name": d["found"]["name"], "directors": [{**row, "post": "Director"}]}))["recorded"] == 1
     monkeypatch.setitem(FIRM, "directors", [{"din": "00000094", "name": "EARLY SAMPLE", "designation": "Director", "appointment_date": "2015-01-01"}])
     assert "01-01-2015, before the incorporation" in ok(c.post(at + "/mca/fetch", headers=h, json={"no": CIN}))["found"]["directors"][0]["why"]
     both(monkeypatch, 402)  # no lookups left: said plainly, or the free data in its place
@@ -255,3 +257,29 @@ def test_one_fetch_brings_the_directors(c, w, monkeypatch):  # noqa: F811
     assert r.status_code == 400 and "used up" in r.json()["detail"] and "not in the open data" in r.json()["detail"]
     for site in ("verizol", "data_gov"):
         ok(c.delete(f"/api/roc/mca/key/{site}", headers=h))
+
+
+def test_old_registers_can_still_come_after_a_fetch(c, w):  # noqa: F811
+    """Directors that MCA's data gave stay when the sheet has none, and make way for those of the sheet."""
+    h = w["admin"]
+    at = f"/api/roc/clients/{ok(c.post('/api/admin/clients', headers=h, json={'name': 'Sheet Mills Private Limited'}))['id']}"
+    ok(c.put(at, headers=h, json={"type": "private_company", "small": True, "cin": CIN.replace("77", "55"), "incorporated": "2021-06-01", "roc": "Bengaluru", "office": "1 Sample Street, Bengaluru"}))
+    when = date.today().isoformat()
+    ok(c.post(at + "/mca/take", headers=h, json={"name": "", "directors": [{"name": "ASHA SAMPLE", "din": "00000091", "post": "Director", "from": when}]}))
+    now = c.get(at, headers=h).json()
+    assert len(now["directors"]) == 1 and not any("DIR-12" in x["form"] for x in now["dues"])  # MCA has it already
+
+    def sheet(directors):
+        rows = {"People": [{"name": "ASHA SAMPLE"}], "Share capital": [{"on": date(2021, 6, 1), "cls": "Equity", "face": 10, "shares": 1000}], "Directors": directors}
+        wb = load_workbook(io.BytesIO(sh.template()))
+        for name, lines in rows.items():
+            for n, line in enumerate(lines, 2):
+                for i, (k, _) in enumerate(sh.SHEETS[name], 1):
+                    wb[name].cell(n, i).value = line.get(k)
+        f = io.BytesIO()
+        wb.save(f)
+        return ok(c.post(at + "/upload", headers=h, files={"file": ("r.xlsx", f.getvalue())}))
+    assert sheet([])["entries"] == 1 and len(c.get(at, headers=h).json()["directors"]) == 1
+    sheet([{"who": "ASHA SAMPLE", "post": "Managing Director", "on": date(2021, 6, 1)}])
+    now = c.get(at, headers=h).json()
+    assert [(x["post"], x["from"]) for x in now["directors"]] == [("Managing Director", "2021-06-01")] and len(now["events"]) == 2
