@@ -24,6 +24,7 @@ SITES = {"data_gov": "data.gov.in", "verizol": "Verizol"}
 ROWS = {"cin": "CIN or LLPIN", "type": "Type", "incorporated": "Date of incorporation", "roc": "ROC", "office": "Registered office", "email": "Email"}
 FACTS = ("status", "class", "category", "authorised", "paid_up", "listed", "industry", "agm_on", "balance_on", "source", "as_on")  # kept with the record as what MCA had
 TYPES = {"private_company": "Private company", "opc": "One person company (OPC)", "llp": "LLP"}
+OLD = 90  # days after which a copy of Verizol is called old
 TOWN = {"bangalore": "bengaluru", "gurgaon": "gurugram", "mysore": "mysuru"}
 
 
@@ -115,8 +116,15 @@ def _beside(ctx: Ctx, c: Client, f: dict) -> dict:
     start = date.fromisoformat(f["incorporated"] or mine["incorporated"] or "1850-01-01")
     if f["directors"] is not None:
         directors = [_director(x, events, people, s, start) for x in f["directors"]]
-        if f["source"] == "Verizol":
-            notes += [f"{f['more']} more partners are not in this list"] if f["more"] else [] if directors else ["Verizol has no directors or partners of this number"]
+        if "people_on" in f:  # from Verizol
+            on = f["people_on"] and date.fromisoformat(f["people_on"])
+            copy = f"Verizol's copy of this number is of {rc.dmy(on)}" if on else "Verizol gives no date of its copy"
+            if not directors:
+                notes.append(f"Verizol has no directors or partners of this number. {copy}. To bring them in, copy MCA's own page")
+            elif not on or (date.today() - on).days > OLD:
+                notes.append(f"{copy}. Directors or partners may have changed after that")
+            if f["more"]:
+                notes.append(f"{f['more']} more partners are not in this list")
         there = {x["person"] for x in directors}
         notes += [f"{people[d['who']]['name']} is a director in the record, and not in this list" for d in s.sitting() if directors and d["who"] not in there]
     if f["charges"] is not None:
@@ -143,7 +151,14 @@ def _director(x: dict, events: list[RocEvent], people: dict[int, dict], s: rc.St
     sits = who in {d["who"] for d in s.sitting()}
     left = x["to"] and sits and not any(e.kind == "director_out" and e.data.get("who") == who and e.confirmed_at is None for e in events)
     state = "left" if left else "in" if joined else "new"
-    return {**x, "person": who, "state": state, "why": "" if state == "in" else _early(x["to"], start, "leaving") if left else _early(x["from"], start, "appointment") or ("There is no designation. Record it as a change." if not x["post"] else ""), "tick": state == "left" or (state == "new" and not x["to"])}
+    why = ""
+    if state == "left":
+        why = _early(x["to"], start, "leaving")
+    elif state == "new":
+        d = x["from"] and date.fromisoformat(x["from"])
+        why = "No date was given." if not d else f"The date given is {rc.dmy(d)}, {'before the incorporation' if d < start else 'in the future'}." if not start <= d <= date.today() else ""
+        why = " ".join(w for w in (why, "" if x["post"] else "No designation was given.") if w)
+    return {**x, "person": who, "state": state, "why": why, "tick": state == "left" or (state == "new" and not x["to"])}
 
 
 def _charge(x: dict, events: list[RocEvent], s: rc.State, start: date) -> dict:
@@ -172,18 +187,19 @@ def fetch(cid: int, body: AskIn, ctx: Ctx = Depends(current_ctx)):
         keys = {site: r for site in SITES if (r := _rule(ctx, c.firm_id, site))}
         if not keys:
             raise HTTPException(409, "No key is typed yet. A Super Admin types it once under ROC, Forms and rules, MCA data.")
-        if "verizol" not in keys:
-            return _beside(ctx, c, mca.fetch(_open(keys, "data_gov"), no))
-        try:
-            return _beside(ctx, c, mca.verizol(_open(keys, "verizol"), no))
-        except mca.Bad as x:
-            if "data_gov" not in keys:
-                raise
-            try:
-                d = _beside(ctx, c, mca.fetch(_open(keys, "data_gov"), no))
-            except mca.Bad as y:
-                raise mca.Bad(f"{x} {y}") from y
-            return {**d, "notes": [f"{x} So this is from data.gov.in, without directors.", *d["notes"]]}
+        got, said = {}, {}
+        for site, ask in (("data_gov", mca.fetch), ("verizol", mca.verizol)):
+            if site in keys:
+                try:
+                    got[site] = ask(_open(keys, site), no)
+                except mca.Bad as x:
+                    said[site] = str(x)
+        if not got:
+            raise mca.Bad(" ".join(said.values()))
+        # the open data is the newer copy, so the details are from there and only the people from Verizol
+        f = got["verizol"] | {k: v for k, v in got["data_gov"].items() if v} if len(got) == 2 else next(iter(got.values()))
+        d = _beside(ctx, c, f)
+        return {**d, "notes": [f"{x} So {'there are no directors here' if site == 'verizol' else 'the details are from Verizol too'}." for site, x in said.items()] + d["notes"]}
     except mca.Bad as x:
         raise HTTPException(400, str(x)) from x
 
@@ -278,7 +294,7 @@ def take(cid: int, body: TakeIn, ctx: Ctx = Depends(current_ctx)):
         events = [e for e in base._events(ctx, c.id) if e.cancelled_at is None]
         if not any(e.kind == "director_in" and e.data.get("who") == who for e in events):
             if d.from_ is None or not d.post:
-                raise HTTPException(400, f"The date or the designation of {d.name} is missing. Record it as a change.")
+                raise HTTPException(400, f"The date or the designation of {d.name} is missing. Type it first.")
             drafts += _draft(ctx, c, r, "director_in", d.from_, {"who": who, "post": d.post})
         if d.to and not any(e.kind == "director_out" and e.data.get("who") == who for e in events):
             drafts += _draft(ctx, c, r, "director_out", d.to, {"who": who})

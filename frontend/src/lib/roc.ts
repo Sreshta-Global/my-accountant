@@ -54,7 +54,7 @@ export type Mca = { name?: string; status?: string; class?: string; category?: s
 export type McaDirector = { name: string; din: string; pan: string; post: string; from: string; to: string; person: number | null; state: 'new' | 'in' | 'left'; why: string; tick: boolean }
 export type McaCharge = { charge_id: string; holder: string; address: string; on: string; changed: string; paid: string; amount: string; state: 'new' | 'in' | 'paid'; note: string; why: string; tick: boolean }
 export type McaFound = {
-  found: Omit<Mca, 'at' | 'by'> & { cin: string; name: string; directors: McaDirector[] | null; charges: McaCharge[] | null; left?: number | null }
+  found: Omit<Mca, 'at' | 'by'> & { cin: string; name: string; directors: McaDirector[] | null; charges: McaCharge[] | null; left?: number | null; people_on?: string; incorporated?: string }
   rows: { key: string; label: string; mine: string; theirs: string; value: string; same: boolean; why: string; tick: boolean }[]
   started: boolean; same_name: boolean; client: string; notes: string[]; llp: boolean; refused: string; confirm: boolean
 }

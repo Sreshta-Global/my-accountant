@@ -192,7 +192,7 @@ def verizol(key: str, no: str) -> dict:
     mail, left = text(at.get("email")).lower(), meta.get("credits_remaining")
     return _done({**BLANK, "cin": no, "name": text(d.get("llp_name" if llp else "company_name")), "incorporated": day(d.get("incorporation_date")), "roc": roc(d.get("roc")), "office": office, "email": "" if "*" in mail else mail, "status": text(d.get("status")).replace("_", " ").capitalize(),
                   "class": text(d.get("class")), "category": ", ".join(x for x in (text(d.get("category")), text(d.get("sub_category"))) if x), "authorised": amount(d.get("authorized_capital")), "paid_up": amount(d.get("paid_up_capital")),
-                  "listed": {True: "Listed", False: "Unlisted"}.get(d.get("listed"), ""), "industry": text(d.get("activity")), "source": "Verizol", "as_on": day(d.get("last_updated"))}) | {"directors": people, "charges": None, "left": left if isinstance(left, int) else None, "more": max(0, (d.get("partners_total") or 0) - len(d["partners"])) if llp else 0}
+                  "listed": {True: "Listed", False: "Unlisted"}.get(d.get("listed"), ""), "industry": text(d.get("activity")), "source": "Verizol", "as_on": day(d.get("last_updated"))}) | {"directors": people, "people_on": day(d.get("last_updated")), "charges": None, "left": left if isinstance(left, int) else None, "more": max(0, (d.get("partners_total") or 0) - len(d["partners"])) if llp else 0}
 
 
 def _sits(x: dict, llp: bool) -> dict:

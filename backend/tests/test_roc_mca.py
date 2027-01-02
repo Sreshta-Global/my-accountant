@@ -229,12 +229,28 @@ def test_one_fetch_brings_the_directors(c, w, monkeypatch):  # noqa: F811
     assert ok(c.post(at + "/mca/take", headers=h, json=body)) == {"started": True, "details": 5, "people": 1, "drafts": 1}
     now = c.get(at, headers=h).json()
     assert now["directors"] == [] and now["mca"]["source"] == "Verizol" and now["events"][0]["confirmed_at"] is None
+    x = d["found"]["directors"][1]  # the designation that was missing is typed on the screen
+    assert "No designation" in x["why"]
+    row = {"name": x["name"], "din": x["din"], "from": x["from"]}
+    assert c.post(at + "/mca/take", headers=h, json={"name": d["found"]["name"], "directors": [row]}).status_code == 400
+    assert ok(c.post(at + "/mca/take", headers=h, json={"name": d["found"]["name"], "directors": [{**row, "post": "Director"}]}))["drafts"] == 1
+    monkeypatch.setitem(FIRM, "directors", [{"din": "00000094", "name": "EARLY SAMPLE", "designation": "Director", "appointment_date": "2015-01-01"}])
+    assert "01-01-2015, before the incorporation" in ok(c.post(at + "/mca/fetch", headers=h, json={"no": CIN}))["found"]["directors"][0]["why"]
     both(monkeypatch, 402)  # no lookups left: said plainly, or the free data in its place
     r = c.post(at + "/mca/fetch", headers=h, json={"no": CIN})
     assert r.status_code == 400 and "used up" in r.json()["detail"]
     ok(c.put("/api/roc/mca/key/data_gov", headers=h, json={"key": KEY}))
     d = ok(c.post(at + "/mca/fetch", headers=h, json={"no": CIN}))
-    assert d["found"]["source"] == "data.gov.in" and d["found"]["directors"] is None and "used up" in d["notes"][0] and "without directors" in d["notes"][0]
+    assert d["found"]["source"] == "data.gov.in" and d["found"]["directors"] is None and "used up" in d["notes"][0] and "no directors here" in d["notes"][0]
+    both(monkeypatch)  # both answer: details of the open data, directors of Verizol
+    d = ok(c.post(at + "/mca/fetch", headers=h, json={"no": CIN}))
+    assert d["found"]["source"] == "data.gov.in" and d["found"]["office"].startswith("1 SAMPLE STREET") and d["found"]["status"] == "Active" and len(d["found"]["directors"]) == 1 and d["found"]["left"] == 97
+    monkeypatch.setitem(FIRM, "last_updated", "2021-06-01T00:00:00Z")
+    assert any("copy of this number is of 01-06-2021. Directors" in n for n in ok(c.post(at + "/mca/fetch", headers=h, json={"no": CIN}))["notes"])
+    monkeypatch.setitem(FIRM, "directors", [])
+    d = ok(c.post(at + "/mca/fetch", headers=h, json={"no": CIN}))
+    assert d["found"]["directors"] == [] and any("has no directors" in n and "01-06-2021" in n for n in d["notes"])
+    both(monkeypatch, 402)
     r = c.post(at + "/mca/fetch", headers=h, json={"no": CIN.replace("77", "78")})
     assert r.status_code == 400 and "used up" in r.json()["detail"] and "not in the open data" in r.json()["detail"]
     for site in ("verizol", "data_gov"):
