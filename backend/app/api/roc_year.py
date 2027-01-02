@@ -19,6 +19,7 @@ from app.models import Client, FsSet, RocDone, RocEvent, RocFile, RocMeeting, Ro
 from app.payroll import template as tp
 from app.payroll.sheets import plain_sheet
 from app.portal import files
+from app.roc import calling as cl
 from app.roc import deals as dl
 from app.roc import due as du
 from app.roc import leaving as lv
@@ -32,9 +33,9 @@ from app.roc import yearly as yr
 
 router = APIRouter(prefix="/api/roc", tags=["roc"])
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-LIB = {"appoint": st, "leave": lv, "pass": pz, "place": pg}  # the works that go to the Board, the members or both, in one shape
-Seated = st.Case | lv.Case | pz.Case | pg.Case
-PARTS = ("board", "general", "allot", "own", "entry")  # of a seated work: what each meeting decided, and the entry in the register where it stands apart
+LIB = {"appoint": st, "leave": lv, "pass": pz, "place": pg, "call": cl}  # the works that go to the Board, the members or both, in one shape
+Seated = st.Case | lv.Case | pz.Case | pg.Case | cl.Case
+PARTS = ("board", "general", "allot", "own", "entry", "paid", "warn", "take", "after")  # of a seated work: what each meeting decided, and the entry in the register where it stands apart
 FY = r"^20\d\d-\d\d$"
 KEPT = {"photo": "Photo of the directors at the registered office", "accounts": "Signed financial statements", "audit": "Signed Auditors' report", "report": "Signed Board's Report", "aoc4": "AOC-4 as filed, with its challan", "mgt7": "MGT-7 or 7A as filed, with its challan"}
 
@@ -110,10 +111,12 @@ def _tables_of(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], wid: int
 
 def decides(kind: str, key: str) -> bool:
     """Whether this item of the agenda is the one that is decided. The others only go along."""
-    return key == kind or kind == "place" and key == "place_allot"
+    return key == kind or kind == "place" and key == "place_allot" or kind == "call" and key in cl.Case.keys
 
 
 def part_of(key: str, board: bool) -> str:
+    if key in cl.Case.keys:
+        return next(p for p, v in cl.ITEM.items() if v == key)
     return "allot" if key == "place_allot" else "board" if board else "general"
 
 
@@ -154,6 +157,8 @@ def _seat(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork) -
     more = {"before": f.at(f.today), "board": on(True), "general": on(False), "marks": marks}
     if w.kind == "place":
         return _placing(ctx, c, f, events, w, live, more)
+    if w.kind == "call":
+        return _calling(ctx, c, f, events, w, live, more)
     if w.kind == "pass":
         return _passing(ctx, c, f, events, w, live, more)
     k = st.Case(id=w.id, x=st.Seat.model_validate(w.data.get("seat") or {}), f=f, **more) if w.kind == "appoint" else lv.Case(id=w.id, x=lv.Leave.model_validate(w.data.get("seat") or {}), f=f, settled=w.data.get("settled") or [], **more)
@@ -234,6 +239,77 @@ def _placing(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork
     return k
 
 
+def _calling(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], w: RocWork, live: dict[int, RocEvent], more: dict) -> cl.Case:
+    """A call on shares, with its Board meetings, the payments entered, and the shares that are forfeited, re-issued or given back."""
+    d, sure, marks = w.data, base._sure(events), dict(more["marks"])
+    paid = {int(i): e for i, e in ((d.get("marks") or {}).get("paid") or {}).get("who", {}).items() if e in live}
+    marks.pop("paid", None)
+    if paid:
+        ids = list(paid.values())
+        marks["paid"] = {"result": "passed", "event": ids[0], "more": ids[1:], "who": {str(i): e for i, e in paid.items()}}
+    has = {p: next((m for m in f.meetings if m["type"] == "Board" and any(y.get("work") == w.id and y["key"] == v for y in m["items"])), None) for p, v in cl.ITEM.items()}
+    x = cl.Call.model_validate(d.get("call") or {})
+    own = {i for v in marks.values() for i in (v["event"], *(v.get("more") or [])) if i}
+    day = has["board"]["on"] if x.why == "call" and has["board"] else x.pay_by if x.why != "call" and x.pay_by else f.today
+    try:
+        before = base._replay(c, [y for y in sure if y.id not in own], min(day, f.today))
+    except rc.Bad:
+        before = f.at(min(day, f.today))
+    read = lambda key, model: [model.model_validate(y) for y in d.get(key) or []]  # noqa: E731
+    k = cl.Case(id=w.id, x=x, f=f, before=before, **has, marks=marks, last=date.fromisoformat(d["last"]) if d.get("last") else None, more=d.get("more") or [], letters=read("letters", cl.Went), notices=read("notices", cl.Went), money=read("money", cl.Receipt), fates=read("fates", cl.Fate), entered=paid)
+    for o in ctx.db.scalars(select(RocWork).where(RocWork.client_id == c.id, RocWork.kind == "call", RocWork.id != w.id)):
+        y = cl.Call.model_validate(o.data.get("call") or {})
+        if y.why == "call" and y.cls == x.cls and ((o.data.get("marks") or {}).get("board") or {}).get("result") == "passed":
+            k.others.append({"name": y.name, "pay_by": y.pay_by})
+    if not (x.each and x.now is not None and k.lines):
+        return k
+
+    def enter(part: str, on: date, wants: list[tuple[str, dict]]) -> list[dict]:
+        """The entries with their numbers, one after the other, as they would be made on that day."""
+        out, all_ = [], list(events)
+        for kind, data in wants:
+            try:
+                full, _, _, pos = base._try(c, all_, kind, on, rc.typed(kind, data).model_dump(mode="json"))
+            except HTTPException as y:
+                k.bad[part] = y.detail
+                return []
+            out.append(full)
+            all_.append(base._New(kind, on, full, pos, -len(all_)))
+        return out
+
+    made = lambda part: [live[i].data for i in (marks[part]["event"], *(marks[part].get("more") or [])) if i in live]  # noqa: E731
+    took = k.done("take") == "passed"
+    if took or k.warn:
+        on = min(k.take["on"], f.today) if k.take else f.today
+        rows = made("take") if took else enter("take", on, [("reduce", cl.take_entry(k, i)) for i in k.owing(on)])
+        if took:
+            one = live[marks["take"]["event"]]
+            then = base._replay(c, [y for y in sure if (y.on, y.pos or 0) < (one.on, one.pos or 0)])
+        else:
+            then = f.at(on)
+        for y in rows:
+            span = rc.spans(y["nos"])
+            mine = [z for z in then.lots if z.who == y["giver"] and z.cls == x.cls and any(a <= z.b and z.a <= b for a, b in span)]
+            k.lost.append({"who": y["giver"], "shares": y["shares"], "nos": span, "paid": x.now, "certs": sorted({z.cert for z in mine if z.cert}, key=lambda v: (len(v), v)), "rest": y["new_certs"]})
+    if took and k.moving and (k.done("after") == "passed" or not cl.lacks(k, "after")):
+        pin, by = d.get("pinned") or {}, {}
+        if k.done("after") == "passed":
+            by = {y["nos"]: y for y in made("after")}
+        else:
+            on = max(k.take["on"], min(k.after["on"], f.today) if k.after else f.today)
+            wants = [cl.after_entry(k, y, pin.get(str(y.who), "")) for y in k.moving if y.who in k.lines]
+            by = {y["nos"]: y for y in enter("after", on, wants)}
+        for y in k.moving:
+            if z := by.get(cl.take_entry(k, y.who)["nos"]):
+                k.went.append({"who": y.who, "what": y.what, "to": y.to or y.who, "shares": z["shares"], "nos": z["nos"], "cert": z["cert"]})
+        if k.done("after") == "passed":
+            ids = {i: live[i].data["cert"] for i in (marks["after"]["event"], *(marks["after"].get("more") or [])) if i in live}
+            for y in du.dues(f.at(f.today), events, c.entity_type, c.small_company, f.inc, base._done(ctx, c.id), base._rules(ctx, c.firm_id), f.today):
+                if y["event"] in ids and y["rule"] == "certs":
+                    k.filed[ids[y["event"]]] = {"key": y["key"], "form": "The certificate", "by": y["by"], "done": y["done"]}
+    return k
+
+
 def _entry(x: dl.Deal, pin: dict | None = None) -> dict:
     """The entry for the company record."""
     out = {"how": x.how, "cls": x.cls, "giver": x.giver, "to": x.to, "shares": x.shares, "nos": x.nos, "price": x.price if x.how == "transfer" else None, "endorse": x.endorse}
@@ -250,14 +326,17 @@ def _pin(ctx: Ctx, c: Client, f: yr.File, events: list[RocEvent], m: dict) -> No
             continue
         if w.kind in LIB:
             k, lib = _seat(ctx, c, f, events, w), LIB[w.kind]
-            if not decides(w.kind, y["key"]) or y["result"] == "lost" or w.kind != "place" and (m["type"] == "Board") != (k.main == "board"):
+            if not decides(w.kind, y["key"]) or y["result"] == "lost" or w.kind not in ("place", "call") and (m["type"] == "Board") != (k.main == "board"):
                 continue
-            if w.kind == "place":
+            if w.kind in ("place", "call"):
                 part = part_of(y["key"], m["type"] == "Board")
-                if miss := pg.lacks(k, part):
+                if miss := lib.lacks(k, part):
                     raise HTTPException(400, f"{k.title}: still to type: {yr.joined(miss)}")
-                if why := pg.bad(k, m["on"], part):
+                if why := lib.bad(k, m["on"], part):
                     raise HTTPException(400, why)
+                if part == "after" and k.went:
+                    base._folios(ctx, c, [z["to"] for z in k.went])
+                    w.data = {**w.data, "pinned": {str(z["who"]): z["cert"] for z in k.went}}
                 if part == "allot":
                     base._folios(ctx, c, list(k.alloc))
                     w.data = {**w.data, "pinned": [{n: r[n] for n in ("to", "shares", "nos", "cert")} for r in k.rows]}
@@ -350,7 +429,7 @@ def drop_files(ctx: Ctx, cid: int, register: str, background: BackgroundTasks) -
 
 def recorded(k: dl.Case | Seated, files: dict[str, list]) -> bool:
     """More than a draft: decided, held, or with signed papers."""
-    meets = (k.meeting,) if isinstance(k, dl.Case) else (k.board, k.general)
+    meets = (k.meeting,) if isinstance(k, dl.Case) else [getattr(k, p) for p in getattr(k, "parts", ("board", "general"))]
     return bool(k.decided if isinstance(k, dl.Case) else k.marks) or any(m and m["held"] for m in meets) or any(files.values())
 
 

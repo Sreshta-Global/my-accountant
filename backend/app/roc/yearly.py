@@ -441,7 +441,7 @@ BOARD_ITEMS = {"last": "Minutes of the last meeting", "interest": "Interest of D
 AGM_ITEMS = {"adopt": "Adopt the accounts and reports", "dividend": "Declare the final dividend", "auditor": "Appoint the Auditors", "director": "Make an Additional Director a Director", "own": "Something else, in your own words"}
 
 
-WORKS = ("transfer", "appoint", "appoint_note", "appoint_call", "leave", "leave_call", "leave_sign", "pass", "pass_call", "pass_note", "place", "place_value", "place_bank", "place_call", "place_money", "place_allot")  # items put on the agenda from the page of a work
+WORKS = ("transfer", "appoint", "appoint_note", "appoint_call", "leave", "leave_call", "leave_sign", "pass", "pass_call", "pass_note", "place", "place_value", "place_bank", "place_call", "place_money", "place_allot", "call", "call_warn", "call_take", "call_after")  # items put on the agenda from the page of a work
 
 
 def usual(f: File, type_: str, on: date, accounts: bool) -> list[dict]:
@@ -729,8 +729,8 @@ def sections(f: File) -> list[dict]:
     for k, v in now.classes.items():
         cap += [["Authorized", f"{inr(v['shares'])} {k} Shares of {rs(v['face'])} each", inr(v["shares"] * v["face"])], ["Issued", f"{inr(now.issued(k))} {k} Shares of {rs(v['face'])} each", inr(now.issued(k) * v["face"])],
                 ["Subscribed and Paid-up", f"{inr(now.issued(k))} {k} Shares of {rs(v['face'])} each", inr(sum(((x.b - x.a + 1) * x.paid for x in now.lots if x.cls == k), D(0)))]]
-    new = [x for x in now.rows if f.begin <= x.on <= f.end and x.on > f.inc and x.other is None]
-    say("capital", "Share capital structure of the company", "There was no change in the share capital during the year." if not new else "During the year, " + joined([f"{inr(x.shares)} {x.cls} shares were {'issued to' if x.got else 'taken back from'} {f.who(x.who)} on {day(x.on)}" for x in new]) + ".", t(cap if len(cap) > 1 else [*cap, ["[share capital]", "", ""]], [4.5, 8, 3.5], right=(2,)))
+    new = [x for x in now.rows if f.begin <= x.on <= f.end and x.on > f.inc and x.other is None and x.shares]
+    say("capital", "Share capital structure of the company", "There was no change in the share capital during the year." if not new else "During the year, " + joined([f"{inr(x.shares)} {x.cls} shares were {'given back to' if x.how == 'Forfeiture cancelled' else 'issued to' if x.got else 'forfeited, which were held by' if x.how == 'Forfeited' else 'taken back from'} {f.who(x.who)} on {day(x.on)}" for x in new]) + ".", t(cap if len(cap) > 1 else [*cap, ["[share capital]", "", ""]], [4.5, 8, 3.5], right=(2,)))
     say("rating", "Credit rating of securities", why("rating", "The Company has not obtained a credit rating for any security."))
     say("iepf", "Transfer of amounts to Investor Education and Protection Fund", why("iepf", "The Company did not have any funds lying unpaid or unclaimed for a period of seven years. Therefore, no funds were required to be transferred to the Investor Education and Protection Fund (IEPF)."))
     people = joined([f"{f.who(d['who'])} (DIN: {f.people[d['who']]['din'] or '[DIN]'}), {d['post']}" for d in now.sitting()])
@@ -1071,6 +1071,10 @@ def mgt7_fields(f: File) -> list[dict]:
         add("Share capital", f"{k}, authorised", f"{inr(v['shares'])} shares of {inr(v['face'])}, {inr(v['shares'] * v['face'])}", R)
         add("Share capital", f"{k}, issued and paid up", f"{inr(now.issued(k))} shares, {inr(sum(((x.b - x.a + 1) * x.paid for x in now.lots if x.cls == k), D(0)))}", R)
         add("Share capital", f"{k}, in paper and in demat", f"{inr(sum(x.b - x.a + 1 for x in now.lots if x.cls == k and x.cert))} and {inr(sum(x.b - x.a + 1 for x in now.lots if x.cls == k and not x.cert))}", R)
+    year = lambda how: sum(x.shares for x in now.rows if x.how == how and f.begin <= x.on <= f.end)  # noqa: E731
+    for how, name in (("Forfeited", "Shares forfeited in the year"), ("Re-issue of forfeited shares", "Forfeited shares re-issued in the year")):
+        if year(how):
+            add("Share capital", name, inr(year(how)), R)
     add("Share capital", "Transfers of shares in the year", len(transfers(f)) or "None", R)
     add("Share capital", "Debentures and other securities", "", "The accounts")
     add("Money", "Turnover", paise(s["revenue"]) if s else "", A)

@@ -90,7 +90,7 @@ def pages(s: State, key: str, people: dict[int, dict], srn: dict[str, str]) -> l
                 demat = any(x.who == who and x.cls == cls and x.cert is None for x in s.lots)
                 facts = [("Class of shares", f"{cls}, ₹{inr(c['face'])} each"), ("Folio", p["folio"]), ("Member", p["name"]), ("Shares held", inr(have) + (", in demat" if demat else "")), ("Joint holders", p["joint"] or "None"), *_who(p),
                          ("Date of becoming a member", dmy(mine[0].on)), ("Date of ceasing", "" if have else dmy(mine[-1].on)), ("Nominee", " ".join(x for x in (p["nominee"], dmy_text(p["nominee_on"])) if x)), ("Guardian, if a minor", p["guardian"])]
-                got = [[dmy(r.on), r.how, inr(r.shares), said(r.nos), fol(r.other), name(r.other), ", ".join(r.certs), r.lock_in, money(r.amount), money(r.paid), money(r.amount - r.paid) if r.amount is not None and r.paid is not None else "", r.noncash, inr(r.left), r.note, ""] for r in mine if r.got]
+                got = [[dmy(r.on), r.how, inr(r.shares) if r.shares else "", said(r.nos), fol(r.other), name(r.other), ", ".join(r.certs), r.lock_in, money(r.amount), money(r.paid), money(r.amount - r.paid) if r.amount is not None and r.paid is not None else "", r.noncash, inr(r.left), r.note, ""] for r in mine if r.got]
                 gone = [[dmy(r.on), r.how, inr(r.shares), said(r.nos), fol(r.other), name(r.other), inr(r.left), r.note, ""] for r in mine if not r.got]
                 res.append(Page(facts, [T("Shares received", ["Date", "Allotment or transfer", "Shares", "Share numbers", "Folio of transferor", "Name of transferor", "Certificate no.", "Lock-in", "Payable ₹", "Paid ₹", "Due ₹", "If not in cash", "Balance shares", "Remarks", "Signature"], got),
                                         T("Shares given", ["Date", "Transfer, buy-back or other", "Shares", "Share numbers", "Folio of transferee", "Name of transferee", "Balance shares", "Remarks", "Signature"], gone)]))
@@ -102,7 +102,7 @@ def pages(s: State, key: str, people: dict[int, dict], srn: dict[str, str]) -> l
             facts = [("Name", p["name"]), ("DIN", p["din"]), ("Former name", p["former"] or "None"), ("Father's, mother's or spouse's name", p["father"]), ("Date of birth", dmy_text(p["dob"])), ("Address", p["address"]), ("Nationality", p["nationality"]), ("Occupation", p["occupation"]), ("PAN", p["pan"]), ("Email", p["email"]),
                      ("Offices in other bodies corporate", p["others"] or "None")]
             posts = [[x["post"], dmy(x["approved_on"]), dmy(x["from"]), dmy(x["to"]), x["reason"], ""] for x in s.directors if x["who"] == who]
-            held = [[r.cls, inr(s.classes[r.cls]["face"]) if r.cls in s.classes else "", inr(r.shares) if r.got else "", "" if r.got else inr(r.shares), dmy(r.on), r.how, money(r.amount), inr(r.left), "Demat" if "demat" in r.note else "Physical", ""] for r in s.rows if r.who == who]
+            held = [[r.cls, inr(s.classes[r.cls]["face"]) if r.cls in s.classes else "", inr(r.shares) if r.got else "", "" if r.got else inr(r.shares), dmy(r.on), r.how, money(r.amount), inr(r.left), "Demat" if "demat" in r.note else "Physical", ""] for r in s.rows if r.who == who and r.shares]
             res.append(Page(facts, [T("Office held", ["Post", "Board resolution", "From", "Until", "Reason", "Signature"], posts), T("Shares held in the company", ["Class", "Face value ₹", "Acquired", "Disposed", "Date", "How", "Price ₹", "Balance", "Form", "Pledged or encumbered"], held)]))
         return res
     if key in ("charges", "llp_charges"):
@@ -153,7 +153,7 @@ def dmy_text(v: str | None) -> str:
     return dmy(date.fromisoformat(v)) if v else ""
 
 
-KIND_OF = {"members": ("allot", "transfer", "reduce", "demat"), "directors": ("director_in", "director_out", "allot", "transfer", "reduce"), "charges": ("charge", "charge_change", "charge_paid"), "llp_charges": ("charge", "charge_change", "charge_paid"), "loans": ("loan", "loan_end"),
+KIND_OF = {"members": ("allot", "transfer", "reduce", "call_paid", "reissue", "restore", "demat"), "directors": ("director_in", "director_out", "allot", "transfer", "reduce", "reissue", "restore"), "charges": ("charge", "charge_change", "charge_paid"), "llp_charges": ("charge", "charge_change", "charge_paid"), "loans": ("loan", "loan_end"),
            "contracts": ("contract", "interest"), "sbo": ("sbo", "sbo_out"), "duplicates": ("certificate",), "partners": ("terms",), "declared": ("declared",)}
 
 

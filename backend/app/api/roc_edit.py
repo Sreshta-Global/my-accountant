@@ -14,6 +14,7 @@ from app.api import roc as base
 from app.api import roc_year as ry
 from app.core.deps import Ctx
 from app.models import Client, RocDone, RocEvent, RocFile, RocMeeting, RocWork
+from app.roc import calling as cl
 from app.roc import deals as dl
 from app.roc import passing as pz
 from app.roc import placing as pg
@@ -46,6 +47,8 @@ def locked(k) -> bool:
     """Passed: decided, or its meeting is recorded as held."""
     if isinstance(k, dl.Case):
         return bool(k.decided or k.meeting and k.meeting["held"])
+    if k.key == "call":
+        return bool(k.marks) or any(m and m["held"] for m in (getattr(k, p) for p in k.parts))
     m = k.general if k.main == "general" else k.board if k.main == "board" else None
     return bool(k.marks or m and m["held"])
 
@@ -59,6 +62,8 @@ def _facts(k) -> tuple:
         return (x.who, x.how, x.cls, k.title, x.section, pz.mgt14(k), pz.entry_of(k))
     if k.key == "place":
         return (pg.entry(k) | {"lines": k.alloc}, k.x.paid_in, k.x.given, k.title)
+    if k.key == "call":
+        return cl.facts(k)
     if k.key == "appoint":
         return (x.how, x.who, k.begins, [y.model_dump() for y in x.firms])
     return (x.how, x.who, k.begins, x.received_on)
@@ -188,6 +193,10 @@ def meeting(ctx: Ctx, c: Client, m: RocMeeting, x: dict, on: date, data: dict, w
         _say(ctx, kept, was, _spoken(ctx, _fresh(ctx, m), mid=m.id))
         for w in works:
             k = _seat(ctx, w)[3]
+            if w.kind == "call":
+                days = [getattr(k, p)["on"] for p in k.parts if getattr(k, p)]
+                if days != sorted(days):
+                    raise HTTPException(400, "The Board makes the call, approves the notice and forfeits the shares in this order. Check the date.")
             if not isinstance(k, dl.Case) and k.main != "own" and k.board and k.general and k.board["on"] > k.general["on"]:
                 raise HTTPException(400, "The Board meeting comes before the members' meeting. Check the date.")
             if getattr(k, "allot", None) and k.general and k.general["on"] > k.allot["on"]:

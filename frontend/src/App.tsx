@@ -46,6 +46,7 @@ import { RocChangePage } from './pages/roc/Change'
 import { RocCompaniesPage } from './pages/roc/Companies'
 import { RocCompliancesPage } from './pages/roc/Compliances'
 import { RocLeavePage } from './pages/roc/Leave'
+import { RocCallPage } from './pages/roc/Call'
 import { RocPlacementPage } from './pages/roc/Placement'
 import { RocMeetingPage } from './pages/roc/Meeting'
 import { RocRecordPage } from './pages/roc/Record'
@@ -163,6 +164,7 @@ export default function App() {
         <Route path="/roc/compliances/appointment/:id" element={<RocSeatPage />} />
         <Route path="/roc/compliances/leaving/:id" element={<RocLeavePage />} />
         <Route path="/roc/compliances/placement/:id" element={<RocPlacementPage />} />
+        <Route path="/roc/compliances/forfeiture/:id" element={<RocCallPage />} />
         <Route path="/roc/resolutions" element={<RocResolutionsPage />} />
         <Route path="/roc/resolutions/new" element={<RocNewResolutionPage />} />
         <Route path="/roc/resolutions/meeting/:id" element={<RocResolutionSetPage />} />

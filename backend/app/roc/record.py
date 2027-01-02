@@ -88,6 +88,39 @@ class Reduce(Typed):
     new_certs: dict[str, str] = {}
 
 
+class CallPaid(Typed):
+    """Money that came on a call: these shares are paid up by that much more."""
+    cls: Text
+    who: Pid
+    shares: Count
+    nos: str = Field("", max_length=300)
+    each: Annotated[Money, Field(gt=0)]
+    name: Annotated[Text, Field(max_length=60)] = "Call"
+
+
+class Reissue(Typed):
+    """Forfeited shares given to another person. The numbers stay as they are."""
+    cls: Text
+    to: Pid
+    shares: Count
+    nos: str = Field("", max_length=300)
+    price: Money  # for all of them
+    paid: Money | None = None  # credited as paid up on each; the whole face value when left out
+    demat: bool = False
+    cert: Annotated[Text, Field(max_length=20)] = ""
+
+
+class Restore(Typed):
+    """A forfeiture that the Board cancelled."""
+    cls: Text
+    who: Pid
+    shares: Count
+    nos: str = Field("", max_length=300)
+    paid: Money | None = None  # on each, after what came since; as before when left out
+    demat: bool = False
+    cert: Annotated[Text, Field(max_length=20)] = ""
+
+
 class Certificate(Typed):
     cls: Text
     old: Annotated[Text, Field(min_length=1, max_length=20)]
@@ -248,6 +281,9 @@ KINDS: dict[str, tuple[type[Typed], str, str, tuple]] = {
     "allot": (Allot, "Allotment of shares", "Date of allotment", COMPANIES),
     "transfer": (Transfer, "Transfer of shares", "Board approval", COMPANIES),
     "reduce": (Reduce, "Shares bought back or cancelled", "Date", COMPANIES),
+    "call_paid": (CallPaid, "Call paid on shares", "Date of the payment", COMPANIES),
+    "reissue": (Reissue, "Forfeited shares re-issued", "Board approval", COMPANIES),
+    "restore": (Restore, "Forfeiture cancelled", "Board resolution", COMPANIES),
     "certificate": (Certificate, "Share certificate replaced", "Date of the new certificate", COMPANIES),
     "demat": (Demat, "Shares changed to demat", "Date", COMPANIES),
     "director_in": (DirectorIn, "Director or manager joins, or changes post", "From", COMPANIES),
@@ -269,6 +305,7 @@ KINDS: dict[str, tuple[type[Typed], str, str, tuple]] = {
     "resolution": (Resolution, "Resolution to file", "Date it was passed", COMPANIES),
     "note": (Note, "Something else", "Date", BOTH),
 }
+BY_WORK = ("resolution", "call_paid", "reissue", "restore")  # recorded from the page of a work, never typed by hand
 ALLOT_HOW = {"subscribed": "Subscribers to the memorandum", "private": "Private placement", "rights": "Rights issue", "bonus": "Bonus shares", "other": "Allotment", "opening": "Holding brought in"}
 
 
@@ -367,6 +404,7 @@ class State:
     classes: dict = field(default_factory=dict)  # {class: {face, shares}}
     lots: list[Lot] = field(default_factory=list)
     used: dict = field(default_factory=dict)  # {class: numbers ever given}
+    forfeited: list[Lot] = field(default_factory=list)  # with the company since; who: the former holder
     rows: list[Row] = field(default_factory=list)
     certs: list[dict] = field(default_factory=list)
     swaps: list[dict] = field(default_factory=list)  # renewed and duplicate certificates
@@ -454,6 +492,23 @@ def _take(s: State, who: int, cls: str, nos: list[Span]) -> list[Lot]:
     return got
 
 
+def _free(s: State, cls: str, nos: list[Span], who: int | None = None) -> list[Lot]:
+    """Takes these numbers out of the forfeited shares, and gives the pieces."""
+    rest, mine = s.lots, [x for x in s.forfeited if x.cls == cls and who in (None, x.who)]
+    s.lots, got = mine, []
+    try:
+        for i in dict.fromkeys(x.who for x in mine):
+            part = [(max(a, x.a), min(b, x.b)) for a, b in nos for x in mine if x.who == i and max(a, x.a) <= min(b, x.b)]
+            got += _take(s, i, cls, part) if part else []
+        left = s.lots
+    finally:
+        s.lots = rest
+    if size([(x.a, x.b) for x in got]) != size(nos):
+        raise Bad(f"The shares {said(nos)} are not all forfeited and still with the company")
+    s.forfeited = [x for x in s.forfeited if x not in mine] + left
+    return got
+
+
 def _renumber(s: State, ev, who: int, cls: str, took: list[Lot], new: dict[str, str], why: str, kept: bool = False) -> list[str]:
     """Certificates that lost shares end, and what is left of each gets a new one."""
     given = []
@@ -528,6 +583,8 @@ def apply(s: State, ev) -> None:
             raise Bad("The old certificate can be endorsed only when all of its shares are transferred")
         left = _renumber(s, ev, d.giver, d.cls, took, d.new_certs, f"{word} on {dmy(on)}", endorse)
         note = ". ".join(x for x in (f"Certificate {', '.join(old)} {'endorsed' if endorse else 'cancelled'}" if old else "", f"Certificate {', '.join(left)} given for the balance" if left else "") if x)
+        if d.how == "forfeited":
+            s.forfeited += took
         s.rows.append(Row(ev.id, on, d.giver, d.cls, False, d.shares, nos, d.to if k == "transfer" else None, word, left, s.held(d.giver, d.cls), note=note))
         if k == "transfer":
             if endorse:
@@ -539,6 +596,36 @@ def apply(s: State, ev) -> None:
             for x in took:
                 s.lots.append(Lot(d.to, d.cls, x.a, x.b, None if d.demat else x.cert if endorse else d.cert, x.paid))
             s.rows.append(Row(ev.id, on, d.to, d.cls, True, d.shares, nos, d.giver, word, [] if d.demat else old if endorse else [d.cert], s.held(d.to, d.cls), d.price, d.price, note="In demat" if d.demat else ""))
+    elif k == "call_paid":
+        c, nos = _cls(s, d.cls), spans(d.nos)
+        if size(nos) != d.shares:
+            raise Bad(f"Share numbers {said(nos) or '(none)'} are {inr(size(nos))}, not {inr(d.shares)}")
+        took = _take(s, d.who, d.cls, nos)
+        for x in took:
+            x.paid += d.each
+            if x.paid > c["face"]:
+                raise Bad(f"More would be paid on a share than its face value of ₹{inr(c['face'])}")
+        s.lots += took
+        now = sorted({x.paid for x in took})
+        s.rows.append(Row(ev.id, on, d.who, d.cls, True, 0, nos, None, f"{d.name[:1].upper()}{d.name[1:]} paid", [], s.held(d.who, d.cls), d.each * d.shares, d.each * d.shares, note=f"₹{' and ₹'.join(inr(v) for v in now)} paid on each share"))
+    elif k in ("reissue", "restore"):
+        c, nos, who = _cls(s, d.cls), spans(d.nos), d.to if k == "reissue" else d.who
+        if size(nos) != d.shares:
+            raise Bad(f"Share numbers {said(nos) or '(none)'} are {inr(size(nos))}, not {inr(d.shares)}")
+        if s.issued(d.cls) + d.shares > c["shares"]:
+            raise Bad(f"This goes over the authorised capital of {inr(c['shares'])} {d.cls} shares")
+        took = _free(s, d.cls, nos, None if k == "reissue" else who)
+        paid = d.paid if d.paid is not None else c["face"] if k == "reissue" else None
+        if paid is not None and paid > c["face"]:
+            raise Bad(f"Paid up can't be more than the face value of ₹{inr(c['face'])}")
+        had = sum(((x.b - x.a + 1) * x.paid for x in took), D(0))
+        if k == "reissue" and d.price + had < paid * d.shares:
+            raise Bad(f"The price is too low. With the ₹{inr(had)} that the former holder paid, it has to come to ₹{inr(paid * d.shares)}")
+        if not d.demat:
+            _issue(s, ev, d.cls, d.cert, who, nos, "Re-issue of forfeited shares" if k == "reissue" else "Forfeiture cancelled")
+        s.lots += [Lot(who, d.cls, x.a, x.b, None if d.demat else d.cert, x.paid if paid is None else paid) for x in took]
+        was = took[0].who if k == "reissue" and len({x.who for x in took}) == 1 else None
+        s.rows.append(Row(ev.id, on, who, d.cls, True, d.shares, nos, was, "Re-issue of forfeited shares" if k == "reissue" else "Forfeiture cancelled", [] if d.demat else [d.cert], s.held(who, d.cls), d.price if k == "reissue" else None, d.price if k == "reissue" else None, note="In demat" if d.demat else f"₹{inr(paid)} paid on each share" if paid is not None and paid < c["face"] else ""))
     elif k == "certificate":
         now = next((c for c in s.certs if c["cls"] == d.cls and c["no"] == d.old and c["ended"] is None), None)
         if now is None:
@@ -695,6 +782,11 @@ def complete(before: State, after: State, kind: str, data: dict) -> dict:
         for old in dict.fromkeys(x.cert for x in took if x.cert):
             if any(x.who == d.giver and x.cls == d.cls and x.cert == old for x in probe.lots):
                 d.new_certs[old], first = first or no.next(), ""
+    elif kind == "call_paid":
+        c = _cls(before, d.cls)
+        d.nos = d.nos.strip() or "; ".join(f"{x.a}-{x.b}" for x in sorted(before.lots, key=lambda x: x.a) if x.who == d.who and x.cls == d.cls and x.paid < c["face"])
+    elif kind in ("reissue", "restore"):
+        d.cert = "" if d.demat else d.cert or _Numbers(after, d.cls, []).next()
     elif kind == "certificate" and not d.new:
         d.new = _Numbers(after, d.cls, []).next()
     return d.model_dump(mode="json")
@@ -713,6 +805,10 @@ def line(e, names: dict[int, str]) -> tuple[str, str]:
         return f"{d.how.capitalize()}, {who(d.giver)} to {who(d.to)}", f"{inr(d.shares)} {d.cls} shares, {said(spans(d.nos)) or 'numbers by the app'}" + "".join(f", {c}" for c in certs if c)
     if k == "reduce":
         return f"Shares {d.how}, {who(d.giver)}", f"{inr(d.shares)} {d.cls} shares, {said(spans(d.nos)) or 'numbers by the app'}"
+    if k == "call_paid":
+        return f"{d.name[:1].upper()}{d.name[1:]} paid by {who(d.who)}", f"₹{inr(d.each)} on each of {inr(d.shares)} {d.cls} shares, {said(spans(d.nos))}"
+    if k in ("reissue", "restore"):
+        return f"{title}, {who(d.to if k == 'reissue' else d.who)}", f"{inr(d.shares)} {d.cls} shares, {said(spans(d.nos))}" + (f", certificate {d.cert}" if d.cert else "")
     if k == "certificate":
         return title, f"{d.old} replaced by {d.new or 'a new one'}, {d.why}"
     if k == "demat":

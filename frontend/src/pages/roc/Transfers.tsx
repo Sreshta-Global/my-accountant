@@ -15,10 +15,10 @@ import { Dialog } from '../Registrations'
 import { Refused } from '../payroll/shared'
 import { Field, Remove, Table, gone, useFresh } from './shared'
 
-const WORK = ['Annual filing', 'Share transfer', 'Appointment of directors', 'Retirement of directors', 'Private placement', 'Rights issue', 'Strike off']
+const WORK = ['Annual filing', 'Share transfer', 'Appointment of directors', 'Retirement of directors', 'Private placement', 'Forfeiture of shares', 'Rights issue', 'Strike off']
 
-export type Work = 'year' | 'transfer' | 'appoint' | 'leave' | 'place'
-const READY: Work[] = ['year', 'transfer', 'appoint', 'leave', 'place']
+export type Work = 'year' | 'transfer' | 'appoint' | 'leave' | 'place' | 'call'
+const READY: Work[] = ['year', 'transfer', 'appoint', 'leave', 'place', 'call']
 
 /** The work a private company has under Compliances. Those not built yet are shown, and can't be opened. */
 export const Works = ({ at, go }: { at: Work; go: (w: Work) => void }) => <nav aria-label="Work" className="flex flex-wrap gap-2">{WORK.map((w, i) => { const on = READY[i] === at, later = i >= READY.length; return <button key={w} type="button" disabled={later} aria-current={on ? 'page' : undefined} onClick={() => go(READY[i])} className={cn('rounded-full px-3 py-1.5 text-sm font-medium', on ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground', later ? 'opacity-60' : 'cursor-pointer hover:text-foreground')}>{w}{later && <span className="ml-1.5 text-xs font-normal">later</span>}</button> })}</nav>

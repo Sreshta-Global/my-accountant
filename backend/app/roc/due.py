@@ -120,6 +120,8 @@ def dues(s: State, events: list, kind: str, small: bool, incorporated: date, don
             add(f"certs:{e.id}", "certs", _month(e.on, 2), f"Allotment of {on}", event=e.id)
         elif e.kind == "transfer" and not d.demat:
             add(f"certs:{e.id}", "certs", _month(d.sh4_received or e.on, 1), f"Transfer of {on}", event=e.id)
+        elif e.kind in ("reissue", "restore") and not d.demat:
+            add(f"certs:{e.id}", "certs", _month(e.on, 1), f"{'Forfeited shares re-issued' if e.kind == 'reissue' else 'Forfeiture cancelled'} on {on}", event=e.id)
         elif e.kind == "capital" and e.on > incorporated:
             after("sh7", 30, f"Change of {on}")
         elif e.kind == "director_out" and d.told_on and e.on > incorporated:  # rule 15: 30 days from the receipt of the letter, and not before the office ends

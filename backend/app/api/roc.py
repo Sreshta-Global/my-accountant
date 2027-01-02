@@ -269,7 +269,7 @@ def record(cid: int, ctx: Ctx = Depends(current_ctx)):
         "loans": [{"id": i, "text": f"{x['nature']}, {x['party']}, ₹{rc.inr(x['amount'])}", "ended": x["ended"]} for i, x in s.loans.items()], "sbos": [{"who": x["who"], "to": x["to"]} for x in s.sbos],
         "events": [_event(e, names, papers) for e in sorted(events, key=lambda e: (e.confirmed_at is None, e.on, e.pos or 0), reverse=True)], "missing": missing, "differs": _differs(c, r, s, people),
         "dues": du.dues(s, events, c.entity_type, c.small_company, inc, _done(ctx, c.id), _rules(ctx, c.firm_id), today), "registers": regs,
-        "kinds": [{"kind": k, "label": v[1], "date": v[2]} for k, v in rc.KINDS.items() if c.entity_type in v[3] and k != "resolution"], "years": [du.fy(y) for y in range(du.first_fy(inc), du.fy_of(today) + 1)][::-1][:12],
+        "kinds": [{"kind": k, "label": v[1], "date": v[2]} for k, v in rc.KINDS.items() if c.entity_type in v[3] and k not in rc.BY_WORK], "years": [du.fy(y) for y in range(du.first_fy(inc), du.fy_of(today) + 1)][::-1][:12],
     }
 
 
@@ -605,7 +605,7 @@ def _folios(ctx: Ctx, c: Client, ids: list[int]) -> None:
 
 
 def _takers(kind: str, data: dict) -> list[int]:
-    return [x["to"] for x in data["lines"]] if kind == "allot" else [data["to"]] if kind == "transfer" else [x["who"] for x in data["rows"]] if kind == "terms" else []
+    return [x["to"] for x in data["lines"]] if kind == "allot" else [data["to"]] if kind in ("transfer", "reissue") else [x["who"] for x in data["rows"]] if kind == "terms" else []
 
 
 @router.post("/events/{eid}/confirm")

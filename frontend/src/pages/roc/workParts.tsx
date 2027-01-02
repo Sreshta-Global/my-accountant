@@ -8,7 +8,6 @@ import { Input, Select } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import { dmy } from '@/lib/drafting'
 import { today } from '@/lib/roc'
-import type { PlacePart } from '@/lib/rocPlace'
 import type { Appointment, SeatMeeting } from '@/lib/rocSeat'
 import { cn } from '@/lib/utils'
 import { Refused } from '../payroll/shared'
@@ -30,9 +29,9 @@ export function Kept({ d, url, only }: { d: Pick<Appointment, 'kept' | 'can' | '
   return rows.length ? <Box tight title="Signed papers"><ul className="divide-y divide-border text-sm">{rows.map((k) => <li key={k.key} className="px-4 py-2.5"><div className="flex items-center justify-between gap-3"><span className="font-medium">{k.name}</span>{d.can.prepare && <AddPaper url={`${url}/files/${k.key}`} label="Add" />}</div><Papers files={k.files} canDrop={d.can.approve && (boss || !d.delete.done)} /></li>)}</ul></Box> : null
 }
 
-type Meets<P extends PlacePart> = { can: Appointment['can']; marks: Partial<Record<P, string>>; meetings: Record<P, { id: number; on: string; no: string; held: boolean }[]> } & Record<P, SeatMeeting | null>
+type Meets<P extends string> = { can: Appointment['can']; marks: Partial<Record<P, string>>; meetings: Record<P, { id: number; on: string; no: string; held: boolean }[]> } & Record<P, SeatMeeting | null>
 
-export function MeetingBox<P extends PlacePart>({ d, part, url }: { d: Meets<P>; part: P; url: string }) {
+export function MeetingBox<P extends string>({ d, part, url }: { d: Meets<P>; part: P; url: string }) {
   const fresh = useFresh()
   const m = d[part] as SeatMeeting | null, board = part !== 'general', mark = d.marks[part]
   const [pick, setPick] = useState('')

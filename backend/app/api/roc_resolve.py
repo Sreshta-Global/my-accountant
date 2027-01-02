@@ -30,8 +30,8 @@ from app.roc import standard as sd
 from app.roc import yearly as yr
 
 router = APIRouter(prefix="/api/roc", tags=["roc"])
-LINK = {"transfer": "/roc/compliances/transfer/", "appoint": "/roc/compliances/appointment/", "leave": "/roc/compliances/leaving/", "place": "/roc/compliances/placement/"}
-FROM = {"transfer": "Share transfer", "appoint": "Appointment of directors", "leave": "Retirement of directors", "place": "Private placement"}
+LINK = {"transfer": "/roc/compliances/transfer/", "appoint": "/roc/compliances/appointment/", "leave": "/roc/compliances/leaving/", "place": "/roc/compliances/placement/", "call": "/roc/compliances/forfeiture/"}
+FROM = {"transfer": "Share transfer", "appoint": "Appointment of directors", "leave": "Retirement of directors", "place": "Private placement", "call": "Forfeiture of shares"}
 
 
 def _one(ctx: Ctx, wid: int, action: str = "view") -> tuple[RocWork, Client, yr.File, pz.Case]:
