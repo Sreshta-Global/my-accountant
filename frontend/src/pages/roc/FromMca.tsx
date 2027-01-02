@@ -90,17 +90,23 @@ function Beside({ d, cid, back }: { d: McaFound; cid: number; back: () => void }
   }
   const until = people.some((x) => x.to)
   const gaps = people.filter((_, i) => gap(i) && !ready(person(i))).length
+  // MCA gives the amount only: the class and the face value are for the person to see
+  const [cap, setCap] = useState({ on: !!d.capital, cls: 'Equity', face: '10', from: d.capital?.on ?? '' })
+  const shares = d.capital && Number(cap.face) > 0 ? Number(d.capital.amount) / Number(cap.face) : 0
+  const capOk = Number.isInteger(shares) && shares > 0 && !!cap.cls.trim() && cap.from.length === 10 && cap.from >= start && cap.from <= today
+  const useCap = !!d.capital && cap.on && capOk
   const take = useMutation({
     mutationFn: () => api<{ started: boolean; details: number; people: number; drafts: number; recorded: number }>(`/api/roc/clients/${cid}/mca/take`, { body: {
       name: found.name, sure, details: Object.fromEntries(d.rows.filter((_, i) => rows.has(i)).map((x) => [x.key, x.value])),
       facts: d.confirm ? {} : Object.fromEntries(Object.entries(found).filter(([, v]) => typeof v === 'string' && v)),
+      capital: useCap ? { amount: d.capital!.amount, cls: cap.cls.trim(), face: cap.face, on: cap.from } : null,
       directors: people.map((_, i) => person(i)).filter((_, i) => who.has(i)).map(({ name, din, pan, post, from, to }) => ({ name, din, pan, post, from: from || null, to: to || null })),
       charges: charges.filter((_, i) => owed.has(i)).map((x) => ({ charge_id: x.charge_id, holder: x.holder, address: x.address, amount: x.amount, on: x.on, paid: x.paid || null })),
     } }),
-    onSuccess: async (r) => { await fresh(); nav(r.drafts + r.recorded ? `/roc/record?tab=${who.size ? 'directors' : 'charges'}` : r.people ? '/roc/record?tab=people' : '/roc/record'); window.scrollTo(0, 0) },
+    onSuccess: async (r) => { await fresh(); nav(r.drafts + r.recorded ? `/roc/record?tab=${who.size ? 'directors' : useCap ? 'capital' : 'charges'}` : r.people ? '/roc/record?tab=people' : '/roc/record'); window.scrollTo(0, 0) },
   })
   const box = (on: Set<number>, set: (f: (s: Set<number>) => Set<number>) => void, i: number, label: string, off: boolean) => <input type="checkbox" aria-label={label} checked={on.has(i)} disabled={off} onChange={() => set((s) => flip(s, i))} />
-  const nothing = d.started && !rows.size && !who.size && !owed.size
+  const nothing = d.started && !rows.size && !who.size && !owed.size && !useCap
   const see = facts(found), half = Math.ceil(see.length / 2)
   return (
     <div className="space-y-5">
@@ -114,13 +120,18 @@ function Beside({ d, cid, back }: { d: McaFound; cid: number; back: () => void }
       <Refused e={d.refused ? new Error(d.refused) : null} />
       {!d.refused && <>
         {d.rows.length > 0 && <Table heads={['Use', 'Detail', d.started ? 'In the record' : 'Known here', 'At MCA', '']} empty="" rows={d.rows.map((x, i) => [x.same && d.started ? '' : box(rows, setRows, i, `Use ${x.label} of MCA`, !!x.why), <span className="font-medium">{x.label}</span>, x.key === 'incorporated' && x.mine ? dmy(x.mine) : x.mine || <span className="text-muted-foreground">Empty</span>, x.key === 'incorporated' ? dmy(x.theirs) : x.theirs, x.same ? <Badge tone="high">Same</Badge> : x.why ? <span className="text-xs text-muted-foreground">{x.why}</span> : x.mine ? <Badge tone="medium">Different</Badge> : <Badge tone="info">New</Badge>])} />}
+        {d.capital && <section className="space-y-3"><h2 className="font-semibold">Authorised capital</h2>
+          <Table heads={['Use', 'Amount ₹', 'Class', 'Face value ₹', 'Shares', 'From']} empty="" rows={[[<input type="checkbox" aria-label="Use the authorised capital" checked={cap.on && capOk} disabled={!capOk} onChange={() => setCap((c) => ({ ...c, on: !c.on }))} />, <span className="font-medium">{inr(d.capital.amount)}</span>,
+            <Input aria-label="Class of shares" className="w-36" maxLength={60} value={cap.cls} onChange={(e) => setCap((c) => ({ ...c, cls: e.target.value }))} />, <Input aria-label="Face value" type="number" min="0" step="any" className="w-24" value={cap.face} onChange={(e) => setCap((c) => ({ ...c, face: e.target.value }))} />,
+            capOk || (Number.isInteger(shares) && shares > 0) ? inr(shares) : <span className="text-xs text-danger">Not a whole number. See the face value.</span>, <Input type="date" aria-label="Authorised capital from" className="w-40" min={start} max={today} value={cap.from} onChange={(e) => setCap((c) => ({ ...c, from: e.target.value }))} />]]} />
+          <p className="text-xs text-muted-foreground">MCA gives only the amount. Equity, ₹10 and the date of incorporation are filled in to start with: check them against the Memorandum. With more than one class, or when the capital was raised later, take off the tick and use Record a change.{found.paid_up && ` The paid up capital of ₹${inr(found.paid_up)} comes with the shareholders, when the allotments are recorded.`}</p></section>}
         {found.directors && <section className="space-y-3"><h2 className="font-semibold">{d.llp ? 'Partners' : 'Directors and managers'}</h2>
           {gaps > 0 && <p className="rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm">{gaps === 1 ? 'One director' : `${gaps} directors`} can't be brought in yet, as a date or designation is missing or can't be right. Type it in the boxes below from Form DIR-12 or the incorporation papers, and the director is ticked.</p>}
           <Table heads={['Use', 'Name', 'DIN', 'Post', 'From', ...(until ? ['Until'] : []), '']} empty="None was given." rows={people.map((x, i) => [x.state === 'in' ? '' : box(who, setWho, i, `Use ${x.name}`, !!x.why && !d.llp && !(gap(i) && ready(person(i)))), <span className="font-medium">{x.name}</span>, x.din, gap(i) ? <Input aria-label={`Designation of ${x.name}`} className="w-44" maxLength={80} value={person(i).post} onChange={(e) => type(i, { post: e.target.value })} /> : x.post, gap(i) ? <Input type="date" aria-label={`Date of appointment of ${x.name}`} className="w-40" min={start} max={today} value={person(i).from} onChange={(e) => type(i, { from: e.target.value })} /> : <Day on={x.from} />, ...(until ? [<Day on={x.to} />] : []), <><Badge tone={x.state === 'new' ? 'info' : x.state === 'left' ? 'medium' : 'high'}>{x.state === 'new' ? 'New' : x.state === 'left' ? 'Has left' : 'In the record'}</Badge>{x.why && !d.llp && !(gap(i) && ready(person(i))) && <span className="block text-xs text-muted-foreground">{x.why}</span>}</>])} />
           {d.llp && <p className="text-xs text-muted-foreground">They go into the list of people. Record their contribution and profit share after that, as MCA does not show it.</p>}{found.people_on != null && people.length > 0 && !d.llp && <p className="text-xs text-muted-foreground">Verizol gives the directors of now, not those who left. Check the dates against Form DIR-12.</p>}</section>}
         {found.charges && <section className="space-y-3"><h2 className="font-semibold">Charges</h2>
           <Table right={[5]} heads={['Use', 'Charge holder', 'Charge ID', 'Created', 'Paid off', 'Amount ₹', '']} empty="None on the page." rows={charges.map((x, i) => [x.state === 'in' ? '' : box(owed, setOwed, i, `Use charge ${x.charge_id} of ${x.holder}`, !!x.why), <span className="font-medium">{x.holder}</span>, x.charge_id, <Day on={x.on} />, <Day on={x.paid} />, x.amount && inr(x.amount), <><Badge tone={x.state === 'new' ? 'info' : x.state === 'paid' ? 'medium' : 'high'}>{x.state === 'new' ? 'New' : x.state === 'paid' ? 'Paid off' : 'In the record'}</Badge>{(x.why || x.note) && <span className="block text-xs text-muted-foreground">{x.why || x.note}</span>}</>])} /></section>}
-        <div className="flex flex-wrap items-center justify-end gap-3">{(who.size > 0 || owed.size > 0) && !d.llp && <p className="text-sm text-muted-foreground">{d.may ? 'What you tick goes into the record and the registers at once.' : 'Directors and charges wait until someone who approves confirms them.'}</p>}<Button disabled={take.isPending || nothing || (!d.same_name && !sure)} onClick={() => take.mutate()}>{take.isPending ? 'Saving…' : d.started ? 'Bring in what is ticked' : 'Start the record with this'}</Button></div>
+        <div className="flex flex-wrap items-center justify-end gap-3">{(who.size > 0 || owed.size > 0 || useCap) && !d.llp && <p className="text-sm text-muted-foreground">{d.may ? 'What you tick goes into the record and the registers at once.' : 'Capital, directors and charges wait until someone who approves confirms them.'}</p>}<Button disabled={take.isPending || nothing || (!d.same_name && !sure)} onClick={() => take.mutate()}>{take.isPending ? 'Saving…' : d.started ? 'Bring in what is ticked' : 'Start the record with this'}</Button></div>
         <Refused e={take.error as Error | null} /></>}
     </div>
   )

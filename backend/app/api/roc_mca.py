@@ -129,7 +129,10 @@ def _beside(ctx: Ctx, c: Client, f: dict) -> dict:
         notes += [f"{people[d['who']]['name']} is a director in the record, and not in this list" for d in s.sitting() if directors and d["who"] not in there]
     if f["charges"] is not None:
         charges = [_charge(x, events, s, start) for x in f["charges"]]
-    return {"found": {**f, "directors": directors, "charges": charges}, "started": begun, "rows": rows, "same_name": not f["name"] or mca.same_name(f["name"], c.name), "client": c.name, "notes": notes, "llp": f["type"] == "llp" or (begun and c.entity_type == rc.LLP),
+    capital = None
+    if f["authorised"] and rc.D(f["authorised"]) > 0 and f["type"] not in ("llp", "public") and not (begun and c.entity_type == rc.LLP) and not any(e.kind == "capital" for e in events):
+        capital = {"amount": f["authorised"], "on": start.isoformat() if f["incorporated"] or mine["incorporated"] else ""}
+    return {"capital": capital, "found": {**f, "directors": directors, "charges": charges}, "started": begun, "rows": rows, "same_name": not f["name"] or mca.same_name(f["name"], c.name), "client": c.name, "notes": notes, "llp": f["type"] == "llp" or (begun and c.entity_type == rc.LLP),
             "refused": "This is a public company. The company record here is for private companies, OPCs and LLPs." if f["type"] == "public" else "", "confirm": not f["cin"], "may": _may(ctx, c.id)}
 
 
@@ -253,11 +256,20 @@ class TakeCharge(BaseModel):
     paid: date | None = None
 
 
+class TakeCapital(BaseModel):
+    """MCA has the amount only. The class and the face value are said by the person."""
+    amount: rc.Money = Field(gt=0)
+    cls: str = Field(min_length=1, max_length=60)
+    face: rc.Money = Field(gt=0)
+    on: date
+
+
 class TakeIn(BaseModel):
     name: str = Field("", max_length=300)  # as MCA has it
     sure: bool = False  # the person says it is the same company, though the name differs
     details: dict[str, str] = {}
     facts: dict[str, str] = {}
+    capital: TakeCapital | None = None
     directors: list[TakeDirector] = Field([], max_length=200)
     charges: list[TakeCharge] = Field([], max_length=300)
 
@@ -286,6 +298,12 @@ def take(cid: int, body: TakeIn, ctx: Ctx = Depends(current_ctx)):
         facts = {k: str(v)[:300] for k, v in body.facts.items() if k in FACTS and v}
         r.data = {**r.data, "mca": {**facts, "name": body.name, "at": date.today().isoformat(), "by": ctx.user.name}}
     added = put = 0
+    if (k := body.capital) and c.entity_type != rc.LLP:
+        if any(e.kind == "capital" and e.cancelled_at is None for e in base._events(ctx, c.id)):
+            raise HTTPException(409, "The authorised capital is in the record already. Record the change.")
+        if k.amount % k.face:
+            raise HTTPException(400, f"₹{rc.inr(k.amount)} can't be divided into shares of ₹{rc.inr(k.face)}. See the face value, or record the capital yourself when there is more than one class.")
+        put += _put(ctx, c, r, "capital", k.on, {"rows": [{"cls": k.cls, "face": str(k.face), "shares": int(k.amount / k.face)}]})
     for d in body.directors:
         who, made = _person(ctx, c, d)
         added += made

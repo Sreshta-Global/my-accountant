@@ -231,6 +231,13 @@ def test_one_fetch_brings_the_directors(c, w, monkeypatch):  # noqa: F811
     assert ok(c.post(at + "/mca/take", headers=h, json=body)) == {"started": True, "details": 5, "people": 1, "drafts": 0, "recorded": 1}
     now = c.get(at, headers=h).json()
     assert [x["post"] for x in now["directors"]] == ["Director"] and now["mca"]["source"] == "Verizol" and now["events"][0]["source"] == "mca"  # the one who fetched may approve: no second step
+    assert d["capital"] == {"amount": "1000000.00", "on": "2021-06-01"}  # the amount is MCA's, the class and face value are said by the person
+    cap = {"amount": "1000000.00", "cls": "Equity", "face": "10", "on": "2021-06-01"}
+    assert c.post(at + "/mca/take", headers=h, json={"capital": {**cap, "face": "7"}}).status_code == 400
+    assert ok(c.post(at + "/mca/take", headers=h, json={"capital": cap}))["recorded"] == 1
+    k = c.get(at, headers=h).json()["classes"][0]
+    assert (k["cls"], float(k["face"]), k["shares"]) == ("Equity", 10, 100000) and c.post(at + "/mca/take", headers=h, json={"capital": cap}).status_code == 409
+    assert ok(c.post(at + "/mca/fetch", headers=h, json={"no": CIN}))["capital"] is None
     x = d["found"]["directors"][1]  # the designation that was missing is typed on the screen
     assert "No designation" in x["why"]
     row = {"name": x["name"], "din": x["din"], "from": x["from"]}
@@ -265,7 +272,7 @@ def test_old_registers_can_still_come_after_a_fetch(c, w):  # noqa: F811
     at = f"/api/roc/clients/{ok(c.post('/api/admin/clients', headers=h, json={'name': 'Sheet Mills Private Limited'}))['id']}"
     ok(c.put(at, headers=h, json={"type": "private_company", "small": True, "cin": CIN.replace("77", "55"), "incorporated": "2021-06-01", "roc": "Bengaluru", "office": "1 Sample Street, Bengaluru"}))
     when = date.today().isoformat()
-    ok(c.post(at + "/mca/take", headers=h, json={"name": "", "directors": [{"name": "ASHA SAMPLE", "din": "00000091", "post": "Director", "from": when}]}))
+    ok(c.post(at + "/mca/take", headers=h, json={"name": "", "capital": {"amount": "500000", "cls": "Equity", "face": "10", "on": "2021-06-01"}, "directors": [{"name": "ASHA SAMPLE", "din": "00000091", "post": "Director", "from": when}]}))
     now = c.get(at, headers=h).json()
     assert len(now["directors"]) == 1 and not any("DIR-12" in x["form"] for x in now["dues"])  # MCA has it already
 
@@ -279,7 +286,7 @@ def test_old_registers_can_still_come_after_a_fetch(c, w):  # noqa: F811
         f = io.BytesIO()
         wb.save(f)
         return ok(c.post(at + "/upload", headers=h, files={"file": ("r.xlsx", f.getvalue())}))
-    assert sheet([])["entries"] == 1 and len(c.get(at, headers=h).json()["directors"]) == 1
+    assert sheet([])["entries"] == 1 and len(c.get(at, headers=h).json()["directors"]) == 1 and [x["shares"] for x in c.get(at, headers=h).json()["classes"]] == [1000]  # the capital is the sheet's
     sheet([{"who": "ASHA SAMPLE", "post": "Managing Director", "on": date(2021, 6, 1)}])
     now = c.get(at, headers=h).json()
     assert [(x["post"], x["from"]) for x in now["directors"]] == [("Managing Director", "2021-06-01")] and len(now["events"]) == 2
