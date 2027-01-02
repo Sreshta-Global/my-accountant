@@ -1,5 +1,5 @@
-"""What MCA has of a company, by its CIN or LLPIN: from the open data of the Government (data.gov.in), or from MCA's own master data page that a person
-opened and copied. The app never signs in to MCA. Nothing here changes a record: it only reads, and app.api.roc_mca puts it beside the record."""
+"""What MCA has of a company, by its CIN or LLPIN: from Verizol (a paid data company, with the directors), from the open data of the
+Government (data.gov.in), or from MCA's own master data page that a person opened and copied. The app never signs in to MCA. Nothing here changes a record: it only reads, and app.api.roc_mca puts it beside the record."""
 
 from __future__ import annotations
 
@@ -147,6 +147,57 @@ def fetch(key: str, no: str) -> dict:
     return _done({**BLANK, "cin": no, "name": text(d.get("CompanyName")), "incorporated": day(d.get("CompanyRegistrationdate_date")), "roc": roc(d.get("CompanyROCcode")), "office": address(d.get("Registered_Office_Address")), "status": text(d.get("CompanyStatus")),
                   "class": text(d.get("CompanyClass")), "category": ", ".join(x for x in (text(d.get("CompanyCategory")), text(d.get("CompanySubCategory"))) if x), "authorised": amount(d.get("AuthorizedCapital")), "paid_up": amount(d.get("PaidupCapital")),
                   "listed": text(d.get("Listingstatus")), "industry": text(d.get("CompanyIndustrialClassification")), "source": "data.gov.in", "as_on": day(j.get("updated_date"))}) | {"directors": None, "charges": None}
+
+
+# ---- Verizol ------------------------------------------------------------------------------------------------------------------------
+VERIZOL = "https://api.verizol.ai/v1"
+SAID = {401: "Verizol does not accept the firm's key. A Super Admin can type a new one.", 402: "The lookups of Verizol are used up. Buy more on verizol.ai, or wait for the free ones of the next month.",
+        403: "Verizol has paused the firm's key or account. See it on verizol.ai.", 429: "Verizol says that too many were asked with this key. Try again after a minute."}
+
+
+def _verizol(key: str, path: str) -> httpx.Response:
+    try:
+        r = httpx.get(f"{VERIZOL}/{path}", params=None, headers={**ASK, "Authorization": f"Bearer {key}"}, timeout=WAIT)
+    except httpx.HTTPError:
+        raise Bad("Verizol did not answer. Try again after some time.") from None
+    if r.status_code in SAID:
+        raise Bad(SAID[r.status_code])
+    return r
+
+
+def try_verizol(key: str) -> None:
+    """Verizol looks at the key before it looks at the number, and an error costs nothing: so a key is tried with a number that is none."""
+    if _verizol(key, "companies/X").status_code != 400:
+        raise Bad("Verizol could not be reached properly. Try again after some time.")
+
+
+def verizol(key: str, no: str) -> dict:
+    """The details of this number with the directors or partners of now. One lookup of the firm's account; an error costs none."""
+    llp = bool(LLPIN.fullmatch(no))
+    r = _verizol(key, f"{'llps' if llp else 'companies'}/{no}")
+    if r.status_code == 404:
+        raise Bad(f"Verizol does not have {no}. Check the number. A new company comes there only some time after it is formed.")
+    try:
+        j = r.json()
+        d, meta = j["data"], j.get("meta") or {}
+        if r.status_code != 200 or text(d["llpin" if llp else "cin"]).upper() != no:
+            raise ValueError
+        at = d if llp else d.get("contact") or {}
+        people = [_sits(x, llp) for x in d["partners" if llp else "directors"] if text(x.get("name")) and (not llp or x.get("left_on") or x.get("status") == "ACTIVE")]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Bad("Verizol could not give the details now. Try again after some time.") from None
+    office = address(at.get("address"))
+    for more in (d.get("state"), d.get("pincode")):  # its address is the line and the town only
+        office += f", {text(more)}" if office and text(more) and text(more).lower() not in office.lower() else ""
+    mail, left = text(at.get("email")).lower(), meta.get("credits_remaining")
+    return _done({**BLANK, "cin": no, "name": text(d.get("llp_name" if llp else "company_name")), "incorporated": day(d.get("incorporation_date")), "roc": roc(d.get("roc")), "office": office, "email": "" if "*" in mail else mail, "status": text(d.get("status")).replace("_", " ").capitalize(),
+                  "class": text(d.get("class")), "category": ", ".join(x for x in (text(d.get("category")), text(d.get("sub_category"))) if x), "authorised": amount(d.get("authorized_capital")), "paid_up": amount(d.get("paid_up_capital")),
+                  "listed": {True: "Listed", False: "Unlisted"}.get(d.get("listed"), ""), "industry": text(d.get("activity")), "source": "Verizol", "as_on": day(d.get("last_updated"))}) | {"directors": people, "charges": None, "left": left if isinstance(left, int) else None, "more": max(0, (d.get("partners_total") or 0) - len(d["partners"])) if llp else 0}
+
+
+def _sits(x: dict, llp: bool) -> dict:
+    who = _who(text(x.get("din")).upper()) or {"din": "", "pan": ""}
+    return {**who, "name": text(x["name"])[:200], "post": "Partner" if llp else text(x.get("designation"))[:80], "from": day(x.get("joined_on" if llp else "appointment_date")), "to": day(x.get("left_on"))}
 
 
 # ---- MCA's master data page, copied by a person ----------------------------------------------------------------------------------------

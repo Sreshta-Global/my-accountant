@@ -1,8 +1,9 @@
 """ROC > Company record > Details from MCA. What was fetched or pasted is put beside the record; only what the person ticks goes in.
 Directors and charges become drafts, which someone who approves confirms. No client is ever made here."""
 
+import re
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field, ValidationError
@@ -18,7 +19,8 @@ from app.roc import mca
 from app.roc import record as rc
 
 router = APIRouter(prefix="/api/roc", tags=["roc"])
-KEY = "data_gov"  # the firm's own key, encrypted. It is never sent back
+Site = Literal["data_gov", "verizol"]  # the firm's own keys, encrypted. They are never sent back
+SITES = {"data_gov": "data.gov.in", "verizol": "Verizol"}
 ROWS = {"cin": "CIN or LLPIN", "type": "Type", "incorporated": "Date of incorporation", "roc": "ROC", "office": "Registered office", "email": "Email"}
 FACTS = ("status", "class", "category", "authorised", "paid_up", "listed", "industry", "agm_on", "balance_on", "source", "as_on")  # kept with the record as what MCA had
 TYPES = {"private_company": "Private company", "opc": "One person company (OPC)", "llp": "LLP"}
@@ -26,48 +28,51 @@ TOWN = {"bangalore": "bengaluru", "gurgaon": "gurugram", "mysore": "mysuru"}
 
 
 # ---- the firm's key --------------------------------------------------------------------------------------------------------------
-def _rule(ctx: Ctx, firm_id: int | None) -> RocRule | None:
-    return ctx.db.scalar(select(RocRule).where(RocRule.firm_id == firm_id, RocRule.key == KEY))
+def _rule(ctx: Ctx, firm_id: int | None, site: str) -> RocRule | None:
+    return ctx.db.scalar(select(RocRule).where(RocRule.firm_id == firm_id, RocRule.key == site))
 
 
 @router.get("/mca/key")
 def key(ctx: Ctx = Depends(current_ctx)):
-    r = _rule(ctx, ctx.firm_id)
-    return {"set": r is not None, "by": r and r.updated_by, "at": r and r.updated_at, "can_change": ctx.is_firm_admin and ctx.firm_id is not None}
+    def one(site: str) -> dict:
+        r = _rule(ctx, ctx.firm_id, site)
+        return {"set": r is not None, "by": r and r.updated_by, "at": r and r.updated_at}
+    return {"can_change": ctx.is_firm_admin and ctx.firm_id is not None, **{site: one(site) for site in SITES}}
 
 
 class KeyIn(BaseModel):
     key: str = Field(max_length=200)
 
 
-@router.put("/mca/key")
-def put_key(body: KeyIn, ctx: Ctx = Depends(require_firm_admin)):
+@router.put("/mca/key/{site}")
+def put_key(site: Site, body: KeyIn, ctx: Ctx = Depends(require_firm_admin)):
     """Tried once before it is kept, so that a wrong one is seen now and not by staff later."""
     new = "".join(body.key.split())
     if ctx.firm_id is None:
         raise HTTPException(404, "No firm")
-    if not (20 <= len(new) <= 120 and new.isalnum()):
-        raise HTTPException(400, "This does not look like a key of data.gov.in. Copy it again from your account page there.")
+    name = SITES[site]
+    if not re.fullmatch(r"[A-Za-z0-9]{20,120}" if site == "data_gov" else r"vz_(live|test)_[A-Za-z0-9_-]{8,120}", new):
+        raise HTTPException(400, f"This does not look like a key of {name}. " + ("Copy it again from your account page there." if site == "data_gov" else "It starts with vz_live_. Copy it again from there."))
     said = ""
     try:
-        mca.fetch(new, mca.TEST)
+        mca.fetch(new, mca.TEST) if site == "data_gov" else mca.try_verizol(new)
     except mca.Bad as x:
         if "does not accept" in str(x):
-            raise HTTPException(400, "data.gov.in does not accept this key. Copy it again from your account page there.") from x
+            raise HTTPException(400, f"{name} does not accept this key. Copy it again from there.") from x
         said = f"The key is saved, but it could not be tried: {x}"
-    r = _rule(ctx, ctx.firm_id)
+    r = _rule(ctx, ctx.firm_id, site)
     if r is None:
-        r = RocRule(firm_id=ctx.firm_id, key=KEY)
+        r = RocRule(firm_id=ctx.firm_id, key=site)
         ctx.db.add(r)
     r.data, r.updated_by, r.updated_at = {"key": encrypt(new)}, ctx.user.name, datetime.now(timezone.utc)
-    audit(ctx.db, ctx.user, "roc.mca_key", "roc_rule", KEY, after={"key": "changed"})
+    audit(ctx.db, ctx.user, "roc.mca_key", "roc_rule", site, after={"key": "changed"})
     return {"ok": True, "said": said}
 
 
-@router.delete("/mca/key")
-def drop_key(ctx: Ctx = Depends(require_firm_admin)):
-    ctx.db.execute(delete(RocRule).where(RocRule.firm_id == ctx.firm_id, RocRule.key == KEY))
-    audit(ctx.db, ctx.user, "roc.mca_key", "roc_rule", KEY, after={"key": "removed"})
+@router.delete("/mca/key/{site}")
+def drop_key(site: Site, ctx: Ctx = Depends(require_firm_admin)):
+    ctx.db.execute(delete(RocRule).where(RocRule.firm_id == ctx.firm_id, RocRule.key == site))
+    audit(ctx.db, ctx.user, "roc.mca_key", "roc_rule", site, after={"key": "removed"})
     return {"ok": True}
 
 
@@ -110,8 +115,10 @@ def _beside(ctx: Ctx, c: Client, f: dict) -> dict:
     start = date.fromisoformat(f["incorporated"] or mine["incorporated"] or "1850-01-01")
     if f["directors"] is not None:
         directors = [_director(x, events, people, s, start) for x in f["directors"]]
+        if f["source"] == "Verizol":
+            notes += [f"{f['more']} more partners are not in this list"] if f["more"] else [] if directors else ["Verizol has no directors or partners of this number"]
         there = {x["person"] for x in directors}
-        notes += [f"{people[d['who']]['name']} is a director in the record, and not in this list of MCA" for d in s.sitting() if directors and d["who"] not in there]
+        notes += [f"{people[d['who']]['name']} is a director in the record, and not in this list" for d in s.sitting() if directors and d["who"] not in there]
     if f["charges"] is not None:
         charges = [_charge(x, events, s, start) for x in f["charges"]]
     return {"found": {**f, "directors": directors, "charges": charges}, "started": begun, "rows": rows, "same_name": not f["name"] or mca.same_name(f["name"], c.name), "client": c.name, "notes": notes, "llp": f["type"] == "llp" or (begun and c.entity_type == rc.LLP),
@@ -125,7 +132,7 @@ def _known(people: dict[int, dict], din: str, pan: str, name: str) -> int | None
 
 def _early(on: str, start: date, what: str) -> str:
     if not on:
-        return f"MCA's page gives no date of {what}. Record it as a change."
+        return f"There is no date of {what}. Record it as a change."
     d = date.fromisoformat(on)
     return "The date is before the incorporation" if d < start else "The date is in the future" if d > date.today() else ""
 
@@ -136,7 +143,7 @@ def _director(x: dict, events: list[RocEvent], people: dict[int, dict], s: rc.St
     sits = who in {d["who"] for d in s.sitting()}
     left = x["to"] and sits and not any(e.kind == "director_out" and e.data.get("who") == who and e.confirmed_at is None for e in events)
     state = "left" if left else "in" if joined else "new"
-    return {**x, "person": who, "state": state, "why": "" if state == "in" else _early(x["to"], start, "leaving") if left else _early(x["from"], start, "appointment") or ("MCA's page gives no designation. Record it as a change." if not x["post"] else ""), "tick": state == "left" or (state == "new" and not x["to"])}
+    return {**x, "person": who, "state": state, "why": "" if state == "in" else _early(x["to"], start, "leaving") if left else _early(x["from"], start, "appointment") or ("There is no designation. Record it as a change." if not x["post"] else ""), "tick": state == "left" or (state == "new" and not x["to"])}
 
 
 def _charge(x: dict, events: list[RocEvent], s: rc.State, start: date) -> dict:
@@ -160,18 +167,32 @@ class AskIn(BaseModel):
 @router.post("/clients/{cid}/mca/fetch")
 def fetch(cid: int, body: AskIn, ctx: Ctx = Depends(current_ctx)):
     c = _mine(ctx, cid)
-    r = _rule(ctx, c.firm_id)
     try:
         no = mca.number(body.no)
-        if r is None:
-            raise HTTPException(409, "The firm's key for data.gov.in is not typed yet. A Super Admin types it once under ROC, Forms and rules, MCA data.")
+        keys = {site: r for site in SITES if (r := _rule(ctx, c.firm_id, site))}
+        if not keys:
+            raise HTTPException(409, "No key is typed yet. A Super Admin types it once under ROC, Forms and rules, MCA data.")
+        if "verizol" not in keys:
+            return _beside(ctx, c, mca.fetch(_open(keys, "data_gov"), no))
         try:
-            k = decrypt(r.data["key"])
-        except ValueError as x:
-            raise HTTPException(409, "The firm's key for data.gov.in can't be read any more. A Super Admin types it again under ROC, Forms and rules, MCA data.") from x
-        return _beside(ctx, c, mca.fetch(k, no))
+            return _beside(ctx, c, mca.verizol(_open(keys, "verizol"), no))
+        except mca.Bad as x:
+            if "data_gov" not in keys:
+                raise
+            try:
+                d = _beside(ctx, c, mca.fetch(_open(keys, "data_gov"), no))
+            except mca.Bad as y:
+                raise mca.Bad(f"{x} {y}") from y
+            return {**d, "notes": [f"{x} So this is from data.gov.in, without directors.", *d["notes"]]}
     except mca.Bad as x:
         raise HTTPException(400, str(x)) from x
+
+
+def _open(keys: dict[str, RocRule], site: str) -> str:
+    try:
+        return decrypt(keys[site].data["key"])
+    except ValueError as x:
+        raise mca.Bad(f"The firm's key for {SITES[site]} can't be read any more. A Super Admin types it again under ROC, Forms and rules, MCA data.") from x
 
 
 class PageIn(BaseModel):

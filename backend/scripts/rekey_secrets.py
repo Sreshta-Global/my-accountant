@@ -69,8 +69,8 @@ def main() -> int:
                     conn.execute(text(f"UPDATE {table} SET {col} = :v WHERE id = :id"),
                                  {"v": new.encrypt(plain).decode(), "id": rid})
                     changed += 1
-        # The firm's key for data.gov.in is inside the rules of the ROC module.
-        for rid, data in conn.execute(text("SELECT id, data FROM roc_rules WHERE key = 'data_gov'")).all():
+        # The firm's keys for data.gov.in and Verizol are inside the rules of the ROC module.
+        for rid, data in conn.execute(text("SELECT id, data FROM roc_rules WHERE key IN ('data_gov', 'verizol')")).all():
             try:
                 new.decrypt(data["key"].encode())
                 kept += 1
@@ -79,7 +79,7 @@ def main() -> int:
                     plain = old.decrypt(data["key"].encode())
                 except InvalidToken:
                     unreadable += 1
-                    print(f"data.gov.in key id {rid}: opens with neither key, left as is (type it again in the app)")
+                    print(f"key for MCA data, id {rid}: opens with neither key, left as is (type it again in the app)")
                     continue
                 conn.execute(text("UPDATE roc_rules SET data = CAST(:d AS json) WHERE id = :id"), {"d": json.dumps({**data, "key": new.encrypt(plain).decode()}), "id": rid})
                 changed += 1

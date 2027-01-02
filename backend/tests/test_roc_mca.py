@@ -1,4 +1,4 @@
-"""ROC > Company record: details from MCA by CIN, and from MCA's own page. data.gov.in is played by the test. Made-up companies."""
+"""ROC > Company record: details from MCA by CIN, and from MCA's own page. data.gov.in and Verizol are played by the test. Made-up companies."""
 
 import io
 import logging
@@ -102,12 +102,12 @@ def test_by_cin_from_the_key_to_the_record(c, w, monkeypatch):  # noqa: F811
     at, asked = f"/api/roc/clients/{w['co']}", answer(monkeypatch, open_data)
     clients = len(c.get("/api/roc/companies", headers=w["admin"]).json()["not_started"])
     assert c.post(at + "/mca/fetch", headers=w["make"], json={"no": CIN}).status_code == 409 and not asked  # no key yet
-    assert c.put("/api/roc/mca/key", headers=w["make"], json={"key": KEY}).status_code == 403
+    assert c.put("/api/roc/mca/key/data_gov", headers=w["make"], json={"key": KEY}).status_code == 403
     for bad in ("short", "x" * 40):
-        assert c.put("/api/roc/mca/key", headers=w["admin"], json={"key": bad}).status_code == 400
-    ok(c.put("/api/roc/mca/key", headers=w["admin"], json={"key": f" {KEY}\n"}))
+        assert c.put("/api/roc/mca/key/data_gov", headers=w["admin"], json={"key": bad}).status_code == 400
+    ok(c.put("/api/roc/mca/key/data_gov", headers=w["admin"], json={"key": f" {KEY}\n"}))
     r = c.get("/api/roc/mca/key", headers=w["make"])
-    assert r.json()["set"] and not r.json()["can_change"] and KEY not in r.text
+    assert r.json()["data_gov"]["set"] and not r.json()["can_change"] and KEY not in r.text
     assert c.post(at + "/mca/fetch", headers=w["see"], json={"no": CIN}).status_code == 403
     assert c.post(at + "/mca/fetch", headers=w["make"], json={"no": "U1"}).status_code == 400
     d = ok(c.post(at + "/mca/fetch", headers=w["make"], json={"no": CIN.lower()}))
@@ -159,8 +159,8 @@ def test_an_excel_file_and_another_company(c, w):  # noqa: F811
     del body["details"]["incorporated"]
     assert c.post(at + "/mca/take", headers=w["make"], json={**body, "sure": True}).status_code == 400
     assert not c.get(at, headers=w["see"]).json()["started"]
-    ok(c.delete("/api/roc/mca/key", headers=w["admin"]))
-    assert not c.get("/api/roc/mca/key", headers=w["make"]).json()["set"]
+    ok(c.delete("/api/roc/mca/key/data_gov", headers=w["admin"]))
+    assert not c.get("/api/roc/mca/key", headers=w["make"]).json()["data_gov"]["set"]
 
 
 def test_an_llp_takes_people_but_no_drafts(c, w):  # noqa: F811
@@ -170,3 +170,72 @@ def test_an_llp_takes_people_but_no_drafts(c, w):  # noqa: F811
     x = d["found"]["directors"][0]
     got = ok(c.post(at + "/mca/take", headers=w["make"], json={"name": d["found"]["name"], "sure": True, "details": {x["key"]: x["value"] for x in d["rows"]}, "directors": [{"name": x["name"], "din": x["din"], "post": x["post"], "from": x["from"]}]}))
     assert got == {"started": True, "details": 3, "people": 1, "drafts": 0} and c.get(at, headers=w["see"]).json()["type"] == "llp"
+
+
+VZ = "vz_live_abcdef0123456789"
+FIRM = {"cin": CIN, "company_name": "SAMPLE MILLS PRIVATE LIMITED", "status": "STRUCK_OFF", "incorporation_date": "2021-06-01", "category": "Company limited by Shares", "sub_category": "Non-govt company", "class": "Private", "roc": "RoC-Bangalore", "listed": False, "activity": "Food", "authorized_capital": 1000000, "paid_up_capital": 500000,
+        "state": "Karnataka", "district": "Bengaluru Urban", "pincode": "560011", "contact": {"address": "1 Sample Street, Jayanagar, Bengaluru", "email": "of*****@samplemills.example", "phone": None, "website": None}, "last_updated": "2026-12-20T04:12:00Z",
+        "directors": [{"din": "00000091", "name": "ASHA SAMPLE", "designation": "Director", "appointment_date": "2021-06-01"}, {"din": "00000092", "name": "KIRAN SAMPLE", "designation": None, "appointment_date": "2022-07-15"}]}
+LLP = {"llpin": "AAA-1234", "llp_name": "SAMPLE LLP", "status": "ACTIVE", "incorporation_date": "2021-06-01", "address": "1 Sample Street, Bengaluru", "state": "Karnataka", "district": None, "pincode": "560011", "activity": "Food", "contribution": 100000, "last_updated": None, "partners_total": 5,
+       "partners": [{"din": "00000081", "name": "TARA SAMPLE", "status": "ACTIVE", "joined_on": "2021-06-01", "left_on": None}, {"din": None, "name": "SAMPLE HOLDINGS LIMITED", "status": "ACTIVE", "joined_on": None, "left_on": None}, {"din": "00000082", "name": "OLD SAMPLE", "status": "RETIRED", "joined_on": "2021-06-01", "left_on": None}]}
+
+
+def both(monkeypatch, fails=None):
+    """Verizol, and data.gov.in behind it."""
+    asked = []
+
+    def get(url, params, headers, timeout):
+        asked.append(url)
+        if not url.startswith(mca.VERIZOL):
+            return httpx.Response(200, json=open_data(params))
+        if isinstance(fails, Exception):
+            raise fails
+        no = url.rsplit("/", 1)[1]
+        code = 401 if headers["Authorization"] != f"Bearer {VZ}" else 400 if no == "X" else fails or (200 if no in (CIN, "AAA-1234") else 404)
+        return httpx.Response(code, json={"data": LLP if "/llps/" in url else FIRM, "meta": {"credits_remaining": 97}} if code == 200 else {"code": "x"})
+    monkeypatch.setattr(mca.httpx, "get", get)
+    return asked
+
+
+def test_verizol_is_read(monkeypatch):
+    both(monkeypatch)
+    f = mca.verizol(VZ, CIN)
+    assert (f["name"], f["type"], f["roc"], f["status"], f["listed"], f["email"], f["authorised"], f["as_on"], f["left"]) == ("SAMPLE MILLS PRIVATE LIMITED", "private_company", "Bangalore", "Struck off", "Unlisted", "", "1000000.00", "2026-12-20", 97)
+    assert f["office"] == "1 Sample Street, Jayanagar, Bengaluru, Karnataka, 560011" and [(d["din"], d["post"], d["from"], d["to"]) for d in f["directors"]] == [("00000091", "Director", "2021-06-01", ""), ("00000092", "", "2022-07-15", "")]
+    f = mca.verizol(VZ, "AAA-1234")
+    assert (f["type"], f["name"], f["more"]) == ("llp", "SAMPLE LLP", 2) and [(d["din"], d["name"], d["from"]) for d in f["directors"]] == [("00000081", "TARA SAMPLE", "2021-06-01"), ("", "SAMPLE HOLDINGS LIMITED", "")]
+    for fails, word in ((httpx.ReadTimeout("x"), "did not answer"), (401, "does not accept"), (402, "used up"), (403, "paused"), (404, "does not have"), (429, "too many"), (500, "could not give")):
+        both(monkeypatch, fails)
+        with pytest.raises(mca.Bad, match=word):
+            mca.verizol(VZ, CIN)
+    answer(monkeypatch, {"data": {**FIRM, "cin": "U1"}})
+    with pytest.raises(mca.Bad, match="could not give"):
+        mca.verizol(VZ, CIN)
+
+
+def test_one_fetch_brings_the_directors(c, w, monkeypatch):  # noqa: F811
+    asked, h = both(monkeypatch), w["admin"]
+    at = f"/api/roc/clients/{ok(c.post('/api/admin/clients', headers=h, json={'name': 'Sample Mills Private Limited'}))['id']}"
+    assert c.put("/api/roc/mca/key/verizol", headers=w["make"], json={"key": VZ}).status_code == 403 and c.put("/api/roc/mca/key/other", headers=h, json={"key": VZ}).status_code == 422
+    for bad in (KEY, VZ + "9"):
+        assert c.put("/api/roc/mca/key/verizol", headers=h, json={"key": bad}).status_code == 400
+    assert ok(c.put("/api/roc/mca/key/verizol", headers=h, json={"key": VZ}))["said"] == "" and asked == [f"{mca.VERIZOL}/companies/X"] * 2  # a key is tried free of cost
+    got = c.get("/api/roc/mca/key", headers=w["make"])
+    assert got.json()["verizol"]["set"] and not got.json()["data_gov"]["set"] and VZ not in got.text
+    d = ok(c.post(at + "/mca/fetch", headers=h, json={"no": CIN}))
+    assert [(x["name"], x["state"], x["tick"], bool(x["why"])) for x in d["found"]["directors"]] == [("ASHA SAMPLE", "new", True, False), ("KIRAN SAMPLE", "new", True, True)] and d["found"]["charges"] is None and d["found"]["left"] == 97
+    x = d["found"]["directors"][0]
+    body = {"name": d["found"]["name"], "details": {r["key"]: r["value"] for r in d["rows"]}, "facts": {k: v for k, v in d["found"].items() if isinstance(v, str)}, "directors": [{k: x[k] or None for k in ("from", "to")} | {k: x[k] for k in ("name", "din", "post")}]}
+    assert ok(c.post(at + "/mca/take", headers=h, json=body)) == {"started": True, "details": 5, "people": 1, "drafts": 1}
+    now = c.get(at, headers=h).json()
+    assert now["directors"] == [] and now["mca"]["source"] == "Verizol" and now["events"][0]["confirmed_at"] is None
+    both(monkeypatch, 402)  # no lookups left: said plainly, or the free data in its place
+    r = c.post(at + "/mca/fetch", headers=h, json={"no": CIN})
+    assert r.status_code == 400 and "used up" in r.json()["detail"]
+    ok(c.put("/api/roc/mca/key/data_gov", headers=h, json={"key": KEY}))
+    d = ok(c.post(at + "/mca/fetch", headers=h, json={"no": CIN}))
+    assert d["found"]["source"] == "data.gov.in" and d["found"]["directors"] is None and "used up" in d["notes"][0] and "without directors" in d["notes"][0]
+    r = c.post(at + "/mca/fetch", headers=h, json={"no": CIN.replace("77", "78")})
+    assert r.status_code == 400 and "used up" in r.json()["detail"] and "not in the open data" in r.json()["detail"]
+    for site in ("verizol", "data_gov"):
+        ok(c.delete(f"/api/roc/mca/key/{site}", headers=h))

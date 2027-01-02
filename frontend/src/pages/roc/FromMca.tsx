@@ -8,12 +8,12 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import { dmy } from '@/lib/drafting'
-import { inr, useRecord, type Mca, type McaFound, type McaKey } from '@/lib/roc'
+import { inr, useRecord, type Mca, type McaFound, type McaKeys } from '@/lib/roc'
 import { Empty, Head, Refused, Said } from '../payroll/shared'
 import { AREA, Field, Lines, Table, useFresh } from './shared'
 
 const Out = ({ to, children }: { to: string; children: ReactNode }) => <a className="inline-flex items-center gap-1 text-primary hover:underline" href={to} target="_blank" rel="noreferrer">{children}<ExternalLink className="h-3 w-3" /></a>
-const useKey = () => useQuery<McaKey>({ queryKey: ['roc-mca-key'], queryFn: () => api('/api/roc/mca/key') })
+const useKey = () => useQuery<McaKeys>({ queryKey: ['roc-mca-key'], queryFn: () => api('/api/roc/mca/key') })
 
 /** What MCA says of a company and the record does not keep for itself. */
 export const facts = (m: Partial<Mca>): [string, ReactNode][] => ([['Status', m.status], ['Class', m.class], ['Category', m.category], ['Authorised capital', m.authorised && `₹${inr(m.authorised)}`], ['Paid up capital', m.paid_up && `₹${inr(m.paid_up)}`], ['Listed', m.listed], ['Industry', m.industry], ['Last AGM', m.agm_on && dmy(m.agm_on)], ['Last balance sheet', m.balance_on && dmy(m.balance_on)]] as [string, ReactNode][]).filter(([, v]) => v)
@@ -32,7 +32,8 @@ export function FromMca({ cid, no, found }: { cid: number; no: string; found?: (
   const [text, setText] = useState('')
   const [round, setRound] = useState(0)
   const ref = useRef<HTMLInputElement>(null)
-  const key = useKey()
+  const { data: key } = useKey()
+  const none = key && !key.verizol.set && !key.data_gov.set
   const look = useMutation({
     mutationFn: (x: 'cin' | 'page' | File) => {
       const at = `/api/roc/clients/${cid}/mca/`
@@ -49,11 +50,12 @@ export function FromMca({ cid, no, found }: { cid: number; no: string; found?: (
   return (
     <>
       <Card><CardHeader><CardTitle>Fetch by CIN or LLPIN</CardTitle></CardHeader><CardContent className="space-y-3 p-5">
-        <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); look.mutate('cin') }}><div className="w-72"><Field label="CIN or LLPIN"><Input required maxLength={60} className="uppercase" value={cin} onChange={(e) => setCin(e.target.value)} /></Field></div><Button disabled={look.isPending || !key.data?.set}><Download className="h-4 w-4" /> {look.isPending && look.variables === 'cin' ? 'Fetching…' : 'Fetch'}</Button></form>
-        {key.data && !key.data.set && <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">{key.data.can_change ? <>The firm's free key is needed once. <Link className="text-primary hover:underline" to="/roc/rules?tab=mca">Type the key</Link></> : 'The firm’s key for data.gov.in is not typed yet. Ask a Super Admin to type it under Forms and rules, MCA data.'}</p>}
-        <p className="text-xs text-muted-foreground">Gives the name, type, date of incorporation, ROC, registered office, capital and status from MCA's open data on data.gov.in. It is a copy that MCA updates from time to time, and it has no directors or charges.</p>
+        <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); look.mutate('cin') }}><div className="w-72"><Field label="CIN or LLPIN"><Input required maxLength={60} className="uppercase" value={cin} onChange={(e) => setCin(e.target.value)} /></Field></div><Button disabled={look.isPending || !key || none}><Download className="h-4 w-4" /> {look.isPending && look.variables === 'cin' ? 'Fetching…' : 'Fetch'}</Button></form>
+        {none && <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">{key.can_change ? <>A key is needed once. <Link className="text-primary hover:underline" to="/roc/rules?tab=mca">Type the key</Link></> : 'No key is typed yet. Ask a Super Admin to type it under Forms and rules, MCA data.'}</p>}
+        {key?.verizol.set ? <p className="text-xs text-muted-foreground">Gives the details and the directors or partners from Verizol, a company that keeps a copy of MCA's data. Each fetch uses one lookup of the firm's account there. Charges are not in it.</p>
+          : <p className="text-xs text-muted-foreground">Gives the name, type, date of incorporation, ROC, registered office, capital and status from MCA's open data on data.gov.in. It is a copy that MCA updates from time to time, and it has no directors or charges.{key?.can_change && <> To fetch directors too, <Link className="text-primary hover:underline" to="/roc/rules?tab=mca">type a key of Verizol</Link>.</>}</p>}
         <Refused e={from('cin')} /></CardContent></Card>
-      <Card><CardHeader><CardTitle>Directors and charges, from MCA's own page</CardTitle></CardHeader><CardContent className="space-y-3 p-5 text-sm">
+      <Card><CardHeader><CardTitle>{key?.verizol.set ? 'Charges' : 'Directors and charges'}, from MCA's own page</CardTitle></CardHeader><CardContent className="space-y-3 p-5 text-sm">
         <ol className="list-decimal space-y-1 pl-5"><li>Open <Out to="https://www.mca.gov.in">mca.gov.in</Out> and sign in there with your own user ID.</li><li>Open MCA Services, then Master Data, then View Company/LLP Master Data.</li><li>Type the number and the code in the picture, and open the company.</li><li>Press Ctrl+A and then Ctrl+C on that page. On a Mac press Command+A and then Command+C. Paste it below. If charges and directors are on pages of their own, paste each one under the other.</li></ol>
         <textarea rows={6} aria-label="The MCA page" maxLength={300000} className={AREA} placeholder="Paste the page here" value={text} onChange={(e) => setText(e.target.value)} />
         <div className="flex flex-wrap gap-2"><Button disabled={look.isPending || !text.trim()} onClick={() => look.mutate('page')}>Read the page</Button>
@@ -90,7 +92,7 @@ function Beside({ d, cid, back }: { d: McaFound; cid: number; back: () => void }
   return (
     <div className="space-y-5">
       <Card><CardHeader><CardTitle>{found.name || 'From MCA'}</CardTitle><Button size="sm" variant="outline" onClick={back}>Fetch again</Button></CardHeader><CardContent className="space-y-3 p-5">
-        <p className="text-sm text-muted-foreground">{[found.cin, found.source === 'data.gov.in' ? `MCA's open data on data.gov.in${found.as_on ? `, last updated on ${dmy(found.as_on)}` : ''}` : "MCA's own page, as you copied it"].filter(Boolean).join('. ')}.</p>
+        <p className="text-sm text-muted-foreground">{[found.cin, found.source !== 'MCA' ? `${found.source === 'Verizol' ? "Verizol's copy of MCA's data" : "MCA's open data on data.gov.in"}${found.as_on ? `, last updated on ${dmy(found.as_on)}` : ''}` : "MCA's own page, as you copied it"].filter(Boolean).join('. ')}.{typeof found.left === 'number' && ` ${found.left} lookups are left at Verizol.`}</p>
         {see.length > 0 && <div className="grid gap-x-8 sm:grid-cols-2"><Lines rows={see.slice(0, half)} /><Lines rows={see.slice(half)} /></div>}
         {d.notes.length > 0 && <ul className="space-y-1 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm">{d.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
         {d.confirm && <p className="rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm">No CIN was found in what you gave, so see that it is {d.client}.</p>}
@@ -100,8 +102,8 @@ function Beside({ d, cid, back }: { d: McaFound; cid: number; back: () => void }
       {!d.refused && <>
         {d.rows.length > 0 && <Table heads={['Use', 'Detail', d.started ? 'In the record' : 'Known here', 'At MCA', '']} empty="" rows={d.rows.map((x, i) => [x.same && d.started ? '' : box(rows, setRows, i, `Use ${x.label} of MCA`, !!x.why), <span className="font-medium">{x.label}</span>, x.key === 'incorporated' && x.mine ? dmy(x.mine) : x.mine || <span className="text-muted-foreground">Empty</span>, x.key === 'incorporated' ? dmy(x.theirs) : x.theirs, x.same ? <Badge tone="high">Same</Badge> : x.why ? <span className="text-xs text-muted-foreground">{x.why}</span> : x.mine ? <Badge tone="medium">Different</Badge> : <Badge tone="info">New</Badge>])} />}
         {found.directors && <section className="space-y-3"><h2 className="font-semibold">{d.llp ? 'Partners' : 'Directors and managers'}</h2>
-          <Table heads={['Use', 'Name', 'DIN', 'Post', 'From', 'Until', '']} empty="None on the page." rows={people.map((x, i) => [x.state === 'in' ? '' : box(who, setWho, i, `Use ${x.name}`, !!x.why && !d.llp), <span className="font-medium">{x.name}</span>, x.din, x.post, <Day on={x.from} />, <Day on={x.to} />, <><Badge tone={x.state === 'new' ? 'info' : x.state === 'left' ? 'medium' : 'high'}>{x.state === 'new' ? 'New' : x.state === 'left' ? 'Has left' : 'In the record'}</Badge>{x.why && !d.llp && <span className="block text-xs text-muted-foreground">{x.why}</span>}</>])} />
-          {d.llp && <p className="text-xs text-muted-foreground">They go into the list of people. Record their contribution and profit share after that, as MCA's page does not show it.</p>}</section>}
+          <Table heads={['Use', 'Name', 'DIN', 'Post', 'From', 'Until', '']} empty="None was given." rows={people.map((x, i) => [x.state === 'in' ? '' : box(who, setWho, i, `Use ${x.name}`, !!x.why && !d.llp), <span className="font-medium">{x.name}</span>, x.din, x.post, <Day on={x.from} />, <Day on={x.to} />, <><Badge tone={x.state === 'new' ? 'info' : x.state === 'left' ? 'medium' : 'high'}>{x.state === 'new' ? 'New' : x.state === 'left' ? 'Has left' : 'In the record'}</Badge>{x.why && !d.llp && <span className="block text-xs text-muted-foreground">{x.why}</span>}</>])} />
+          {d.llp && <p className="text-xs text-muted-foreground">They go into the list of people. Record their contribution and profit share after that, as MCA does not show it.</p>}{found.source === 'Verizol' && people.length > 0 && !d.llp && <p className="text-xs text-muted-foreground">Verizol gives the directors of now, not those who left. Check the dates against Form DIR-12 before they are confirmed.</p>}</section>}
         {found.charges && <section className="space-y-3"><h2 className="font-semibold">Charges</h2>
           <Table right={[5]} heads={['Use', 'Charge holder', 'Charge ID', 'Created', 'Paid off', 'Amount ₹', '']} empty="None on the page." rows={charges.map((x, i) => [x.state === 'in' ? '' : box(owed, setOwed, i, `Use charge ${x.charge_id} of ${x.holder}`, !!x.why), <span className="font-medium">{x.holder}</span>, x.charge_id, <Day on={x.on} />, <Day on={x.paid} />, x.amount && inr(x.amount), <><Badge tone={x.state === 'new' ? 'info' : x.state === 'paid' ? 'medium' : 'high'}>{x.state === 'new' ? 'New' : x.state === 'paid' ? 'Paid off' : 'In the record'}</Badge>{(x.why || x.note) && <span className="block text-xs text-muted-foreground">{x.why || x.note}</span>}</>])} /></section>}
         <div className="flex flex-wrap items-center justify-end gap-3">{(who.size > 0 || owed.size > 0) && !d.llp && <p className="text-sm text-muted-foreground">Directors and charges go in as drafts. Someone who approves confirms each one.</p>}<Button disabled={take.isPending || nothing || (!d.same_name && !sure)} onClick={() => take.mutate()}>{take.isPending ? 'Saving…' : d.started ? 'Bring in what is ticked' : 'Start the record with this'}</Button></div>
@@ -110,20 +112,30 @@ function Beside({ d, cid, back }: { d: McaFound; cid: number; back: () => void }
   )
 }
 
-/** The firm's own free key. It is typed once and never shown again. */
-export function McaKeyCard() {
+const SITES = {
+  verizol: { title: 'Verizol, for details and directors', about: <>With this key one Fetch brings the details and the directors of a company, or the partners of an LLP. Verizol is a private company that keeps a copy of MCA's data. Its price page gives 100 free lookups a month, and ₹750 plus GST for 1,000 more. Only the CIN or LLPIN is sent there.</>,
+    steps: <><li>Open <Out to="https://verizol.ai">verizol.ai</Out>, and sign up with your email.</li><li>Then open <Out to="https://verizol.ai/userApiKeys">the API keys page of Verizol</Out>.</li><li>Create a key and copy it at once. It starts with vz_live_, and Verizol shows it only once.</li><li>Paste it here and press Save.</li></> },
+  data_gov: { title: 'data.gov.in, for details only', about: <>With this key the app fetches the details of a company or LLP from data.gov.in, the Government's open data site. It is free, and has no directors. When both keys are typed, this one is used if Verizol can't answer.</>,
+    steps: <><li>Open <Out to="https://www.data.gov.in">data.gov.in</Out>, press Login, and sign up with Jan Parichay. Add your email there as the Primary Email Id.</li><li>Then open <Out to="https://www.data.gov.in/user/myaccount">your account page on data.gov.in</Out>. It is not in the menu of the site.</li><li>In the box API Key press Generate Key, then Yes, and copy the key.</li><li>Paste it here and press Save.</li></> },
+}
+
+/** The firm's own keys. Each is typed once and never shown again. */
+export const McaKeyCards = () => <div className="space-y-5"><McaKeyCard site="verizol" /><McaKeyCard site="data_gov" /></div>
+
+function McaKeyCard({ site }: { site: keyof typeof SITES }) {
   const fresh = useFresh()
-  const { data: k, error } = useKey()
+  const { data, error } = useKey()
+  const k = data?.[site], may = data?.can_change, it = SITES[site]
   const [v, setV] = useState('')
-  const save = useMutation({ mutationFn: () => api<{ said: string }>('/api/roc/mca/key', { method: 'PUT', body: { key: v } }), onSuccess: async () => { setV(''); await fresh() } })
-  const drop = useMutation({ mutationFn: () => api('/api/roc/mca/key', { method: 'DELETE' }), onSuccess: async () => { save.reset(); await fresh() } })
+  const save = useMutation({ mutationFn: () => api<{ said: string }>(`/api/roc/mca/key/${site}`, { method: 'PUT', body: { key: v } }), onSuccess: async () => { setV(''); await fresh() } })
+  const drop = useMutation({ mutationFn: () => api(`/api/roc/mca/key/${site}`, { method: 'DELETE' }), onSuccess: async () => { save.reset(); await fresh() } })
   return (
-    <Card><CardHeader><CardTitle>Key for MCA's open data</CardTitle>{k && <Badge tone={k.set ? 'high' : 'medium'}>{k.set ? 'Typed' : 'Not typed yet'}</Badge>}</CardHeader><CardContent className="space-y-4 p-5 text-sm">
-      <p>With this key the app fetches the details of a company or LLP by its CIN or LLPIN from data.gov.in, the Government's open data site. The key is free, and one key serves the whole firm.</p>
+    <section aria-label={it.title}><Card><CardHeader><CardTitle>{it.title}</CardTitle>{k && <Badge tone={k.set ? 'high' : 'medium'}>{k.set ? 'Key typed' : 'No key yet'}</Badge>}</CardHeader><CardContent className="space-y-4 p-5 text-sm">
+      <p>{it.about}</p>
       {k?.set && <p className="text-muted-foreground">Typed by {k.by}{k.at && ` on ${dmy(k.at)}`}. It is kept encrypted and is not shown again.</p>}
-      {k?.can_change && <><ol className="list-decimal space-y-1 pl-5"><li>Open <Out to="https://www.data.gov.in">data.gov.in</Out>, press Login, and sign up with Jan Parichay. Add your email there as the Primary Email Id.</li><li>Then open <Out to="https://www.data.gov.in/user/myaccount">your account page on data.gov.in</Out>. It is not in the menu of the site.</li><li>In the box API Key press Generate Key, then Yes, and copy the key.</li><li>Paste it here and press Save.</li></ol>
+      {k && may && <>{!k.set && <ol className="list-decimal space-y-1 pl-5">{it.steps}</ol>}
         <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate() }}><div className="w-96 max-w-full"><Field label={k.set ? 'New key' : 'Key'}><Input required type="password" autoComplete="off" maxLength={200} value={v} onChange={(e) => setV(e.target.value)} /></Field></div><Button disabled={save.isPending}>{save.isPending ? 'Trying it…' : 'Save'}</Button>{k.set && <Button type="button" variant="outline" disabled={drop.isPending} onClick={() => drop.mutate()}>Remove the key</Button>}</form></>}
-      {k && !k.can_change && !k.set && <p>A Super Admin types it here.</p>}
-      <Said text={save.data ? save.data.said || 'The key works and is saved.' : ''} /><Refused e={(error ?? save.error ?? drop.error) as Error | null} /></CardContent></Card>
+      {k && !may && !k.set && <p>A Super Admin types it here.</p>}
+      <Said text={save.data ? save.data.said || 'The key works and is saved.' : ''} /><Refused e={(error ?? save.error ?? drop.error) as Error | null} /></CardContent></Card></section>
   )
 }
